@@ -2,7 +2,7 @@ use super::*;
 
 #[allow(clippy::too_many_lines)]
 pub fn py3_explain_rules() -> Vec<ExplainRule> {
-    let profile = vec![PY3_PROFILE.to_owned()];
+    let profile = vec![utiny_frontend_spi::profiles::LANG_PYTHON.to_owned()];
     let mut rules = py3_explain_lex_rules();
     rules.extend([
         ExplainRule {

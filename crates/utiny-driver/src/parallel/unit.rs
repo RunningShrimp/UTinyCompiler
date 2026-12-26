@@ -9,7 +9,7 @@ use utiny_base::source::Snapshot;
 use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontends::facts::AnalysisFacts;
 use utiny_frontends::spi::{
-    FrontendUnitOutput, LanguageFrontend, UnitCacheInput, UnitCompileContext,
+    FrontendUnitOutput, UnitCacheInput, UnitCompileContext, UnitCompiler as SpiUnitCompiler,
 };
 use utiny_ir::v2::{VerifiedModuleIrV2, verify_module_ir_v2};
 
@@ -29,7 +29,7 @@ pub(super) struct UnitOutcome {
 /// The shared state one wave hands to its workers; everything here is
 /// read-only, so the workers share it without locks.
 pub(super) struct UnitCompiler<'a> {
-    pub(super) frontend: &'a dyn LanguageFrontend,
+    pub(super) unit_compiler: &'a dyn SpiUnitCompiler,
     pub(super) ws: &'a WorkspaceSnapshot,
     pub(super) snapshot: &'a Snapshot,
     pub(super) profile: &'a str,
@@ -72,7 +72,7 @@ impl UnitCompiler<'_> {
         }
 
         let key_input = match self
-            .frontend
+            .unit_compiler
             .prepare_unit_key(self.ws, mod_snap, &my_dep_ifaces)
         {
             Ok(k) => k,
@@ -129,7 +129,7 @@ impl UnitCompiler<'_> {
             collect_facts: self.collect_facts,
             limits: self.limits,
         };
-        let out = self.frontend.compile_unit(&ctx);
+        let out = self.unit_compiler.compile_unit(&ctx);
         self.finish_outcome(mid, key_input, mod_key, out)
     }
 

@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn py3_explain_lex_rules() -> Vec<ExplainRule> {
-    let profile = vec![PY3_PROFILE.to_owned()];
+    let profile = vec![utiny_frontend_spi::profiles::LANG_PYTHON.to_owned()];
     vec![
         ExplainRule {
             explain_id: "E-PY-LEX".to_owned(),

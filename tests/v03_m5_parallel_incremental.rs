@@ -61,8 +61,8 @@ fn test_v03_m5_capabilities_supported() {
         assert!(frontend.descriptor().supports_workspace_manifest);
         assert!(frontend.descriptor().supports_parallel_modules);
     }
-    let f02 = registry.get("c11/0.2").expect("c11/0.2");
-    assert!(!f02.descriptor().supports_parallel_modules);
+    let d02 = registry.lookup_descriptor("c11/0.2").expect("c11/0.2");
+    assert!(!d02.supports_parallel_modules);
 }
 
 #[test]

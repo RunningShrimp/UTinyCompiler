@@ -14,7 +14,6 @@ use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_R
 use utiny_base::workspace_model::DiscoveryMode;
 use utiny_base::workspace_model::TARGET_NATIVE;
 use utiny_driver::workspace::ProjectInput;
-use utiny_frontends::profiles::{CPP20_PROFILE, PY3_PROFILE, RUST2024_PROFILE};
 use utiny_ir::v2::{
     BlockIrV2, DynBinaryOp, DynContainerOp, DynLiteral, DynUnaryOp, ExportFunc, FunctionIrV2,
     ImportFunc, InstructionV2, IntOp, ModuleIrV2, NominalId, OverflowMode, ProgramIrV2, Qualifiers,
@@ -1273,7 +1272,7 @@ fn test_core_offline_discovery_polyglot_manifests() {
         "from demo_py.mathx import add\nprint(add(2, 3))\n",
     );
     let py_proj = ProjectInput::from_auto_root(py_dir.0.clone()).expect("discover pyproject.toml");
-    assert_eq!(py_proj.manifest.language_profile, PY3_PROFILE);
+    assert_eq!(py_proj.manifest.language_profile, "python");
     assert_eq!(
         py_proj.workspace.as_ref().unwrap().discovery,
         DiscoveryMode::PyProject
@@ -1297,7 +1296,7 @@ fn test_core_offline_discovery_polyglot_manifests() {
     );
     let cpp_proj =
         ProjectInput::from_auto_root(cpp_dir.0.clone()).expect("discover CMakeLists.txt");
-    assert_eq!(cpp_proj.manifest.language_profile, CPP20_PROFILE);
+    assert_eq!(cpp_proj.manifest.language_profile, "cpp");
     assert_eq!(
         cpp_proj.workspace.as_ref().unwrap().discovery,
         DiscoveryMode::CMake
@@ -1311,7 +1310,7 @@ fn test_core_offline_discovery_polyglot_manifests() {
         vec!["include".to_owned()]
     );
 
-    // 3. C++ compile_commands.json auto-selects cpp20/0.1 when .cpp TUs are listed
+    // 3. C++ compile_commands.json auto-selects cpp when .cpp TUs are listed
     let cc_dir = TempDir::new("cpp-ccdb");
     cc_dir.write("main.cpp", "int main() { return 0; }\n");
     let cc_json = serde_json::json!([{
@@ -1321,7 +1320,7 @@ fn test_core_offline_discovery_polyglot_manifests() {
     }]);
     cc_dir.write("compile_commands.json", &cc_json.to_string());
     let cc_proj = ProjectInput::from_auto_root(cc_dir.0.clone()).expect("discover cpp ccdb");
-    assert_eq!(cc_proj.manifest.language_profile, CPP20_PROFILE);
+    assert_eq!(cc_proj.manifest.language_profile, "cpp");
 
     // 4. Rust Cargo.toml offline discovery (single crate)
     let rs_dir = TempDir::new("rust");
@@ -1332,7 +1331,7 @@ fn test_core_offline_discovery_polyglot_manifests() {
     rs_dir.write("src/lib.rs", "pub fn answer() -> i32 { 42 }\n");
     rs_dir.write("src/main.rs", "fn main() { println!(\"{}\", 42); }\n");
     let rs_proj = ProjectInput::from_auto_root(rs_dir.0.clone()).expect("discover Cargo.toml");
-    assert_eq!(rs_proj.manifest.language_profile, RUST2024_PROFILE);
+    assert_eq!(rs_proj.manifest.language_profile, "rust");
     assert_eq!(
         rs_proj.workspace.as_ref().unwrap().discovery,
         DiscoveryMode::CargoToml

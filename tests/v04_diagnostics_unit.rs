@@ -624,3 +624,102 @@ fn test_fb_suggest_01_concise_suggestions_and_idempotency() {
             .is_some()
     );
 }
+
+// TEST-V2-DIAG-UNIQUE-01: Zero duplicate explain IDs across raw core catalog, frontends, and backends,
+// non-empty summary/rule/bad/good examples on every rule, and valid alias targets.
+#[test]
+fn test_v2_diag_unique_01_zero_duplicate_explain_ids_and_nonempty_examples() {
+    use std::collections::BTreeSet;
+    use utiny_backend::registry::BackendRegistry;
+    use utiny_driver::diagnostics::core_explain_rules_raw;
+    use utiny_frontends::registry::FrontendRegistry;
+
+    let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut all_rules: Vec<(String, ExplainRule)> = Vec::new();
+
+    for rule in core_explain_rules_raw() {
+        seen.entry(rule.explain_id.clone())
+            .or_default()
+            .push("core".to_owned());
+        all_rules.push(("core".to_owned(), rule));
+    }
+
+    let frontends = FrontendRegistry::builtin();
+    for profile in frontends.profiles() {
+        let fe = frontends.get(profile).expect("registered frontend");
+        let source = format!("frontend:{profile}");
+        for rule in fe.explain_rules() {
+            seen.entry(rule.explain_id.clone())
+                .or_default()
+                .push(source.clone());
+            all_rules.push((source.clone(), rule));
+        }
+    }
+
+    let backends = BackendRegistry::builtin();
+    for backend_id in backends.backends() {
+        let be = backends.get(backend_id).expect("registered backend");
+        let source = format!("backend:{backend_id}");
+        for rule in be.explain_rules() {
+            seen.entry(rule.explain_id.clone())
+                .or_default()
+                .push(source.clone());
+            all_rules.push((source.clone(), rule));
+        }
+    }
+
+    let duplicates: Vec<String> = seen
+        .iter()
+        .filter(|(_, owners)| owners.len() > 1)
+        .map(|(id, owners)| format!("{id}: {}", owners.join(", ")))
+        .collect();
+    assert!(
+        duplicates.is_empty(),
+        "TEST-V2-DIAG-UNIQUE-01: duplicate explain IDs detected:\n  {}",
+        duplicates.join("\n  ")
+    );
+
+    let mut bad_examples = Vec::new();
+    for (source, rule) in &all_rules {
+        for (field, val) in [
+            ("explain_id", rule.explain_id.as_str()),
+            ("code", rule.code.as_str()),
+            ("category", rule.category.as_str()),
+            ("stage", rule.stage.as_str()),
+            ("summary", rule.summary.as_str()),
+            ("rule", rule.rule.as_str()),
+        ] {
+            if val.trim().is_empty() {
+                bad_examples.push(format!("{source}::{}: empty {field}", rule.explain_id));
+            }
+        }
+        if rule.examples.is_empty() {
+            bad_examples.push(format!("{source}::{}: missing examples", rule.explain_id));
+        } else {
+            for (idx, ex) in rule.examples.iter().enumerate() {
+                if ex.bad.trim().is_empty() || ex.good.trim().is_empty() {
+                    bad_examples.push(format!(
+                        "{source}::{}: example[{idx}] has empty bad or good",
+                        rule.explain_id
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        bad_examples.is_empty(),
+        "TEST-V2-DIAG-UNIQUE-01: incomplete explain rules:\n  {}",
+        bad_examples.join("\n  ")
+    );
+
+    let core = core_explain_registry();
+    for (alias, target) in core.aliases() {
+        assert!(
+            core.rules().contains_key(target),
+            "TEST-V2-DIAG-UNIQUE-01: alias `{alias}` targets missing rule `{target}`"
+        );
+    }
+
+    let core_ids: BTreeSet<String> = seen.keys().cloned().collect();
+    assert!(core_ids.len() >= 250);
+}

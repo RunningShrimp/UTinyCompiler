@@ -26,9 +26,10 @@ use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::facts::AnalysisFacts;
 use utiny_frontend_spi::profiles::RUST2024_PROFILE;
 use utiny_frontend_spi::spi::{
-    CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
-    FrontendProgram, FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend,
-    ProjectCompileContext, UnitCacheInput, UnitCompileContext, UnitGranularity,
+    CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendGraphEdge,
+    FrontendGraphNode, FrontendMetadata, FrontendProgram, FrontendProjectOutput,
+    FrontendUnitOutput, LanguageFrontend, ProjectCompileContext, ProjectCompiler, UnitCacheInput,
+    UnitCompileContext, UnitCompiler, UnitGranularity, WorkspaceDiscoverer,
 };
 
 mod compile_rust_project_fn;
@@ -41,4 +42,4 @@ mod rust2024_frontend_depgraph_test;
 pub use compile_rust_project_fn::compile_rust_project;
 pub use compile_rust_unit_fn::compile_rust_unit;
 pub use compile_rust_unit_key::prepare_rust_unit_key;
-pub use rust2024_frontend::Rust2024Frontend;
+pub use rust2024_frontend::{Rust2024Frontend, RustFrontend};

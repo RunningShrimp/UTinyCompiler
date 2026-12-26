@@ -26,8 +26,9 @@ use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_spi::facts::AnalysisFacts;
 use utiny_frontend_spi::profiles::CPP20_PROFILE;
 use utiny_frontend_spi::spi::{
-    CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
-    FrontendUnitOutput, LanguageFrontend, UnitCacheInput, UnitCompileContext, UnitGranularity,
+    CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendGraphEdge,
+    FrontendGraphNode, FrontendMetadata, FrontendUnitOutput, LanguageFrontend, UnitCacheInput,
+    UnitCompileContext, UnitCompiler, UnitGranularity, WorkspaceDiscoverer,
 };
 use utiny_ir::v2::VerifiedLibraryArchive;
 use utiny_stdlib::cpp20_stdlib::{
@@ -37,6 +38,6 @@ use utiny_stdlib::cpp20_stdlib::{
 mod cpp20_frontend;
 mod prepare_cpp_unit_key_fn;
 
-pub use cpp20_frontend::Cpp20Frontend;
+pub use cpp20_frontend::{Cpp20Frontend, CppFrontend};
 use cpp20_frontend::{check_unsupported_includes, cpp_defines, cpp_header_map};
 use prepare_cpp_unit_key_fn::{compile_cpp_unit, prepare_cpp_unit_key};

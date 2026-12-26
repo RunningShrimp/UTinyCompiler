@@ -27,9 +27,11 @@ use super::compile::{ModularCompileOutcome, compile_modular_v2_parallel};
 /// True when at least one module resolves to a profile other than the workspace
 /// entry profile. A single-profile workspace keeps the byte-identical old path.
 pub(crate) fn is_mixed_workspace(ws: &WorkspaceSnapshot, entry_profile: &str) -> bool {
-    ws.modules
-        .iter()
-        .any(|m| !m.language_profile.is_empty() && m.language_profile != entry_profile)
+    let entry_canon = utiny_frontends::profiles::canonical_profile(entry_profile).0;
+    ws.modules.iter().any(|m| {
+        !m.language_profile.is_empty()
+            && utiny_frontends::profiles::canonical_profile(&m.language_profile).0 != entry_canon
+    })
 }
 
 /// Compiles every language group of a mixed workspace and merges the results.
@@ -64,7 +66,10 @@ pub(crate) fn compile_mixed_modular_v2_parallel(
     for (profile, modules) in &groups {
         match registry.get(profile) {
             None => total_bag.push_boxed(unknown_profile(profile)),
-            Some(frontend) if frontend.compilation_mode() != CompilationMode::ModularV2 => {
+            Some(frontend)
+                if frontend.compilation_mode() != CompilationMode::ModularV2
+                    || frontend.as_unit_compiler().is_none() =>
+            {
                 total_bag.push_boxed(unsupported_profile(profile, modules));
             }
             Some(frontend) => {
@@ -83,9 +88,13 @@ pub(crate) fn compile_mixed_modular_v2_parallel(
             let Some(frontend) = registry.get(profile) else {
                 continue;
             };
+            let Some(unit_compiler) = frontend.as_unit_compiler() else {
+                continue;
+            };
             let group_ws = group_workspace(ws, group_modules);
             let outcome = compile_modular_v2_parallel(
                 frontend.as_ref(),
+                unit_compiler,
                 &group_ws,
                 &group_ws.snapshot,
                 profile,
@@ -172,6 +181,7 @@ fn group_workspace(ws: &WorkspaceSnapshot, modules: &[ModuleSnapshot]) -> Worksp
         stdlib: ws.stdlib,
         entry_module: ws.entry_module.clone(),
         forced_includes: ws.forced_includes.clone(),
+        language_standard: ws.language_standard.clone(),
     }
 }
 

@@ -50,6 +50,7 @@ fn ws_with_modules(entries: &[(&str, &[(&str, &str)])]) -> WorkspaceSnapshot {
         stdlib: false,
         entry_module: None,
         forced_includes: Vec::new(),
+        language_standard: None,
     }
 }
 

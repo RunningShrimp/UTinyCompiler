@@ -366,5 +366,5 @@ fn test_v2_spi_01_parallel_sessions_with_distinct_registries_isolated() {
         s.registry().profiles().len()
     });
     assert_eq!(h1.join().expect("thread 1"), 0);
-    assert!(h2.join().expect("thread 2") >= 10);
+    assert_eq!(h2.join().expect("thread 2"), 5);
 }

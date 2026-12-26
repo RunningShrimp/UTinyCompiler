@@ -112,6 +112,8 @@ pub struct WorkspaceConfig {
     pub abi: Option<String>,
     #[serde(default)]
     pub target_triple: Option<String>,
+    #[serde(default)]
+    pub std: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -140,6 +142,7 @@ pub struct WorkspaceSnapshot {
     pub stdlib: bool,
     pub entry_module: Option<String>,
     pub forced_includes: Vec<String>,
+    pub language_standard: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

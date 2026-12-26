@@ -1,9 +1,19 @@
-//! Built-in language profile constants and pure descriptors (zero global `RwLock`).
+//! Canonical 5-language identifiers, legacy profile alias normalization, and
+//! pure profile descriptors (zero global `RwLock`).
 
 use utiny_base::workspace_model::{
     EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
 };
 
+pub const LANG_C: &str = "c";
+pub const LANG_CPP: &str = "cpp";
+pub const LANG_GO: &str = "go";
+pub const LANG_PYTHON: &str = "python";
+pub const LANG_RUST: &str = "rust";
+
+pub const BUILTIN_LANGUAGES: [&str; 5] = [LANG_C, LANG_CPP, LANG_GO, LANG_PYTHON, LANG_RUST];
+
+// Legacy versioned profile IDs kept as aliases under Strategy A compatibility.
 pub const C11_PROFILE: &str = "c11/0.2";
 pub const GO1_PROFILE: &str = "go1/0.2";
 pub const C11_V3_PROFILE: &str = "c11/0.3";
@@ -28,113 +38,66 @@ pub const BUILTIN_PROFILES: [&str; 10] = [
     RUST2024_PROFILE,
 ];
 
+/// Normalizes a canonical language ID or legacy versioned profile into
+/// `(canonical_language, implied_standard)`.
+pub fn canonical_profile(profile: &str) -> (&str, Option<&'static str>) {
+    match profile {
+        LANG_C | C11_PROFILE | C11_V3_PROFILE => (LANG_C, Some("c11")),
+        C23_V4_PROFILE => (LANG_C, Some("c23")),
+        C11_NATIVE_V5_PROFILE => (LANG_C, Some("gnu11")),
+        LANG_CPP | CPP20_PROFILE => (LANG_CPP, Some("c++20")),
+        LANG_GO | GO1_PROFILE | GO1_V3_PROFILE => (LANG_GO, Some("go1.22")),
+        GO1_27_V4_PROFILE => (LANG_GO, Some("go1.27")),
+        LANG_PYTHON | PY3_PROFILE => (LANG_PYTHON, Some("py3.12")),
+        LANG_RUST | RUST2024_PROFILE => (LANG_RUST, Some("2024")),
+        other => (other, None),
+    }
+}
+
 pub fn is_builtin_profile(profile: &str) -> bool {
-    BUILTIN_PROFILES.contains(&profile)
+    let (canon, _) = canonical_profile(profile);
+    BUILTIN_LANGUAGES.contains(&canon)
 }
 
 pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
-    match profile {
-        C11_PROFILE => Some(ProfileDescriptor {
-            profile: C11_PROFILE.to_owned(),
-            language_family: "c".to_owned(),
+    let (canon, _) = canonical_profile(profile);
+    let legacy_02 = matches!(profile, C11_PROFILE | GO1_PROFILE);
+    match canon {
+        LANG_C => Some(ProfileDescriptor {
+            profile: LANG_C.to_owned(),
+            language_family: LANG_C.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
-            supports_workspace_manifest: false,
+            supports_workspace_manifest: !legacy_02,
             allow_inserted_lex_spans: false,
-            header_extensions: Vec::new(),
+            header_extensions: if legacy_02 {
+                Vec::new()
+            } else {
+                vec![".h".to_owned()]
+            },
             source_extensions: vec![".c".to_owned()],
             entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: false,
-            supports_parallel_modules: false,
+            supports_stdlib: !legacy_02,
+            supports_parallel_modules: !legacy_02,
             supports_multi_error_recovery: true,
         }),
-        GO1_PROFILE => Some(ProfileDescriptor {
-            profile: GO1_PROFILE.to_owned(),
-            language_family: "go".to_owned(),
+        LANG_GO => Some(ProfileDescriptor {
+            profile: LANG_GO.to_owned(),
+            language_family: LANG_GO.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
-            supports_workspace_manifest: false,
+            supports_workspace_manifest: !legacy_02,
             allow_inserted_lex_spans: true,
             header_extensions: Vec::new(),
             source_extensions: vec![".go".to_owned()],
             entry_policy: EntrySignaturePolicy::UnitReturn,
-            supports_stdlib: false,
-            supports_parallel_modules: false,
+            supports_stdlib: !legacy_02,
+            supports_parallel_modules: !legacy_02,
             supports_multi_error_recovery: true,
         }),
-        C11_V3_PROFILE => Some(ProfileDescriptor {
-            profile: C11_V3_PROFILE.to_owned(),
-            language_family: "c".to_owned(),
-            target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
-            supports_workspace_manifest: true,
-            allow_inserted_lex_spans: false,
-            header_extensions: vec![".h".to_owned()],
-            source_extensions: vec![".c".to_owned()],
-            entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: true,
-            supports_parallel_modules: true,
-            supports_multi_error_recovery: true,
-        }),
-        GO1_V3_PROFILE => Some(ProfileDescriptor {
-            profile: GO1_V3_PROFILE.to_owned(),
-            language_family: "go".to_owned(),
-            target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
-            supports_workspace_manifest: true,
-            allow_inserted_lex_spans: true,
-            header_extensions: Vec::new(),
-            source_extensions: vec![".go".to_owned()],
-            entry_policy: EntrySignaturePolicy::UnitReturn,
-            supports_stdlib: true,
-            supports_parallel_modules: true,
-            supports_multi_error_recovery: true,
-        }),
-        C23_V4_PROFILE => Some(ProfileDescriptor {
-            profile: C23_V4_PROFILE.to_owned(),
-            language_family: "c".to_owned(),
-            target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
-            supports_workspace_manifest: true,
-            allow_inserted_lex_spans: false,
-            header_extensions: vec![".h".to_owned()],
-            source_extensions: vec![".c".to_owned()],
-            entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: true,
-            supports_parallel_modules: true,
-            supports_multi_error_recovery: true,
-        }),
-        C11_NATIVE_V5_PROFILE => Some(ProfileDescriptor {
-            profile: C11_NATIVE_V5_PROFILE.to_owned(),
-            language_family: "c".to_owned(),
-            target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
-            supports_workspace_manifest: true,
-            allow_inserted_lex_spans: false,
-            header_extensions: vec![".h".to_owned()],
-            source_extensions: vec![".c".to_owned()],
-            entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: true,
-            supports_parallel_modules: true,
-            supports_multi_error_recovery: true,
-        }),
-        GO1_27_V4_PROFILE => Some(ProfileDescriptor {
-            profile: GO1_27_V4_PROFILE.to_owned(),
-            language_family: "go".to_owned(),
-            target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
-            supports_workspace_manifest: true,
-            allow_inserted_lex_spans: true,
-            header_extensions: Vec::new(),
-            source_extensions: vec![".go".to_owned()],
-            entry_policy: EntrySignaturePolicy::UnitReturn,
-            supports_stdlib: true,
-            supports_parallel_modules: true,
-            supports_multi_error_recovery: true,
-        }),
-        PY3_PROFILE => Some(ProfileDescriptor {
-            profile: PY3_PROFILE.to_owned(),
-            language_family: "python".to_owned(),
+        LANG_PYTHON => Some(ProfileDescriptor {
+            profile: LANG_PYTHON.to_owned(),
+            language_family: LANG_PYTHON.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
@@ -146,23 +109,28 @@ pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
             supports_parallel_modules: true,
             supports_multi_error_recovery: true,
         }),
-        CPP20_PROFILE => Some(ProfileDescriptor {
-            profile: CPP20_PROFILE.to_owned(),
-            language_family: "cpp".to_owned(),
+        LANG_CPP => Some(ProfileDescriptor {
+            profile: LANG_CPP.to_owned(),
+            language_family: LANG_CPP.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
-            header_extensions: vec![".h".to_owned(), ".hpp".to_owned(), ".hh".to_owned()],
+            header_extensions: vec![
+                ".hpp".to_owned(),
+                ".hh".to_owned(),
+                ".hxx".to_owned(),
+                ".h".to_owned(),
+            ],
             source_extensions: vec![".cpp".to_owned(), ".cc".to_owned(), ".cxx".to_owned()],
             entry_policy: EntrySignaturePolicy::I32Return,
             supports_stdlib: true,
             supports_parallel_modules: true,
             supports_multi_error_recovery: true,
         }),
-        RUST2024_PROFILE => Some(ProfileDescriptor {
-            profile: RUST2024_PROFILE.to_owned(),
-            language_family: "rust".to_owned(),
+        LANG_RUST => Some(ProfileDescriptor {
+            profile: LANG_RUST.to_owned(),
+            language_family: LANG_RUST.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
@@ -171,7 +139,7 @@ pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
             source_extensions: vec![".rs".to_owned()],
             entry_policy: EntrySignaturePolicy::UnitReturn,
             supports_stdlib: true,
-            supports_parallel_modules: true,
+            supports_parallel_modules: false,
             supports_multi_error_recovery: true,
         }),
         _ => None,
@@ -187,10 +155,7 @@ pub fn is_v3_profile(profile: &str) -> bool {
 }
 
 pub fn is_c11_profile(profile: &str) -> bool {
-    matches!(
-        profile,
-        C11_PROFILE | C11_V3_PROFILE | C23_V4_PROFILE | C11_NATIVE_V5_PROFILE
-    )
+    canonical_profile(profile).0 == LANG_C
 }
 
 pub fn is_c23_profile(profile: &str) -> bool {
@@ -198,7 +163,7 @@ pub fn is_c23_profile(profile: &str) -> bool {
 }
 
 pub fn is_go1_profile(profile: &str) -> bool {
-    matches!(profile, GO1_PROFILE | GO1_V3_PROFILE | GO1_27_V4_PROFILE)
+    canonical_profile(profile).0 == LANG_GO
 }
 
 pub fn is_go127_profile(profile: &str) -> bool {

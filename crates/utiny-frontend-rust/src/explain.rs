@@ -1,7 +1,6 @@
 //! Complete `--explain` registry for all 26 `rust2024/0.1` diagnostic codes (`SPEC-RUST-001` §3).
 
 use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_frontend_spi::profiles::RUST2024_PROFILE;
 
 #[allow(clippy::too_many_arguments)]
 fn make_rule(
@@ -21,7 +20,7 @@ fn make_rule(
         stage: stage.to_owned(),
         summary: summary.to_owned(),
         rule: rule.to_owned(),
-        applicable_profiles: vec![RUST2024_PROFILE.to_owned()],
+        applicable_profiles: vec![utiny_frontend_spi::profiles::LANG_RUST.to_owned()],
         examples: vec![ExplainExample {
             bad: bad.to_owned(),
             good: good.to_owned(),

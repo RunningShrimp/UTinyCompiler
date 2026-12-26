@@ -60,6 +60,7 @@ fn capture_headers_limited_to_include_closure() {
             schema_version: None,
             abi: None,
             target_triple: None,
+            std: None,
         }),
     };
 

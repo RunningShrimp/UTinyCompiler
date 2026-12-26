@@ -1,12 +1,13 @@
 use super::*;
 
-pub struct Cpp20Frontend;
+pub struct CppFrontend;
+pub type Cpp20Frontend = CppFrontend;
 
-impl LanguageFrontend for Cpp20Frontend {
+impl FrontendMetadata for CppFrontend {
     fn descriptor(&self) -> ProfileDescriptor {
         ProfileDescriptor {
-            profile: CPP20_PROFILE.to_owned(),
-            language_family: "cpp".to_owned(),
+            profile: utiny_frontend_spi::profiles::LANG_CPP.to_owned(),
+            language_family: utiny_frontend_spi::profiles::LANG_CPP.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
@@ -33,13 +34,25 @@ impl LanguageFrontend for Cpp20Frontend {
         UnitGranularity::PerFile
     }
 
+    fn stdlib_archives(&self, ws: &WorkspaceSnapshot) -> Vec<&'static VerifiedLibraryArchive> {
+        if ws.stdlib {
+            vec![cpp20_stdlib_archive()]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl WorkspaceDiscoverer for CppFrontend {
     fn extract_dependencies(
         &self,
         ws: &WorkspaceSnapshot,
     ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
         extract_cpp_dependencies(ws)
     }
+}
 
+impl UnitCompiler for CppFrontend {
     fn prepare_unit_key(
         &self,
         ws: &WorkspaceSnapshot,
@@ -52,15 +65,9 @@ impl LanguageFrontend for Cpp20Frontend {
     fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         compile_cpp_unit(ctx)
     }
+}
 
-    fn stdlib_archives(&self, ws: &WorkspaceSnapshot) -> Vec<&'static VerifiedLibraryArchive> {
-        if ws.stdlib {
-            vec![cpp20_stdlib_archive()]
-        } else {
-            Vec::new()
-        }
-    }
-
+impl DiagnosticCatalog for CppFrontend {
     fn explain_rules(&self) -> Vec<ExplainRule> {
         explain::cpp20_explain_rules()
     }
@@ -71,6 +78,12 @@ impl LanguageFrontend for Cpp20Frontend {
         _snapshot: &Snapshot,
     ) -> Option<DiagnosticSuggestion> {
         None
+    }
+}
+
+impl LanguageFrontend for CppFrontend {
+    fn as_unit_compiler(&self) -> Option<&dyn UnitCompiler> {
+        Some(self)
     }
 }
 

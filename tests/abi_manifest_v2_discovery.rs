@@ -123,7 +123,7 @@ fn test_v2_go_mod_discovery_loads_v2_identity_and_profiles() {
         ),
     );
     let input = p.load().expect("v2 go_mod discovery must load");
-    assert_eq!(input.manifest.language_profile, "go1/0.3");
+    assert_eq!(input.manifest.language_profile, "go");
     assert_eq!(input.manifest.target, "native");
     let cfg = input.workspace.as_ref().expect("v2 workspace config");
     assert_eq!(cfg.discovery, DiscoveryMode::GoMod);
@@ -131,7 +131,7 @@ fn test_v2_go_mod_discovery_loads_v2_identity_and_profiles() {
     assert_eq!(cfg.abi.as_deref(), Some("utiny.abi.v1"));
     assert_eq!(cfg.target_triple.as_deref(), Some(HOST_TRIPLE));
     assert_eq!(cfg.modules.len(), 2);
-    assert!(cfg.modules.iter().all(|m| m.language_profile == "go1/0.3"));
+    assert!(cfg.modules.iter().all(|m| m.language_profile == "go"));
     let ids: Vec<String> = cfg.modules.iter().map(|m| m.id.clone()).collect();
     assert!(ids.contains(&"example.com/demo".to_owned()));
     assert!(ids.contains(&"example.com/demo/sub".to_owned()));
@@ -140,7 +140,7 @@ fn test_v2_go_mod_discovery_loads_v2_identity_and_profiles() {
         .capture_workspace()
         .expect("capture v2 go_mod workspace");
     assert_eq!(ws.modules.len(), 2);
-    assert!(ws.modules.iter().all(|m| m.language_profile == "go1/0.3"));
+    assert!(ws.modules.iter().all(|m| m.language_profile == "go"));
 
     let input2 = p.load().expect("reload must stay deterministic");
     let ws2 = input2.capture_workspace().expect("capture 2");
@@ -160,7 +160,7 @@ fn test_v2_go_mod_discovery_honors_stdlib_and_entry_module() {
     let cfg = input.workspace.as_ref().expect("v2 workspace config");
     assert!(!cfg.stdlib);
     assert_eq!(cfg.entry_module.as_deref(), Some("example.com/demo/sub"));
-    assert_eq!(input.manifest.language_profile, "go1/0.3");
+    assert_eq!(input.manifest.language_profile, "go");
 }
 
 // P3.2f-03: an entry_module that names no discovered module is rejected.
@@ -206,7 +206,7 @@ fn test_v2_go_mod_discovery_rejects_profile_mismatch() {
     );
     let error = expect_error(&p, "E-PROJECT-MANIFEST");
     assert!(
-        error.message.contains("go1/0.3"),
+        error.message.contains("\"go\""),
         "diagnostic must name the discovered profile: {error:?}"
     );
 }
@@ -222,7 +222,7 @@ fn test_v2_compile_commands_discovery_loads_v2_identity() {
         ),
     );
     let input = p.load().expect("v2 compile_commands discovery must load");
-    assert_eq!(input.manifest.language_profile, "c11/0.3");
+    assert_eq!(input.manifest.language_profile, "c");
     assert_eq!(input.manifest.target, "native");
     let cfg = input.workspace.as_ref().expect("v2 workspace config");
     assert_eq!(cfg.discovery, DiscoveryMode::CompileCommands);
@@ -230,7 +230,7 @@ fn test_v2_compile_commands_discovery_loads_v2_identity() {
     assert_eq!(cfg.abi.as_deref(), Some("utiny.abi.v1"));
     assert_eq!(cfg.target_triple.as_deref(), Some(HOST_TRIPLE));
     assert_eq!(cfg.modules.len(), 2);
-    assert!(cfg.modules.iter().all(|m| m.language_profile == "c11/0.3"));
+    assert!(cfg.modules.iter().all(|m| m.language_profile == "c"));
     let main = cfg
         .modules
         .iter()

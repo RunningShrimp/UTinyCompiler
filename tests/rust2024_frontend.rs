@@ -1106,7 +1106,7 @@ fn main() {
         String::from_utf8_lossy(&graph_out.stderr)
     );
     let gv: Value = serde_json::from_slice(&graph_out.stdout).expect("valid graph JSON");
-    assert_eq!(gv["language_profile"], RUST2024_PROFILE);
+    assert_eq!(gv["language_profile"], "rust");
     assert!(!gv["edges"].as_array().unwrap().is_empty());
 
     // 2. Private item & private struct field visibility violation -> E-RUST-VISIBILITY

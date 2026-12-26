@@ -27,8 +27,9 @@ use utiny_compiler::source::digest_bytes;
 use utiny_compiler::utiny_frontends::facts::AnalysisFacts;
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
 use utiny_compiler::utiny_frontends::spi::{
-    CompilationMode, FrontendDependencyGraph, FrontendUnitOutput, LanguageFrontend, UnitCacheInput,
-    UnitCompileContext,
+    CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendMetadata, FrontendProgram,
+    FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend, ProjectCompileContext,
+    ProjectCompiler, UnitCacheInput, UnitCompileContext, UnitCompiler, WorkspaceDiscoverer,
 };
 use utiny_compiler::{CompiledProgram, ProjectInput};
 #[path = "common/native_oracle.rs"]
@@ -101,7 +102,7 @@ fn parse_dummy_source(bytes: &[u8]) -> (Vec<String>, i64) {
     (deps, val)
 }
 
-impl LanguageFrontend for DummyFrontend {
+impl FrontendMetadata for DummyFrontend {
     fn descriptor(&self) -> ProfileDescriptor {
         ProfileDescriptor {
             profile: DUMMY_PROFILE.to_owned(),
@@ -122,7 +123,9 @@ impl LanguageFrontend for DummyFrontend {
     fn compilation_mode(&self) -> CompilationMode {
         CompilationMode::ModularV2
     }
+}
 
+impl WorkspaceDiscoverer for DummyFrontend {
     fn extract_dependencies(
         &self,
         ws: &WorkspaceSnapshot,
@@ -145,7 +148,9 @@ impl LanguageFrontend for DummyFrontend {
             ..Default::default()
         })
     }
+}
 
+impl UnitCompiler for DummyFrontend {
     fn prepare_unit_key(
         &self,
         ws: &WorkspaceSnapshot,
@@ -242,7 +247,9 @@ impl LanguageFrontend for DummyFrontend {
             diagnostics: DiagnosticBag::new(ctx.limits),
         }
     }
+}
 
+impl DiagnosticCatalog for DummyFrontend {
     fn explain_rules(&self) -> Vec<ExplainRule> {
         vec![ExplainRule {
             explain_id: DUMMY_EXPLAIN_CODE.to_owned(),
@@ -258,6 +265,12 @@ impl LanguageFrontend for DummyFrontend {
                 note: None,
             }],
         }]
+    }
+}
+
+impl LanguageFrontend for DummyFrontend {
+    fn as_unit_compiler(&self) -> Option<&dyn UnitCompiler> {
+        Some(self)
     }
 }
 
@@ -357,5 +370,204 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
         cyc.diagnostics.iter().any(|d| d.code == "E-DEP-CYCLE"),
         "expected E-DEP-CYCLE, got: {:#?}",
         cyc.diagnostics
+    );
+}
+
+// TEST-V2-SPI-NO-UNREACHABLE: utiny-frontend-spi must not use `unreachable!()` default methods.
+#[test]
+fn test_v2_spi_no_unreachable_and_segregated_traits() {
+    let spi_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates")
+        .join("utiny-frontend-spi")
+        .join("src");
+    let mut hits = Vec::new();
+    for entry in fs::read_dir(&spi_dir).expect("read utiny-frontend-spi/src") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = fs::read_to_string(&path).expect("read spi source");
+            for (idx, line) in text.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                if line.contains("unreachable!(") {
+                    hits.push(format!("{}:{}: {}", path.display(), idx + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "TEST-V2-SPI-NO-UNREACHABLE: forbidden unreachable!() in SPI:\n  {}",
+        hits.join("\n  ")
+    );
+
+    struct WholeOnlyDummy;
+    impl FrontendMetadata for WholeOnlyDummy {
+        fn descriptor(&self) -> ProfileDescriptor {
+            ProfileDescriptor {
+                profile: "whole-only/0.1".to_owned(),
+                language_family: "dummy".to_owned(),
+                target: TARGET_NATIVE.to_owned(),
+                ir_version: IrVersion::V2,
+                supports_workspace_manifest: true,
+                allow_inserted_lex_spans: false,
+                header_extensions: Vec::new(),
+                source_extensions: vec![".dum".to_owned()],
+                entry_policy: EntrySignaturePolicy::I32Return,
+                supports_stdlib: false,
+                supports_parallel_modules: false,
+                supports_multi_error_recovery: false,
+            }
+        }
+        fn compilation_mode(&self) -> CompilationMode {
+            CompilationMode::WholeProjectV2
+        }
+    }
+    impl WorkspaceDiscoverer for WholeOnlyDummy {
+        fn extract_dependencies(
+            &self,
+            _ws: &WorkspaceSnapshot,
+        ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
+            Ok(FrontendDependencyGraph::default())
+        }
+    }
+    impl ProjectCompiler for WholeOnlyDummy {
+        fn compile_project(&self, _ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
+            FrontendProjectOutput {
+                program: FrontendProgram::None,
+                facts: AnalysisFacts::default(),
+                diagnostics: DiagnosticBag::default(),
+                package_interfaces: BTreeMap::new(),
+            }
+        }
+    }
+    impl DiagnosticCatalog for WholeOnlyDummy {}
+    impl LanguageFrontend for WholeOnlyDummy {
+        fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
+            Some(self)
+        }
+    }
+
+    struct MismatchedDummy;
+    impl FrontendMetadata for MismatchedDummy {
+        fn descriptor(&self) -> ProfileDescriptor {
+            ProfileDescriptor {
+                profile: "mismatch/0.1".to_owned(),
+                language_family: "dummy".to_owned(),
+                target: TARGET_NATIVE.to_owned(),
+                ir_version: IrVersion::V2,
+                supports_workspace_manifest: true,
+                allow_inserted_lex_spans: false,
+                header_extensions: Vec::new(),
+                source_extensions: vec![".dum".to_owned()],
+                entry_policy: EntrySignaturePolicy::I32Return,
+                supports_stdlib: false,
+                supports_parallel_modules: false,
+                supports_multi_error_recovery: false,
+            }
+        }
+        fn compilation_mode(&self) -> CompilationMode {
+            CompilationMode::ModularV2
+        }
+    }
+    impl WorkspaceDiscoverer for MismatchedDummy {
+        fn extract_dependencies(
+            &self,
+            _ws: &WorkspaceSnapshot,
+        ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
+            Ok(FrontendDependencyGraph::default())
+        }
+    }
+    impl DiagnosticCatalog for MismatchedDummy {}
+    impl LanguageFrontend for MismatchedDummy {}
+
+    assert!(DummyFrontend.as_unit_compiler().is_some());
+    assert!(DummyFrontend.as_project_compiler().is_none());
+    assert!(WholeOnlyDummy.as_project_compiler().is_some());
+    assert!(WholeOnlyDummy.as_unit_compiler().is_none());
+
+    let proj = TempProject::new("spi-mismatch");
+    proj.write("main.dum", "return 0\n");
+    let manifest = proj.write(
+        "project.json",
+        r#"{"language_profile":"mismatch/0.1","target":"native","files":["main.dum"]}"#,
+    );
+    let mut reg = FrontendRegistry::new();
+    reg.register(Arc::new(MismatchedDummy))
+        .expect("register mismatch");
+    let reg = Arc::new(reg);
+    let input =
+        ProjectInput::from_manifest_file_with_registry(&manifest, &reg).expect("load manifest");
+    let out = Session::new().with_registry(reg).check(&input);
+    assert!(!out.ok);
+    assert!(
+        out.diagnostics.iter().any(|d| d.code == "E-SPI-MODE"),
+        "expected E-SPI-MODE without panic, got: {:#?}",
+        out.diagnostics
+    );
+}
+
+// TEST-V2-LANG-STD-01: Canonical 5 languages honor `with_language_standard` (`--std`).
+#[test]
+fn test_v2_lang_std_01_canonical_languages_with_std() {
+    let proj = TempProject::new("lang-std");
+
+    // 1. Canonical "c" with std="c23" accepts `nullptr` and `constexpr`.
+    proj.write(
+        "c23.c",
+        "int main(void) { constexpr int x = 7; int *p = nullptr; return p == nullptr ? x : 0; }\n",
+    );
+    let c23_manifest = proj.write(
+        "c23.json",
+        r#"{"language_profile":"c","target":"native","files":["c23.c"]}"#,
+    );
+    let c23_input = ProjectInput::from_manifest_file(&c23_manifest)
+        .expect("load c23 manifest")
+        .with_language_standard(Some("c23".to_owned()));
+    let c23_out = Session::new().check(&c23_input);
+    assert!(
+        c23_out.ok,
+        "canonical c + std=c23 failed: {:#?}",
+        c23_out.diagnostics
+    );
+
+    // 2. Canonical "c" with std="gnu11" accepts `asm volatile`.
+    proj.write(
+        "gnu11.c",
+        "int main(void) { asm volatile(\"nop\"); return 0; }\n",
+    );
+    let gnu_manifest = proj.write(
+        "gnu11.json",
+        r#"{"language_profile":"c","target":"native","files":["gnu11.c"]}"#,
+    );
+    let gnu_input = ProjectInput::from_manifest_file(&gnu_manifest)
+        .expect("load gnu11 manifest")
+        .with_language_standard(Some("gnu11".to_owned()));
+    let gnu_out = Session::new().check(&gnu_input);
+    assert!(
+        gnu_out.ok,
+        "canonical c + std=gnu11 failed: {:#?}",
+        gnu_out.diagnostics
+    );
+
+    // 3. Canonical "go" with std="go1.27" compiles cleanly and changes snapshot digest vs go1.22.
+    proj.write("main.go", "package main\nfunc main() {}\n");
+    let go_manifest = proj.write(
+        "go.json",
+        r#"{"language_profile":"go","target":"native","files":["main.go"]}"#,
+    );
+    let go22_input = ProjectInput::from_manifest_file(&go_manifest)
+        .expect("load go manifest")
+        .with_language_standard(Some("go1.22".to_owned()));
+    let go27_input = ProjectInput::from_manifest_file(&go_manifest)
+        .expect("load go manifest")
+        .with_language_standard(Some("go1.27".to_owned()));
+    let go22 = Session::new().check(&go22_input);
+    let go27 = Session::new().check(&go27_input);
+    assert!(go22.ok, "go1.22 failed: {:#?}", go22.diagnostics);
+    assert!(go27.ok, "go1.27 failed: {:#?}", go27.diagnostics);
+    assert_ne!(
+        go22.snapshot_id, go27.snapshot_id,
+        "changing --std must alter snapshot_id for cache invalidation"
     );
 }

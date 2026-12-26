@@ -93,6 +93,23 @@ pub(crate) fn analyze_workspace_bag(
     }
     let (program, mut bag, modules) = match mode {
         CompilationMode::WholeProjectV2 => {
+            let Some(project_compiler) = frontend.as_project_compiler() else {
+                let mut bag = DiagnosticBag::new(limits);
+                bag.push_boxed(Diagnostic::project_config(
+                    "E-SPI-MODE",
+                    format!(
+                        "frontend `{profile}` does not implement WholeProjectV2 project compilation"
+                    ),
+                    "implement `ProjectCompiler` and return `Some(self)` from `as_project_compiler()`",
+                ));
+                let finalized = bag.finalize_with_options(&sources, deny_warnings);
+                return AnalysisOutcome {
+                    program: AnalyzedProgram::V2(None),
+                    finalized,
+                    sources,
+                    modules: Vec::new(),
+                };
+            };
             let jobs = cache.jobs;
             let out = cache.with_bodies_v2(&ws.snapshot, |lex, bodies| {
                 let mut ctx = ProjectCompileContext {
@@ -106,7 +123,7 @@ pub(crate) fn analyze_workspace_bag(
                     lex_cache: Some(lex),
                     body_cache_v2: Some(bodies),
                 };
-                let out = frontend.compile_project(&mut ctx);
+                let out = project_compiler.compile_project(&mut ctx);
                 if out.diagnostics.has_errors() {
                     Err(Box::new(out))
                 } else {
@@ -138,8 +155,26 @@ pub(crate) fn analyze_workspace_bag(
                     registry, ws, profile, target, cache, jobs, limits, false,
                 )
             } else {
+                let Some(unit_compiler) = frontend.as_unit_compiler() else {
+                    let mut bag = DiagnosticBag::new(limits);
+                    bag.push_boxed(Diagnostic::project_config(
+                        "E-SPI-MODE",
+                        format!(
+                            "frontend `{profile}` declares ModularV2 but does not implement UnitCompiler"
+                        ),
+                        "implement `UnitCompiler` and return `Some(self)` from `as_unit_compiler()`",
+                    ));
+                    let finalized = bag.finalize_with_options(&sources, deny_warnings);
+                    return AnalysisOutcome {
+                        program: AnalyzedProgram::V2(None),
+                        finalized,
+                        sources,
+                        modules: Vec::new(),
+                    };
+                };
                 parallel::compile_modular_v2_parallel(
                     frontend.as_ref(),
+                    unit_compiler,
                     ws,
                     &ws.snapshot,
                     profile,

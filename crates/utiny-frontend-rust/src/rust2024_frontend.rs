@@ -1,13 +1,14 @@
 use super::*;
 
-/// Rust 2024 language frontend (`ModularV2`, P3.2c mixed-language C ABI).
-pub struct Rust2024Frontend;
+/// Rust 2024 language frontend (`ModularV2`, mixed-language C ABI).
+pub struct RustFrontend;
+pub type Rust2024Frontend = RustFrontend;
 
-impl LanguageFrontend for Rust2024Frontend {
+impl FrontendMetadata for RustFrontend {
     fn descriptor(&self) -> ProfileDescriptor {
         ProfileDescriptor {
-            profile: RUST2024_PROFILE.to_owned(),
-            language_family: "rust".to_owned(),
+            profile: utiny_frontend_spi::profiles::LANG_RUST.to_owned(),
+            language_family: utiny_frontend_spi::profiles::LANG_RUST.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
@@ -16,37 +17,36 @@ impl LanguageFrontend for Rust2024Frontend {
             source_extensions: vec![".rs".to_owned()],
             entry_policy: EntrySignaturePolicy::UnitReturn,
             supports_stdlib: true,
-            // Whole-project parallelism is handled inside the frontend, not
-            // via the driver's v3 module-parallel pipeline.
             supports_parallel_modules: false,
             supports_multi_error_recovery: true,
         }
     }
 
     fn compilation_mode(&self) -> CompilationMode {
-        // P3.2c: rust2024 modules compile as self-contained ModularV2 units,
-        // which is what unlocks mixed-language (C + rust) workspaces.
         CompilationMode::ModularV2
     }
 
+    fn unit_granularity(&self) -> UnitGranularity {
+        UnitGranularity::PerModule
+    }
+}
+
+impl WorkspaceDiscoverer for RustFrontend {
     fn extract_dependencies(
         &self,
         ws: &WorkspaceSnapshot,
     ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
         extract_rust_dependencies(ws)
     }
+}
 
+impl ProjectCompiler for RustFrontend {
     fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
         compile_rust_project(ctx)
     }
+}
 
-    fn unit_granularity(&self) -> UnitGranularity {
-        // One self-contained crate per workspace module (SPEC-ABI-001 11.2:
-        // cross-crate references into other workspace modules are out of
-        // scope for utiny.abi.v1 mixed workspaces).
-        UnitGranularity::PerModule
-    }
-
+impl UnitCompiler for RustFrontend {
     fn prepare_unit_key(
         &self,
         ws: &WorkspaceSnapshot,
@@ -59,9 +59,21 @@ impl LanguageFrontend for Rust2024Frontend {
     fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
         compile_rust_unit(ctx)
     }
+}
 
+impl DiagnosticCatalog for RustFrontend {
     fn explain_rules(&self) -> Vec<ExplainRule> {
         explain::rust2024_explain_rules()
+    }
+}
+
+impl LanguageFrontend for RustFrontend {
+    fn as_unit_compiler(&self) -> Option<&dyn UnitCompiler> {
+        Some(self)
+    }
+
+    fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
+        Some(self)
     }
 }
 

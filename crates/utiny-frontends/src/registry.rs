@@ -1,5 +1,6 @@
-//! Thread-safe `FrontendRegistry`: the built-in frontends registered by profile
-//! with zero global mutable `RwLock` state.
+//! Thread-safe `FrontendRegistry`: registers the 5 canonical languages (`c`,
+//! `cpp`, `go`, `python`, `rust`) with zero global mutable `RwLock` state, and
+//! resolves legacy versioned profile aliases under Strategy A compatibility.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,9 +11,13 @@ use utiny_base::diagnostic_explain::ExplainRule;
 use utiny_base::workspace_model::ProfileDescriptor;
 
 pub use utiny_frontend_c::adapters::{
-    C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend,
+    C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend, CFrontend,
 };
-pub use utiny_frontend_go::adapters::{Go1V2Frontend, Go1V3Frontend, Go127V4Frontend};
+pub use utiny_frontend_cpp::{Cpp20Frontend, CppFrontend};
+pub use utiny_frontend_go::adapters::{Go1V2Frontend, Go1V3Frontend, Go127V4Frontend, GoFrontend};
+pub use utiny_frontend_python::{Py3Frontend, PythonFrontend};
+pub use utiny_frontend_rust::{Rust2024Frontend, RustFrontend};
+use utiny_frontend_spi::profiles::{C11_PROFILE, GO1_PROFILE, canonical_profile};
 use utiny_frontend_spi::spi::LanguageFrontend;
 
 pub struct FrontendRegistry {
@@ -55,11 +60,21 @@ impl FrontendRegistry {
     }
 
     pub fn get(&self, profile: &str) -> Option<&Arc<dyn LanguageFrontend>> {
-        self.frontends.get(profile)
+        self.frontends.get(profile).or_else(|| {
+            let (canon, _) = canonical_profile(profile);
+            self.frontends.get(canon)
+        })
     }
 
     pub fn lookup_descriptor(&self, profile: &str) -> Option<ProfileDescriptor> {
-        self.frontends.get(profile).map(|f| f.descriptor())
+        let mut desc = self.get(profile)?.descriptor();
+        if matches!(profile, C11_PROFILE | GO1_PROFILE) {
+            desc.supports_workspace_manifest = false;
+            desc.supports_stdlib = false;
+            desc.supports_parallel_modules = false;
+            desc.header_extensions.clear();
+        }
+        Some(desc)
     }
 
     pub fn profiles(&self) -> Vec<&str> {
@@ -86,24 +101,19 @@ impl FrontendRegistry {
         by_id.into_values().collect()
     }
 
-    /// Returns a fresh owned registry populated with all built-in frontends.
+    /// Returns a fresh owned registry populated with the 5 canonical built-in languages.
     pub fn builtin_copy() -> Self {
         let mut reg = FrontendRegistry::new();
         let builtins: Vec<Arc<dyn LanguageFrontend>> = vec![
-            Arc::new(C11V2Frontend),
-            Arc::new(Go1V2Frontend),
-            Arc::new(C11V3Frontend),
-            Arc::new(Go1V3Frontend),
-            Arc::new(C23V4Frontend),
-            Arc::new(C11NativeFrontend),
-            Arc::new(Go127V4Frontend),
-            Arc::new(utiny_frontend_python::Py3Frontend),
-            Arc::new(utiny_frontend_cpp::Cpp20Frontend),
-            Arc::new(utiny_frontend_rust::Rust2024Frontend),
+            Arc::new(CFrontend),
+            Arc::new(CppFrontend),
+            Arc::new(GoFrontend),
+            Arc::new(PythonFrontend),
+            Arc::new(RustFrontend),
         ];
         for frontend in builtins {
             reg.register(frontend)
-                .expect("built-in profiles must have unique identifiers");
+                .expect("built-in languages must have unique identifiers");
         }
         reg
     }

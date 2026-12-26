@@ -1,4 +1,11 @@
-use super::*;
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+use utiny_base::diagnostic::{
+    Applicability, Diagnostic, DiagnosticSuggestion, LineIndex, SourceSpan, SuggestionBuilder,
+    stage_order,
+};
+use utiny_base::source::Snapshot;
 
 pub(super) fn utf8_file_map(snapshot: &Snapshot) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();

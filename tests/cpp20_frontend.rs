@@ -1116,7 +1116,7 @@ int main() {
     let discovered = utiny_compiler::workspace::discover_root(reg, &p.0)
         .expect("CMakeLists.txt discovered")
         .expect("valid cmake workspace");
-    assert_eq!(discovered.manifest.language_profile, "cpp20/0.1");
+    assert_eq!(discovered.manifest.language_profile, "cpp");
 
     // Graph includes & links_stdlib edges
     let session = Session::new();
@@ -1296,7 +1296,7 @@ int scale(int x, int factor) { return x * factor; }
     let cc_input = utiny_compiler::workspace::discover_root(reg, &ccp.0)
         .expect("ccdb discovered")
         .expect("valid ccdb");
-    assert_eq!(cc_input.manifest.language_profile, "cpp20/0.1");
+    assert_eq!(cc_input.manifest.language_profile, "cpp");
     let cc_built = session.build(&cc_input).expect("build ccdb");
     let CompiledProgram::V2(cc_ir) = &cc_built.program;
     let cc_v2 = native_oracle::run_verified_ir_native(cc_ir, None, &[], true).expect("run ccdb");

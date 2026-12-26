@@ -6,7 +6,7 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::source::Snapshot;
 use utiny_base::workspace_model::WorkspaceSnapshot;
 use utiny_frontends::facts::AnalysisFacts;
-use utiny_frontends::spi::LanguageFrontend;
+use utiny_frontends::spi::{LanguageFrontend, UnitCompiler};
 use utiny_ir::v2::VerifiedModuleIrV2;
 
 use crate::cache::{CacheAccess, CacheMode};
@@ -23,17 +23,11 @@ pub(crate) struct ModularCompileOutcome {
 }
 
 /// Language-agnostic wave-parallel compiler for any `LanguageFrontend` implementing
-/// `CompilationMode::ModularV2` (e.g. `c11/0.3`, `c23/0.4`, or future SPI frontends).
-///
-/// - Computes topological dependency waves via `frontend.extract_dependencies(ws)`
-/// - Detects cycles (`E-DEP-CYCLE`) before compiling
-/// - Compiles independent units within each wave in parallel via `rayon`
-/// - Reuses cross-process persistent `v3/mod/` + `v3/iface/` cache with Early Cutoff
-/// - Merges diagnostics, facts, and modules strictly in canonical sorted order so
-///   `--jobs 1/2/4/8` produce byte-for-byte identical artifacts, diagnostics, and JSONL events.
+/// `CompilationMode::ModularV2` + `UnitCompiler`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_modular_v2_parallel(
     frontend: &dyn LanguageFrontend,
+    unit_compiler: &dyn UnitCompiler,
     ws: &WorkspaceSnapshot,
     snapshot: &Snapshot,
     profile: &str,
@@ -74,7 +68,7 @@ pub(crate) fn compile_modular_v2_parallel(
     };
 
     let inputs = WaveInputs {
-        frontend,
+        unit_compiler,
         ws,
         snapshot,
         profile,

@@ -49,6 +49,8 @@ pub(crate) struct RawWorkspaceManifest {
     pub(crate) abi: Option<String>,
     #[serde(default)]
     pub(crate) target_triple: Option<String>,
+    #[serde(default)]
+    pub(crate) std: Option<String>,
 }
 
 pub(crate) fn load_manifest_file(path: &Path) -> DiagnosticResult<ProjectInput> {
@@ -227,6 +229,7 @@ fn load_v1(
                 schema_version: None,
                 abi: None,
                 target_triple: None,
+                std: raw.std,
             };
             Ok(ProjectInput {
                 root,
@@ -455,6 +458,7 @@ pub(crate) fn load_v2(
         schema_version: Some(MANIFEST_SCHEMA_VERSION),
         abi: Some(abi),
         target_triple: workspace_triple,
+        std: raw.std,
     };
     Ok(ProjectInput {
         root,
@@ -504,7 +508,10 @@ pub(crate) fn load_v2_discovered(
     let discovered_profile = input.manifest.language_profile.clone();
     validate_profile_with_registry(&discovered_profile, registry)?;
     validate_profile_target_pair_with_registry(&discovered_profile, &target, registry)?;
-    if !raw.language_profile.is_empty() && raw.language_profile != discovered_profile {
+    if !raw.language_profile.is_empty()
+        && utiny_frontends::profiles::canonical_profile(&raw.language_profile).0
+            != utiny_frontends::profiles::canonical_profile(&discovered_profile).0
+    {
         return Err(manifest_error(
             format!(
                 "workspace language_profile {:?} does not match the {:?} profile that discovery produces",

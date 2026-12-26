@@ -10,7 +10,7 @@ fn diagnostic_explain_returns_a_stable_rule_for_known_id() {
 
     assert_eq!(rule.explain_id, "E-TYPE-ASSIGN");
     assert!(!rule.rule.trim().is_empty());
-    assert!(rule.applicable_profiles.iter().any(|p| p == "go1/0.3"));
+    assert!(rule.applicable_profiles.iter().any(|p| p == "go"));
     let rendered = rule.render_human();
     assert!(rendered.contains("E-TYPE-ASSIGN"));
 }

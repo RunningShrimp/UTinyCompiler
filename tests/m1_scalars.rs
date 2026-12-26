@@ -75,9 +75,9 @@ fn test_m1_cap_capabilities_and_profile_target_isolation() {
     assert_eq!(DATA_MODEL_VERSION, "lp64-det-v2");
     assert_eq!(NUMERIC_SEMANTICS_VERSION, "ieee754-det-v2");
 
-    for profile in ["c11/0.2", "go1/0.2"] {
+    for (profile, canon) in [("c11/0.2", "c"), ("go1/0.2", "go")] {
         let frontend = registry.get(profile).expect("profile registered");
-        assert_eq!(frontend.descriptor().profile, profile);
+        assert_eq!(frontend.descriptor().profile, canon);
         assert_eq!(frontend.descriptor().target, "native");
     }
 

@@ -74,6 +74,22 @@ impl ExplainRegistry {
         self.rules.insert(rule.explain_id.clone(), rule);
     }
 
+    pub fn register_unique(&mut self, rule: ExplainRule) -> Result<(), String> {
+        if self.rules.contains_key(&rule.explain_id) {
+            return Err(format!("duplicate explain_id: {}", rule.explain_id));
+        }
+        self.rules.insert(rule.explain_id.clone(), rule);
+        Ok(())
+    }
+
+    pub fn rules(&self) -> &BTreeMap<String, ExplainRule> {
+        &self.rules
+    }
+
+    pub fn aliases(&self) -> &BTreeMap<String, String> {
+        &self.aliases
+    }
+
     pub fn merge_rule(&mut self, rule: ExplainRule) {
         if let Some(existing) = self.rules.get_mut(&rule.explain_id) {
             if !existing.applicable_profiles.iter().any(|p| p == "*") {

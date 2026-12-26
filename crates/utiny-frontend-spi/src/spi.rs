@@ -1,4 +1,8 @@
-//! Unified multi-language frontend SPI (`SPEC-SPI-001`, `ADR-014`, `ADR-015`).
+//! Unified, segregated multi-language frontend SPI (`SPEC-SPI-001`, `ADR-014`, `ADR-015`).
+//!
+//! Decomposed into cohesive ISP traits (`FrontendMetadata`, `WorkspaceDiscoverer`,
+//! `UnitCompiler`, `ProjectCompiler`, `DiagnosticCatalog`) with zero panicking
+//! default methods.
 
 use std::collections::BTreeMap;
 
@@ -108,17 +112,11 @@ pub struct FrontendProjectOutput {
     pub package_interfaces: BTreeMap<String, (String, String)>,
 }
 
-pub trait LanguageFrontend: Send + Sync {
+/// Static identity, compilation strategy, and capability metadata for a frontend.
+pub trait FrontendMetadata: Send + Sync {
     fn descriptor(&self) -> ProfileDescriptor;
 
     fn compilation_mode(&self) -> CompilationMode;
-
-    /// Extracts module/file/header/stdlib dependency edges for `utiny graph`
-    /// and wave-parallel scheduling.
-    fn extract_dependencies(
-        &self,
-        ws: &WorkspaceSnapshot,
-    ) -> Result<FrontendDependencyGraph, DiagnosticBag>;
 
     /// Granularity for `CompilationMode::ModularV2` wave compilation.
     fn unit_granularity(&self) -> UnitGranularity {
@@ -126,37 +124,9 @@ pub trait LanguageFrontend: Send + Sync {
     }
 
     /// Whether this frontend can compile the whole workspace through the
-    /// modular unit pipeline. A `ModularV2` frontend whose workspace shape
-    /// needs whole-project resolution (e.g. go1 imports that reach another
-    /// workspace module) overrides this so those workspaces keep the old
-    /// single-program path instead of failing per-unit import resolution.
+    /// modular unit pipeline.
     fn supports_modular_workspace(&self, _ws: &WorkspaceSnapshot) -> bool {
         true
-    }
-
-    /// `ModularV2` mode: computes per-module cache key material (including direct
-    /// dependency `InterfaceDigest`s for Early Cutoff).
-    fn prepare_unit_key(
-        &self,
-        _ws: &WorkspaceSnapshot,
-        _module: &ModuleSnapshot,
-        _dep_interfaces: &BTreeMap<String, String>,
-    ) -> Result<UnitCacheInput, DiagnosticBag> {
-        Err(DiagnosticBag::from_single(*Diagnostic::project_config(
-            "E-SPI-MODE",
-            "frontend does not implement ModularV2 unit compilation",
-            "use compile_project for whole-project frontends",
-        )))
-    }
-
-    /// `ModularV2` mode: compiles a single module into `ModuleIrV2` and `DiagnosticBag`.
-    fn compile_unit(&self, _ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
-        unreachable!("only called when CompilationMode::ModularV2")
-    }
-
-    /// `WholeProjectV2` mode: compiles the entire project.
-    fn compile_project(&self, _ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
-        unreachable!("only called for WholeProjectV2")
     }
 
     /// Optional virtual stdlib archives pulled on demand by the generic IR v2 linker.
@@ -167,18 +137,58 @@ pub trait LanguageFrontend: Send + Sync {
     fn entry_symbol(&self) -> &'static str {
         "main"
     }
+}
 
-    /// Registers language-specific diagnostic explanation rules for `utiny --explain CODE`.
+/// Dependency-graph discovery contract for `utiny graph` and wave scheduling.
+pub trait WorkspaceDiscoverer: Send + Sync {
+    fn extract_dependencies(
+        &self,
+        ws: &WorkspaceSnapshot,
+    ) -> Result<FrontendDependencyGraph, DiagnosticBag>;
+}
+
+/// Modular per-unit compilation capability (`CompilationMode::ModularV2`).
+pub trait UnitCompiler: Send + Sync {
+    fn prepare_unit_key(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        dep_interfaces: &BTreeMap<String, String>,
+    ) -> Result<UnitCacheInput, DiagnosticBag>;
+
+    fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput;
+}
+
+/// Whole-project compilation capability (`CompilationMode::WholeProjectV2`).
+pub trait ProjectCompiler: Send + Sync {
+    fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput;
+}
+
+/// Frontend-contributed diagnostic explanation rules and fix-it suggestions.
+pub trait DiagnosticCatalog: Send + Sync {
     fn explain_rules(&self) -> Vec<ExplainRule> {
         Vec::new()
     }
 
-    /// Generates an optional concise single-span source replacement suggestion for a diagnostic.
     fn build_suggestion(
         &self,
         _diagnostic: &Diagnostic,
         _snapshot: &Snapshot,
     ) -> Option<DiagnosticSuggestion> {
+        None
+    }
+}
+
+/// Object-safe frontend composition trait backed by segregated capabilities.
+/// Frontends return `Some(self)` only for the compilation mode(s) they actually
+/// implement — the driver checks the returned `Option` and reports `E-SPI-MODE`
+/// cleanly on mismatch.
+pub trait LanguageFrontend: FrontendMetadata + WorkspaceDiscoverer + DiagnosticCatalog {
+    fn as_unit_compiler(&self) -> Option<&dyn UnitCompiler> {
+        None
+    }
+
+    fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
         None
     }
 }

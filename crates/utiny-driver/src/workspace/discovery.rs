@@ -9,9 +9,7 @@ use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_base::workspace_model::{
     DiscoveryMode, Manifest, ModuleSpec, TARGET_NATIVE, WorkspaceConfig,
 };
-use utiny_frontends::profiles::{
-    C11_V3_PROFILE, CPP20_PROFILE, GO1_V3_PROFILE, PY3_PROFILE, RUST2024_PROFILE,
-};
+use utiny_frontends::profiles::{LANG_C, LANG_CPP, LANG_GO, LANG_PYTHON, LANG_RUST};
 
 use crate::workspace::ProjectInput;
 use crate::workspace::capture::canonical_relative_file;
@@ -132,7 +130,7 @@ pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
     Ok(ProjectInput {
         root: canon_root,
         manifest: Manifest {
-            language_profile: RUST2024_PROFILE.to_owned(),
+            language_profile: LANG_RUST.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             files: all_files,
         },
@@ -148,6 +146,7 @@ pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             schema_version: None,
             abi: None,
             target_triple: None,
+            std: None,
         }),
     })
 }
@@ -247,7 +246,7 @@ pub(crate) fn discover_go_mod_root(root: PathBuf) -> DiagnosticResult<ProjectInp
     Ok(ProjectInput {
         root: canon_root,
         manifest: Manifest {
-            language_profile: GO1_V3_PROFILE.to_owned(),
+            language_profile: LANG_GO.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             files: all_files,
         },
@@ -263,6 +262,7 @@ pub(crate) fn discover_go_mod_root(root: PathBuf) -> DiagnosticResult<ProjectInp
             schema_version: None,
             abi: None,
             target_triple: None,
+            std: None,
         }),
     })
 }
@@ -419,9 +419,9 @@ pub(crate) fn discover_compile_commands(
         root: canon_root,
         manifest: Manifest {
             language_profile: if is_cpp {
-                CPP20_PROFILE.to_owned()
+                LANG_CPP.to_owned()
             } else {
-                C11_V3_PROFILE.to_owned()
+                LANG_C.to_owned()
             },
             target: TARGET_NATIVE.to_owned(),
             files: all_files,
@@ -438,6 +438,7 @@ pub(crate) fn discover_compile_commands(
             schema_version: None,
             abi: None,
             target_triple: None,
+            std: None,
         }),
     })
 }
@@ -526,7 +527,7 @@ pub(crate) fn discover_pyproject_root(root: PathBuf) -> DiagnosticResult<Project
     Ok(ProjectInput {
         root: canon_root,
         manifest: Manifest {
-            language_profile: PY3_PROFILE.to_owned(),
+            language_profile: LANG_PYTHON.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             files: py_files,
         },
@@ -542,6 +543,7 @@ pub(crate) fn discover_pyproject_root(root: PathBuf) -> DiagnosticResult<Project
             schema_version: None,
             abi: None,
             target_triple: None,
+            std: None,
         }),
     })
 }
@@ -678,7 +680,7 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
     Ok(ProjectInput {
         root: canon_root,
         manifest: Manifest {
-            language_profile: CPP20_PROFILE.to_owned(),
+            language_profile: LANG_CPP.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             files: all_files,
         },
@@ -694,6 +696,7 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             schema_version: None,
             abi: None,
             target_triple: None,
+            std: None,
         }),
     })
 }

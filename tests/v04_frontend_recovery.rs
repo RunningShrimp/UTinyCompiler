@@ -14,7 +14,7 @@ use utiny_base::workspace_model::Manifest;
 use utiny_driver::workspace::ProjectInput;
 use utiny_frontends::c11;
 use utiny_frontends::go1;
-use utiny_frontends::registry::{C11V2Frontend, FrontendRegistry, ensure_builtin_registered};
+use utiny_frontends::registry::{CFrontend, FrontendRegistry, ensure_builtin_registered};
 use utiny_frontends::spi::{
     CompilationMode, FrontendProgram, ProjectCompileContext, UnitCompileContext,
 };
@@ -74,29 +74,15 @@ fn captured(path: &str, src: &str) -> CapturedFile {
 #[test]
 fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     let builtin = FrontendRegistry::builtin();
-    assert_eq!(
-        builtin.profiles(),
-        vec![
-            "c11-native/0.5",
-            "c11/0.2",
-            "c11/0.3",
-            "c23/0.4",
-            "cpp20/0.1",
-            "go1.27/0.4",
-            "go1/0.2",
-            "go1/0.3",
-            "py3/0.1",
-            "rust2024/0.1",
-        ]
-    );
+    assert_eq!(builtin.profiles(), vec!["c", "cpp", "go", "python", "rust"]);
 
     // Duplicate registration must fail with E-SPI-DUPLICATE-PROFILE
     let mut custom = FrontendRegistry::new();
     custom
-        .register(Arc::new(C11V2Frontend))
+        .register(Arc::new(CFrontend))
         .expect("first register succeeds");
     let dup = custom
-        .register(Arc::new(C11V2Frontend))
+        .register(Arc::new(CFrontend))
         .expect_err("duplicate register must fail");
     assert_eq!(dup.code, "E-SPI-DUPLICATE-PROFILE");
 
@@ -109,16 +95,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     assert_eq!(original_ids, sorted_ids);
 
     // Descriptors & compilation modes via SPI for all registered profiles.
-    // Profiles with per-file/per-module wave-parallel compilation (ModularV2).
-    const PARALLEL_PROFILES: &[&str] = &[
-        "c11/0.3",
-        "c11-native/0.5",
-        "go1/0.3",
-        "c23/0.4",
-        "go1.27/0.4",
-        "cpp20/0.1",
-        "py3/0.1",
-    ];
+    const PARALLEL_PROFILES: &[&str] = &["c", "cpp", "go", "python"];
     for profile in builtin.profiles() {
         let fe = builtin.get(profile).expect("profile registered");
         let desc = fe.descriptor();
@@ -133,8 +110,6 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
         builtin.get("c11/0.3").unwrap().compilation_mode(),
         CompilationMode::ModularV2
     );
-    // superseded by P3.2d: go1/0.3 compiles per-package under ModularV2 (whole-project
-    // resolution is still available via supports_modular_workspace fallback).
     assert_eq!(
         builtin.get("go1/0.3").unwrap().compilation_mode(),
         CompilationMode::ModularV2
@@ -242,7 +217,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             lex_cache: None,
             body_cache_v2: None,
         };
-        let out = fe.compile_project(&mut ctx);
+        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
         let FrontendProgram::V2(prog) = out.program else {
             panic!("expected V2 program for c11/0.2");
@@ -283,7 +258,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             lex_cache: None,
             body_cache_v2: None,
         };
-        let out = fe.compile_project(&mut ctx);
+        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
         let FrontendProgram::V2(prog) = out.program else {
             panic!("expected V2 program for go1/0.2");
@@ -332,19 +307,24 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         let mut verified_mods = Vec::new();
         for m in &ws.modules {
             let key = fe
+                .as_unit_compiler()
+                .unwrap()
                 .prepare_unit_key(&ws, m, &dep_ifaces)
                 .expect("prepare unit key");
             assert!(key.source_digest.starts_with("sha256:"));
-            let unit_out = fe.compile_unit(&UnitCompileContext {
-                workspace: &ws,
-                module: m,
-                target: "native",
-                snapshot_id: &ws.snapshot.id,
-                dep_interfaces: &dep_ifaces,
-                dep_exports: &dep_exports,
-                collect_facts: true,
-                limits: DiagnosticLimits::default(),
-            });
+            let unit_out = fe
+                .as_unit_compiler()
+                .unwrap()
+                .compile_unit(&UnitCompileContext {
+                    workspace: &ws,
+                    module: m,
+                    target: "native",
+                    snapshot_id: &ws.snapshot.id,
+                    dep_interfaces: &dep_ifaces,
+                    dep_exports: &dep_exports,
+                    collect_facts: true,
+                    limits: DiagnosticLimits::default(),
+                });
             assert!(
                 unit_out.diagnostics.is_empty(),
                 "{:?}",
@@ -404,7 +384,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             lex_cache: None,
             body_cache_v2: None,
         };
-        let out = fe.compile_project(&mut ctx);
+        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
         assert!(!out.package_interfaces.is_empty());
         let FrontendProgram::V2(prog) = out.program else {
@@ -529,7 +509,7 @@ func main() {
         lex_cache: None,
         body_cache_v2: None,
     };
-    let spi_out = fe.compile_project(&mut ctx);
+    let spi_out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
     assert_eq!(spi_out.diagnostics.suppressed_cascade_count(), 1);
     let spi_fin = spi_out.diagnostics.finalize(&files_map);
     assert_eq!(spi_fin.diagnostics.len(), 2);
@@ -843,7 +823,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
             lex_cache: None,
             body_cache_v2: None,
         };
-        let out = fe.compile_project(&mut ctx);
+        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
         assert_eq!(out.diagnostics.len(), 1, "{:?}", out.diagnostics.items());
         let sug = fe
             .build_suggestion(&out.diagnostics.items()[0], &ws.snapshot)
@@ -869,16 +849,19 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
         let fe = reg.get("c11/0.3").unwrap();
         let dep_ifaces = BTreeMap::new();
         let dep_exports = BTreeMap::new();
-        let unit_out = fe.compile_unit(&UnitCompileContext {
-            workspace: &ws,
-            module: &ws.modules[0],
-            target: "native",
-            snapshot_id: &ws.snapshot.id,
-            dep_interfaces: &dep_ifaces,
-            dep_exports: &dep_exports,
-            collect_facts: false,
-            limits: DiagnosticLimits::default(),
-        });
+        let unit_out = fe
+            .as_unit_compiler()
+            .unwrap()
+            .compile_unit(&UnitCompileContext {
+                workspace: &ws,
+                module: &ws.modules[0],
+                target: "native",
+                snapshot_id: &ws.snapshot.id,
+                dep_interfaces: &dep_ifaces,
+                dep_exports: &dep_exports,
+                collect_facts: false,
+                limits: DiagnosticLimits::default(),
+            });
         assert!(unit_out.module_ir.is_none());
         assert!(!unit_out.diagnostics.is_empty());
         assert!(
@@ -915,7 +898,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
             lex_cache: None,
             body_cache_v2: None,
         };
-        let out = fe.compile_project(&mut ctx);
+        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
         assert!(matches!(out.program, FrontendProgram::None));
         assert_eq!(
             out.diagnostics.len(),

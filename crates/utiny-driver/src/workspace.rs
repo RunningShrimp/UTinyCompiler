@@ -77,16 +77,13 @@ pub fn discover_root(
     root: &Path,
 ) -> Option<DiagnosticResult<ProjectInput>> {
     let has_profile = |p: &str| registry.get(p).is_some();
-    if has_profile(utiny_frontends::profiles::C11_V3_PROFILE)
-        || has_profile(utiny_frontends::profiles::C23_V4_PROFILE)
-        || has_profile(utiny_frontends::profiles::C11_NATIVE_V5_PROFILE)
-    {
+    if has_profile(utiny_frontends::profiles::LANG_C) {
         let cc = root.join("compile_commands.json");
         if cc.is_file() {
             return Some(ProjectInput::from_compile_commands(root.to_path_buf(), cc));
         }
     }
-    if has_profile(utiny_frontends::profiles::CPP20_PROFILE) {
+    if has_profile(utiny_frontends::profiles::LANG_CPP) {
         if root.join("CMakeLists.txt").is_file() {
             return Some(ProjectInput::from_cmake_root(root.to_path_buf()));
         }
@@ -95,18 +92,14 @@ pub fn discover_root(
             return Some(ProjectInput::from_compile_commands(root.to_path_buf(), cc));
         }
     }
-    if (has_profile(utiny_frontends::profiles::GO1_V3_PROFILE)
-        || has_profile(utiny_frontends::profiles::GO1_27_V4_PROFILE))
-        && root.join("go.mod").is_file()
-    {
+    if has_profile(utiny_frontends::profiles::LANG_GO) && root.join("go.mod").is_file() {
         return Some(ProjectInput::from_go_mod_root(root.to_path_buf()));
     }
-    if has_profile(utiny_frontends::profiles::PY3_PROFILE) && root.join("pyproject.toml").is_file()
+    if has_profile(utiny_frontends::profiles::LANG_PYTHON) && root.join("pyproject.toml").is_file()
     {
         return Some(ProjectInput::from_pyproject_root(root.to_path_buf()));
     }
-    if has_profile(utiny_frontends::profiles::RUST2024_PROFILE) && root.join("Cargo.toml").is_file()
-    {
+    if has_profile(utiny_frontends::profiles::LANG_RUST) && root.join("Cargo.toml").is_file() {
         return Some(ProjectInput::from_cargo_root(root.to_path_buf()));
     }
     None
@@ -126,6 +119,42 @@ impl ProjectInput {
             manifest,
             workspace: None,
         }
+    }
+
+    pub fn with_language_standard(mut self, std_flag: Option<String>) -> Self {
+        if let Some(std_value) = std_flag {
+            if let Some(cfg) = self.workspace.as_mut() {
+                cfg.std = Some(std_value);
+            } else {
+                let module = ModuleSpec {
+                    id: "main".to_owned(),
+                    dir: None,
+                    files: self.manifest.files.clone(),
+                    include_dirs: Vec::new(),
+                    defines: std::collections::BTreeMap::new(),
+                    language_profile: self.manifest.language_profile.clone(),
+                    exports: Vec::new(),
+                    imports: Vec::new(),
+                    target_triple: None,
+                    abi: None,
+                };
+                self.workspace = Some(WorkspaceConfig {
+                    discovery: DiscoveryMode::Explicit,
+                    module_path: None,
+                    modules: vec![module],
+                    include_dirs: Vec::new(),
+                    defines: std::collections::BTreeMap::new(),
+                    forced_includes: Vec::new(),
+                    stdlib: true,
+                    entry_module: None,
+                    schema_version: None,
+                    abi: None,
+                    target_triple: None,
+                    std: Some(std_value),
+                });
+            }
+        }
+        self
     }
 
     pub fn from_manifest_file(path: impl AsRef<Path>) -> DiagnosticResult<Self> {

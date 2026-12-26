@@ -1,210 +1,182 @@
-//! Built-in C frontend adapters (`c11/0.2`, `c11/0.3`, `c23/0.4`,
-//! `c11-native/0.5`) unified behind parameterized helpers (`SPEC-SPI-001`, `ADR-014`).
+//! Unified C frontend adapter (`c` canonical language with `--std` support
+//! for `c11`, `c23`, and `gnu11`, plus Strategy A aliases `c11/0.2`, `c11/0.3`,
+//! `c23/0.4`, and `c11-native/0.5`).
 
-use crate::c11;
 use std::collections::{BTreeMap, BTreeSet};
+
 use utiny_base::diagnostic::{Applicability, Diagnostic, DiagnosticSuggestion, SuggestionBuilder};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
 use utiny_base::source::{Snapshot, digest_bytes};
 use utiny_base::workspace_model::{
-    EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
+    EntrySignaturePolicy, IrVersion, ModuleSnapshot, ProfileDescriptor, TARGET_NATIVE,
+    WorkspaceSnapshot,
 };
-use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontend_cpreproc::CStandardMode;
 use utiny_frontend_spi::facts::AnalysisFacts;
-use utiny_frontend_spi::profiles::{
-    C11_NATIVE_V5_PROFILE, C11_PROFILE, C11_V3_PROFILE, C23_V4_PROFILE,
-};
+use utiny_frontend_spi::profiles::{C11_NATIVE_V5_PROFILE, C11_PROFILE, C23_V4_PROFILE, LANG_C};
 use utiny_frontend_spi::spi::{
-    CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
-    FrontendProgram, FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend,
-    ProjectCompileContext, UnitCacheInput, UnitCompileContext, UnitGranularity,
+    CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendGraphEdge,
+    FrontendGraphNode, FrontendMetadata, FrontendProgram, FrontendProjectOutput,
+    FrontendUnitOutput, LanguageFrontend, ProjectCompileContext, ProjectCompiler, UnitCacheInput,
+    UnitCompileContext, UnitCompiler, UnitGranularity, WorkspaceDiscoverer,
 };
 use utiny_frontend_spi::{BodyCacheV2, LexCache};
 use utiny_ir::v2::VerifiedLibraryArchive;
 
-pub struct C11V2Frontend;
-pub struct C11V3Frontend;
-pub struct C23V4Frontend;
-pub struct C11NativeFrontend;
+use crate::c11;
 
-struct CAdapterConfig {
-    profile: &'static str,
-    mode: CompilationMode,
-    std_mode: CStandardMode,
-    unit_key_prefix: &'static [u8],
-    workspace_manifest: bool,
-    stdlib: bool,
-    parallel_modules: bool,
-    extra_explain: ExtraCExplain,
+pub struct CFrontend;
+
+pub type C11V2Frontend = CFrontend;
+pub type C11V3Frontend = CFrontend;
+pub type C23V4Frontend = CFrontend;
+pub type C11NativeFrontend = CFrontend;
+
+fn resolve_c_std(ws: &WorkspaceSnapshot, module: Option<&ModuleSnapshot>) -> CStandardMode {
+    if let Some(std_flag) = ws.language_standard.as_deref() {
+        return match std_flag {
+            "c23" => CStandardMode::C23,
+            "gnu11" | "c11-native" => CStandardMode::C11Native,
+            _ => CStandardMode::C11,
+        };
+    }
+    let profile = module
+        .map(|m| m.language_profile.as_str())
+        .or_else(|| ws.modules.first().map(|m| m.language_profile.as_str()))
+        .unwrap_or(LANG_C);
+    match profile {
+        C23_V4_PROFILE => CStandardMode::C23,
+        C11_NATIVE_V5_PROFILE => CStandardMode::C11Native,
+        _ => CStandardMode::C11,
+    }
 }
 
-#[derive(Clone, Copy)]
-enum ExtraCExplain {
-    None,
-    PreprocV3,
-    NativeAsm,
+fn c_key_prefix(mode: CStandardMode) -> &'static [u8] {
+    match mode {
+        CStandardMode::C11 => b"utiny.c.c11.unit.key.v2\0",
+        CStandardMode::C23 => b"utiny.c.c23.unit.key.v2\0",
+        CStandardMode::C11Native => b"utiny.c.gnu11.unit.key.v2\0",
+    }
 }
 
-const C11_V2_CFG: CAdapterConfig = CAdapterConfig {
-    profile: C11_PROFILE,
-    mode: CompilationMode::WholeProjectV2,
-    std_mode: CStandardMode::C11,
-    unit_key_prefix: b"",
-    workspace_manifest: false,
-    stdlib: false,
-    parallel_modules: false,
-    extra_explain: ExtraCExplain::None,
-};
+fn is_legacy_c02(ws: &WorkspaceSnapshot) -> bool {
+    ws.language_standard.is_none()
+        && ws.modules.len() == 1
+        && ws.modules[0].language_profile == C11_PROFILE
+}
 
-const C11_V3_CFG: CAdapterConfig = CAdapterConfig {
-    profile: C11_V3_PROFILE,
-    mode: CompilationMode::ModularV2,
-    std_mode: CStandardMode::C11,
-    unit_key_prefix: b"utiny.c11.v3.unit.key.v1\0",
-    workspace_manifest: true,
-    stdlib: true,
-    parallel_modules: true,
-    extra_explain: ExtraCExplain::PreprocV3,
-};
-
-const C23_V4_CFG: CAdapterConfig = CAdapterConfig {
-    profile: C23_V4_PROFILE,
-    mode: CompilationMode::ModularV2,
-    std_mode: CStandardMode::C23,
-    unit_key_prefix: b"utiny.c23.v4.unit.key.v1\0",
-    workspace_manifest: true,
-    stdlib: true,
-    parallel_modules: true,
-    extra_explain: ExtraCExplain::None,
-};
-
-// User ruling 2026-12-14: the native profile accepts `asm`/`__asm__`/
-// `asm_inline` statements so real kernel headers pass the utiny frontend and
-// mid end. Every asm block stays an opaque IR leaf (`llvm-ir` refuses it as
-// E-NATIVE-ASM pending Wave 2 LLVM InlineAsm/CallBr lowering).
-const C11_NATIVE_CFG: CAdapterConfig = CAdapterConfig {
-    profile: C11_NATIVE_V5_PROFILE,
-    mode: CompilationMode::ModularV2,
-    std_mode: CStandardMode::C11Native,
-    unit_key_prefix: b"utiny.c11.native.v5.unit.key.v1\0",
-    workspace_manifest: true,
-    stdlib: true,
-    parallel_modules: true,
-    extra_explain: ExtraCExplain::NativeAsm,
-};
-
-macro_rules! impl_c_frontend {
-    ($ty:ident, $cfg:expr) => {
-        impl LanguageFrontend for $ty {
-            fn descriptor(&self) -> ProfileDescriptor {
-                c_descriptor(&$cfg)
-            }
-
-            fn compilation_mode(&self) -> CompilationMode {
-                $cfg.mode
-            }
-
-            fn extract_dependencies(
-                &self,
-                ws: &WorkspaceSnapshot,
-            ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
-                extract_c_dependencies_with_mode(ws, $cfg.std_mode)
-            }
-
-            fn compile_project(
-                &self,
-                ctx: &mut ProjectCompileContext<'_>,
-            ) -> FrontendProjectOutput {
-                if $cfg.mode == CompilationMode::WholeProjectV2 {
-                    compile_c_whole_project(ctx)
-                } else {
-                    FrontendProjectOutput {
-                        program: FrontendProgram::None,
-                        facts: AnalysisFacts::default(),
-                        diagnostics: DiagnosticBag::default(),
-                        package_interfaces: BTreeMap::new(),
-                    }
-                }
-            }
-
-            fn unit_granularity(&self) -> UnitGranularity {
-                if $cfg.mode == CompilationMode::ModularV2 {
-                    UnitGranularity::PerFile
-                } else {
-                    UnitGranularity::PerModule
-                }
-            }
-
-            fn prepare_unit_key(
-                &self,
-                ws: &WorkspaceSnapshot,
-                module: &ModuleSnapshot,
-                dep_interfaces: &BTreeMap<String, String>,
-            ) -> Result<UnitCacheInput, DiagnosticBag> {
-                prepare_c_unit_key(
-                    ws,
-                    module,
-                    dep_interfaces,
-                    $cfg.std_mode,
-                    $cfg.unit_key_prefix,
-                )
-            }
-
-            fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
-                compile_c_unit(ctx, $cfg.std_mode, $cfg.profile)
-            }
-
-            fn stdlib_archives(
-                &self,
-                ws: &WorkspaceSnapshot,
-            ) -> Vec<&'static VerifiedLibraryArchive> {
-                if $cfg.stdlib && ws.stdlib {
-                    vec![crate::c11::stdlib_archive::c11_stdlib_archive()]
-                } else {
-                    Vec::new()
-                }
-            }
-
-            fn explain_rules(&self) -> Vec<ExplainRule> {
-                c_explain_rules_for($cfg.profile, $cfg.extra_explain)
-            }
-
-            fn build_suggestion(
-                &self,
-                diagnostic: &Diagnostic,
-                snapshot: &Snapshot,
-            ) -> Option<DiagnosticSuggestion> {
-                build_c_semicolon_suggestion(diagnostic, snapshot)
-            }
+impl FrontendMetadata for CFrontend {
+    fn descriptor(&self) -> ProfileDescriptor {
+        ProfileDescriptor {
+            profile: LANG_C.to_owned(),
+            language_family: LANG_C.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
+            ir_version: IrVersion::V2,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: false,
+            header_extensions: vec![".h".to_owned()],
+            source_extensions: vec![".c".to_owned()],
+            entry_policy: EntrySignaturePolicy::I32Return,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
         }
-    };
-}
+    }
 
-impl_c_frontend!(C11V2Frontend, C11_V2_CFG);
-impl_c_frontend!(C11V3Frontend, C11_V3_CFG);
-impl_c_frontend!(C23V4Frontend, C23_V4_CFG);
-impl_c_frontend!(C11NativeFrontend, C11_NATIVE_CFG);
+    fn compilation_mode(&self) -> CompilationMode {
+        CompilationMode::ModularV2
+    }
 
-fn c_descriptor(cfg: &CAdapterConfig) -> ProfileDescriptor {
-    ProfileDescriptor {
-        profile: cfg.profile.to_owned(),
-        language_family: "c".to_owned(),
-        target: TARGET_NATIVE.to_owned(),
-        ir_version: IrVersion::V2,
-        supports_workspace_manifest: cfg.workspace_manifest,
-        allow_inserted_lex_spans: false,
-        header_extensions: if cfg.workspace_manifest {
-            vec![".h".to_owned()]
+    fn unit_granularity(&self) -> UnitGranularity {
+        UnitGranularity::PerFile
+    }
+
+    fn supports_modular_workspace(&self, ws: &WorkspaceSnapshot) -> bool {
+        !is_legacy_c02(ws)
+    }
+
+    fn stdlib_archives(&self, ws: &WorkspaceSnapshot) -> Vec<&'static VerifiedLibraryArchive> {
+        if ws.stdlib && !is_legacy_c02(ws) {
+            vec![crate::c11::stdlib_archive::c11_stdlib_archive()]
         } else {
             Vec::new()
-        },
-        source_extensions: vec![".c".to_owned()],
-        entry_policy: EntrySignaturePolicy::I32Return,
-        supports_stdlib: cfg.stdlib,
-        supports_parallel_modules: cfg.parallel_modules,
-        supports_multi_error_recovery: true,
+        }
+    }
+}
+
+impl WorkspaceDiscoverer for CFrontend {
+    fn extract_dependencies(
+        &self,
+        ws: &WorkspaceSnapshot,
+    ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
+        let mode = resolve_c_std(ws, None);
+        extract_c_dependencies_with_mode(ws, mode)
+    }
+}
+
+impl ProjectCompiler for CFrontend {
+    fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
+        compile_c_whole_project(ctx)
+    }
+}
+
+impl UnitCompiler for CFrontend {
+    fn prepare_unit_key(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        dep_interfaces: &BTreeMap<String, String>,
+    ) -> Result<UnitCacheInput, DiagnosticBag> {
+        let mode = resolve_c_std(ws, Some(module));
+        prepare_c_unit_key(ws, module, dep_interfaces, mode, c_key_prefix(mode))
+    }
+
+    fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
+        let mode = resolve_c_std(ctx.workspace, Some(ctx.module));
+        let profile = if ctx.module.language_profile.is_empty() {
+            LANG_C
+        } else {
+            ctx.module.language_profile.as_str()
+        };
+        compile_c_unit(ctx, mode, profile)
+    }
+}
+
+impl DiagnosticCatalog for CFrontend {
+    fn explain_rules(&self) -> Vec<ExplainRule> {
+        vec![ExplainRule {
+            explain_id: "E-C11-ASM-GOTO".to_owned(),
+            code: "E-C11-ASM-GOTO".to_owned(),
+            category: "user_source".to_owned(),
+            stage: "parse".to_owned(),
+            summary: "`asm goto` is not supported in the legacy IR v2 pipeline".to_owned(),
+            rule: "`asm goto` transfers control out of the asm statement, which the legacy IR v2 frontend cannot model yet".to_owned(),
+            applicable_profiles: vec![LANG_C.to_owned()],
+            examples: vec![ExplainExample {
+                bad: "int main(void) {\n\tasm volatile goto(\"jmp %l0\" : : : : out);\n\treturn 7;\nout:\n\treturn 8;\n}".to_owned(),
+                good: "int main(void) {\n\tasm volatile(\"nop\");\n\treturn 8;\n}".to_owned(),
+                note: None,
+            }],
+        }]
+    }
+
+    fn build_suggestion(
+        &self,
+        diagnostic: &Diagnostic,
+        snapshot: &Snapshot,
+    ) -> Option<DiagnosticSuggestion> {
+        build_c_semicolon_suggestion(diagnostic, snapshot)
+    }
+}
+
+impl LanguageFrontend for CFrontend {
+    fn as_unit_compiler(&self) -> Option<&dyn UnitCompiler> {
+        Some(self)
+    }
+
+    fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
+        Some(self)
     }
 }
 
@@ -648,109 +620,4 @@ fn build_c_semicolon_suggestion(
         Applicability::MachineApplicable,
         "insert missing `;`",
     )
-}
-
-fn c_explain_rules_for(profile: &str, extra: ExtraCExplain) -> Vec<ExplainRule> {
-    let mut rules = vec![
-        ExplainRule {
-            explain_id: "E-C11-DECLARATION".to_owned(),
-            code: "E-C11-DECLARATION".to_owned(),
-            category: "user_source".to_owned(),
-            stage: "type_check".to_owned(),
-            summary: "Undeclared identifier or function in C11".to_owned(),
-            rule: "identifiers and functions must be declared before use in C11".to_owned(),
-            applicable_profiles: vec![profile.to_owned()],
-            examples: vec![ExplainExample {
-                bad: "int main(void) { return missing; }".to_owned(),
-                good: "int main(void) { int x = 0; return x; }".to_owned(),
-                note: None,
-            }],
-        },
-        ExplainRule {
-            explain_id: "E-TYPE-ASSIGN".to_owned(),
-            code: "E-TYPE-ASSIGN".to_owned(),
-            category: "user_source".to_owned(),
-            stage: "type_check".to_owned(),
-            summary: "Incompatible type assignment".to_owned(),
-            rule: "assigned expression type must be compatible with the target type".to_owned(),
-            applicable_profiles: vec![profile.to_owned()],
-            examples: vec![ExplainExample {
-                bad: "struct S { int x; }; int main(void) { struct S s = {1}; int n = s; return n; }".to_owned(),
-                good: "struct S { int x; }; int main(void) { struct S s = {1}; int n = s.x; return n; }".to_owned(),
-                note: None,
-            }],
-        },
-        ExplainRule {
-            explain_id: "type.argument.exact".to_owned(),
-            code: "E-TYPE-ARGUMENT".to_owned(),
-            category: "user_source".to_owned(),
-            stage: "type_check".to_owned(),
-            summary: "Argument type mismatch".to_owned(),
-            rule: "argument types must match parameter types".to_owned(),
-            applicable_profiles: vec![profile.to_owned()],
-            examples: Vec::new(),
-        },
-        ExplainRule {
-            explain_id: "E-TYPE-ARGUMENT".to_owned(),
-            code: "E-TYPE-ARGUMENT".to_owned(),
-            category: "user_source".to_owned(),
-            stage: "type_check".to_owned(),
-            summary: "Argument type mismatch".to_owned(),
-            rule: "argument types must match parameter types".to_owned(),
-            applicable_profiles: vec![profile.to_owned()],
-            examples: Vec::new(),
-        },
-    ];
-    match extra {
-        ExtraCExplain::None => {}
-        ExtraCExplain::PreprocV3 => rules.extend([
-            ExplainRule {
-                explain_id: "E-PP-INCLUDE-NOT-FOUND".to_owned(),
-                code: "E-PP-INCLUDE-NOT-FOUND".to_owned(),
-                category: "user_source".to_owned(),
-                stage: "preprocess".to_owned(),
-                summary: "C11 preprocessor header file not found".to_owned(),
-                rule: "#include target must exist in relative path, configured include_dirs, or virtual stdlib headers".to_owned(),
-                applicable_profiles: vec![profile.to_owned()],
-                examples: Vec::new(),
-            },
-            ExplainRule {
-                explain_id: "E-PP-DEPTH".to_owned(),
-                code: "E-PP-DEPTH".to_owned(),
-                category: "user_source".to_owned(),
-                stage: "preprocess".to_owned(),
-                summary: "C11 preprocessor include or macro depth exceeded".to_owned(),
-                rule: "include and macro expansion nesting is bounded to prevent infinite recursion".to_owned(),
-                applicable_profiles: vec![profile.to_owned()],
-                examples: Vec::new(),
-            },
-        ]),
-        ExtraCExplain::NativeAsm => rules.extend([
-            ExplainRule {
-                explain_id: "E-C11-ASM-GOTO".to_owned(),
-                code: "E-C11-ASM-GOTO".to_owned(),
-                category: "user_source".to_owned(),
-                stage: "parse".to_owned(),
-                summary: "`asm goto` is not supported".to_owned(),
-                rule: "`asm goto` transfers control out of the asm statement, which the native IR cannot model yet".to_owned(),
-                applicable_profiles: vec![profile.to_owned()],
-                examples: vec![ExplainExample {
-                    bad: "int main(void) {\n\tasm volatile goto(\"jmp %l0\" : : : : out);\n\treturn 7;\nout:\n\treturn 8;\n}".to_owned(),
-                    good: "int main(void) {\n\tasm volatile(\"nop\"); // plain asm without labels is accepted\n\treturn 8; // express the exit path in ordinary C control flow\n}".to_owned(),
-                    note: None,
-                }],
-            },
-            ExplainRule {
-                explain_id: "E-PP-INCLUDE-NOT-FOUND".to_owned(),
-                code: "E-PP-INCLUDE-NOT-FOUND".to_owned(),
-                category: "user_source".to_owned(),
-                stage: "preprocess".to_owned(),
-                summary: "C preprocessor header file not found".to_owned(),
-                rule: "#include target must exist in relative path, configured include_dirs, or virtual stdlib headers".to_owned(),
-                applicable_profiles: vec![profile.to_owned()],
-                examples: Vec::new(),
-            },
-        ]),
-    }
-    rules
 }

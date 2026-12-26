@@ -1,13 +1,14 @@
 use super::*;
 
-/// Python 3.12+ frontend implementing the `LanguageFrontend` SPI (`WholeProjectV2`).
-pub struct Py3Frontend;
+/// Python 3.12+ frontend implementing the segregated frontend SPI (`WholeProjectV2`).
+pub struct PythonFrontend;
+pub type Py3Frontend = PythonFrontend;
 
-impl LanguageFrontend for Py3Frontend {
+impl FrontendMetadata for PythonFrontend {
     fn descriptor(&self) -> ProfileDescriptor {
         ProfileDescriptor {
-            profile: PY3_PROFILE.to_owned(),
-            language_family: "python".to_owned(),
+            profile: utiny_frontend_spi::profiles::LANG_PYTHON.to_owned(),
+            language_family: utiny_frontend_spi::profiles::LANG_PYTHON.to_owned(),
             target: TARGET_NATIVE.to_owned(),
             ir_version: IrVersion::V2,
             supports_workspace_manifest: true,
@@ -24,20 +25,32 @@ impl LanguageFrontend for Py3Frontend {
     fn compilation_mode(&self) -> CompilationMode {
         CompilationMode::WholeProjectV2
     }
+}
 
+impl WorkspaceDiscoverer for PythonFrontend {
     fn extract_dependencies(
         &self,
         ws: &WorkspaceSnapshot,
     ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
         Ok(extract_py3_dependencies(ws))
     }
+}
 
+impl ProjectCompiler for PythonFrontend {
     fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
         compile_py3_project(ctx)
     }
+}
 
+impl DiagnosticCatalog for PythonFrontend {
     fn explain_rules(&self) -> Vec<ExplainRule> {
         explain::py3_explain_rules()
+    }
+}
+
+impl LanguageFrontend for PythonFrontend {
+    fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
+        Some(self)
     }
 }
 

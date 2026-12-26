@@ -18,7 +18,7 @@ pub(super) fn rule(
         stage: stage.to_owned(),
         summary: summary.to_owned(),
         rule: rule_text.to_owned(),
-        applicable_profiles: vec![CPP20_PROFILE.to_owned()],
+        applicable_profiles: vec![utiny_frontend_spi::profiles::LANG_CPP.to_owned()],
         examples: vec![ExplainExample {
             bad: bad.to_owned(),
             good: good.to_owned(),

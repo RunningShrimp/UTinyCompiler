@@ -70,12 +70,7 @@ fn diagnostic_category(outcome: &CheckOutcome) -> &str {
 fn test_snapshot_01_builtin_profiles_registered_deterministically() {
     let reg = FrontendRegistry::builtin();
     let profiles = reg.profiles();
-    assert!(profiles.contains(&"c11/0.2"));
-    assert!(profiles.contains(&"go1/0.2"));
-    assert!(profiles.contains(&"c11/0.3"));
-    assert!(profiles.contains(&"go1/0.3"));
-    assert!(profiles.contains(&"c23/0.4"));
-    assert!(profiles.contains(&"go1.27/0.4"));
+    assert_eq!(profiles, vec!["c", "cpp", "go", "python", "rust"]);
 }
 
 #[test]

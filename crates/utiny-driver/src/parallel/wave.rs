@@ -9,7 +9,7 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::source::Snapshot;
 use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_frontends::facts::AnalysisFacts;
-use utiny_frontends::spi::LanguageFrontend;
+use utiny_frontends::spi::UnitCompiler as SpiUnitCompiler;
 use utiny_ir::v2::VerifiedModuleIrV2;
 
 use crate::cache::{Cache, CacheAccess, CacheMode, ModuleReuseEntry};
@@ -19,7 +19,7 @@ use super::unit::{UnitCompiler, UnitOutcome};
 
 /// Everything a wave reads that the caller owns for the whole compilation.
 pub(super) struct WaveInputs<'a> {
-    pub(super) frontend: &'a dyn LanguageFrontend,
+    pub(super) unit_compiler: &'a dyn SpiUnitCompiler,
     pub(super) ws: &'a WorkspaceSnapshot,
     pub(super) snapshot: &'a Snapshot,
     pub(super) profile: &'a str,
@@ -55,7 +55,7 @@ pub(super) fn run_waves(
         let dep_exports_ref = &dep_exports;
 
         let compiler = UnitCompiler {
-            frontend: inputs.frontend,
+            unit_compiler: inputs.unit_compiler,
             ws: inputs.ws,
             snapshot: inputs.snapshot,
             profile: inputs.profile,

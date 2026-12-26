@@ -24,10 +24,10 @@ use utiny_base::workspace_model::{
     EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
 };
 use utiny_frontend_spi::facts::AnalysisFacts;
-use utiny_frontend_spi::profiles::PY3_PROFILE;
 use utiny_frontend_spi::spi::{
-    CompilationMode, FrontendDependencyGraph, FrontendGraphEdge, FrontendGraphNode,
-    FrontendProgram, FrontendProjectOutput, LanguageFrontend, ProjectCompileContext,
+    CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendGraphEdge,
+    FrontendGraphNode, FrontendMetadata, FrontendProgram, FrontendProjectOutput, LanguageFrontend,
+    ProjectCompileContext, ProjectCompiler, WorkspaceDiscoverer,
 };
 use utiny_stdlib::py3_stdlib::{
     PY_BUILTINS_RUNTIME, VIRTUAL_PY3_STDLIB_MODULES, is_virtual_py3_stdlib,
@@ -42,4 +42,4 @@ use collect_imports_from_stmts_fn::{
     collect_imports_from_stmts, compute_package_interfaces, topo_stdlib,
 };
 use extract_py3_dependencies_fn::extract_py3_dependencies;
-pub use py3_frontend::{Py3Frontend, file_to_py_module_name};
+pub use py3_frontend::{Py3Frontend, PythonFrontend, file_to_py_module_name};

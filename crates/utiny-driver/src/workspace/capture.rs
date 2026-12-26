@@ -85,6 +85,7 @@ pub(crate) fn capture_workspace_with_registry(
             stdlib: false,
             entry_module: None,
             forced_includes: Vec::new(),
+            language_standard: None,
         });
     };
 
@@ -190,6 +191,10 @@ pub(crate) fn capture_workspace_with_registry(
         "stdlib:off"
     });
     hasher.field(cfg.entry_module.as_deref().unwrap_or(""));
+    if let Some(std_flag) = &cfg.std {
+        hasher.field("std");
+        hasher.field(std_flag);
+    }
     for f in &files {
         hasher.field("src");
         hasher.field(&f.logical_path);
@@ -258,6 +263,7 @@ pub(crate) fn capture_workspace_with_registry(
         stdlib: cfg.stdlib,
         entry_module: cfg.entry_module.clone(),
         forced_includes: cfg.forced_includes.clone(),
+        language_standard: cfg.std.clone(),
     })
 }
 

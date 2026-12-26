@@ -154,7 +154,7 @@ func main() { _ = full_check() }
         .expect("graph ccdb");
     assert!(graph_c.status.success());
     let c_out = String::from_utf8_lossy(&graph_c.stdout);
-    assert!(c_out.contains("c11/0.3"), "{c_out}");
+    assert!(c_out.contains("\"c\""), "{c_out}");
 
     // 4. 0.3-M5 CLI --jobs N, --cache-max-bytes, deterministic LLVM IR + native execution
     let p_m5 = TempDir::new();

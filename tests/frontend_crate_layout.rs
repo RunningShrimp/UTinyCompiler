@@ -78,20 +78,8 @@ const FACADE_CRATE: &str = "utiny-frontends";
 /// and the virtual-stdlib facade.
 const FACADE_SRC_FILES: [&str; 3] = ["lib.rs", "registry.rs", "stdlib.rs"];
 
-/// Profiles registered by `FrontendRegistry::builtin()`, in registration order
-/// (the registry reports them sorted).
-const BUILTIN_PROFILES: [&str; 10] = [
-    "c11/0.2",
-    "go1/0.2",
-    "c11/0.3",
-    "go1/0.3",
-    "c23/0.4",
-    "c11-native/0.5",
-    "go1.27/0.4",
-    "py3/0.1",
-    "cpp20/0.1",
-    "rust2024/0.1",
-];
+/// Canonical built-in languages registered by `FrontendRegistry::builtin()`.
+const BUILTIN_PROFILES: [&str; 5] = ["c", "cpp", "go", "python", "rust"];
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

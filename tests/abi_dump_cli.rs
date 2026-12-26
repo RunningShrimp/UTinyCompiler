@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_base::serde_json::Value;
+use serde_json::Value;
 
 fn run_cli(cwd: &Path, args: &[&str]) -> Output {
     Command::new(utiny_bin())
@@ -86,8 +86,7 @@ fn test_abi_dump_cli_01_prints_manifest_to_stdout() {
     write_c_module(&p, "c11/0.3");
     let out = run_cli(&p.0, &["abi", "dump", "--root", "."]);
     assert!(out.status.success(), "abi dump failed: {}", stderr_of(&out));
-    let value: Value =
-        utiny_base::serde_json::from_str(&stdout_of(&out)).expect("stdout must be valid JSON");
+    let value: Value = serde_json::from_str(&stdout_of(&out)).expect("stdout must be valid JSON");
     assert_eq!(value["abi"], "utiny.abi.v1");
     let symbols = value["symbols"].as_array().expect("symbols array");
     let names: Vec<&str> = symbols

@@ -134,9 +134,11 @@ impl<'a> ByteCursor<'a> {
     }
 
     /// Decodes a C-style escape sequence immediately after a leading `\`.
+    /// Restores the cursor position whenever `None` is returned.
     pub fn unescape_c_char(&mut self) -> Option<char> {
+        let saved = self.pos;
         let esc = self.bump()?;
-        match esc {
+        let parsed = match esc {
             'n' => Some('\n'),
             'r' => Some('\r'),
             't' => Some('\t'),
@@ -151,16 +153,23 @@ impl<'a> ByteCursor<'a> {
             'x' => {
                 let mut val: u32 = 0;
                 let mut count = 0;
+                let mut overflow = false;
                 while let Some(c) = self.peek() {
                     if let Some(d) = c.to_digit(16) {
-                        val = val.checked_mul(16)?.checked_add(d)?;
+                        match val.checked_mul(16).and_then(|v| v.checked_add(d)) {
+                            Some(next) => val = next,
+                            None => {
+                                overflow = true;
+                                break;
+                            }
+                        }
                         let _ = self.bump();
                         count += 1;
                     } else {
                         break;
                     }
                 }
-                if count == 0 {
+                if overflow || count == 0 {
                     None
                 } else {
                     char::from_u32(val)
@@ -176,10 +185,18 @@ impl<'a> ByteCursor<'a> {
                         break;
                     }
                 }
-                char::from_u32(val)
+                if val > 0xFF {
+                    None
+                } else {
+                    char::from_u32(val)
+                }
             }
-            other => Some(other),
+            _ => None,
+        };
+        if parsed.is_none() {
+            self.pos = saved;
         }
+        parsed
     }
 
     pub fn span_from(&self, file: impl Into<String>, start: usize) -> SourceSpan {

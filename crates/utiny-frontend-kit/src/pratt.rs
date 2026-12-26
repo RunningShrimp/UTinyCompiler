@@ -41,22 +41,26 @@ pub trait PrattDriver {
 /// Enforces [`DepthGuard`] on entry/exit so pathological operator chains fail
 /// cleanly instead of overflowing the call stack.
 pub fn parse_expr_bp<D: PrattDriver>(driver: &mut D, min_bp: u8) -> Result<D::Expr, D::Error> {
+    parse_expr_bp_u16(driver, u16::from(min_bp))
+}
+
+fn parse_expr_bp_u16<D: PrattDriver>(driver: &mut D, min_bp: u16) -> Result<D::Expr, D::Error> {
     if !driver.depth_guard().enter() {
         return Err(driver.depth_exceeded());
     }
     let result = (|| {
         let mut lhs = driver.parse_prefix()?;
         while let Some(info) = driver.peek_infix() {
-            let l_bp = info.prec.saturating_mul(2);
+            let l_bp = u16::from(info.prec) * 2;
             if l_bp < min_bp {
                 break;
             }
             let r_bp = match info.assoc {
-                Assoc::Left => l_bp.saturating_add(1),
+                Assoc::Left => l_bp + 1,
                 Assoc::Right => l_bp,
             };
             driver.consume_infix(&info.op);
-            let rhs = parse_expr_bp(driver, r_bp)?;
+            let rhs = parse_expr_bp_u16(driver, r_bp)?;
             lhs = driver.combine_infix(info.op, lhs, rhs)?;
         }
         Ok(lhs)

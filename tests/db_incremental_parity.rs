@@ -272,8 +272,8 @@ fn test_v2_db_01_header_defines_include_forced_and_toolchain_invalidation() {
     let utiny_compiler::CompiledProgram::V2(full_ir) = &full.program;
     let utiny_compiler::CompiledProgram::V2(inc_ir) = &inc.program;
     assert_eq!(
-        utiny_base::serde_json::to_vec(full_ir.program()).unwrap(),
-        utiny_base::serde_json::to_vec(inc_ir.program()).unwrap()
+        serde_json::to_vec(full_ir.program()).unwrap(),
+        serde_json::to_vec(inc_ir.program()).unwrap()
     );
 }
 

@@ -2164,6 +2164,7 @@ fn direct_chunks(
                         .max()
                         .unwrap_or_else(|| size.saturating_sub(off).min(8))
                         .max(1);
+                    let slot_bytes = size.saturating_sub(off).clamp(1, 8);
                     let llvm = match cls {
                         AbiClass::Float if occ_end <= 4 => "float".to_owned(),
                         AbiClass::Float
@@ -2176,11 +2177,7 @@ fn direct_chunks(
                         }
                         AbiClass::Float => "double".to_owned(),
                         AbiClass::Integer | AbiClass::Memory => {
-                            if idx + 1 < classes.len() && matches!(cls, AbiClass::Integer) {
-                                "i64".to_owned()
-                            } else {
-                                int_chunk_llvm(occ_end).to_owned()
-                            }
+                            int_chunk_llvm(slot_bytes).to_owned()
                         }
                     };
                     (off, llvm)

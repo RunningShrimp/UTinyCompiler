@@ -366,7 +366,7 @@ pub(crate) fn prepare_cpp_unit_key(
     }
     for diag in bag.items() {
         key_buf.extend_from_slice(b"W:");
-        if let Ok(encoded) = utiny_base::serde_json::to_vec(diag) {
+        if let Some(encoded) = diag.to_canonical_json_bytes() {
             key_buf.extend_from_slice(&encoded);
         } else {
             key_buf.extend_from_slice(diag.code.as_bytes());

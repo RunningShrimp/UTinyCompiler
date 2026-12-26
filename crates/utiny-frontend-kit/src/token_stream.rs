@@ -68,24 +68,25 @@ impl<'a, T> TokenStream<'a, T> {
         &self.tokens[self.pos..]
     }
 
-    /// Advances until `pred(token)` holds or EOF is reached, charging one step
-    /// from `budget`. If `budget` is exhausted, drains directly to EOF and
-    /// returns `false` so pathological inputs terminate in linear time.
+    /// Advances until `pred(token)` holds, charging one step from `budget` per
+    /// skipped token. Returns `true` only if a matching token is reached.
+    /// If `budget` is exhausted before matching, drains to EOF and returns
+    /// `false`; if EOF is reached without matching, returns `false`.
     pub fn sync_until(
         &mut self,
         mut pred: impl FnMut(&T) -> bool,
         budget: &mut RecoveryBudget,
     ) -> bool {
-        if !budget.try_step() {
-            self.pos = self.tokens.len();
-            return false;
-        }
         while let Some(tok) = self.peek() {
             if pred(tok) {
                 return true;
             }
+            if !budget.try_step() {
+                self.pos = self.tokens.len();
+                return false;
+            }
             self.pos += 1;
         }
-        true
+        false
     }
 }

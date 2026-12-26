@@ -248,7 +248,11 @@ fn build_gnu_archive(
     })?;
     let mut sym_strings_len = 0_usize;
     for s in &sym_names {
-        sym_strings_len = checked_add(sym_strings_len, s.len() + 1, "GNU sym strings")?;
+        sym_strings_len = checked_add(
+            sym_strings_len,
+            checked_add(s.len(), 1, "GNU sym nul")?,
+            "GNU sym strings",
+        )?;
     }
     let sym_off_bytes = checked_mul(sym_names.len(), 4, "GNU sym offsets")?;
     let symtab_len = checked_add(
@@ -349,7 +353,11 @@ fn build_bsd_archive(
 
     const SYMDEF_NAME: &[u8] = b"__.SYMDEF SORTED";
     let symdef_body_len = checked_add(
-        checked_add(SYMDEF_NAME.len() + 4, offsets_len_usize, "BSD symdef body")?,
+        checked_add(
+            checked_add(SYMDEF_NAME.len(), 4, "BSD symdef hdr")?,
+            offsets_len_usize,
+            "BSD symdef body",
+        )?,
         checked_add(4, sym_strings.len(), "BSD symdef names")?,
         "BSD symdef total",
     )?;

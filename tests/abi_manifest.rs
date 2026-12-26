@@ -2,9 +2,9 @@
 //!
 //! TDD: these tests must fail before the manifest exists and pass after.
 
+use serde_json::{Value, from_str};
 use utiny_backend::abi_manifest::emit_abi_manifest;
 use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-use utiny_base::serde_json::{Value, from_str};
 use utiny_base::workspace_model::TARGET_NATIVE;
 use utiny_ir::v2::{
     BlockIrV2, ExportFunc, FunctionIrV2, InstructionV2, ModuleIrV2, TerminatorV2, TypeId, TypeKind,

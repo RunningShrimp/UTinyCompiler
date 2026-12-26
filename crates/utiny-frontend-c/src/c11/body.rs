@@ -6273,6 +6273,9 @@ impl<'a> BodyLowerer<'a, '_, '_> {
                     break;
                 }
                 self.block_depth.leave();
+                if self.stmt_expr_depth != usize::MAX {
+                    self.stmt_expr_depth -= 1;
+                }
                 if push_scope {
                     self.scopes.pop();
                     self.env.local_type_scopes.pop();

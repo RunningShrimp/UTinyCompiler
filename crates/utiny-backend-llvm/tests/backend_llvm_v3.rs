@@ -1889,6 +1889,19 @@ fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
         SsaTypeTable::I32,
         false,
     );
+    // Tail-only eightbyte has occupied end 5 (i32 @ 0..4, i8 @ 4..5, tail pad @ 5..8, size 8).
+    let tail_pad = b.intern_type(SsaType::Struct {
+        name: Some("TailPad".to_owned()),
+        fields: vec![SsaTypeTable::I32, SsaTypeTable::I8],
+        packed: false,
+    });
+    let check_tail_pad = b.declare_function(
+        "check_tail_pad",
+        CallingConv::C,
+        vec![tail_pad],
+        SsaTypeTable::I32,
+        false,
+    );
 
     let mut main_f = b.begin_function(
         "main",
@@ -2016,13 +2029,71 @@ fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
             args: vec![pad_val],
         },
     );
-    let sum = main_f.emit(
+    let tail_slot = main_f.emit(
+        entry,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: tail_pad,
+            align: 4,
+        },
+    );
+    for (idx, val, align) in [(0, f_i32, 4), (1, f_i8, 1)] {
+        let fp = main_f.emit(
+            entry,
+            SsaTypeTable::PTR,
+            utiny_ir::ssa::Inst::Gep {
+                base: tail_slot,
+                base_ty: tail_pad,
+                indices: vec![GepIndex::Field(idx)],
+            },
+        );
+        main_f.emit(
+            entry,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Store {
+                ptr: fp,
+                val,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+        );
+    }
+    let tail_val = main_f.emit(
+        entry,
+        tail_pad,
+        utiny_ir::ssa::Inst::Load {
+            ptr: tail_slot,
+            ty: tail_pad,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let r3 = main_f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Call {
+            callee: check_tail_pad,
+            args: vec![tail_val],
+        },
+    );
+    let sum12 = main_f.emit(
         entry,
         SsaTypeTable::I32,
         utiny_ir::ssa::Inst::BinOp {
             op: BinOp::Add,
             lhs: r1,
             rhs: r2,
+        },
+    );
+    let sum = main_f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: sum12,
+            rhs: r3,
         },
     );
     main_f.terminate(entry, Term::Ret(Some(sum)));
@@ -2042,6 +2113,11 @@ fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
             .llvm_ir
             .contains("declare i32 @check_padded(i64, i64)"),
         "non-tail SysV64 integer eightbyte must emit i64:\n{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted.llvm_ir.contains("declare i32 @check_tail_pad(i64)"),
+        "tail-padded 8B SysV64 integer eightbyte must emit i64, not i40:\n{}",
         emitted.llvm_ir
     );
 
@@ -2064,6 +2140,7 @@ fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
 #include <stdint.h>
 struct PairI64 { int64_t a; int64_t b; };
 struct PadPair { int32_t x; int8_t y; int64_t z; };
+struct TailPad { int32_t x; int8_t y; };
 int check_overflow(
     int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5,
     struct PairI64 p, int64_t tail
@@ -2075,6 +2152,10 @@ int check_overflow(
 }
 int check_padded(struct PadPair s) {
     if (s.x != 0x12345678 || s.y != 0x5a || s.z != 0x0102030405060708LL) return 10;
+    return 0;
+}
+int check_tail_pad(struct TailPad s) {
+    if (s.x != 0x12345678 || s.y != 0x5a) return 20;
     return 0;
 }
 "#,

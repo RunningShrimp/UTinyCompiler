@@ -8,7 +8,7 @@ use utiny_frontend_kit::{
     suggest_identifier,
 };
 use utiny_ir::ssa::{
-    BinOp, CallingConv, ICmpPred, Inst, Linkage, SsaTypeTable, Term, dump_ssa_module,
+    BinOp, CallingConv, ICmpPred, Inst, Linkage, SsaTypeTable, Term, TrapCode, dump_ssa_module,
 };
 
 #[test]
@@ -40,6 +40,16 @@ fn test_v2_kit_01_cursor_comments_idents_and_c_escapes() {
         bad.skip_c_block_comment(),
         Err(utiny_frontend_kit::cursor::UnterminatedComment)
     );
+
+    for invalid in ["400", "x110000", "xFFFFFFFFF", "x", "q"] {
+        let mut esc = ByteCursor::new(invalid);
+        assert_eq!(
+            esc.unescape_c_char(),
+            None,
+            "expected None for escape `{invalid}`"
+        );
+        assert_eq!(esc.pos(), 0, "expected cursor pos restored for `{invalid}`");
+    }
 }
 
 #[test]
@@ -54,11 +64,21 @@ fn test_v2_kit_02_token_stream_checkpoint_rewind_and_bounded_sync() {
     s.rewind(cp);
     assert_eq!(s.pos(), 0);
 
-    let mut budget = RecoveryBudget::new(1);
+    // Budget charges one step per skipped token ("a", "+", "b" = 3 steps) and matches ";".
+    let mut budget = RecoveryBudget::new(3);
     assert!(s.sync_until(|t| *t == ";", &mut budget));
     assert_eq!(s.peek(), Some(&";"));
+    assert_eq!(budget.steps(), 3);
+    // Next non-matching token ("c") hits exhausted budget -> drains to EOF and returns false.
+    assert!(s.bump().is_some());
     assert!(!s.sync_until(|t| *t == "d", &mut budget));
     assert!(s.is_eof(), "exhausted budget must drain stream to EOF");
+
+    // Reaching EOF without matching returns false even with remaining budget.
+    let mut s2 = TokenStream::new(&toks);
+    let mut ample = RecoveryBudget::new(10);
+    assert!(!s2.sync_until(|t| *t == "missing", &mut ample));
+    assert!(s2.is_eof());
 }
 
 struct MiniPratt<'a> {
@@ -96,6 +116,16 @@ impl<'a> PrattDriver for MiniPratt<'a> {
                 prec: 3,
                 assoc: Assoc::Right,
             }),
+            "@" => Some(InfixOp {
+                op,
+                prec: 200,
+                assoc: Assoc::Left,
+            }),
+            "#" => Some(InfixOp {
+                op,
+                prec: 201,
+                assoc: Assoc::Left,
+            }),
             _ => None,
         }
     }
@@ -132,6 +162,14 @@ fn test_v2_kit_03_pratt_precedence_associativity_and_depth_guard() {
     };
     let expr = parse_expr_bp(&mut driver, 0).expect("parse ok");
     assert_eq!(expr, "(1+(2*(3^(4^5))))");
+
+    let hi_toks = ["1", "@", "2", "#", "3"];
+    let mut hi_driver = MiniPratt {
+        tokens: &hi_toks,
+        pos: 0,
+        depth: DepthGuard::new(16),
+    };
+    assert_eq!(parse_expr_bp(&mut hi_driver, 0), Ok("(1@(2#3))".to_owned()));
 
     let mut shallow = MiniPratt {
         tokens: &toks,
@@ -174,15 +212,20 @@ fn test_v2_kit_04_layout_struct_union_packed_aligned_and_overflow() {
     assert_eq!(ptr_layout(&wasm), FieldSpec { size: 4, align: 4 });
     assert_eq!(
         scalar_int_layout(&x86, 128),
-        FieldSpec {
+        Some(FieldSpec {
             size: 16,
             align: 16
-        }
+        })
     );
     assert_eq!(
         scalar_int_layout(&wasm, 128),
-        FieldSpec { size: 16, align: 8 }
+        Some(FieldSpec {
+            size: 16,
+            align: 16
+        })
     );
+    assert_eq!(scalar_int_layout(&x86, 0), None);
+    assert_eq!(scalar_int_layout(&x86, 256), None);
 }
 
 #[test]
@@ -370,10 +413,28 @@ fn test_v2_kit_06_ssa_frontend_builder_control_flow_verifies() {
     b.terminate(Term::Ret(Some(ret_val)));
     b.finish_function();
 
+    // Short-circuit `rhs_fn` that terminates its block must not emit a bogus Phi edge.
+    b.begin_function(
+        "short_circuit_trap",
+        Linkage::External,
+        CallingConv::C,
+        vec![("cond", SsaTypeTable::I1)],
+        SsaTypeTable::I1,
+        false,
+    );
+    let c = b.param_value(0);
+    let sc_res = b.emit_short_circuit_and(c, |s| {
+        s.terminate(Term::Trap(TrapCode::ExplicitTrap));
+        c
+    });
+    b.terminate(Term::Ret(Some(sc_res)));
+    b.finish_function();
+
     let verified = b
         .finish_verified()
         .expect("SsaFrontendBuilder output must pass verify_ssa");
     let dumped = dump_ssa_module(verified.data());
     assert!(dumped.contains("demo"), "{dumped}");
     assert!(dumped.contains("phi"), "{dumped}");
+    assert!(dumped.contains("short_circuit_trap"), "{dumped}");
 }

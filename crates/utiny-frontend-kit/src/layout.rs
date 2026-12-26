@@ -103,17 +103,19 @@ pub fn ptr_layout(target: &TargetSpec) -> FieldSpec {
     }
 }
 
-/// Scalar integer layout capped at `target.max_int_align` (or pointer size fallback).
-pub fn scalar_int_layout(target: &TargetSpec, bits: u32) -> FieldSpec {
-    let size = u64::from(bits.div_ceil(8)).max(1);
-    let natural_align = size.next_power_of_two();
-    let cap = u64::from(target.pointer_width).max(8);
-    let align = if bits >= 128 && target.is_wasm() {
-        8
-    } else if bits >= 128 {
-        16
-    } else {
-        natural_align.min(cap)
+/// Scalar integer layout matching `TargetSpec`'s `i64:64-i128:128` datalayout.
+/// Returns `None` for zero-width or unsupported widths (`> 128`).
+pub fn scalar_int_layout(_target: &TargetSpec, bits: u32) -> Option<FieldSpec> {
+    let bytes = match bits {
+        1..=8 => 1,
+        9..=16 => 2,
+        17..=32 => 4,
+        33..=64 => 8,
+        65..=128 => 16,
+        _ => return None,
     };
-    FieldSpec { size, align }
+    Some(FieldSpec {
+        size: bytes,
+        align: bytes,
+    })
 }

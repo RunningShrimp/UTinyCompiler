@@ -233,15 +233,22 @@ impl SsaFrontendBuilder {
         self.switch_to(rhs_bb);
         let rhs = rhs_fn(self);
         let rhs_end = self.current_block();
-        self.ensure_br(merge_bb);
+        let rhs_falls_through = !self.is_block_terminated(rhs_end);
+        if rhs_falls_through {
+            self.terminate(Term::Br(merge_bb));
+        }
 
         self.switch_to(merge_bb);
-        self.emit(
-            SsaTypeTable::I1,
-            Inst::Phi {
-                incoming: vec![(lhs_bb, false_val), (rhs_end, rhs)],
-            },
-        )
+        if rhs_falls_through {
+            self.emit(
+                SsaTypeTable::I1,
+                Inst::Phi {
+                    incoming: vec![(lhs_bb, false_val), (rhs_end, rhs)],
+                },
+            )
+        } else {
+            false_val
+        }
     }
 
     /// Emits short-circuiting `lhs || rhs_fn()` producing an `i1` via `Phi`.
@@ -269,15 +276,22 @@ impl SsaFrontendBuilder {
         self.switch_to(rhs_bb);
         let rhs = rhs_fn(self);
         let rhs_end = self.current_block();
-        self.ensure_br(merge_bb);
+        let rhs_falls_through = !self.is_block_terminated(rhs_end);
+        if rhs_falls_through {
+            self.terminate(Term::Br(merge_bb));
+        }
 
         self.switch_to(merge_bb);
-        self.emit(
-            SsaTypeTable::I1,
-            Inst::Phi {
-                incoming: vec![(lhs_bb, true_val), (rhs_end, rhs)],
-            },
-        )
+        if rhs_falls_through {
+            self.emit(
+                SsaTypeTable::I1,
+                Inst::Phi {
+                    incoming: vec![(lhs_bb, true_val), (rhs_end, rhs)],
+                },
+            )
+        } else {
+            true_val
+        }
     }
 
     /// Verifies and seals the built SSA module (`SsaModule<Verified>`).

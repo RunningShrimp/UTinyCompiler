@@ -598,6 +598,9 @@ fn test_arch_01_utiny_base_and_abi_are_pure_zero_io_zero_rwlock_zero_lang_consta
                     }
                 }
                 if crate_name == "utiny-base" {
+                    if line.contains("pub use serde_json") {
+                        violations.push(format!("{rel} contains forbidden `pub use serde_json`"));
+                    }
                     for lang in [
                         "C11_PROFILE",
                         "GO1_PROFILE",

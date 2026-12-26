@@ -23,7 +23,6 @@ pub use diagnostic::{
 pub use diagnostic_bag::{DiagnosticBag, FinalizedDiagnostics};
 pub use diagnostic_explain::{ExplainExample, ExplainRegistry, ExplainRule};
 pub use intern::{InternedStr, StringInterner};
-pub use serde_json;
 pub use source::{CapturedFile, LineIndex, Snapshot, SourceId, SourceSpan, Span, digest_bytes};
 pub use workspace_model::{
     DiscoveryMode, EntrySignaturePolicy, IrVersion, Manifest, ModuleImportSpec, ModuleSnapshot,

@@ -232,6 +232,11 @@ impl Diagnostic {
         self.severity == "warning"
     }
 
+    /// Serializes this diagnostic into canonical JSON bytes for deterministic cache keys.
+    pub fn to_canonical_json_bytes(&self) -> Option<Vec<u8>> {
+        serde_json::to_vec(self).ok()
+    }
+
     pub fn promote_warning_to_error(&mut self) {
         if self.severity == "warning" {
             self.severity = "error".to_owned();

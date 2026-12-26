@@ -1,97 +1,83 @@
-# SuperProject 项目宪法
+# UTinyCompiler 项目宪法
 
-版本：0.1｜生效日期：2026-12-01｜批准人：用户
+版本：2.0｜生效日期：2026-12-26（2026-12-26 经用户 G0-v2 签核生效）｜批准人：用户
 
-本宪法记录 UTinyCompiler 首版的不可协商原则。G2 于 2026-12-01 确认。
+本宪法是 UTinyCompiler v2.0 的最高架构与治理约束。历史版本 v0.1（2026-12-01 至 2026-12-26，含原 C8.2–C8.8 演进范围）已无损归档至 `docs/archive/constitution-v0.1-2026-12.md`。
 
-## C1 规格是真相源
+## C1 规格是真相源且与代码零漂移
 
-每个功能必须有已确认规格。规格使用 EARS 或 Given-When-Then，记录范围、本期不做、技术约束、验收人和可执行验证。实现计划不可替代规格。
+每个功能与重构必须有经确认的规格。规格使用 EARS 或 Given-When-Then，明确范围、显式不做项、验收人与可执行验证命令。规格文档描述的管线与依赖方向必须与实际主干代码 1:1 对齐；严禁长期保留「纸面架构声明经过某中端，实际主干却绕过该中端」的虚假文档。
 
-## C2 人工决策和 UNKNOWN
+## C2 人工决策、诚实边界与 UNKNOWN 纪律
 
-产品决策、Gate 和范围取舍由用户确认。未提供的用户证据、发布渠道、日期、团队和合规信息继续标为 UNKNOWN，并带来源日期。
+产品定位、范围取舍、架构 Gate 与第三方依赖变更一律由用户确认。凡未在真实目标环境验证的平台行为、性能指标或开源工程通过率，必须标注为 `UNKNOWN` 并附来源日期。**反作弊红线**：严禁通过将常见语言特性塞入 `recognized_unsupported`、编写迎合测试夹具的假标准库桩、或修改第三方验收源码来美化通过率。
 
-## C3 纯粹原生多语言编译器基础设施定位（2026-12-03 经用户修订确认）
+## C3 纯粹原生多语言狭腰编译器基础设施定位
 
-UTinyCompiler 定位为**纯粹的本地原生多语言编译器基础设施**（上游 `LanguageFrontend` SPI 覆盖 C0/Go0/C11/Go1/C23/Go1.27/`minilang` 及开发中 `0.7` 的 Python/C++20/Rust 2024；中端演进为分层 HIR → 极简正交 SSA LIR 与优化管线；下游通过对称 `CodegenBackend` SPI 与可审计的 `ToolchainDriver` 调用本机原生 `clang`/`cc`/`ld`/`ar` 产出独立原生二进制/目标文件/静动态库）。普通 CLI 必须能从显式源码或离线发现的工作区完成静态检查、依赖图分析、跨语言链接、原生或兼容 IR 构建，并输出像 `rustc` 一样严格、精准、确定性的诊断反馈。
+UTinyCompiler v2.0 定位为**纯粹的本地原生多语言狭腰编译器基础设施（Narrow-Waist Native Compiler Infrastructure）**：
+- **上游双轨**：仅自研 **1 个工业级核心前端**（ISO C11/C23 + GNU C 扩展，直读真实目标 sysroot 头文件与系统 `libc`），依次攻克 `libuv` → `TinyCore`（musl + BusyBox）→ `Linux kernel`（`tinyconfig`）；其余语言（Rust / Go / C++ / Python）通过正交前端桥接 SPI 接入真实上游编译器语义（`rustc_codegen_utiny` / Go `go/ssa` / Clang AST / CPython C-API），绝不重复造 5 个残缺玩具前端；
+- **中端狭腰**：单一正交 SSA 寄存器 IR（`utiny-ir` v3，Arena + Typed Index + 显式 Def-Use + Typestate 校验）+ 统一跨语言 ABI 层（`utiny.abi.v1`）+ 真正的按需红绿增量查询图（`utiny-db`）；
+- **下游原生后端 SPI**：以 `llvm-ir`（含 GNU inline asm / `asm goto` → LLVM `callbr`、完整 DWARF5 与净化可审计的 `ToolchainPort`）为主力后端，保留按需扩展 `cranelift` 直接 `.o` 后端的对称接口。
 
-**架构定位红线**：
-1. **不做胖虚拟机**：既有 `utiny-vm32-v1` / `utiny-vm64-v2` 仅作为向后兼容执行基线，以及面向中端优化与原生后端的内置按需验证引擎（Miri 级 UB 溯源审计、Loom 级并发调度探索与三方差分 Oracle），不再作为项目长期主运行虚拟机形态；
-2. **严守纯编译器边界**：本项目不内置任何 Harness Engine、Loop Engine、Agent 专用接入协议/控制信封、内存试探补丁、IDE/MCP/LSP 服务或自动改写磁盘源码能力。人类开发者与外部 Coding Agent 均通过相同的标准编译器 CLI 与纯诊断输出交互。
+**三条不可协商红线**：
+1. **零虚拟机 / 零内置解释器**：彻底移除 `utiny-vm32-v1`、`utiny-vm64-v2`、`LirInterp`、`.utir` / `.utir.lazy` 产物格式以及模拟动态语言解释器的漏内存运行时（如 `rt_poly.c`）。本项目只产出并验证原生机器码/目标文件/静动态库与规范 IR 文本；
+2. **严守纯编译器边界**：不内置任何 Harness Engine、Loop Engine、Agent 专用协议/控制信封、IDE/LSP/MCP 服务或源码自动改写能力。彻底移除违宪的 `tools/utiny-mcp/` 与 `llms*.txt` 复辟通道；
+3. **严禁虚假标准库**：原生编译必须消费真实目标 sysroot 头文件、真实系统库（`libc`/`libpthread`/`libstdc++`/`libc++`）或真实上游语言运行时；严禁以硬编码常量、空壳头文件或篡改标准库类型特征（`type_traits` 等）替代真实实现。
 
-## C4 确定性与快照绑定
+## C4 双模式确定性与快照绑定
 
-相同语言 profile、目标、显式输入和参数产生稳定规范化结果。诊断、IR、运行和验证证据绑定不可变源码快照。
+1. **离线确定性模式**（`check`、`graph`、`--explain`、`--emit ir|llvm-ir`）：严格离线确定、零外部进程调用；相同显式输入、参数与目标产生字节级一致输出。
+2. **原生工具链模式**（默认 `build` / `--emit exe|obj|staticlib|cdylib`）：通过显式注入的 `ToolchainPort` 在净化环境（`LC_ALL=C`、`TZ=UTC`、`SOURCE_DATE_EPOCH=0`、路径前缀重映射 `-ffile-prefix-map`）中调用可审计的本机 `clang`/`cc`/`lld`/`ar`。所有代码生成、链接参数与目标符号名必须严格依据 `TargetSpec` / `--target-triple` 决定，**严禁使用宿主编译期 `#[cfg(target_os)]` 泄漏**。失败或存在错误时绝不在 `--out` 发布或覆盖任何产物。
 
 ## C5 正确性先于复用
 
-增量结果必须与强制全量结果等价。缓存损坏、版本不兼容、并发不可读或依赖失效按 miss 或保守重算处理。
+1. **编译期强制校验**：通过 Typestate 模式（`SsaModule<Unverified> -> SsaModule<Verified> -> SsaModule<Optimized>`），在 Rust 类型系统层面禁止任何未校验 IR 进入优化或代码生成后端。
+2. **完备增量契约**：增量查询键必须覆盖全部源文件、传递头文件闭包、预定义宏、编译标志、目标三元组与工具链指纹；缓存值必须一并持久化全部诊断（含 `warning`），严禁缓存命中丢失警告并绕过 `--deny-warnings`。
+3. **等价性不变量**：任意暖增量与并行构建（`--jobs 1/2/4/8`）必须在产出 IR/对象文件与运行结果上同 `--full --jobs 1` 严格等价；缓存损坏、版本不匹配或失效一律按 miss 保守重算。
 
-## C6 依赖和边界
+## C6 技术栈边界与透明依赖评审（R5 升级）
 
-首版使用 Rust 2024、最低 Rust 1.85、Cargo、单机 CLI 与 Rust 库。新增直接依赖必须说明具体需求并经人工批准。
+本项目使用 Rust 2024、Cargo workspace、单机 CLI 与 Rust 库，严禁网络服务。AI 不得擅自修改 `Cargo.toml` 或 `Cargo.lock`。践行 **C11**，当零依赖自研会导致高缺陷率或数千行脆弱轮子（如手写 CLI 参数解析、64 位 FNV-1a 伪查询表、缺符号表的 `ar` 归档器、脆弱的增量依赖追踪或手写目标文件编码）时，应提交一份 **R5 依赖评审卡**（列明：候选 crate、是否纯 Rust 零 C 绑定、替代的自研代码行数、消除的已知缺陷与备选降级方案），经用户书面/对话框批准后方可引入。
 
-## C7 生产级门禁
+## C7 生产级门禁与语义内聚纪律
 
-严格 TDD 和规格先行。格式化、Cargo 测试、Clippy 和覆盖率是合并前置条件。工作区总行覆盖率门槛为 80%。AI 不得自行新增依赖。
+1. **核心质量门**：严格 TDD（先红后绿并保留证据）、`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --all-targets` 以及 `cargo llvm-cov --locked --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 80`。
+2. **废除 300 行机械切文件门禁**：彻底废除 `TEST-LAYOUT-05/07` 固定行数阈值与 `scripts/refactor/` 自动切文件工具。模块组织以**领域内聚、单一职责与阅读局部性**为准；改用 **DDD 限界上下文依赖方向白名单 + 零循环依赖 + `clippy::cognitive_complexity` + 跨文件 `use super::*; < 5%` 棘轮监控** 守护代码质量。
+3. **仓库纯净纪律**：严禁将第三方开源源码（如 `acceptance/` 22 万行夹具）或原始覆盖率/构建日志（`lcov-final.info`、门禁全量输出 log）提交入主仓库。真实开源验证语料一律由外部拉取脚本按锁定 `commit SHA` 拉取至仓外临时目录运行。
 
-## C8 范围纪律
+## C8 v2.0 破冰范围与历史退役清单
 
-首版只承诺 C0、Go0、utiny-vm32-v1、共享类型化 CFG IR、确定性解释器、单响应 JSON v1、语义查询、文件级增量和快照证据。原生后端、标准库、包管理、网络服务、MCP、IDE 和自动修改延期。
+### 8.1 正式退役并移除的历史遗产
+- 全部 3 套解释器/VM：`utiny-vm32-v1`、`utiny-vm64-v2`、`tests/common/lir_interp*`；
+- IR v1 及其升降级：`utiny.ir.v1`、`lift_v1`、`.utir` / `.utir.lazy` 产物与 Route A/C 懒分割机制；
+- 历史玩具与冗余版本 profile：`c0-safe/0.1`、`go0/0.1`、`minilang/0.1` 及堆叠的 13 个版本化 profile（收敛为按语言标识 + `--std` 标志驱动）；
+- 旁路死胡同与伪组件：`utiny-lir`、`c11-emit`、静态 `check --miri`（`ub_lifetime`）、`--explore-concurrency`、`utiny-query`、`driver/query_layers.rs`、复辟的 `utiny info`/`query`/`semantic_index`；
+- 虚假标准库与违宪/冗余资产：`utiny-stdlib` 虚拟头与手写 IR 字节码内建、`py_core_rt.py`、`rt_poly.c`（在 3B.4 退场前冻结/隔离）、`tools/utiny-mcp/`、`llms*.txt`、`scripts/refactor/`、`acceptance/` 入库第三方源码与 `docs/acceptance/` 原始日志垃圾。
 
-### C8.2 0.2+ 演进范围（2026-12-02 经用户批准）
-
-在完整冻结并保持 `c0-safe/0.1`、`go0/0.1`、`utiny.ir.v1` 与 `utiny-vm32-v1` 零回归的前提下，批准按 M0–M6 分里程碑交付 ISO C11（`c11/0.2`）与 Go 1.22+（`go1/0.2`）全量基础与复合类型、`utiny.ir.v2` 与 `utiny-vm64-v2`（确定性句柄+偏移内存模型、动态派发、单线程确定性协程与通道调度）。原生后端、系统标准库、包管理、网络服务、MCP、IDE 与自动源码修改继续延期；未经人工书面批准不得新增第三方 Cargo 依赖。
-
-### C8.3 0.3 工程化演进范围（2026-12-03 经用户批准）
-
-在完整冻结并保持 `0.1` 与 `0.2` 基线零回归的前提下，批准 `c11/0.3` 与 `go1/0.3` 按 M0–M6 交付：生态项目离线自动发现（`go.mod`、`compile_commands.json`、扩展工作区清单，冻结为不可变 `SnapshotId`）、C11 预处理器、Go 多包导入与 `init()` 拓扑序、一等公民依赖分析图与传递影响（`graph`、`impact --transitive`）、分模块产物（`.utmod`/`.utlib`）与确定性 IR 链接器、可编译链接的确定性虚拟标准库（零宿主系统调用泄露、VM 确定性 stdout/stderr 缓冲）、依赖图驱动并行编译（经书面批准在 M5 引入 `rayon`，`--jobs N` 与 `--jobs 1` 字节级一致）以及跨进程细粒度持久化增量缓存（Early Cutoff、≥ 512 MiB 配额）。原生机器码后端、在线包管理/远程拉包、宿主网络/文件系统/时钟系统调用、网络服务、MCP、IDE 与自动源码修改继续延期；除已书面批准的 `rayon` 外，未经人工书面批准不得新增其他第三方 Cargo 依赖。
-
-### C8.4 0.4 平台化演进（历史记录；Loop/Harness 部分已于 C8.5 剥离）
-
-保留 0.4 中属于纯编译器核心的两大支柱：`rustc` 级多错误诊断引擎（`DiagnosticBag` 恢复、毒化防级联、纯 ASCII 源码渲染、全量 `ExplainRegistry`、`SPEC-FEEDBACK-001` / `ADR-012`）与通用多语言前端 SPI（`LanguageFrontend`、`FrontendRegistry`、`minilang/0.1`、`SPEC-SPI-001` / `ADR-014`）；原 `SPEC-LOOP-001` / `ADR-013` 的 Harness/Loop 协议层于 C8.5 彻底移除。
-
-### C8.5 0.5 纯编译器回归与严格静态检查范围（2026-12-03 经用户批准）
-
-彻底剥离所有非编译器职责的 Harness Engine、Loop Engine 与 Agent 专用协议（`loop_engine`/`action_plan`/`overlay`/`events`/`semantics`/`evidence`、`utiny.response.v1` 信封及 `capabilities`/`project inspect`/`query`/`impact`/`verify`/`suggest-verify` 子命令），统一收敛为对标 `rustc` 的纯编译器 CLI（`check`/`build`/`run`/`graph`/`--explain CODE`、`--error-format short|human|json`、`--max-errors N`、`--deny-warnings`）与纯诊断 NDJSON（`diagnostic-json.schema.json`）；按 [SPEC-CHECK-001](./SPEC-CHECK-001.md) 与 [ADR-015](../decisions/adr/ADR-015-pure-compiler-boundary-and-strict-diagnostics.md) 全面强化 C11/Go1/`minilang` 严格静态检查（控制流、初始化、未使用符号、隐式风险、接口方法精准对比、指针/边界/并发静态拦截与拼写纠错）。零新增第三方依赖（维持 `serde`/`serde_json`/`sha2`/`rayon`）。
-
-### C8.6 0.7 三语言高覆盖标准演进范围（2026-12-03 经用户书面批准）
-
-在严格坚守 C3 / C8.5 / C10 纯编译器红线且保证既有 9 个内置 profile（`c0-safe/0.1`、`go0/0.1`、`c11/0.2`、`go1/0.2`、`c11/0.3`、`go1/0.3`、`c23/0.4`、`go1.27/0.4`、`minilang/0.1`）与旧产物 100% 零回归的前提下，批准按 M0–M4 交付 **Python 3.12+（`py3/0.1`，[SPEC-PY-001](./SPEC-PY-001.md)）**、**ISO C++20/23（`cpp20/0.1`，[SPEC-CPP-001](./SPEC-CPP-001.md)）** 与 **Rust 2024（`rust2024/0.1`，[SPEC-RUST-001](./SPEC-RUST-001.md)）** 三大语言前端及确定性虚拟核心标准库：
-1. 仅按 [ADR-017](../decisions/adr/ADR-017-ir-v2-polyglot-extensions.md) 对 `utiny.ir.v2` 与 `utiny-vm64-v2` 执行向后兼容的最小正交增量扩展（`TaggedEnum`、`DynValue` 含纯 `std` 确定性 `DetBigInt`、`TryPush`/`ThrowAt`/`CleanupPush` 结构化异常与确定性 RAII 清理、`Rc`/`RefCell` 句柄操作及 `verify_ir_v2` 全负例校验）；
-2. 三语言前端 100% 通过 `LanguageFrontend` SPI 零侵入接入 `FrontendRegistry`，严禁向 `utiny-driver`/`utiny-cli` 注入语言特化硬编码或任何 Agent/Harness 协议字段，并统一纳入纯编译器四道发布门（全部 12 个 profile）；
-3. 编译器本体在离线发现（`pyproject.toml`/`CMakeLists.txt`/`compile_commands.json`/`Cargo.toml`）、编译、链接与运行时始终完全离线确定；外部原生对照工具链自动安装与锁定 `commit SHA` 的 GitHub 真实开源仓库拉取严格隔离于独立验收脚本，严禁提交第三方源码进主仓库；全工作区维持零未批新增第三方 Rust crate（R5）。
-
-### C8.7 0.8+ 原生多语言编译器基础设施与六大纵深演进范围（2026-12-03 经用户书面批准）
-
-在完整保留 `0.1–0.6` 与开发中 `0.7`（全部 12 个 profile 及 `utiny.ir.v1`/`utiny.ir.v2`）100% 零回归，且继续严守 C3 / C8.5 纯编译器边界（零 Harness/Loop/Agent 协议）的前提下，批准按 [ADR-018](../decisions/adr/ADR-018-native-compiler-infrastructure-and-six-pillars.md) 与 [SPEC-NATIVE-001](./SPEC-NATIVE-001.md) 将 `UTinyCompiler` 纵向升级为**原生多语言编译器基础设施**（于 `0.7` 合流后启动 Phase 1 M1 编码），分五阶段覆盖六大纵深支柱：
-1. **双模式确定性契约**：`check` / `graph` / `--explain` / `--emit llvm-ir` / `--target utiny-vm64-v2` / 未来 `--miri` 维持 **100% 离线确定性且零外部进程**；显式 `--target native` 允许经由可审计、净化环境的 `ToolchainDriver` 调用宿主原生工具链（`clang`/`cc`/`ld`/`ar`），解除 C8.2/C8.3 中对原生代码生成与宿主链接的延期限制；
-2. **Phase 1 起步范围（[SPEC-NATIVE-001](./SPEC-NATIVE-001.md)）**：新增独立 crate `crates/utiny-backend`，落地对称下游 `CodegenBackend` SPI、`ToolchainDriver`、现代不透明指针 `llvm-ir`（`.ll` → `clang`/`ld`）主力后端、DWARF 源码行号与按需模块化静态运行时（纯 C11/C23 零运行时直链系统 `libc`），不再将虚拟机作为唯一主执行路径；
-3. **Phase 2–5 纵深演进规划**：依次推进 HIR/SSA LIR 分层与中端优化管线 + `c11-emit` 后端（Phase 2）、`utiny.abi.v1` 跨语言混编与原生 FFI 链接（Phase 3）、Query 红绿微粒度增量引擎与前端公共层重构（Phase 4）、以及过程间分析 + 内置 Miri/Loom 审计引擎 + `wasm32`/直接 `.o` 后端评估（Phase 5）；全程维持零未批新增第三方 Rust crate（R5）。
-
-### C8.8 前端 crate 拆分与 300 行文件规则（2026-12-05 经用户批准拆分计划）
-
-在完整保持全部 12 个内置 profile 的可观察行为、诊断与产物零回归，且 `utiny_frontends::*` 全部对外路径不变的前提下，批准按 [ADR-019](../decisions/adr/ADR-019-frontend-crate-split-and-module-boundaries.md) 把 `crates/utiny-frontends` 按职责拆成九个 workspace 内部 crate（`utiny-frontend-spi`、`utiny-stdlib`、`utiny-frontend-cpreproc`、`utiny-frontend-c`、`utiny-frontend-go`、`utiny-frontend-minilang`、`utiny-frontend-python`、`utiny-frontend-cpp`、`utiny-frontend-rust`），`utiny-frontends` 保留为组合根：
-1. **依赖边界由测试强制**：`tests/frontend_crate_layout.rs`（`TEST-LAYOUT-01…06`）随全量运行——新 crate 不得依赖 `utiny-frontends`、`utiny-driver`、`utiny-cli`、`utiny-backend`、`utiny-lir`，语言 crate 之间不得互相依赖；
-2. **零新增第三方 Cargo 依赖**（R5）：`Cargo.lock` 只由 cargo 写入，新增条目仅为上述 workspace 内部 crate；
-3. **300 行文件规则**：前端十个 crate 的 `src/` 下每个 `.rs` 文件不超过 300 行（[docs/coding/style-and-naming.md](../coding/style-and-naming.md) L6）；函数体或 trait impl 本身超限的文件按 ADR-019 登记行数上限，只能变短。登记豁免条目的真正拆分是另一轮工作，本条不承诺；
-4. **纯编译器边界不变**（C3 / C8.5）：拆分只重排代码位置与依赖方向，不引入任何 Harness、Loop 或 Agent 协议，也不等同于 ADR-018 Phase 4 规划的「前端公共层重构」。
+### 8.2 v2.0 四波次演进范围
+- **Wave 0（治理复位）**：落盘本宪法 v2.0、废除 300 行门禁、重构架构边界测试、清理非源码违宪与日志噪音；
+- **Wave 1（VM 全线退场与死胡同切除）**：清除全部 VM/IR v1/LIR+C11/玩具 profile/未接线查询代码，切换默认原生构建并修复已知 P0 堆溢出/交叉编译/`--deny-warnings` 漏洞；
+- **Wave 2（狭腰重建）**：按 Clean Arch + DDD 重整为 8–9 个高内聚 crate（`utiny-base`、`utiny-abi`、`utiny-ir`、`utiny-db`、`utiny-frontend-kit`、`utiny-backend-llvm`、`utiny-driver`、`utiny-cli` 等），合并微文件、废除假标准库、落地单一正交 SSA IR 与声明式诊断表，源码净减 ≥ 50%；
+- **Wave 3（路线 A · 6 大标杆攻坚）**：Track 3A 工业级 C11/C23/GNU11 前端依次攻克 `libuv` → `TinyCore`（musl + BusyBox）→ `Linux kernel`（`tinyconfig`）；Track 3B 薄上游桥接打通 `rustc`（`rustc_codegen_utiny`）→ Go（`go/ssa`）→ C++（Clang AST）→ Python（CPython C-API + 原生热路径扩展，端到端跑通 `FastAPI` 生态）。
 
 ## C9 Gate 顺序
 
-严格按 G1 → G1.5 → G2 → G3 → G3.5 → G4 → G5 → G5.5。未确认的 Gate 不产生下一阶段产物。G2、G3.5 和 G5.5 确认前不写业务代码，G5.5 确认后按实现合约进入实现阶段。
+严格按 **`G0-v2（宪法 v2.0 与 SPEC-V2-REBUILD 签核）→ Wave 0 出口门 → Wave 1 出口门 → Wave 2 出口门 → Wave 3 分里程碑门（3A-1 libuv / 3A-2 TinyCore / 3A-3 Linux / 3B-1..4 桥接）`** 顺序推进。未通过上一波次出口门并留存真实命令行验证输出前，不得进入下一波次。
 
-## C10 追溯与纯编译器发布门（2026-12-03 经用户修订）
+## C10 v2.0 五道纯原生编译器发布门
 
-以**纯编译器发布门**替代旧 Harness OMTM（`0.1–0.7` 执行前四道门，`0.8+` Phase 1 起同步启用第五道 Native Backend Oracle）：
-1. **Compiler Oracle**：全部受支持语言 profile 的编译、链接与确定性验证执行正确性；
-2. **Diagnostics Quality Oracle**：`rustc` 级严格静态检查（`error` + `warning` + `--deny-warnings`）、多错恢复、毒化抑制、`short`/`human`/`json` 纯诊断输出与 100% `--explain` 覆盖；
-3. **Incremental & Parallel Parity**：`--jobs 1/2/4/8` 与跨进程暖增量（Early Cutoff / 未来 Query 增量）同 `--full --jobs 1` 严格等价；
-4. **Frontend SPI Contract**：`LanguageFrontend` 通用契约与零侵入多语言接入端到端验证；
-5. **Native Backend & Optimizer Oracle（0.8+ 启用）**：`CodegenBackend` SPI 契约、`ToolchainDriver`（`clang`/`cc`/`ld`）原生产物脱离 `utiny` 独立运行，以及 `VM(Oracle) == Native(-O0) == Native(-O2) == 上游参考编译器` 逐字节等价。
-产品决策、规格、测试 ID 与验收证据通过稳定 ID 互相引用。
+1. **Native Compiler & Upstream Differential Oracle**：`utiny(-O0) == utiny(-O2) == 上游参考编译器（clang / gcc / rustc / go / cpython）` 的运行 stdout/stderr 与退出码逐字节等价；
+2. **Diagnostics Quality Oracle**：`rustc` 级精准多错误恢复、毒化防级联、`short`/`human`/`json`/`json-compact` 纯诊断输出（严格遵守 `diagnostic-json.schema.json`，零 Agent 控制字段），以及单一声明式 `ExplainRegistry` 100% 覆盖且零重复 ID；
+3. **Incremental & Parallel Parity**：`--jobs 1/2/4/8` 与跨进程暖增量（含头文件闭包、宏与警告缓存）同 `--full --jobs 1` 严格等价；
+4. **Narrow-Waist SPI & ABI Contract**：上游前端/桥接 SPI、下游 `NativeEmitter` SPI、`utiny.abi.v1`（含 SysV AMD64 / AAPCS64 HFA、packed 位域、超对齐、变参 `va_list`）及 `utiny-base` 零 IO / 零语言硬编码契约全部由自动化测试强制；
+5. **Sanitizer & Real-World Corpus Gate**：原生产物在 `--sanitize=address,undefined,thread` 下零内存/UB/数据竞争报警，并持续通过仓外锁定 SHA 的真实开源工程语料回归。
 
-## G2 确认记录
+## C11 每一行代码都是负担（Every Line of Code Is a Liability）
 
-本文件与 ./docs/specs/ 目录已于 2026-12-01 经用户确认，作为 G2 产物。同日按用户反馈明确 C3 的产品主体和验收顺序。G3 及后续阶段以本宪法和已确认规格为依据。
+代码不是资产，而是持续产生理解成本、维护成本、缺陷面与重构摩擦的**负债**；能够以更少代码、更高正交性或复用成熟边界解决的问题，绝不通过堆砌代码量解决：
+1. **减法优先于加法**：任何新特性或重构优先评估能否通过**删除死路径、合并重复抽象、下沉公共设施或淘汰历史兼容包袱**来抵消或净减少代码行数；新增代码必须证明不可替代的净价值；
+2. **禁止指标主义导致的虚假拆分**：严禁为迎合机械行数阈值将高内聚模块打碎为海量 `*_fn.rs` / `*_2.rs` 碎片文件、泛滥 `use super::*;` 或把私有成员暴露为 `pub(super)`/`pub(crate)`；
+3. **禁止并行死胡同与纸面架构**：严禁长期并存未被主干消费的旁路子系统、多套重复 IR/缓存/解析器或虚假标准库桩；
+4. **复用与边界优先于重复造轮子**：跨模块/前端共性能力必须抽离至公共基础设施；零依赖自研会导致高缺陷率时，按 C6/R5 提请依赖评审。
+
+**量化红线**：Wave 2 出口 `crates/*/src/ ≤ 95,000 LOC`（较 v0.1 基线 201,262 净减 ≥ 52%）、文件数 `≤ 150`、跨文件 `use super::*; < 5%`；Wave 3 桥接替换旧玩具前端后进一步收敛至 `~45,000–65,000 LOC`。

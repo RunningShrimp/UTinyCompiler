@@ -184,7 +184,7 @@ define_diagnostics! {
         ("E-GO1-TYPE", "user_source", "type_check", GO, "invalid Go1 type expression or declaration", "Go1 type declarations and expressions must refer to well-formed types"),
         ("E-IMPORT-EXTERNAL-UNSUPPORTED", "unsupported_feature", "import", GO, "external or host-OS package import is unsupported", "only workspace-local packages and deterministic virtual stdlib packages may be imported"),
         ("E-IMPORT-NOT-FOUND", "user_source", "import", GO, "imported package not found", "every import path must resolve to a discovered workspace package or supported virtual stdlib package"),
-        ("E-IMPORT-STDLIB-UNSUPPORTED", "unsupported_feature", "import", GO, "Go standard-library package is not implemented in the deterministic VM", "restructure the program around the deterministic virtual stdlib packages, or vendor the needed logic locally"),
+        ("E-IMPORT-STDLIB-UNSUPPORTED", "unsupported_feature", "import", GO, "Go standard-library package is not implemented in the built-in virtual standard library", "restructure the program around the deterministic virtual stdlib packages, or vendor the needed logic locally"),
         ("E-IMPORT-UNEXPORTED", "user_source", "type_check", GO, "reference to unexported identifier in another Go package", "only identifiers starting with an uppercase letter are exported across Go package boundaries"),
         ("E-INPUT-UNSTABLE", "project_config", "project_input", ALL, "source file mutated during snapshot capture", "source inputs must remain stable during deterministic snapshot capture"),
         ("E-INPUT-UTF8", "project_config", "project_input", ALL, "source file contains invalid UTF-8 bytes", "all source and header files must be encoded as valid UTF-8"),

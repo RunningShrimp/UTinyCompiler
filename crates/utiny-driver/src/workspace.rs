@@ -146,7 +146,7 @@ impl ProjectInput {
                     include_dirs: Vec::new(),
                     defines: std::collections::BTreeMap::new(),
                     forced_includes: Vec::new(),
-                    stdlib: true,
+                    stdlib: false,
                     entry_module: None,
                     schema_version: None,
                     abi: None,
@@ -434,6 +434,9 @@ pub(crate) fn capture_workspace_with_registry(
         &input.manifest.target,
         registry,
     )?;
+    if let Some(std_flag) = cfg.std.as_deref() {
+        validate_language_standard(&input.manifest.language_profile, std_flag)?;
+    }
 
     let canon_root = input.root.canonicalize().map_err(|error| {
         Diagnostic::project_config(
@@ -2313,15 +2316,43 @@ pub(crate) fn load_manifest_file_with_registry(
 
 /// Loads a v1 manifest: no schema_version, one language_profile for the whole
 /// workspace, byte-identical to the pre-v2 behavior (BOUND-13).
+fn validate_language_standard(profile: &str, std_flag: &str) -> DiagnosticResult<()> {
+    let canonical = utiny_frontends::profiles::canonical_profile(profile).0;
+    match canonical {
+        "c" => match std_flag {
+            "c11" | "c23" | "gnu11" | "c11-native" => Ok(()),
+            _ => Err(Diagnostic::project_config(
+                "E-PROJECT-MANIFEST",
+                format!("unsupported `--std {std_flag}` for language profile `{profile}`"),
+                "supported C standards are `c11`, `c23`, `gnu11`, or `c11-native`",
+            )),
+        },
+        "go" => match std_flag {
+            "go1.22" | "go122" | "go1.27" | "go127" => Ok(()),
+            _ => Err(Diagnostic::project_config(
+                "E-PROJECT-MANIFEST",
+                format!("unsupported `--std {std_flag}` for language profile `{profile}`"),
+                "supported Go standards are `go1.22`, `go122`, `go1.27`, or `go127`",
+            )),
+        },
+        _ => Err(Diagnostic::project_config(
+            "E-PROJECT-MANIFEST",
+            format!("language profile `{profile}` does not support `--std {std_flag}`"),
+            "omit `--std` for this language profile",
+        )),
+    }
+}
+
 fn load_v1(
     root: PathBuf,
     raw: RawWorkspaceManifest,
     registry: &FrontendRegistry,
 ) -> DiagnosticResult<ProjectInput> {
-    let mixed_profiles = raw
-        .modules
-        .iter()
-        .any(|m| !m.language_profile.is_empty() && m.language_profile != raw.language_profile);
+    let ws_canonical = utiny_frontends::profiles::canonical_profile(&raw.language_profile).0;
+    let mixed_profiles = raw.modules.iter().any(|m| {
+        !m.language_profile.is_empty()
+            && utiny_frontends::profiles::canonical_profile(&m.language_profile).0 != ws_canonical
+    });
     if mixed_profiles {
         return Err(version_missing(format!(
             "modules of this {} workspace use more than one language_profile; mixed-language workspaces require schema_version 2",
@@ -2349,7 +2380,8 @@ fn load_v1(
         || !raw.include_dirs.is_empty()
         || !raw.defines.is_empty()
         || raw.stdlib.is_some()
-        || raw.entry_module.is_some();
+        || raw.entry_module.is_some()
+        || raw.std.is_some();
 
     let supports_ws = registry
         .lookup_descriptor(&raw.language_profile)
@@ -2378,16 +2410,28 @@ fn load_v1(
     validate_profile_with_registry(&raw.language_profile, registry)?;
     validate_target(&raw.target)?;
     validate_profile_target_pair_with_registry(&raw.language_profile, &raw.target, registry)?;
+    if let Some(std_flag) = raw.std.as_deref() {
+        validate_language_standard(&raw.language_profile, std_flag)?;
+    }
 
+    let std_override = raw.std;
     match raw.discovery.unwrap_or(DiscoveryMode::Explicit) {
-        DiscoveryMode::GoMod => discover_go_mod_root(root),
+        DiscoveryMode::GoMod => {
+            discover_go_mod_root(root).map(|i| i.with_language_standard(std_override))
+        }
         DiscoveryMode::CompileCommands => {
             let cc = root.join("compile_commands.json");
-            discover_compile_commands(root, cc)
+            discover_compile_commands(root, cc).map(|i| i.with_language_standard(std_override))
         }
-        DiscoveryMode::PyProject => discover_pyproject_root(root),
-        DiscoveryMode::CMake => discover_cmake_root(root),
-        DiscoveryMode::CargoToml => discover_cargo_root(root),
+        DiscoveryMode::PyProject => {
+            discover_pyproject_root(root).map(|i| i.with_language_standard(std_override))
+        }
+        DiscoveryMode::CMake => {
+            discover_cmake_root(root).map(|i| i.with_language_standard(std_override))
+        }
+        DiscoveryMode::CargoToml => {
+            discover_cargo_root(root).map(|i| i.with_language_standard(std_override))
+        }
         DiscoveryMode::Explicit => {
             let mut seen_ids = BTreeSet::new();
             let mut modules = raw.modules;
@@ -2447,7 +2491,7 @@ fn load_v1(
                 schema_version: None,
                 abi: None,
                 target_triple: None,
-                std: raw.std,
+                std: std_override,
             };
             Ok(ProjectInput {
                 root,
@@ -2662,6 +2706,9 @@ pub(crate) fn load_v2(
         None => 0,
     };
     let entry_profile = raw.modules[entry_index].language_profile.clone();
+    if let Some(std_flag) = raw.std.as_deref() {
+        validate_language_standard(&entry_profile, std_flag)?;
+    }
     let cfg = WorkspaceConfig {
         discovery: DiscoveryMode::Explicit,
         module_path: raw.module_path,
@@ -2771,9 +2818,13 @@ pub(crate) fn load_v2_discovered(
         }
         cfg.entry_module = Some(entry);
     }
+    if let Some(std_flag) = raw.std.as_deref() {
+        validate_language_standard(&discovered_profile, std_flag)?;
+    }
     cfg.stdlib = raw.stdlib.unwrap_or(true);
     cfg.schema_version = Some(MANIFEST_SCHEMA_VERSION);
     cfg.abi = Some(abi);
     cfg.target_triple = workspace_triple;
+    cfg.std = raw.std;
     Ok(input)
 }

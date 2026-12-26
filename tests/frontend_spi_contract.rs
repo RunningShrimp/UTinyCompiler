@@ -570,4 +570,89 @@ fn test_v2_lang_std_01_canonical_languages_with_std() {
         go22.snapshot_id, go27.snapshot_id,
         "changing --std must alter snapshot_id for cache invalidation"
     );
+
+    // 4. Review fix #1: unknown `--std` and `--std` on unsupported profiles emit E-PROJECT-MANIFEST.
+    let bad_c_std = ProjectInput::from_manifest_file(&c23_manifest)
+        .expect("load c manifest")
+        .with_language_standard(Some("c99".to_owned()));
+    let bad_c_out = Session::new().check(&bad_c_std);
+    assert!(!bad_c_out.ok, "unknown C --std must fail");
+    assert!(
+        bad_c_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-PROJECT-MANIFEST"),
+        "expected E-PROJECT-MANIFEST for --std c99: {:#?}",
+        bad_c_out.diagnostics
+    );
+
+    proj.write("main.py", "print(1)\n");
+    let py_manifest = proj.write(
+        "py.json",
+        r#"{"language_profile":"python","target":"native","files":["main.py"]}"#,
+    );
+    let bad_py_std = ProjectInput::from_manifest_file(&py_manifest)
+        .expect("load py manifest")
+        .with_language_standard(Some("3.12".to_owned()));
+    let bad_py_out = Session::new().check(&bad_py_std);
+    assert!(!bad_py_out.ok, "unsupported python --std must fail");
+    assert!(
+        bad_py_out
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-PROJECT-MANIFEST"),
+        "expected E-PROJECT-MANIFEST for python --std: {:#?}",
+        bad_py_out.diagnostics
+    );
+
+    // 5. Review fix #2: legacy 0.2 manifest rejects `"std"` field and `with_language_standard`
+    // does NOT silently flip `stdlib` to `true`.
+    let legacy_manifest = proj.write(
+        "legacy_c.json",
+        r#"{"language_profile":"c11/0.2","target":"native","files":["c23.c"],"std":"c23"}"#,
+    );
+    let legacy_err = ProjectInput::from_manifest_file(&legacy_manifest)
+        .expect_err("legacy 0.2 manifest must reject std field");
+    assert_eq!(legacy_err.code, "E-PROJECT-MANIFEST");
+    let legacy_clean = proj.write(
+        "legacy_clean.json",
+        r#"{"language_profile":"c11/0.2","target":"native","files":["c23.c"]}"#,
+    );
+    let upgraded = ProjectInput::from_manifest_file(&legacy_clean)
+        .expect("load clean 0.2 manifest")
+        .with_language_standard(Some("c23".to_owned()));
+    assert!(
+        !upgraded.workspace.expect("workspace created").stdlib,
+        "with_language_standard must not silently enable stdlib on legacy 0.2 manifests"
+    );
+
+    // 6. Review fix #3: discovery-based v1/v2 manifests propagate `"std"`.
+    proj.write("go.mod", "module example.com/stdtest\ngo 1.22\n");
+    let disc_manifest = proj.write(
+        "disc_go.json",
+        r#"{"language_profile":"go","target":"native","discovery":"go_mod","std":"go1.27"}"#,
+    );
+    let disc_in = ProjectInput::from_manifest_file(&disc_manifest).expect("load disc v1");
+    assert_eq!(
+        disc_in.workspace.as_ref().and_then(|w| w.std.as_deref()),
+        Some("go1.27")
+    );
+    let disc_v2 = proj.write(
+        "disc_go_v2.json",
+        r#"{"schema_version":2,"language_profile":"go","target":"native","target_triple":"x86_64-unknown-linux-gnu","discovery":"go_mod","std":"go1.27"}"#,
+    );
+    let disc_v2_in = ProjectInput::from_manifest_file(&disc_v2).expect("load disc v2");
+    assert_eq!(
+        disc_v2_in.workspace.as_ref().and_then(|w| w.std.as_deref()),
+        Some("go1.27")
+    );
+
+    // 7. Review fix #4: load_v1 normalizes alias vs canonical profile in mixed_profiles check.
+    let alias_ws = proj.write(
+        "alias_c.json",
+        r#"{"language_profile":"c","target":"native","modules":[{"id":"m1","language_profile":"c11/0.3","files":["gnu11.c"]}]}"#,
+    );
+    let alias_in = ProjectInput::from_manifest_file(&alias_ws)
+        .expect("c workspace with c11/0.3 module must not be treated as mixed-language");
+    assert_eq!(alias_in.workspace.expect("ws").modules.len(), 1);
 }

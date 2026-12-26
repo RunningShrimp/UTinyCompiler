@@ -236,8 +236,11 @@ fn c11_header_map(ws: &WorkspaceSnapshot) -> (BTreeMap<String, String>, BTreeMap
 
 fn collect_inlined_units(ws: &WorkspaceSnapshot, profile: &str) -> BTreeSet<String> {
     let mut sibling_files: BTreeSet<String> = BTreeSet::new();
+    let target_canonical = utiny_frontend_spi::profiles::canonical_profile(profile).0;
     for m in &ws.modules {
-        if m.language_profile == profile {
+        if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0
+            == target_canonical
+        {
             for f in &m.files {
                 sibling_files.insert(f.clone());
             }

@@ -258,6 +258,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     (
         "utiny-cli",
         &[
+            "clap",
             "serde_json",
             "utiny-abi",
             "utiny-backend",

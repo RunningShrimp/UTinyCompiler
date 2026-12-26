@@ -94,6 +94,8 @@ pub struct NativeBuildRequest {
     pub safety_checks: bool,
     pub cc_override: Option<std::path::PathBuf>,
     pub linker_override: Option<std::path::PathBuf>,
+    /// Optional explicit toolchain `--sysroot=<path>` forwarded to clang/cc.
+    pub sysroot: Option<std::path::PathBuf>,
     pub cache_dir: Option<std::path::PathBuf>,
     /// Extra `-L DIR` library search paths (AC-NATIVE-07).
     pub link_dirs: Vec<std::path::PathBuf>,
@@ -115,6 +117,7 @@ impl Default for NativeBuildRequest {
             safety_checks: true,
             cc_override: None,
             linker_override: None,
+            sysroot: None,
             cache_dir: None,
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
@@ -169,6 +172,7 @@ impl Session {
             sources: sources.clone(),
             cc_override: request.cc_override.clone(),
             linker_override: request.linker_override.clone(),
+            sysroot: request.sysroot.clone(),
             link_dirs: request.link_dirs.clone(),
             link_libs: request.link_libs.clone(),
             target_triple: request.target_triple.clone(),

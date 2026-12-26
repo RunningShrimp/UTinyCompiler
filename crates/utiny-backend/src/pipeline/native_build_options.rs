@@ -17,6 +17,8 @@ pub struct NativeBuildOptions {
     /// Optional explicit native linker override (`--linker`); when absent the
     /// probed compiler driver links by default.
     pub linker_override: Option<PathBuf>,
+    /// Optional explicit toolchain `--sysroot=<path>` forwarded to clang/cc.
+    pub sysroot: Option<PathBuf>,
     /// Extra `-L DIR` library search paths forwarded to the linker (AC-NATIVE-07).
     pub link_dirs: Vec<PathBuf>,
     /// Extra `-l LIB` library names forwarded to the linker (AC-NATIVE-07).
@@ -37,6 +39,7 @@ impl Default for NativeBuildOptions {
             sources: BTreeMap::new(),
             cc_override: None,
             linker_override: None,
+            sysroot: None,
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
             target_triple: None,
@@ -206,7 +209,7 @@ pub(super) fn discover_driver(opts: &NativeBuildOptions) -> DiagnosticResult<Too
     ToolchainDriver::discover(ToolchainOptions {
         cc_override: opts.cc_override.clone(),
         linker_override: opts.linker_override.clone(),
+        sysroot: opts.sysroot.clone(),
         target_triple_override: opts.target_triple.clone(),
-        ..ToolchainOptions::default()
     })
 }

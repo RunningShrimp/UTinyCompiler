@@ -489,3 +489,84 @@ fn test_v2_deny_warn_01_safety_checks_off_blocks_publish() {
         "--deny-warnings must block publishing --out artifact"
     );
 }
+
+/// TEST-V2-CLI-STD-SYSROOT: verify `--std` overrides the workspace standard
+/// and changes the snapshot digest, and `--sysroot` is forwarded to the host
+/// compiler driver (`--sysroot=<path>`).
+#[test]
+fn test_v2_cli_std_and_sysroot_flags_are_wired() {
+    let project = Project::new("c", "main.c", "int main(void) { return 7; }\n");
+
+    let default_check = project.command(&["check", "--manifest", "project.json"], 0);
+    let c23_check = project.command(&["check", "--manifest", "project.json", "--std", "c23"], 0);
+    let default_out = String::from_utf8(default_check.stdout).unwrap();
+    let c23_out = String::from_utf8(c23_check.stdout).unwrap();
+    assert_ne!(
+        default_out.trim(),
+        c23_out.trim(),
+        "--std c23 must produce a distinct snapshot_id: default={default_out:?} c23={c23_out:?}"
+    );
+
+    let gnu11_build = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--std",
+            "gnu11",
+            "--out",
+            "gnu11.bin",
+        ],
+        0,
+    );
+    assert!(
+        String::from_utf8(gnu11_build.stdout)
+            .unwrap()
+            .contains("target: native")
+    );
+    let executed = Command::new(project.0.join("gnu11.bin")).output().unwrap();
+    assert_eq!(executed.status.code(), Some(7));
+
+    // Confirm `--sysroot` forwards `--sysroot=<path>` to the compiler driver by
+    // checking that a fake `--cc` wrapper records the argument.
+    let log_path = project.0.join("cc-args.txt");
+    let fake_cc = project.0.join("fake-cc.sh");
+    fs::write(
+        &fake_cc,
+        format!(
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" >> '{}'\nexec clang \"$@\"\n",
+            log_path.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&fake_cc).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_cc, perms).unwrap();
+    }
+    let fake_sysroot = project.0.join("custom-sysroot");
+    let _ = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--cc",
+            fake_cc.to_str().unwrap(),
+            "--sysroot",
+            fake_sysroot.to_str().unwrap(),
+            "--emit",
+            "obj",
+            "--out",
+            "main.o",
+        ],
+        0,
+    );
+    let logged = fs::read_to_string(&log_path).unwrap_or_default();
+    let expected_flag = format!("--sysroot={}", fake_sysroot.display());
+    assert!(
+        logged.lines().any(|line| line == expected_flag),
+        "expected {expected_flag} in compiler invocations, got:\n{logged}"
+    );
+}

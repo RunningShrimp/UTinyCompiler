@@ -56,6 +56,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 object = { version = "0.41", default-features = false, features = ["read_core", "write_std", "archive", "elf", "macho"] }
 rayon = "1.10"
 salsa = "=0.28.2"

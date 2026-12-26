@@ -66,8 +66,8 @@ pub fn build_native_modular(
     let driver = ToolchainDriver::discover(ToolchainOptions {
         cc_override: opts.cc_override.clone(),
         linker_override: opts.linker_override.clone(),
+        sysroot: opts.sysroot.clone(),
         target_triple_override: opts.target_triple.clone(),
-        ..ToolchainOptions::default()
     })?;
     let mut runtime_archives: Vec<PathBuf> = Vec::new();
     for comp in &comps {

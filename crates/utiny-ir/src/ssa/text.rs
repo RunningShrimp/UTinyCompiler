@@ -1,0 +1,186 @@
+//! Deterministic human-readable text printer for SSA IR v3 modules.
+
+use std::fmt::Write;
+
+use crate::ssa::arena::{SymbolRef, TypeId};
+use crate::ssa::inst::{GepIndex, Inst, Term};
+use crate::ssa::module::SsaModuleData;
+use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
+
+pub fn dump_ssa_module(module: &SsaModuleData) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "module \"{}\" target \"{}\"",
+        module.module_id, module.target_triple
+    );
+    for (id, g) in module.globals.iter() {
+        let _ = writeln!(
+            out,
+            "global @{} (g{id}) {:?} {}",
+            g.name,
+            g.linkage,
+            fmt_ty(&module.types, g.ty)
+        );
+    }
+    for (fid, f) in module.functions.iter() {
+        let params = f
+            .params
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} %v{}: {}",
+                    p.name,
+                    p.value.0,
+                    fmt_ty(&module.types, p.ty)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "func @{} (f{fid}) ({params}) -> {} {{",
+            f.name,
+            fmt_ty(&module.types, f.ret_ty)
+        );
+        for (bid, b) in f.blocks.iter() {
+            let _ = writeln!(out, "  b{bid} ({}):", b.name);
+            for node in &b.insts {
+                let _ = write!(out, "    %v{} = ", node.result.0);
+                write_inst(&mut out, &module.types, node.result_ty, &node.inst);
+                out.push('\n');
+            }
+            let _ = write!(out, "    ");
+            write_term(&mut out, &b.term);
+            out.push('\n');
+        }
+        out.push_str("}\n");
+    }
+    out
+}
+
+fn fmt_ty(tt: &SsaTypeTable, ty: TypeId) -> String {
+    match tt.get(ty) {
+        Some(SsaType::Void) => "void".to_owned(),
+        Some(SsaType::Int { bits }) => format!("i{bits}"),
+        Some(SsaType::Float(FloatKind::F32)) => "f32".to_owned(),
+        Some(SsaType::Float(FloatKind::F64)) => "f64".to_owned(),
+        Some(SsaType::Ptr) => "ptr".to_owned(),
+        Some(SsaType::Array { elem, len }) => format!("[{len} x {}]", fmt_ty(tt, *elem)),
+        Some(SsaType::Struct {
+            name: Some(name), ..
+        }) => format!("%{name}"),
+        Some(SsaType::Struct { name: None, .. }) => format!("struct#{}", ty.0),
+        Some(SsaType::Func { ret, .. }) => format!("fn(...) -> {}", fmt_ty(tt, *ret)),
+        None => format!("?t{}", ty.0),
+    }
+}
+
+fn write_inst(out: &mut String, tt: &SsaTypeTable, res_ty: TypeId, inst: &Inst) {
+    match inst {
+        Inst::ConstInt { ty, value } => {
+            let _ = write!(out, "const_int {} {value}", fmt_ty(tt, *ty));
+        }
+        Inst::ConstFloat { ty, bits } => {
+            let _ = write!(out, "const_float {} 0x{bits:x}", fmt_ty(tt, *ty));
+        }
+        Inst::ConstNull => out.push_str("const_null ptr"),
+        Inst::ConstAddr { sym } => match sym {
+            SymbolRef::Func(fid) => {
+                let _ = write!(out, "const_addr f{}", fid.0);
+            }
+            SymbolRef::Global(gid) => {
+                let _ = write!(out, "const_addr g{}", gid.0);
+            }
+        },
+        Inst::BinOp { op, lhs, rhs } => {
+            let _ = write!(
+                out,
+                "{op:?} {} %v{}, %v{}",
+                fmt_ty(tt, res_ty),
+                lhs.0,
+                rhs.0
+            );
+        }
+        Inst::Phi { incoming } => {
+            let edges = incoming
+                .iter()
+                .map(|(bb, val)| format!("[b{}: %v{}]", bb.0, val.0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(out, "phi {} {edges}", fmt_ty(tt, res_ty));
+        }
+        Inst::Gep { base, indices, .. } => {
+            let idx = indices
+                .iter()
+                .map(|i| match i {
+                    GepIndex::Field(n) => format!(".{n}"),
+                    GepIndex::Elem(v) => format!("[%v{}]", v.0),
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            let _ = write!(out, "gep %v{}{idx}", base.0);
+        }
+        Inst::Call { callee, args } => {
+            let a = args
+                .iter()
+                .map(|v| format!("%v{}", v.0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(out, "call f{}({a})", callee.0);
+        }
+        other => {
+            let _ = write!(out, "{other:?}");
+        }
+    }
+}
+
+fn write_term(out: &mut String, term: &Term) {
+    match term {
+        Term::Br(bb) => {
+            let _ = write!(out, "br b{}", bb.0);
+        }
+        Term::CondBr {
+            cond,
+            then_bb,
+            else_bb,
+        } => {
+            let _ = write!(out, "cond_br %v{}, b{}, b{}", cond.0, then_bb.0, else_bb.0);
+        }
+        Term::Switch {
+            scrutinee,
+            default_bb,
+            cases,
+        } => {
+            let _ = write!(
+                out,
+                "switch %v{} default b{} ({} cases)",
+                scrutinee.0,
+                default_bb.0,
+                cases.len()
+            );
+        }
+        Term::CallBr {
+            result,
+            normal,
+            indirect,
+            ..
+        } => {
+            let _ = write!(
+                out,
+                "callbr %v{} -> b{} ({} indirect)",
+                result.0,
+                normal.0,
+                indirect.len()
+            );
+        }
+        Term::Ret(Some(v)) => {
+            let _ = write!(out, "ret %v{}", v.0);
+        }
+        Term::Ret(None) => out.push_str("ret void"),
+        Term::Unreachable => out.push_str("unreachable"),
+        Term::Trap(code) => {
+            let _ = write!(out, "trap {code:?}");
+        }
+    }
+}

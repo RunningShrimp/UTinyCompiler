@@ -153,6 +153,106 @@ pub(super) fn add_ir_verify_rules(reg: &mut ExplainRegistry) {
                 "IR loads a local slot that is not definitely initialized",
                 "profiles requiring definite initialization must write every local slot before reading it",
             ),
+            (
+                "E-SSA-ASM",
+                "invalid inline assembly template in SSA IR v3",
+                "InlineAsm and CallBr instructions require a non-empty template string",
+            ),
+            (
+                "E-SSA-ASM-TYPE",
+                "inline assembly operand count or type mismatch in SSA IR v3",
+                "InlineAsmPayload.args and arg_types must have equal length and matching SSA value types",
+            ),
+            (
+                "E-SSA-BLOCK-OOB",
+                "SSA IR v3 block reference out of bounds",
+                "every BlockId in entry, terminators, CallBr indirect targets, and Phi edges must exist in func.blocks",
+            ),
+            (
+                "E-SSA-CALL",
+                "invalid SSA IR v3 call target, symbol, or signature",
+                "Call, CallIndirect, and ConstAddr must reference valid symbols with matching argument and return types",
+            ),
+            (
+                "E-SSA-DOMINANCE",
+                "SSA value does not dominate its use site",
+                "every SSA register definition must strictly dominate all instruction/terminator uses and dominate predecessor ends for Phi edges",
+            ),
+            (
+                "E-SSA-FUNC",
+                "malformed SSA IR v3 function or duplicate value definition",
+                "function definitions must have unique external names, valid entry/signature types, and single-assignment ValueDef records",
+            ),
+            (
+                "E-SSA-GEP",
+                "invalid SSA IR v3 GEP base or index",
+                "Gep requires a Ptr base/result, sized base_ty, integer Elem indices, and in-bounds struct Field indices",
+            ),
+            (
+                "E-SSA-GLOBAL",
+                "malformed SSA IR v3 global variable or initializer",
+                "globals require unique external names, sized non-void types, and matching static initializers with valid symbol references",
+            ),
+            (
+                "E-SSA-LINK-DUP",
+                "duplicate external symbol during SSA IR v3 linking",
+                "two modules cannot both define an External symbol with the same name; use Internal or Weak linkage where appropriate",
+            ),
+            (
+                "E-SSA-LINK-EMPTY",
+                "cannot link an empty set of SSA IR v3 modules",
+                "link_ssa_modules requires at least one verified SsaModule input",
+            ),
+            (
+                "E-SSA-LINK-TARGET",
+                "target triple mismatch during SSA IR v3 linking",
+                "all modules passed to link_ssa_modules must share the exact same target triple",
+            ),
+            (
+                "E-SSA-PHI-DUP-PRED",
+                "duplicate predecessor edge in SSA Phi node",
+                "each reachable predecessor block may appear at most once in a Phi incoming list",
+            ),
+            (
+                "E-SSA-PHI-MISSING-PRED",
+                "SSA Phi node is missing a reachable predecessor edge",
+                "every reachable CFG predecessor of a block must appear in each Phi node at the top of that block",
+            ),
+            (
+                "E-SSA-PHI-PLACEMENT",
+                "SSA Phi instruction appears after a non-Phi instruction",
+                "all Phi nodes must be grouped contiguously at the beginning of their basic block",
+            ),
+            (
+                "E-SSA-PHI-PRED",
+                "SSA Phi references a non-predecessor block",
+                "every Phi incoming block must be a reachable CFG predecessor of the block containing the Phi",
+            ),
+            (
+                "E-SSA-RET",
+                "SSA return terminator does not match function return type",
+                "Ret(None) is valid only for Void functions; Ret(Some(v)) must match func.ret_ty",
+            ),
+            (
+                "E-SSA-TARGET",
+                "unsupported target triple in SSA IR v3 module",
+                "SsaModule.target_triple must match a supported TargetSpec in utiny-abi",
+            ),
+            (
+                "E-SSA-TYPE",
+                "SSA IR v3 instruction or terminator type mismatch",
+                "every SSA instruction operand and result must satisfy the type rules of its opcode",
+            ),
+            (
+                "E-SSA-TYPE-TABLE",
+                "invalid SSA IR v3 type table entry or cycle",
+                "SsaTypeTable requires integer widths in 1..=128, non-void elements/fields/params, bounded nesting, and no by-value cycles",
+            ),
+            (
+                "E-SSA-UNDEF-VALUE",
+                "SSA IR v3 references an undefined ValueId",
+                "every ValueId used by an instruction, Phi, or terminator must be allocated in func.values",
+            ),
         ],
     );
 

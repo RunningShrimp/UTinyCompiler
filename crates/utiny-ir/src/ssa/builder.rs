@@ -1,0 +1,200 @@
+//! Ergonomic builders for constructing `SsaModule<Unverified>` instances.
+
+use utiny_base::diagnostic::SourceSpan;
+
+use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, TypeId, ValueId};
+use crate::ssa::inst::{CallingConv, DebugLoc, Inst, InstNode, Linkage, Term};
+use crate::ssa::module::{
+    DebugSubprogram, GlobalData, SsaBlock, SsaFunction, SsaModule, SsaModuleData, SsaParam,
+    Unverified, ValueDef, ValueKind,
+};
+use crate::ssa::types::SsaType;
+
+/// Module-level SSA IR v3 builder.
+pub struct SsaModuleBuilder {
+    data: SsaModuleData,
+}
+
+impl SsaModuleBuilder {
+    pub fn new(module_id: impl Into<String>, target_triple: impl Into<String>) -> Self {
+        Self {
+            data: SsaModuleData::new(module_id, target_triple),
+        }
+    }
+
+    pub fn set_source_file(&mut self, path: impl Into<String>) {
+        self.data.source_file = Some(path.into());
+    }
+
+    pub fn intern_type(&mut self, ty: SsaType) -> TypeId {
+        self.data.types.intern(ty)
+    }
+
+    pub fn add_global(&mut self, global: GlobalData) -> GlobalId {
+        GlobalId(self.data.globals.alloc(global))
+    }
+
+    pub fn declare_function(
+        &mut self,
+        name: impl Into<String>,
+        calling_conv: CallingConv,
+        param_types: Vec<TypeId>,
+        ret_ty: TypeId,
+        variadic: bool,
+    ) -> FuncId {
+        let mut values = Arena::new();
+        let params = param_types
+            .into_iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let value = ValueId(values.alloc(ValueDef {
+                    ty,
+                    kind: ValueKind::Param { index: i as u32 },
+                }));
+                SsaParam {
+                    name: format!("p{i}"),
+                    ty,
+                    value,
+                }
+            })
+            .collect();
+        FuncId(self.data.functions.alloc(SsaFunction {
+            name: name.into(),
+            linkage: Linkage::ExternDecl,
+            calling_conv,
+            params,
+            ret_ty,
+            variadic,
+            section: None,
+            is_declaration: true,
+            blocks: Arena::new(),
+            values,
+            entry: None,
+            span: None,
+            debug_subprogram: None,
+        }))
+    }
+
+    pub fn begin_function(
+        &mut self,
+        name: impl Into<String>,
+        linkage: Linkage,
+        calling_conv: CallingConv,
+        params: Vec<(&str, TypeId)>,
+        ret_ty: TypeId,
+        variadic: bool,
+    ) -> FuncBuilder {
+        let mut values = Arena::new();
+        let ssa_params = params
+            .into_iter()
+            .enumerate()
+            .map(|(i, (pname, ty))| {
+                let value = ValueId(values.alloc(ValueDef {
+                    ty,
+                    kind: ValueKind::Param { index: i as u32 },
+                }));
+                SsaParam {
+                    name: pname.to_owned(),
+                    ty,
+                    value,
+                }
+            })
+            .collect();
+        FuncBuilder {
+            func: SsaFunction {
+                name: name.into(),
+                linkage,
+                calling_conv,
+                params: ssa_params,
+                ret_ty,
+                variadic,
+                section: None,
+                is_declaration: false,
+                blocks: Arena::new(),
+                values,
+                entry: None,
+                span: None,
+                debug_subprogram: None,
+            },
+        }
+    }
+
+    pub fn finish_function(&mut self, builder: FuncBuilder) -> FuncId {
+        FuncId(self.data.functions.alloc(builder.func))
+    }
+
+    pub fn finish(self) -> SsaModule<Unverified> {
+        SsaModule::from_data(self.data)
+    }
+}
+
+/// Function-level SSA IR v3 builder maintaining consistent `ValueDef` records.
+pub struct FuncBuilder {
+    func: SsaFunction,
+}
+
+impl FuncBuilder {
+    pub fn param_value(&self, index: usize) -> ValueId {
+        self.func.params[index].value
+    }
+
+    pub fn set_section(&mut self, section: impl Into<String>) {
+        self.func.section = Some(section.into());
+    }
+
+    pub fn set_debug_subprogram(&mut self, dbg: DebugSubprogram) {
+        self.func.debug_subprogram = Some(dbg);
+    }
+
+    pub fn new_block(&mut self, name: impl Into<String>) -> BlockId {
+        BlockId(self.func.blocks.alloc(SsaBlock {
+            name: name.into(),
+            insts: Vec::new(),
+            term: Term::Unreachable,
+        }))
+    }
+
+    pub fn set_entry(&mut self, block: BlockId) {
+        self.func.entry = Some(block);
+    }
+
+    pub fn alloc_value(&mut self, ty: TypeId, kind: ValueKind) -> ValueId {
+        ValueId(self.func.values.alloc(ValueDef { ty, kind }))
+    }
+
+    pub fn emit(&mut self, block: BlockId, result_ty: TypeId, inst: Inst) -> ValueId {
+        self.emit_with_loc(block, result_ty, inst, None, None)
+    }
+
+    pub fn emit_with_loc(
+        &mut self,
+        block: BlockId,
+        result_ty: TypeId,
+        inst: Inst,
+        span: Option<SourceSpan>,
+        debug_loc: Option<DebugLoc>,
+    ) -> ValueId {
+        let index = self
+            .func
+            .blocks
+            .get(block.0)
+            .expect("block must exist")
+            .insts
+            .len() as u32;
+        let result = self.alloc_value(result_ty, ValueKind::Inst { block, index });
+        let bb = self.func.blocks.get_mut(block.0).expect("block must exist");
+        bb.insts.push(InstNode {
+            inst,
+            result,
+            result_ty,
+            span,
+            debug_loc,
+        });
+        result
+    }
+
+    pub fn terminate(&mut self, block: BlockId, term: Term) {
+        let bb = self.func.blocks.get_mut(block.0).expect("block must exist");
+        bb.term = term;
+    }
+}

@@ -1,0 +1,237 @@
+//! SSA module, global, function, block, and sealed Typestate markers (`Unverified` / `Verified`).
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::{Deserialize, Serialize};
+use utiny_base::diagnostic::SourceSpan;
+
+use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, SymbolRef, TypeId, ValueId};
+use crate::ssa::inst::{CallingConv, InstNode, Linkage, Term};
+use crate::ssa::text::dump_ssa_module;
+use crate::ssa::types::SsaTypeTable;
+
+/// Typestate marker for an SSA module that has not yet passed `verify_ssa`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unverified;
+
+/// Sealed typestate marker constructed solely by `verify_ssa`.
+#[derive(Debug, Clone, Copy)]
+pub struct Verified(pub(crate) ());
+
+/// Static initializer for a module-level global variable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GlobalInit {
+    ZeroInit,
+    Bytes(Vec<u8>),
+    Int { ty: TypeId, value: u128 },
+    Float { ty: TypeId, bits: u64 },
+    SymbolAddr(SymbolRef),
+    Aggregate(Vec<GlobalInit>),
+    Extern,
+}
+
+/// Module-level global variable or constant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalData {
+    pub name: String,
+    pub ty: TypeId,
+    pub linkage: Linkage,
+    pub is_const: bool,
+    pub align: u32,
+    pub section: Option<String>,
+    pub init: GlobalInit,
+    pub span: Option<SourceSpan>,
+}
+
+/// Function-level debug metadata for DWARF5 `!DISubprogram` emission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugSubprogram {
+    pub name: String,
+    pub file: String,
+    pub line: u32,
+}
+
+/// Typed SSA function parameter bound to a unique `ValueId`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SsaParam {
+    pub name: String,
+    pub ty: TypeId,
+    pub value: ValueId,
+}
+
+/// Origin of a defined SSA value inside a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ValueKind {
+    Param { index: u32 },
+    Inst { block: BlockId, index: u32 },
+    CallBrResult { block: BlockId },
+}
+
+/// Type and defining site metadata for a single `ValueId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueDef {
+    pub ty: TypeId,
+    pub kind: ValueKind,
+}
+
+/// Single-entry basic block containing contiguous `Phi` nodes, instructions, and one terminator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SsaBlock {
+    pub name: String,
+    pub insts: Vec<InstNode>,
+    pub term: Term,
+}
+
+/// Single SSA function definition or external declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SsaFunction {
+    pub name: String,
+    pub linkage: Linkage,
+    pub calling_conv: CallingConv,
+    pub params: Vec<SsaParam>,
+    pub ret_ty: TypeId,
+    pub variadic: bool,
+    pub section: Option<String>,
+    pub is_declaration: bool,
+    pub blocks: Arena<SsaBlock>,
+    pub values: Arena<ValueDef>,
+    pub entry: Option<BlockId>,
+    pub span: Option<SourceSpan>,
+    pub debug_subprogram: Option<DebugSubprogram>,
+}
+
+/// Backing data container shared by `SsaModule<Unverified>` and `SsaModule<Verified>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SsaModuleData {
+    pub module_id: String,
+    pub target_triple: String,
+    pub source_file: Option<String>,
+    pub types: SsaTypeTable,
+    pub globals: Arena<GlobalData>,
+    pub functions: Arena<SsaFunction>,
+}
+
+impl SsaModuleData {
+    pub fn new(module_id: impl Into<String>, target_triple: impl Into<String>) -> Self {
+        Self {
+            module_id: module_id.into(),
+            target_triple: target_triple.into(),
+            source_file: None,
+            types: SsaTypeTable::new(),
+            globals: Arena::new(),
+            functions: Arena::new(),
+        }
+    }
+
+    pub fn global(&self, id: GlobalId) -> Option<&GlobalData> {
+        self.globals.get(id.0)
+    }
+
+    pub fn function(&self, id: FuncId) -> Option<&SsaFunction> {
+        self.functions.get(id.0)
+    }
+}
+
+/// Typestate-gated SSA IR v3 module; only `SsaModule<Verified>` enters optimization/codegen.
+#[derive(Debug, Clone)]
+pub struct SsaModule<S = Unverified> {
+    data: SsaModuleData,
+    _state: PhantomData<S>,
+}
+
+impl SsaModule<Unverified> {
+    pub fn new(module_id: impl Into<String>, target_triple: impl Into<String>) -> Self {
+        Self::from_data(SsaModuleData::new(module_id, target_triple))
+    }
+
+    pub fn from_data(data: SsaModuleData) -> Self {
+        Self {
+            data,
+            _state: PhantomData,
+        }
+    }
+
+    pub fn data(&self) -> &SsaModuleData {
+        &self.data
+    }
+
+    pub fn data_mut(&mut self) -> &mut SsaModuleData {
+        &mut self.data
+    }
+
+    pub fn into_data(self) -> SsaModuleData {
+        self.data
+    }
+
+    pub fn types(&self) -> &SsaTypeTable {
+        &self.data.types
+    }
+
+    pub fn types_mut(&mut self) -> &mut SsaTypeTable {
+        &mut self.data.types
+    }
+
+    pub fn globals(&self) -> &Arena<GlobalData> {
+        &self.data.globals
+    }
+
+    pub fn globals_mut(&mut self) -> &mut Arena<GlobalData> {
+        &mut self.data.globals
+    }
+
+    pub fn functions(&self) -> &Arena<SsaFunction> {
+        &self.data.functions
+    }
+
+    pub fn functions_mut(&mut self) -> &mut Arena<SsaFunction> {
+        &mut self.data.functions
+    }
+}
+
+impl SsaModule<Verified> {
+    pub(crate) fn from_verified_data(data: SsaModuleData) -> Self {
+        Self {
+            data,
+            _state: PhantomData,
+        }
+    }
+
+    pub fn data(&self) -> &SsaModuleData {
+        &self.data
+    }
+
+    pub fn types(&self) -> &SsaTypeTable {
+        &self.data.types
+    }
+
+    pub fn globals(&self) -> &Arena<GlobalData> {
+        &self.data.globals
+    }
+
+    pub fn functions(&self) -> &Arena<SsaFunction> {
+        &self.data.functions
+    }
+
+    pub fn module_id(&self) -> &str {
+        &self.data.module_id
+    }
+
+    pub fn target_triple(&self) -> &str {
+        &self.data.target_triple
+    }
+
+    pub fn source_file(&self) -> Option<&str> {
+        self.data.source_file.as_deref()
+    }
+
+    pub fn into_unverified(self) -> SsaModule<Unverified> {
+        SsaModule::from_data(self.data)
+    }
+}
+
+impl<S> fmt::Display for SsaModule<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&dump_ssa_module(&self.data))
+    }
+}

@@ -1,3 +1,4 @@
+pub mod ssa;
 pub mod v2;
 
 /// Maximum local slots per function across IR v2 verification and frontends.

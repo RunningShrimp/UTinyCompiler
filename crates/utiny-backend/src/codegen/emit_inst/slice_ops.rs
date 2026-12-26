@@ -86,20 +86,29 @@ impl<'e, 'a> FuncCodegen<'e, 'a> {
                 let ncopy = self.v();
                 self.line(format!("{ncopy} = mul i64 {sl}, {esize}"));
                 self.em.decl("declare ptr @memcpy(ptr, ptr, i64)");
+                // Guard against memcpy(npp, NULL, 0) on nil-slice append (C11 7.24.1p2 / UBSan).
+                let has_copy = self.v();
+                self.line(format!("{has_copy} = icmp sgt i64 {ncopy}, 0"));
+                self.line(format!(
+                    "br i1 {has_copy}, label %gcopy{n}, label %gdone{n}"
+                ));
+                let _ = writeln!(self.out, "gcopy{n}:");
                 self.line(format!(
                     "call ptr @memcpy(ptr {npp}, ptr {sp}, i64 {ncopy})"
                 ));
+                self.line(format!("br label %gdone{n}"));
+                let _ = writeln!(self.out, "gdone{n}:");
                 self.line(format!("br label %merge{n}"));
                 let _ = writeln!(self.out, "keep{n}:");
                 self.line(format!("br label %merge{n}"));
                 let _ = writeln!(self.out, "merge{n}:");
                 let fp = self.v();
                 self.line(format!(
-                    "{fp} = phi ptr [ {npp}, %grow{n} ], [ {sp}, %keep{n} ]"
+                    "{fp} = phi ptr [ {npp}, %gdone{n} ], [ {sp}, %keep{n} ]"
                 ));
                 let fc = self.v();
                 self.line(format!(
-                    "{fc} = phi i64 [ {nc2}, %grow{n} ], [ {sc}, %keep{n} ]"
+                    "{fc} = phi i64 [ {nc2}, %gdone{n} ], [ {sc}, %keep{n} ]"
                 ));
                 let g = self.v();
                 self.line(format!(

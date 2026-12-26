@@ -1,9 +1,10 @@
-//! TEST-LAYOUT-01 … TEST-LAYOUT-06: crate and file layout of the frontends.
+//! TEST-LAYOUT-01 … TEST-LAYOUT-04, TEST-LAYOUT-06: crate layout of the frontends.
 //!
 //! The frontends are ten workspace-internal crates behind the
-//! `utiny-frontends` facade (`ADR-019`). These tests pin that layout by
-//! reading the workspace manifests and the source tree directly; no
-//! subprocess is spawned and no file is written.
+//! `utiny-frontends` facade (`ADR-019`). These tests pin that layout and the
+//! built-in profile registry by reading the workspace manifests and the source
+//! tree directly; no subprocess is spawned and no file is written.
+//! (`TEST-LAYOUT-05` 300-line rule repealed under Constitution v2.0 C7/C11.)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -12,10 +13,6 @@ use std::path::Path;
 
 use utiny_frontends::graph::{find_cycles, topo_layers_deps_first};
 use utiny_frontends::registry::FrontendRegistry;
-
-/// TEST-LAYOUT-05, the 300-line rule of the files, with the files registered
-/// as exceptions.
-mod frontend_oversize;
 
 /// Crates the frontends are split into. Each entry lists every crate it may
 /// depend on besides `utiny-core` and `utiny-ir` (IC-5: no third-party crate

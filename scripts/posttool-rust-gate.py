@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""PostToolUse gate: 300-line ratchet + rustfmt --check for edited Rust sources.
+"""PostToolUse gate: rustfmt --check for edited Rust sources.
 
-Contract (T16 · OPT-03):
+Contract (Constitution v2.0 C7/C11; 300-line ratchet repealed):
 - Scope: `crates/*/src/**/*.rs` and root `src/**/*.rs` only.
-- Line ratchet: 300 lines unless the path is registered with a higher cap in
-  tests/crate_file_layout.rs (single source of truth, parsed live).
 - Formatting: `rustfmt --check --edition 2024` must pass.
 - Exit 2 feeds the message back to the editor agent; exit 0 is silent.
 - Budget: <1s per invocation (no cargo invocation).
@@ -13,24 +11,11 @@ Contract (T16 · OPT-03):
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import PurePosixPath
 
-LIMIT = 300
-CAPS_RE = re.compile(r'\(\s*"([^"]+\.rs)"\s*,\s*(\d+)\s*,')
 EXCLUDED_ROOTS = ("tests", "target", "docs", "scripts")
-
-
-def registered_caps(root: str) -> dict[str, int]:
-    table = os.path.join(root, "tests", "crate_file_layout.rs")
-    try:
-        with open(table, "r", encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError:
-        return {}
-    return {path: int(cap) for path, cap in CAPS_RE.findall(text)}
 
 
 def in_scope(rel: str) -> bool:
@@ -63,21 +48,6 @@ def main() -> int:
     rel = os.path.relpath(resolved, root)
     if not in_scope(rel) or not os.path.isfile(resolved):
         return 0
-
-    with open(resolved, "r", encoding="utf-8", errors="replace") as handle:
-        lines = sum(1 for _ in handle)
-
-    cap = registered_caps(root).get(rel, LIMIT)
-    if lines > cap:
-        registered = "" if cap != LIMIT else " (unregistered, default ratchet)"
-        print(
-            f"{rel}: {lines} lines exceeds the {cap}-line ratchet{registered}. "
-            f"Split the file along a responsibility boundary; to register a "
-            f"temporary cap, add ('{rel}', <cap>, <reason>) to "
-            f"tests/crate_file_layout.rs and justify it.",
-            file=sys.stderr,
-        )
-        return 2
 
     fmt = subprocess.run(
         ["rustfmt", "--check", "--edition", "2024", resolved],

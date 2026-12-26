@@ -1,39 +1,33 @@
-//! TEST-LAYOUT-07 … TEST-LAYOUT-08: the 300-line rule in every other crate.
+//! TEST-LAYOUT-09, TEST-ARCH-03, TEST-ARCH-04: workspace dependency whitelist
+//! and architecture boundary ratchets.
 //!
-//! `ADR-019` limits the files of the ten frontend crates to 300 lines
-//! (TEST-LAYOUT-05, `tests/frontend_crate_layout.rs`). These two tests
-//! extend the rule to the `src/` tree of every other member of the workspace
-//! (`docs/coding/style-and-naming.md`, rule L6). They read the workspace
-//! manifest and the source tree directly; no subprocess is spawned and no
-//! file is written.
+//! `TEST-LAYOUT-07` and `TEST-LAYOUT-08` (the 300-line rule) were repealed
+//! under Constitution v2.0 C7/C11. This file now enforces:
+//! - `TEST-LAYOUT-09`: every workspace member's declared dependencies match the
+//!   approved whitelist.
+//! - `TEST-ARCH-03`: cross-file `use super::*;` glob ratio ratchet (target
+//!   `< 50‰` / `< 5%` in Wave 2).
+//! - `TEST-ARCH-04`: non-increasing ratchet on mechanical split filenames
+//!   (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
+//!
+//! They read the workspace manifest and source tree directly; no subprocess is
+//! spawned and no file is written.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// TEST-LAYOUT-07, the files registered as exceptions: each with the line
-/// count it had when it was registered, and the reason it is over the limit.
-mod crate_file_oversize;
+/// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files containing
+/// `use super::*;` / `pub use super::*;` / `pub(super) use super::*;`,
+/// measured in per-mille (exact integer ceil of baseline `937 / 1248 = 75.08%`).
+/// Wave 2 target: drive down below `50` (`< 5%`).
+const USE_SUPER_CEILING_PER_MILLE: usize = 751;
 
-/// The 300-line rule of `docs/coding/style-and-naming.md` (L6).
-const LIMIT: usize = 300;
-
-/// The crates TEST-LAYOUT-05 covers. Their files are not reported here a
-/// second time. A name that is misspelled here leaves its crate in this
-/// scan, where its registered files show up as violations.
-const FRONTEND_CRATES: [&str; 11] = [
-    "utiny-frontends",
-    "utiny-frontends-common",
-    "utiny-frontend-c",
-    "utiny-frontend-cpp",
-    "utiny-frontend-cpreproc",
-    "utiny-frontend-go",
-    "utiny-frontend-minilang",
-    "utiny-frontend-python",
-    "utiny-frontend-rust",
-    "utiny-frontend-spi",
-    "utiny-stdlib",
-];
+/// Non-increasing ratchet ceiling for `crates/*/src/**/*.rs` files with
+/// mechanical split names (`*_fn.rs`, `*_pub_fn.rs`, `*_[0-9].rs`).
+/// Baseline measured at Wave 0: `176` (`168` `*_fn.rs`, `2` `*_pub_fn.rs`,
+/// `6` `*_[0-9].rs`).
+const MECHANICAL_SPLIT_CEILING: usize = 176;
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -64,8 +58,8 @@ fn workspace_members(root: &Path) -> Vec<String> {
     entries
 }
 
-/// (path from the workspace root, lines) of every `.rs` file below `dir`.
-fn rust_files(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>) {
+/// (path from the workspace root, contents) of every `.rs` file below `dir`.
+fn rust_files(dir: &Path, root: &Path, out: &mut BTreeMap<String, String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -74,97 +68,150 @@ fn rust_files(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>) {
         if path.is_dir() {
             rust_files(&path, root, out);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let lines = fs::read_to_string(&path)
-                .map(|text| text.lines().count())
-                .unwrap_or(0);
+            let text = fs::read_to_string(&path).expect("read rust source file");
             let shown = path.strip_prefix(root).unwrap_or(&path);
-            out.insert(shown.to_string_lossy().into_owned(), lines);
+            out.insert(shown.to_string_lossy().into_owned(), text);
         }
     }
 }
 
-/// The `src/` files of every member outside the frontend crates, and what
-/// keeps either test from passing because the scan looked at nothing: a
-/// member without a single `.rs` file.
-fn other_crates(root: &Path) -> (BTreeMap<String, usize>, Vec<String>) {
+/// Every `.rs` file under `crates/*/src/**/*.rs` for workspace members.
+fn crate_src_files(root: &Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
-    let mut violations = Vec::new();
     for member in workspace_members(root) {
-        if FRONTEND_CRATES
-            .iter()
-            .any(|name| member == format!("crates/{name}"))
-        {
-            continue;
-        }
-        let before = files.len();
-        rust_files(&root.join(&member).join("src"), root, &mut files);
-        if files.len() == before {
-            violations.push(format!("{member}: no `.rs` file under src/"));
+        if member.starts_with("crates/") {
+            rust_files(&root.join(&member).join("src"), root, &mut files);
         }
     }
-    (files, violations)
+    files
+}
+
+/// Count files containing a trimmed line equal to `use super::*;`,
+/// `pub use super::*;`, or `pub(super) use super::*;` versus total files.
+fn use_super_glob_ratio(files: &BTreeMap<String, String>) -> (usize, usize) {
+    let count = files
+        .values()
+        .filter(|text| {
+            text.lines().any(|line| {
+                matches!(
+                    line.trim(),
+                    "use super::*;" | "pub use super::*;" | "pub(super) use super::*;"
+                )
+            })
+        })
+        .count();
+    (count, files.len())
+}
+
+/// Match mechanical split filenames produced by the repealed 300-line splitter:
+/// `*_fn.rs`, `*_pub_fn.rs`, or `*_[0-9].rs`.
+fn is_mechanical_split_name(file_name: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".rs") else {
+        return false;
+    };
+    if stem.ends_with("_fn") || stem.ends_with("_pub_fn") {
+        return true;
+    }
+    matches!(stem.as_bytes(), [.., b'_', d] if d.is_ascii_digit())
 }
 
 #[test]
-fn test_layout_07_other_crates_files_stay_within_300_lines() {
-    let root = workspace_root();
-    let (files, mut violations) = other_crates(root);
-    let registered = crate_file_oversize::OVERSIZE_FILES;
-    for (path, lines) in &files {
-        match registered.iter().find(|(exempt, _, _)| exempt == path) {
-            None if *lines > LIMIT => violations.push(format!("{path}: {lines} lines")),
-            Some((_, cap, _)) if *lines > *cap => {
-                violations.push(format!("{path}: {lines} lines, registered for {cap}"));
-            }
-            Some(_) if *lines <= LIMIT => {
-                violations.push(format!("{path}: {lines} lines, so it fits; drop the entry"));
-            }
-            _ => {}
-        }
-    }
+fn test_arch_03_use_super_glob_ratio_detects_violation() {
+    let synthetic = BTreeMap::from([
+        ("a.rs".to_owned(), "  use super::*;\nfn a() {}\n".to_owned()),
+        ("b.rs".to_owned(), "pub(super) use super::*;\n".to_owned()),
+    ]);
+    let (count, total) = use_super_glob_ratio(&synthetic);
+    assert_eq!((count, total), (2, 2));
     assert!(
-        violations.is_empty(),
-        "TEST-LAYOUT-07: files outside the frontend crates stay within {LIMIT} lines unless registered:\n  {}",
-        violations.join("\n  ")
+        count * 1000 > total * USE_SUPER_CEILING_PER_MILLE,
+        "2/2 (100%) must exceed ceiling {USE_SUPER_CEILING_PER_MILLE}‰"
+    );
+
+    let clean = BTreeMap::from([
+        ("c.rs".to_owned(), "use super::Item;\n".to_owned()),
+        ("d.rs".to_owned(), "// use super::*;\n".to_owned()),
+        ("e.rs".to_owned(), "pub use super::*;\n".to_owned()),
+    ]);
+    assert_eq!(use_super_glob_ratio(&clean), (1, 3));
+}
+
+#[test]
+fn test_arch_03_use_super_glob_ratchet() {
+    let files = crate_src_files(workspace_root());
+    assert!(
+        !files.is_empty(),
+        "TEST-ARCH-03: expected crates/*/src/**/*.rs files"
+    );
+    let (count, total) = use_super_glob_ratio(&files);
+    let pct = (count as f64) * 100.0 / (total as f64);
+    println!(
+        "TEST-ARCH-03 use_super_glob: count={count}, total={total}, pct={pct:.2}% \
+         (ceiling={USE_SUPER_CEILING_PER_MILLE}‰)"
+    );
+    assert!(
+        count * 1000 <= total * USE_SUPER_CEILING_PER_MILLE,
+        "TEST-ARCH-03: use super::*; glob ratio {count}/{total} ({pct:.2}%) exceeds ceiling {USE_SUPER_CEILING_PER_MILLE}‰"
     );
 }
 
 #[test]
-fn test_layout_08_registrations_cannot_get_looser() {
-    let root = workspace_root();
-    let (files, mut violations) = other_crates(root);
-    let table = crate_file_oversize::OVERSIZE_FILES;
-    for pair in table.windows(2) {
-        if pair[0].0 >= pair[1].0 {
-            violations.push(format!("{} is not listed before {}", pair[0].0, pair[1].0));
-        }
+fn test_arch_04_is_mechanical_split_name_detects_patterns() {
+    for split in [
+        "lower_expr_fn.rs",
+        "collect_free_paths_pub_fn.rs",
+        "foo_2.rs",
+        "type_entries_1.rs",
+        "sema_0.rs",
+    ] {
+        assert!(
+            is_mechanical_split_name(split),
+            "{split} must be detected as a mechanical split filename"
+        );
     }
-    for (path, cap, reason) in table {
-        match files.get(path) {
-            None => violations.push(format!(
-                "{path}: registered, but no such file is checked here"
-            )),
-            Some(lines) => {
-                if cap <= LIMIT {
-                    violations.push(format!(
-                        "{path}: registered for {cap} lines, which is within the limit"
-                    ));
-                }
-                if cap != *lines {
-                    violations.push(format!(
-                        "{path}: registered for {cap} lines, the file has {lines}"
-                    ));
-                }
-            }
-        }
-        if reason.trim().is_empty() {
-            violations.push(format!("{path}: registered without a reason"));
-        }
+    for normal in [
+        "lib.rs",
+        "mod.rs",
+        "x86_64.rs",
+        "c11.rs",
+        "utf8.rs",
+        "fn_utils.rs",
+        "foo_2.toml",
+    ] {
+        assert!(
+            !is_mechanical_split_name(normal),
+            "{normal} must NOT be flagged as a mechanical split filename"
+        );
     }
+}
+
+#[test]
+fn test_arch_04_no_new_mechanical_split_filenames() {
+    let files = crate_src_files(workspace_root());
     assert!(
-        violations.is_empty(),
-        "TEST-LAYOUT-08: a registration is the file's own line count, over the limit, with a reason:\n  {}",
-        violations.join("\n  ")
+        !files.is_empty(),
+        "TEST-ARCH-04: expected crates/*/src/**/*.rs files"
+    );
+    let matches: Vec<&str> = files
+        .keys()
+        .filter(|path| {
+            Path::new(path.as_str())
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_mechanical_split_name)
+        })
+        .map(String::as_str)
+        .collect();
+    let count = matches.len();
+    println!(
+        "TEST-ARCH-04 mechanical_split: count={count}, total={} \
+         (ceiling={MECHANICAL_SPLIT_CEILING})",
+        files.len()
+    );
+    assert!(
+        count <= MECHANICAL_SPLIT_CEILING,
+        "TEST-ARCH-04: {count} mechanical split filenames exceed ratchet ceiling {MECHANICAL_SPLIT_CEILING}:\n  {}",
+        matches.join("\n  ")
     );
 }
 

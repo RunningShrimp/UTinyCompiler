@@ -1264,3 +1264,69 @@ fn test_v2_c_sema_35_p2_quick_fixes() {
         CStandard::C11,
     );
 }
+
+#[test]
+fn test_v2_m3d_flow_sensitive_null_deref_and_uint128() {
+    // cJSON_Duplicate_rec pattern: next starts NULL, checked with `if (next != NULL)`
+    // and updated inside the loop. Must NOT trigger E-CHECK-NULL-DEREF.
+    let ok_src = r#"
+struct Node { struct Node *next; struct Node *prev; struct Node *child; int v; };
+struct Node *dup(struct Node *item, struct Node *alloc_fn(void)) {
+    struct Node *newitem = alloc_fn();
+    struct Node *child = item->child;
+    struct Node *next = (void *)0;
+    struct Node *newchild = (void *)0;
+    if (!newitem) { goto fail; }
+    while (child != (void *)0) {
+        newchild = alloc_fn();
+        if (!newchild) { goto fail; }
+        if (next != (void *)0) {
+            next->next = newchild;
+            newchild->prev = next;
+            next = newchild;
+        } else {
+            newitem->child = newchild;
+            next = newchild;
+        }
+        child = child->next;
+    }
+    return newitem;
+fail:
+    return (void *)0;
+}
+int guarded_checks(struct Node *p, int cond, struct Node *fallback) {
+    struct Node *q = (void *)0;
+    int r = 0;
+    if (q != (void *)0) { r += q->v; }
+    if (q) { r += q->v; }
+    if (q != (void *)0 && q->v) { r += 1; }
+    if (q == (void *)0 || q->v) { r += 1; }
+    if (cond) { q = fallback; }
+    if (p) { r += p->v; }
+    struct Node *s = (void *)0;
+    if (!s) { return r; }
+    r += s->v;
+    return r;
+}
+unsigned long long mul_hi(unsigned long long lhs, unsigned long long rhs) {
+    __uint128_t const product = (__uint128_t)lhs * (__uint128_t)rhs;
+    return (unsigned long long)(product >> 64);
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    // True positive must still be rejected.
+    let bad_src = r#"
+struct Node { int v; };
+void bad(void) {
+    struct Node *q = (void *)0;
+    q->v = 1;
+}
+"#;
+    let bad = check_src(bad_src, CStandard::Gnu11);
+    assert!(
+        error_codes(&bad).contains(&"E-CHECK-NULL-DEREF"),
+        "guaranteed null deref must still emit E-CHECK-NULL-DEREF, got: {:#?}",
+        bad.diagnostics.items()
+    );
+}

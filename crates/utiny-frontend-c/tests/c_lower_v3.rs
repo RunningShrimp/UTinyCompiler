@@ -1936,3 +1936,85 @@ int cleanup_switch(int x) {
         "continue must run only body_v cleanup, NOT for-init var i cleanup (got {cont_calls}):\n{m}"
     );
 }
+
+#[test]
+fn test_v2_m3d_lower_array_arrow_nested_break_and_fp_builtins() {
+    let src = r#"
+struct Buf { int a; int b; };
+int array_arrow(void) {
+    struct Buf buf[1];
+    buf->a = 10;
+    buf->b = 32;
+    return buf->a + buf->b;
+}
+int nested_break(int x, int n) {
+    int i = 0;
+    switch (x) {
+    case 1:
+        for (;;) {
+            if (i >= n) break;
+            i++;
+        }
+        return i + 100;
+    default:
+        return -1;
+    }
+}
+int fp_classify(double d) {
+    return __builtin_isnan(d)
+        + __builtin_isinf(d)
+        + __builtin_isinf_sign(d)
+        + __builtin_isfinite(d)
+        + __builtin_signbit(d);
+}
+"#;
+    let m = lower_src("m3d", "m3d.c", src, CStandard::Gnu11);
+    let aa = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "array_arrow")
+        .map(|(_, f)| f)
+        .expect("array_arrow");
+    let store_count = aa
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter(|n| matches!(n.inst, Inst::Store { .. }))
+        .count();
+    assert!(
+        store_count >= 2,
+        "array-of-1 `buf->a = 10; buf->b = 32;` must emit both stores, got {store_count}:\n{m}"
+    );
+
+    let nb = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "nested_break")
+        .map(|(_, f)| f)
+        .expect("nested_break");
+    let has_br_to_for_end = nb
+        .blocks
+        .iter()
+        .any(|(_, b)| matches!(b.term, Term::Br(dst) if nb.blocks.get(dst.0).unwrap().name.contains("for.end")));
+    assert!(
+        has_br_to_for_end,
+        "break inside loop nested in switch must branch to for.end, not switch.end:\n{m}"
+    );
+
+    let fp = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "fp_classify")
+        .map(|(_, f)| f)
+        .expect("fp_classify");
+    let indirect_calls = fp
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter(|n| matches!(n.inst, Inst::CallIndirect { .. }))
+        .count();
+    assert_eq!(
+        indirect_calls, 0,
+        "fp classification builtins must lower to inline SSA ops, not null indirect calls:\n{m}"
+    );
+}

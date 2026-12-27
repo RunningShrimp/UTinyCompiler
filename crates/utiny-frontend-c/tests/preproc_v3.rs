@@ -886,3 +886,76 @@ F("hi", EMPTY)
         );
     }
 }
+
+#[test]
+fn test_v2_m3d_float_predefined_macros() {
+    // x86_64: 80-bit extended long double
+    let src_x64 = "\
+__FLT_RADIX__ __FLT_MANT_DIG__ __FLT_DIG__ __FLT_DECIMAL_DIG__ __FLT_MIN_EXP__ __FLT_MAX_EXP__ __FLT_MIN_10_EXP__ __FLT_MAX_10_EXP__ __FLT_EPSILON__ __FLT_MIN__ __FLT_MAX__ __FLT_TRUE_MIN__
+__DBL_MANT_DIG__ __DBL_DIG__ __DBL_DECIMAL_DIG__ __DBL_MIN_EXP__ __DBL_MAX_EXP__ __DBL_MIN_10_EXP__ __DBL_MAX_10_EXP__ __DBL_EPSILON__ __DBL_MIN__ __DBL_MAX__ __DBL_TRUE_MIN__
+__LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DECIMAL_DIG__ __DECIMAL_DIG__ __LDBL_EPSILON__ __LDBL_TRUE_MIN__";
+    let out_x64 = pp_mem(
+        src_x64,
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(!out_x64.diagnostics.has_errors());
+    let text_x64 = joined(&out_x64.tokens);
+    for needle in [
+        "2",
+        "24",
+        "1.19209290e-7F",
+        "1.40129846e-45F",
+        "53",
+        "2.2204460492503131e-16",
+        "1.7976931348623157e+308",
+        "4.9406564584124654e-324",
+        "64",
+        "21",
+        "1.08420217248550443401e-19L",
+        "3.64519953188247460253e-4951L",
+    ] {
+        assert!(
+            text_x64.contains(needle),
+            "x86_64 float macros missing `{needle}`, got:\n{text_x64}"
+        );
+    }
+
+    // aarch64-unknown-linux-gnu & wasm32-unknown-unknown: IEEE-754 binary128 long double
+    for triple in ["aarch64-unknown-linux-gnu", "wasm32-unknown-unknown"] {
+        let out = pp_mem(
+            "__LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DECIMAL_DIG__ __DECIMAL_DIG__ __LDBL_EPSILON__ __LDBL_TRUE_MIN__",
+            &[],
+            &cfg(triple, CStandard::Gnu11),
+        );
+        assert!(!out.diagnostics.has_errors());
+        let text = joined(&out.tokens);
+        for needle in [
+            "113",
+            "33",
+            "36",
+            "1.92592994438723585305597794258492732e-34L",
+            "6.47517511943802511092443895822764655e-4966L",
+        ] {
+            assert!(
+                text.contains(needle),
+                "{triple} LDBL macros missing `{needle}`, got:\n{text}"
+            );
+        }
+    }
+
+    // aarch64-apple-darwin: 64-bit long double
+    let out_mac = pp_mem(
+        "__LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DECIMAL_DIG__ __DECIMAL_DIG__ __LDBL_EPSILON__",
+        &[],
+        &cfg("aarch64-apple-darwin", CStandard::Gnu11),
+    );
+    assert!(!out_mac.diagnostics.has_errors());
+    let text_mac = joined(&out_mac.tokens);
+    for needle in ["53", "15", "17", "2.2204460492503131e-16L"] {
+        assert!(
+            text_mac.contains(needle),
+            "darwin LDBL macros missing `{needle}`, got:\n{text_mac}"
+        );
+    }
+}

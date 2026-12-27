@@ -132,6 +132,10 @@ impl<'a> Parser<'a> {
         typedef_scopes.push();
         // Compiler-builtin typedefs referenced directly in system headers.
         typedef_scopes.define("__builtin_va_list", true);
+        if target.pointer_width == 8 {
+            typedef_scopes.define("__int128_t", true);
+            typedef_scopes.define("__uint128_t", true);
+        }
         Self {
             ts: TokenStream::new(tokens),
             pp_indices,

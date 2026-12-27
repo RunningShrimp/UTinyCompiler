@@ -74,3 +74,62 @@ fn capture_headers_limited_to_include_closure() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_v2_m3d_capture_included_sibling_c_files() {
+    let root = std::env::temp_dir().join(format!("utiny-closure-c-inc-{}", id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("lib")).expect("mkdir lib");
+    fs::write(
+        root.join("lib/xmltok.c"),
+        "#include \"xmltok_impl.c\"\n#include \"xmltok_ns.c\"\nint main(void) { return TOK_IMPL + TOK_NS; }\n",
+    )
+    .expect("write xmltok.c");
+    fs::write(root.join("lib/xmltok_impl.c"), "#define TOK_IMPL 1\n").expect("write impl.c");
+    fs::write(
+        root.join("lib/xmltok_ns.c"),
+        "#include \"helper.inc\"\n#define TOK_NS HELPER_VAL\n",
+    )
+    .expect("write ns.c");
+    fs::write(root.join("lib/helper.inc"), "#define HELPER_VAL 2\n").expect("write helper.inc");
+    fs::write(
+        root.join("lib/unused.c"),
+        "int unused_fn(void) { return 0; }\n",
+    )
+    .expect("write unused.c");
+
+    let input = ProjectInput {
+        root: root.clone(),
+        manifest: Manifest {
+            language_profile: "c11/0.3".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["lib/xmltok.c".to_owned()],
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::Explicit,
+            module_path: None,
+            modules: Vec::new(),
+            include_dirs: vec!["lib".to_owned()],
+            defines: BTreeSet::new().into_iter().collect(),
+            forced_includes: Vec::new(),
+            stdlib: true,
+            entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
+            std: None,
+        }),
+    };
+
+    let ws = input.capture_workspace().expect("capture_workspace");
+    let headers: BTreeSet<&str> = ws.headers.iter().map(|h| h.logical_path.as_str()).collect();
+    let expected: BTreeSet<&str> = ["lib/helper.inc", "lib/xmltok_impl.c", "lib/xmltok_ns.c"]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        headers, expected,
+        "include closure must capture included sibling .c/.inc files without unrelated .c files"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

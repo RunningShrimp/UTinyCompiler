@@ -390,6 +390,118 @@ fn def_data_model(
     def_obj(table, "__STDC_IEC_559__", "1");
     def_obj(table, "__STDC_UTF_16__", "1");
     def_obj(table, "__STDC_UTF_32__", "1");
+
+    def_float_limits(table, target);
+}
+
+fn def_float_limits(table: &mut MacroTable, target: TargetSpec) {
+    // IEEE-754 binary32 (`float`) — identical across x86_64, aarch64, wasm32.
+    def_obj(table, "__FLT_RADIX__", "2");
+    def_obj(table, "__FLT_MANT_DIG__", "24");
+    def_obj(table, "__FLT_DIG__", "6");
+    def_obj(table, "__FLT_DECIMAL_DIG__", "9");
+    def_obj(table, "__FLT_MIN_EXP__", "(-125)");
+    def_obj(table, "__FLT_MAX_EXP__", "128");
+    def_obj(table, "__FLT_MIN_10_EXP__", "(-37)");
+    def_obj(table, "__FLT_MAX_10_EXP__", "38");
+    def_obj(table, "__FLT_EPSILON__", "1.19209290e-7F");
+    def_obj(table, "__FLT_MIN__", "1.17549435e-38F");
+    def_obj(table, "__FLT_MAX__", "3.40282347e+38F");
+    def_obj(table, "__FLT_DENORM_MIN__", "1.40129846e-45F");
+    def_obj(table, "__FLT_TRUE_MIN__", "1.40129846e-45F");
+    def_obj(table, "__FLT_HAS_DENORM__", "1");
+    def_obj(table, "__FLT_HAS_INFINITY__", "1");
+    def_obj(table, "__FLT_HAS_QUIET_NAN__", "1");
+
+    // IEEE-754 binary64 (`double`) — identical across x86_64, aarch64, wasm32.
+    def_obj(table, "__DBL_MANT_DIG__", "53");
+    def_obj(table, "__DBL_DIG__", "15");
+    def_obj(table, "__DBL_DECIMAL_DIG__", "17");
+    def_obj(table, "__DBL_MIN_EXP__", "(-1021)");
+    def_obj(table, "__DBL_MAX_EXP__", "1024");
+    def_obj(table, "__DBL_MIN_10_EXP__", "(-307)");
+    def_obj(table, "__DBL_MAX_10_EXP__", "308");
+    def_obj(table, "__DBL_EPSILON__", "2.2204460492503131e-16");
+    def_obj(table, "__DBL_MIN__", "2.2250738585072014e-308");
+    def_obj(table, "__DBL_MAX__", "1.7976931348623157e+308");
+    def_obj(table, "__DBL_DENORM_MIN__", "4.9406564584124654e-324");
+    def_obj(table, "__DBL_TRUE_MIN__", "4.9406564584124654e-324");
+    def_obj(table, "__DBL_HAS_DENORM__", "1");
+    def_obj(table, "__DBL_HAS_INFINITY__", "1");
+    def_obj(table, "__DBL_HAS_QUIET_NAN__", "1");
+
+    // Target-specific `long double` (cross-checked against clang 18.1.3).
+    if target.arch == "x86_64" {
+        // 80-bit x87 extended precision.
+        def_obj(table, "__LDBL_MANT_DIG__", "64");
+        def_obj(table, "__LDBL_DIG__", "18");
+        def_obj(table, "__LDBL_DECIMAL_DIG__", "21");
+        def_obj(table, "__LDBL_MIN_EXP__", "(-16381)");
+        def_obj(table, "__LDBL_MAX_EXP__", "16384");
+        def_obj(table, "__LDBL_MIN_10_EXP__", "(-4931)");
+        def_obj(table, "__LDBL_MAX_10_EXP__", "4932");
+        def_obj(table, "__LDBL_EPSILON__", "1.08420217248550443401e-19L");
+        def_obj(table, "__LDBL_MIN__", "3.36210314311209350626e-4932L");
+        def_obj(table, "__LDBL_MAX__", "1.18973149535723176502e+4932L");
+        def_obj(
+            table,
+            "__LDBL_DENORM_MIN__",
+            "3.64519953188247460253e-4951L",
+        );
+        def_obj(table, "__LDBL_TRUE_MIN__", "3.64519953188247460253e-4951L");
+    } else if target.arch == "wasm32" || (target.arch == "aarch64" && target.is_linux()) {
+        // IEEE-754 binary128 quad precision.
+        def_obj(table, "__LDBL_MANT_DIG__", "113");
+        def_obj(table, "__LDBL_DIG__", "33");
+        def_obj(table, "__LDBL_DECIMAL_DIG__", "36");
+        def_obj(table, "__LDBL_MIN_EXP__", "(-16381)");
+        def_obj(table, "__LDBL_MAX_EXP__", "16384");
+        def_obj(table, "__LDBL_MIN_10_EXP__", "(-4931)");
+        def_obj(table, "__LDBL_MAX_10_EXP__", "4932");
+        def_obj(
+            table,
+            "__LDBL_EPSILON__",
+            "1.92592994438723585305597794258492732e-34L",
+        );
+        def_obj(
+            table,
+            "__LDBL_MIN__",
+            "3.36210314311209350626267781732175260e-4932L",
+        );
+        def_obj(
+            table,
+            "__LDBL_MAX__",
+            "1.18973149535723176508575932662800702e+4932L",
+        );
+        def_obj(
+            table,
+            "__LDBL_DENORM_MIN__",
+            "6.47517511943802511092443895822764655e-4966L",
+        );
+        def_obj(
+            table,
+            "__LDBL_TRUE_MIN__",
+            "6.47517511943802511092443895822764655e-4966L",
+        );
+    } else {
+        // 64-bit `long double` (e.g. aarch64-apple-darwin).
+        def_obj(table, "__LDBL_MANT_DIG__", "53");
+        def_obj(table, "__LDBL_DIG__", "15");
+        def_obj(table, "__LDBL_DECIMAL_DIG__", "17");
+        def_obj(table, "__LDBL_MIN_EXP__", "(-1021)");
+        def_obj(table, "__LDBL_MAX_EXP__", "1024");
+        def_obj(table, "__LDBL_MIN_10_EXP__", "(-307)");
+        def_obj(table, "__LDBL_MAX_10_EXP__", "308");
+        def_obj(table, "__LDBL_EPSILON__", "2.2204460492503131e-16L");
+        def_obj(table, "__LDBL_MIN__", "2.2250738585072014e-308L");
+        def_obj(table, "__LDBL_MAX__", "1.7976931348623157e+308L");
+        def_obj(table, "__LDBL_DENORM_MIN__", "4.9406564584124654e-324L");
+        def_obj(table, "__LDBL_TRUE_MIN__", "4.9406564584124654e-324L");
+    }
+    def_obj(table, "__LDBL_HAS_DENORM__", "1");
+    def_obj(table, "__LDBL_HAS_INFINITY__", "1");
+    def_obj(table, "__LDBL_HAS_QUIET_NAN__", "1");
+    def_obj(table, "__DECIMAL_DIG__", "__LDBL_DECIMAL_DIG__");
 }
 
 /// Installs target-, standard-, and flag-driven built-in macros into `table`.

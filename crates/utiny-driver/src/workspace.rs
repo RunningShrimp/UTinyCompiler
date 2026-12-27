@@ -881,6 +881,56 @@ fn resolve_operand(
     None
 }
 
+fn resolve_operand_on_disk(
+    canon_root: &Path,
+    universe: &BTreeSet<String>,
+    dirs: &[String],
+    current: &str,
+    target: &str,
+    is_angle: bool,
+) -> Option<String> {
+    if let Some(hit) = resolve_operand(universe, dirs, current, target, is_angle) {
+        return Some(hit);
+    }
+    if target.starts_with('/') {
+        return None;
+    }
+    let check_candidate = |rel: PathBuf| -> Option<String> {
+        let norm = normalize_rel(&rel);
+        if norm.is_empty() || norm.starts_with("..") || norm.starts_with('/') {
+            return None;
+        }
+        let full = canon_root.join(&norm);
+        let meta = fs::symlink_metadata(&full).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return None;
+        }
+        let phys = full.canonicalize().ok()?;
+        if !phys.starts_with(canon_root) {
+            return None;
+        }
+        Some(norm)
+    };
+    if !is_angle {
+        if let Some(parent) = Path::new(current).parent() {
+            if let Some(hit) = check_candidate(parent.join(target)) {
+                return Some(hit);
+            }
+        }
+    }
+    for dir in dirs {
+        let joined = if dir == "." || dir.is_empty() {
+            Path::new(target).to_path_buf()
+        } else {
+            Path::new(dir).join(target)
+        };
+        if let Some(hit) = check_candidate(joined) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
 /// Lexical include closure of `seeds` over `universe` (workspace-relative
 /// header paths plus the seed files themselves). Sound because the C/C++
 /// preprocessor never macro-expands an include operand (such forms are
@@ -913,10 +963,12 @@ pub(crate) fn include_closure(
     let mut queue: Vec<(String, String)> = seeds.to_vec();
     while let Some((logical, text)) = queue.pop() {
         for (target, is_angle) in scan_include_operands(&text) {
-            let Some(next) = resolve_operand(universe, dirs, &logical, &target, is_angle) else {
+            let Some(next) =
+                resolve_operand_on_disk(canon_root, universe, dirs, &logical, &target, is_angle)
+            else {
                 continue;
             };
-            if !closure.contains(&next) && universe.contains(&next) && queued.insert(next.clone()) {
+            if !closure.contains(&next) && queued.insert(next.clone()) {
                 closure.insert(next.clone());
                 if let Some((_, seed_text)) = seeds.iter().find(|(n, _)| n == &next) {
                     queue.push((next, seed_text.clone()));

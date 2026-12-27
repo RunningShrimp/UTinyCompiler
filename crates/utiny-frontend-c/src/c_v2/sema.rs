@@ -391,6 +391,47 @@ impl<'a> Sema<'a> {
             },
         });
         sym_scopes.define("__builtin_va_list", va_id);
+        if config.target.pointer_width == 8 {
+            for (name, ty) in [
+                ("__int128_t", CTypeArena::INT128),
+                ("__uint128_t", CTypeArena::UINT128),
+            ] {
+                let id = SymbolId(symbols.len() as u32);
+                symbols.push(SymbolInfo {
+                    id,
+                    name: name.to_owned(),
+                    kind: SymbolKind::Typedef,
+                    ty,
+                    storage: SymbolStorage::Typedef,
+                    is_file_scope: true,
+                    is_defined: true,
+                    is_tentative: false,
+                    is_inline: false,
+                    is_gnu_inline: false,
+                    is_noreturn: false,
+                    is_thread_local: false,
+                    is_weak: false,
+                    is_used: false,
+                    is_unused: true,
+                    is_constructor: false,
+                    is_destructor: false,
+                    visibility: Visibility::Default,
+                    section: None,
+                    alias_target: None,
+                    cleanup_fn: None,
+                    asm_label: None,
+                    min_align: 0,
+                    const_val: None,
+                    referenced: true,
+                    span: SourceSpan {
+                        file: "<builtin>".to_owned(),
+                        start: 0,
+                        end: 0,
+                    },
+                });
+                sym_scopes.define(name, id);
+            }
+        }
         // Ensure `types` stays untouched until needed.
         let _ = &mut types;
 
@@ -3035,23 +3076,60 @@ impl<'a> Sema<'a> {
                         "remove the redundant branch or use a runtime condition",
                     );
                 }
+                let mut then_non_null = BTreeSet::new();
+                let mut else_non_null = BTreeSet::new();
+                self.non_null_syms_for_branch(cond, true, &mut then_non_null);
+                self.non_null_syms_for_branch(cond, false, &mut else_non_null);
                 let before = self.initialized_locals.clone();
+                let before_null = self.null_ptr_locals.clone();
+                for s in &then_non_null {
+                    self.null_ptr_locals.remove(s);
+                }
                 self.check_stmt(then_branch, true);
                 let after_then = self.initialized_locals.clone();
+                let after_then_null = self.null_ptr_locals.clone();
                 let then_exits = stmt_definitely_exits(then_branch);
+                let then_jumps = stmt_exits_or_jumps(then_branch);
                 if let Some(el) = else_branch {
                     self.initialized_locals = before;
+                    self.null_ptr_locals = before_null;
+                    for s in &else_non_null {
+                        self.null_ptr_locals.remove(s);
+                    }
                     self.check_stmt(el, true);
                     let after_else = self.initialized_locals.clone();
+                    let after_else_null = self.null_ptr_locals.clone();
                     let else_exits = stmt_definitely_exits(el);
+                    let else_jumps = stmt_exits_or_jumps(el);
                     self.initialized_locals = match (then_exits, else_exits) {
                         (true, false) => after_else,
                         (false, true) => after_then,
                         (true, true) => after_then,
                         (false, false) => after_then.intersection(&after_else).copied().collect(),
                     };
+                    self.null_ptr_locals = match (then_jumps, else_jumps) {
+                        (true, false) => after_else_null,
+                        (false, true) => after_then_null,
+                        (true, true) => after_then_null,
+                        (false, false) => after_then_null
+                            .intersection(&after_else_null)
+                            .copied()
+                            .collect(),
+                    };
                 } else {
                     self.initialized_locals = before;
+                    let mut fallthrough_null = before_null;
+                    for s in &else_non_null {
+                        fallthrough_null.remove(s);
+                    }
+                    self.null_ptr_locals = if then_jumps {
+                        fallthrough_null
+                    } else {
+                        after_then_null
+                            .intersection(&fallthrough_null)
+                            .copied()
+                            .collect()
+                    };
                 }
             }
             Stmt::Switch { cond, body, span } => {
@@ -3138,22 +3216,50 @@ impl<'a> Sema<'a> {
                         );
                     }
                 }
+                let before_null = self.null_ptr_locals.clone();
+                let mut assigned = BTreeSet::new();
+                self.collect_assigned_syms_in_stmt(body, &mut assigned);
                 self.switch_depth += 1;
                 self.check_stmt(body, true);
                 self.switch_depth -= 1;
+                self.null_ptr_locals = before_null;
+                for s in &assigned {
+                    self.null_ptr_locals.remove(s);
+                }
             }
             Stmt::While { cond, body, .. } => {
+                let mut loop_assigned = BTreeSet::new();
+                self.collect_assigned_syms_in_stmt(body, &mut loop_assigned);
+                self.collect_assigned_syms_in_expr(cond, &mut loop_assigned);
+                for s in &loop_assigned {
+                    self.null_ptr_locals.remove(s);
+                }
                 let _ = self.check_expr_decayed(cond);
+                let before_null = self.null_ptr_locals.clone();
+                let mut body_non_null = BTreeSet::new();
+                self.non_null_syms_for_branch(cond, true, &mut body_non_null);
+                for s in &body_non_null {
+                    self.null_ptr_locals.remove(s);
+                }
                 // `while (1)` / `while (true)` is intentionally exempt from W-CONST-CONDITION.
                 self.loop_depth += 1;
                 self.check_stmt(body, true);
                 self.loop_depth -= 1;
+                self.null_ptr_locals = before_null;
             }
             Stmt::DoWhile { body, cond, .. } => {
+                let mut loop_assigned = BTreeSet::new();
+                self.collect_assigned_syms_in_stmt(body, &mut loop_assigned);
+                self.collect_assigned_syms_in_expr(cond, &mut loop_assigned);
+                for s in &loop_assigned {
+                    self.null_ptr_locals.remove(s);
+                }
+                let before_null = self.null_ptr_locals.clone();
                 self.loop_depth += 1;
                 self.check_stmt(body, true);
                 self.loop_depth -= 1;
                 let _ = self.check_expr_decayed(cond);
+                self.null_ptr_locals = before_null;
             }
             Stmt::For {
                 init,
@@ -3172,8 +3278,25 @@ impl<'a> Sema<'a> {
                         }
                     }
                 }
+                let mut loop_assigned = BTreeSet::new();
+                if let Some(c) = cond {
+                    self.collect_assigned_syms_in_expr(c, &mut loop_assigned);
+                }
+                if let Some(s) = step {
+                    self.collect_assigned_syms_in_expr(s, &mut loop_assigned);
+                }
+                self.collect_assigned_syms_in_stmt(body, &mut loop_assigned);
+                for s in &loop_assigned {
+                    self.null_ptr_locals.remove(s);
+                }
+                let before_null = self.null_ptr_locals.clone();
                 if let Some(c) = cond {
                     let _ = self.check_expr_decayed(c);
+                    let mut body_non_null = BTreeSet::new();
+                    self.non_null_syms_for_branch(c, true, &mut body_non_null);
+                    for s in &body_non_null {
+                        self.null_ptr_locals.remove(s);
+                    }
                 }
                 if let Some(s) = step {
                     let _ = self.check_expr_raw(s);
@@ -3181,6 +3304,7 @@ impl<'a> Sema<'a> {
                 self.loop_depth += 1;
                 self.check_stmt(body, true);
                 self.loop_depth -= 1;
+                self.null_ptr_locals = before_null;
                 self.tag_scopes.pop();
                 self.sym_scopes.pop();
             }
@@ -3249,7 +3373,10 @@ impl<'a> Sema<'a> {
             Stmt::GotoExpr(e, _) => {
                 let _ = self.check_expr_decayed(e);
             }
-            Stmt::Label(_, _, inner, _) => self.check_stmt(inner, true),
+            Stmt::Label(_, _, inner, _) => {
+                self.null_ptr_locals.clear();
+                self.check_stmt(inner, true);
+            }
             Stmt::Case {
                 low, high, stmt, ..
             } => {
@@ -3257,9 +3384,13 @@ impl<'a> Sema<'a> {
                 if let Some(h) = high {
                     let _ = self.eval_const_expr(h);
                 }
+                self.null_ptr_locals.clear();
                 self.check_stmt(stmt, true);
             }
-            Stmt::Default(inner, _) => self.check_stmt(inner, true),
+            Stmt::Default(inner, _) => {
+                self.null_ptr_locals.clear();
+                self.check_stmt(inner, true);
+            }
             Stmt::Asm(asm) => self.check_asm_stmt(asm),
             Stmt::Break(span) => {
                 if self.loop_depth == 0 && self.switch_depth == 0 {
@@ -3386,6 +3517,14 @@ impl<'a> Sema<'a> {
                 else_expr,
             } => {
                 let _ = self.check_expr_decayed(cond);
+                let mut then_non_null = BTreeSet::new();
+                let mut else_non_null = BTreeSet::new();
+                self.non_null_syms_for_branch(cond, true, &mut then_non_null);
+                self.non_null_syms_for_branch(cond, false, &mut else_non_null);
+                let before_null = self.null_ptr_locals.clone();
+                for s in &then_non_null {
+                    self.null_ptr_locals.remove(s);
+                }
                 let lt = match then_expr {
                     Some(t) => self.check_expr_decayed(t),
                     None => {
@@ -3393,7 +3532,16 @@ impl<'a> Sema<'a> {
                         self.types.decay(ct)
                     }
                 };
+                let after_then_null = self.null_ptr_locals.clone();
+                self.null_ptr_locals = before_null;
+                for s in &else_non_null {
+                    self.null_ptr_locals.remove(s);
+                }
                 let rt = self.check_expr_decayed(else_expr);
+                self.null_ptr_locals = after_then_null
+                    .intersection(&self.null_ptr_locals)
+                    .copied()
+                    .collect();
                 self.merge_cond_types(lt, rt)
             }
             ExprKind::Comma(a, b) => {
@@ -3942,7 +4090,21 @@ impl<'a> Sema<'a> {
 
     fn check_binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> TypeId {
         let lt = self.check_expr_decayed(lhs);
+        let saved_null = if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
+            let saved = self.null_ptr_locals.clone();
+            let mut non_null = BTreeSet::new();
+            self.non_null_syms_for_branch(lhs, op == BinaryOp::LogAnd, &mut non_null);
+            for s in &non_null {
+                self.null_ptr_locals.remove(s);
+            }
+            Some(saved)
+        } else {
+            None
+        };
         let rt = self.check_expr_decayed(rhs);
+        if let Some(saved) = saved_null {
+            self.null_ptr_locals = saved;
+        }
         if matches!(self.types.get(lt).kind, CTypeKind::Error)
             || matches!(self.types.get(rt).kind, CTypeKind::Error)
         {
@@ -4194,7 +4356,12 @@ impl<'a> Sema<'a> {
             | "__builtin_popcountll"
             | "__builtin_parity"
             | "__builtin_parityl"
-            | "__builtin_parityll" => {
+            | "__builtin_parityll"
+            | "__builtin_isnan"
+            | "__builtin_isinf"
+            | "__builtin_isinf_sign"
+            | "__builtin_isfinite"
+            | "__builtin_signbit" => {
                 for a in args {
                     let _ = self.check_expr_decayed(a);
                 }
@@ -4444,6 +4611,190 @@ impl<'a> Sema<'a> {
             }
         }
         self.is_null_ptr_const(inner)
+    }
+
+    /// Collects local pointer symbols guaranteed to be non-null when `cond`
+    /// evaluates to `on_true`.
+    fn non_null_syms_for_branch(
+        &mut self,
+        cond: &Expr,
+        on_true: bool,
+        out: &mut BTreeSet<SymbolId>,
+    ) {
+        let mut inner = cond;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        match &inner.kind {
+            ExprKind::Ident(name) if on_true => {
+                if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                    out.insert(sym_id);
+                }
+            }
+            ExprKind::Unary(UnaryOp::LogNot, sub) => {
+                self.non_null_syms_for_branch(sub, !on_true, out);
+            }
+            ExprKind::Binary(BinaryOp::Ne, lhs, rhs) if on_true => {
+                self.insert_non_null_eq_operand(lhs, rhs, out);
+                self.insert_non_null_eq_operand(rhs, lhs, out);
+            }
+            ExprKind::Binary(BinaryOp::Eq, lhs, rhs) if !on_true => {
+                self.insert_non_null_eq_operand(lhs, rhs, out);
+                self.insert_non_null_eq_operand(rhs, lhs, out);
+            }
+            ExprKind::Binary(BinaryOp::LogAnd, lhs, rhs) if on_true => {
+                self.non_null_syms_for_branch(lhs, true, out);
+                self.non_null_syms_for_branch(rhs, true, out);
+            }
+            ExprKind::Binary(BinaryOp::LogOr, lhs, rhs) if !on_true => {
+                self.non_null_syms_for_branch(lhs, false, out);
+                self.non_null_syms_for_branch(rhs, false, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn insert_non_null_eq_operand(
+        &mut self,
+        cand: &Expr,
+        other: &Expr,
+        out: &mut BTreeSet<SymbolId>,
+    ) {
+        if !self.is_null_ptr_const(other) {
+            return;
+        }
+        let mut inner = cand;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        if let ExprKind::Ident(name) = &inner.kind {
+            if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                out.insert(sym_id);
+            }
+        }
+    }
+
+    fn collect_assigned_syms_in_stmt(&self, stmt: &Stmt, out: &mut BTreeSet<SymbolId>) {
+        match stmt {
+            Stmt::Compound(items, _) => {
+                for item in items {
+                    if let BlockItem::Stmt(s) = item {
+                        self.collect_assigned_syms_in_stmt(s, out);
+                    }
+                }
+            }
+            Stmt::Expr(Some(e), _) | Stmt::Return(Some(e), _) | Stmt::GotoExpr(e, _) => {
+                self.collect_assigned_syms_in_expr(e, out);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.collect_assigned_syms_in_expr(cond, out);
+                self.collect_assigned_syms_in_stmt(then_branch, out);
+                if let Some(el) = else_branch {
+                    self.collect_assigned_syms_in_stmt(el, out);
+                }
+            }
+            Stmt::Switch { cond, body, .. }
+            | Stmt::While { cond, body, .. }
+            | Stmt::DoWhile { body, cond, .. } => {
+                self.collect_assigned_syms_in_expr(cond, out);
+                self.collect_assigned_syms_in_stmt(body, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                if let Some(ForInit::Expr(e)) = init.as_deref() {
+                    self.collect_assigned_syms_in_expr(e, out);
+                }
+                if let Some(c) = cond {
+                    self.collect_assigned_syms_in_expr(c, out);
+                }
+                if let Some(s) = step {
+                    self.collect_assigned_syms_in_expr(s, out);
+                }
+                self.collect_assigned_syms_in_stmt(body, out);
+            }
+            Stmt::Label(_, _, inner, _)
+            | Stmt::Case { stmt: inner, .. }
+            | Stmt::Default(inner, _) => {
+                self.collect_assigned_syms_in_stmt(inner, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_assigned_syms_in_expr(&self, expr: &Expr, out: &mut BTreeSet<SymbolId>) {
+        match &expr.kind {
+            ExprKind::Assign(_, lhs, rhs) => {
+                let mut inner = lhs.as_ref();
+                while let ExprKind::Paren(e) = &inner.kind {
+                    inner = e;
+                }
+                if let ExprKind::Ident(name) = &inner.kind {
+                    if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                        out.insert(sym_id);
+                    }
+                }
+                self.collect_assigned_syms_in_expr(lhs, out);
+                self.collect_assigned_syms_in_expr(rhs, out);
+            }
+            ExprKind::Unary(op, sub) => {
+                if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec | UnaryOp::AddrOf) {
+                    if let ExprKind::Ident(name) = &sub.kind {
+                        if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                            out.insert(sym_id);
+                        }
+                    }
+                }
+                self.collect_assigned_syms_in_expr(sub, out);
+            }
+            ExprKind::PostInc(sub)
+            | ExprKind::PostDec(sub)
+            | ExprKind::Paren(sub)
+            | ExprKind::Cast(_, sub) => {
+                self.collect_assigned_syms_in_expr(sub, out);
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::Comma(a, b) | ExprKind::Index(a, b) => {
+                self.collect_assigned_syms_in_expr(a, out);
+                self.collect_assigned_syms_in_expr(b, out);
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.collect_assigned_syms_in_expr(cond, out);
+                if let Some(t) = then_expr {
+                    self.collect_assigned_syms_in_expr(t, out);
+                }
+                self.collect_assigned_syms_in_expr(else_expr, out);
+            }
+            ExprKind::Call(callee, args) => {
+                self.collect_assigned_syms_in_expr(callee, out);
+                for a in args {
+                    self.collect_assigned_syms_in_expr(a, out);
+                }
+            }
+            ExprKind::Member(base, _) | ExprKind::PtrMember(base, _) => {
+                self.collect_assigned_syms_in_expr(base, out);
+            }
+            ExprKind::StmtExpr(items) => {
+                for item in items {
+                    if let BlockItem::Stmt(s) = item {
+                        self.collect_assigned_syms_in_stmt(s, out);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn eval_const_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
@@ -5228,6 +5579,28 @@ fn stmt_definitely_exits(stmt: &Stmt) -> bool {
                     other => Some(stmt_definitely_exits(other)),
                 }
                 .unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+fn stmt_exits_or_jumps(stmt: &Stmt) -> bool {
+    if stmt_definitely_exits(stmt) {
+        return true;
+    }
+    match stmt {
+        Stmt::Goto(..) | Stmt::GotoExpr(..) | Stmt::Break(_) | Stmt::Continue(_) => true,
+        Stmt::Compound(items, _) => items.iter().any(|item| match item {
+            BlockItem::Stmt(s) => stmt_exits_or_jumps(s),
+            _ => false,
+        }),
+        Stmt::If {
+            then_branch,
+            else_branch: Some(el),
+            ..
+        } => stmt_exits_or_jumps(then_branch) && stmt_exits_or_jumps(el),
+        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+            stmt_exits_or_jumps(inner)
         }
         _ => false,
     }

@@ -185,7 +185,7 @@ impl Keyword {
             "__extension__" => Self::Extension,
             "__auto_type" => Self::AutoType,
             "__int128" | "__int128__" => Self::Int128,
-            "_Float16" => Self::Float16,
+            "_Float16" | "__bf16" => Self::Float16,
             "_Float32" => Self::Float32,
             "_Float64" => Self::Float64,
             "_Float128" | "__float128" => Self::Float128,

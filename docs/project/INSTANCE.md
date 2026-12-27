@@ -20,7 +20,7 @@
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
 | **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–2 已合入本地 main；Wave 3 C 主干切换完成（feat/v2-wave3）** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`feat/v2-wave3`（`origin/feat/v2-wave3`；Wave 0–2 `5280b91` 已合入本地 `main` 并备份于 `origin/feat/v2-wave2`）。2026-12-27 实测：`preproc` + `c_v2` → SSA IR v3（`Inst` 33/35 ops）+ `utiny-db` + `utiny-backend-llvm` 切换完成，旧 `c11/` 与虚假 `c11_stdlib.rs` 已退役（`SRC_FILES = 147 ≤ 150`）；全量测试 `148/148` suites、`959/959` passed、`0` failed，`fmt`/`clippy -D warnings`/`self-check.sh` 全绿。
+现行分支：`feat/v2-wave3`（`origin/feat/v2-wave3`；Wave 0–2 `5280b91` 已合入本地 `main` 并备份于 `origin/feat/v2-wave2`）。2026-12-27 实测：`preproc` + `c_v2` → SSA IR v3（`Inst` 33/35 ops）+ `utiny-db` + `utiny-backend-llvm` 切换完成，旧 `c11/` 与虚假 `c11_stdlib.rs` 已退役（`SRC_FILES = 147 ≤ 150`）；全量测试 `148/148` suites、`964/964` passed、`0` failed，`fmt`/`clippy -D warnings`/`self-check.sh` 全绿。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 
@@ -67,10 +67,10 @@
 
 ## 五、仓外语料冒烟、UNKNOWN 与待办（2026-12-27）
 
-- **仓外 C 语料差分（`/tmp/utiny-corpus`，release `utiny` vs `clang 18.1.3`，`--std gnu11 --full`）**：
-  - `lz4` `v1.9.4`（`5ff8396`）：**PASS**（`build_rc=0` 0.580s vs clang 0.743s，`run_rc=0`，stdout 一致）。
-  - `cJSON`（`6d9f244`）：**FAIL**（`build_rc=1` 0.452s：`E-C-UNDEF` `__DBL_EPSILON__`；`E-CHECK-NULL-DEREF` `cJSON.c:2847`）。
-  - `xxHash` `v0.8.2`（`bbb27a5`）：**FAIL**（`build_rc=1` 0.374s：`E-C-PARSE-01` `emmintrin.h` `__v8bf`、`xxhash.h:4063` `__uint128_t`）。
-  - `expat` `R_2_6_4`（`2691aff`）：**FAIL**（`build_rc=1` 1.425s：`E-C-PREPROC` ×5 缺 `xmltok_impl.c`/`xmltok_ns.c`；`xmlparse.c`/`xmlrole.c` 0 error）。
+- **仓外 C 语料差分（`/tmp/utiny-corpus`，release `utiny` vs `clang 18.1.3`，`--std gnu11 --full`，4/4 PASS）**：
+  - `lz4` `v1.9.4`（`5ff8396`）：**PASS**（`build_rc=0` 0.850s vs clang 1.100s，`run_rc=0`，stdout 一致）。
+  - `cJSON`（`6d9f244`）：**PASS**（`build_rc=0` 1.122s vs clang 0.656s，`run_rc=0`，stdout 一致）。
+  - `xxHash` `v0.8.2`（`bbb27a5`）：**PASS**（默认 1.109s vs 0.593s；`-DXXH_VECTOR=0` 1.083s vs 0.590s，`run_rc=0`，XXH32/XXH64/XXH3 stdout 一致）。
+  - `expat` `R_2_6_4`（`2691aff`）：**PASS**（`build_rc=0` 2.961s vs clang 1.285s，`run_rc=0`，XML 回调 stdout 一致）。
 - **待办与 UNKNOWN**：Track 3B Rust/Go/C++/Python 桥接；`libuv`/`musl`/`BusyBox`/`Linux 6.6.70` 需在 VM 退场后于 `c_v2` 复验；`cargo-llvm-cov` 本机 **UNKNOWN**（未安装，交由 CI）；P1 #5 聚合体 ABI 展平、`2D VLA`、`callbr` 原生测试；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
 - 任何未实际运行的命令、测试与发布证据一律保持 `UNKNOWN` 或待验证表述，不得写成通过。

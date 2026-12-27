@@ -2840,11 +2840,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
             Stmt::Break(span) => {
                 self.emit_cleanups_for_break(Some(span));
-                let target = self
-                    .switch_stack
-                    .last()
-                    .map(|s| s.break_bb)
-                    .or_else(|| self.loop_stack.last().map(|l| l.break_bb));
+                let target = self.cleanup_stack.iter().rev().find_map(|s| {
+                    if s.is_loop {
+                        self.loop_stack.last().map(|l| l.break_bb)
+                    } else if s.is_switch {
+                        self.switch_stack.last().map(|sw| sw.break_bb)
+                    } else {
+                        None
+                    }
+                });
                 if let Some(bb) = target {
                     self.terminate(Term::Br(bb));
                 }
@@ -4100,6 +4104,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 let ptr = self.ensure_ptr(base_rv, &base.span);
                 let pointee = match self.ml.checked.types.get(base_rv.c_ty).kind {
                     CTypeKind::Ptr(p) => p,
+                    CTypeKind::Array { elem, .. } => elem,
                     _ => base_rv.c_ty,
                 };
                 let fake_lv = LValue {
@@ -6813,6 +6818,194 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     let _ = self.lower_expr_rvalue(exp);
                 }
                 Some(v)
+            }
+            "__builtin_isnan" if !args.is_empty() => {
+                let v = self.lower_expr_rvalue(&args[0]);
+                let cmp = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::FCmp {
+                        pred: FCmpPred::Uno,
+                        lhs: v.val,
+                        rhs: v.val,
+                    },
+                    Some(span),
+                );
+                let out = self.emit(
+                    SsaTypeTable::I32,
+                    Inst::ZExt {
+                        val: cmp,
+                        to: SsaTypeTable::I32,
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: out,
+                    c_ty: CTypeArena::INT,
+                    ssa_ty: SsaTypeTable::I32,
+                })
+            }
+            "__builtin_isinf"
+            | "__builtin_isinf_sign"
+            | "__builtin_isfinite"
+            | "__builtin_signbit"
+                if !args.is_empty() =>
+            {
+                let v = self.lower_expr_rvalue(&args[0]);
+                let (fp_val, int_ty, abs_mask, exp_mask, sign_shift) =
+                    if v.ssa_ty == SsaTypeTable::F32 {
+                        (
+                            v.val,
+                            SsaTypeTable::I32,
+                            0x7fff_ffffu128,
+                            0x7f80_0000u128,
+                            31u128,
+                        )
+                    } else if v.ssa_ty == SsaTypeTable::F64 {
+                        (
+                            v.val,
+                            SsaTypeTable::I64,
+                            0x7fff_ffff_ffff_ffffu128,
+                            0x7ff0_0000_0000_0000u128,
+                            63u128,
+                        )
+                    } else {
+                        let f64_v = self.emit(
+                            SsaTypeTable::F64,
+                            Inst::FpCast {
+                                op: FpCastOp::FpTrunc,
+                                val: v.val,
+                                to: SsaTypeTable::F64,
+                            },
+                            Some(span),
+                        );
+                        (
+                            f64_v,
+                            SsaTypeTable::I64,
+                            0x7fff_ffff_ffff_ffffu128,
+                            0x7ff0_0000_0000_0000u128,
+                            63u128,
+                        )
+                    };
+                let bits = self.emit(
+                    int_ty,
+                    Inst::BitCast {
+                        val: fp_val,
+                        to: int_ty,
+                    },
+                    Some(span),
+                );
+                let out = if name == "__builtin_signbit" {
+                    let sh = self.emit_const_int(int_ty, sign_shift, Some(span));
+                    let s = self.emit(
+                        int_ty,
+                        Inst::BinOp {
+                            op: BinOp::LShr,
+                            lhs: bits,
+                            rhs: sh,
+                        },
+                        Some(span),
+                    );
+                    self.cast_int(s, int_ty, SsaTypeTable::I32, false, Some(span))
+                } else {
+                    let mask_v = self.emit_const_int(int_ty, abs_mask, Some(span));
+                    let abs_v = self.emit(
+                        int_ty,
+                        Inst::BinOp {
+                            op: BinOp::And,
+                            lhs: bits,
+                            rhs: mask_v,
+                        },
+                        Some(span),
+                    );
+                    let exp_v = self.emit_const_int(int_ty, exp_mask, Some(span));
+                    if name == "__builtin_isfinite" {
+                        let fin = self.emit(
+                            SsaTypeTable::I1,
+                            Inst::ICmp {
+                                pred: ICmpPred::Ult,
+                                lhs: abs_v,
+                                rhs: exp_v,
+                            },
+                            Some(span),
+                        );
+                        self.emit(
+                            SsaTypeTable::I32,
+                            Inst::ZExt {
+                                val: fin,
+                                to: SsaTypeTable::I32,
+                            },
+                            Some(span),
+                        )
+                    } else {
+                        let is_inf = self.emit(
+                            SsaTypeTable::I1,
+                            Inst::ICmp {
+                                pred: ICmpPred::Eq,
+                                lhs: abs_v,
+                                rhs: exp_v,
+                            },
+                            Some(span),
+                        );
+                        if name == "__builtin_isinf" {
+                            self.emit(
+                                SsaTypeTable::I32,
+                                Inst::ZExt {
+                                    val: is_inf,
+                                    to: SsaTypeTable::I32,
+                                },
+                                Some(span),
+                            )
+                        } else {
+                            let sh = self.emit_const_int(int_ty, sign_shift, Some(span));
+                            let s = self.emit(
+                                int_ty,
+                                Inst::BinOp {
+                                    op: BinOp::LShr,
+                                    lhs: bits,
+                                    rhs: sh,
+                                },
+                                Some(span),
+                            );
+                            let zero_i = self.emit_const_int(int_ty, 0, Some(span));
+                            let is_neg = self.emit(
+                                SsaTypeTable::I1,
+                                Inst::ICmp {
+                                    pred: ICmpPred::Ne,
+                                    lhs: s,
+                                    rhs: zero_i,
+                                },
+                                Some(span),
+                            );
+                            let neg1 =
+                                self.emit_const_int(SsaTypeTable::I32, (-1i32) as u128, Some(span));
+                            let pos1 = self.emit_const_int(SsaTypeTable::I32, 1, Some(span));
+                            let zero32 = self.emit_const_int(SsaTypeTable::I32, 0, Some(span));
+                            let signed_inf = self.emit(
+                                SsaTypeTable::I32,
+                                Inst::Select {
+                                    cond: is_neg,
+                                    then_val: neg1,
+                                    else_val: pos1,
+                                },
+                                Some(span),
+                            );
+                            self.emit(
+                                SsaTypeTable::I32,
+                                Inst::Select {
+                                    cond: is_inf,
+                                    then_val: signed_inf,
+                                    else_val: zero32,
+                                },
+                                Some(span),
+                            )
+                        }
+                    }
+                };
+                Some(RValue {
+                    val: out,
+                    c_ty: CTypeArena::INT,
+                    ssa_ty: SsaTypeTable::I32,
+                })
             }
             "__builtin_constant_p" if !args.is_empty() => {
                 let is_const = self

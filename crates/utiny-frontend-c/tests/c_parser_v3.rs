@@ -1551,3 +1551,19 @@ fn test_v2_c_parse_16_p2_init_list_recovery_and_designator_span() {
         "Index designator should start at `[`"
     );
 }
+
+#[test]
+fn test_v2_m3d_builtin_types_bf16_and_int128_typedefs() {
+    let src = r#"
+typedef __bf16 __v8bf __attribute__((__vector_size__(16), __aligned__(16)));
+typedef __bf16 __m128bh __attribute__((__vector_size__(16), __aligned__(16)));
+typedef _Float16 __v8hf __attribute__((__vector_size__(16), __aligned__(16)));
+unsigned long long mul_hi(unsigned long long lhs, unsigned long long rhs) {
+    __uint128_t const product = (__uint128_t)lhs * (__uint128_t)rhs;
+    __int128_t signed_p = (__int128_t)product;
+    (void)signed_p;
+    return (unsigned long long)(product >> 64);
+}
+"#;
+    let _ = parse_ok(src, CStandard::Gnu11);
+}

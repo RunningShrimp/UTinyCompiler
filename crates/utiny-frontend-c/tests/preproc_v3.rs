@@ -1,6 +1,6 @@
 //! Industrial C11/C23/GNU11 PP-token stream preprocessor tests (`Task 3A.1`).
 //!
-//! Covers `TEST-V2-PP-01..07`:
+//! Covers `TEST-V2-PP-01..14`:
 //! - 01: signed/unsigned 64-bit `#if` arithmetic, radices, C23 digit separators, char escapes
 //! - 02: true short-circuit `#if` (`&&`, `||`, `?:`, `defined`)
 //! - 03: `__has_builtin`, `__has_attribute`, `__has_include`, `__has_include_next`, `#elifdef`/`#elifndef`
@@ -8,6 +8,7 @@
 //! - 05: line splicing `__LINE__`, `#line`, `_Pragma` inside macro, `#pragma pack`/`visibility`, `__COUNTER__`
 //! - 06: Prosser hide-set non-recursion, indirect mutual recursion, Kconfig comma rescan, `#`/`##`, GNU named variadic, `, ## __VA_ARGS__`, C23 `__VA_OPT__`, and `expansion_from` provenance on body AND normal arg tokens
 //! - 07: `TargetSpec`-driven predefined macros for 4 targets + real host `<stdint.h>`/`<stdio.h>`/`<stdlib.h>` smoke check
+//! - 08..14: adversarial review regressions (P0 #1–#6, P1 #7–#17)
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -523,5 +524,365 @@ OK_WASM32
                 assert!(texts(&diff_out.tokens).contains(&"utiny_diff_probe"));
             }
         }
+    }
+}
+
+#[test]
+fn test_v2_pp_08_paste_hideset_termination() {
+    // P0 #1: mutual recursion through token pasting must terminate and match clang -E (`A_1`).
+    let src = r#"
+#define A A_1
+#define A_1 B(A, _1)
+#define B(x, y) x ## y
+A
+"#;
+    let out = pp_mem(src, &[], &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11));
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        out.diagnostics.items()
+    );
+    assert_eq!(texts(&out.tokens), vec!["A_1"]);
+}
+
+#[test]
+fn test_v2_pp_09_chained_paste_placemarkers_and_va_opt() {
+    // P0 #2: chained empty pastes and `a ## __VA_OPT__(b) ## c` must preserve placemarkers.
+    let src = r#"
+#define F(a, b, c) int a ## b ## c;
+F(, , x)
+#define G(a, ...) int a ## __VA_OPT__(b) ## c;
+G(x)
+"#;
+    let out = pp_mem(src, &[], &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu23));
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        out.diagnostics.items()
+    );
+    let lines: Vec<String> = {
+        let mut by_line: BTreeMap<usize, Vec<&PpToken>> = BTreeMap::new();
+        for t in &out.tokens {
+            by_line.entry(t.loc.line).or_default().push(t);
+        }
+        by_line
+            .into_values()
+            .map(|ts| joined(&ts.into_iter().cloned().collect::<Vec<_>>()))
+            .collect()
+    };
+    assert_eq!(lines, vec!["int x;", "int xc;"]);
+}
+
+#[test]
+fn test_v2_pp_10_pragma_op_token_index_pack_macro_and_once() {
+    // P0 #3: _Pragma token_index must sit accurately between structs A/B and B/C.
+    // P1 #13: #pragma pack(push, ALIGN) expands macros, and _Pragma("once") prevents double include.
+    let mut config = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    config.include_dirs = vec!["inc".to_owned()];
+    let headers = [(
+        "inc/once_macro.h",
+        "#define ONCE _Pragma(\"once\")\nONCE\nextern int once_only;\n",
+    )];
+    let src = r#"
+#define ALIGN 4
+struct A { int a; };
+_Pragma("pack(push, 1)")
+struct B { int b; };
+_Pragma("pack(pop)")
+struct C { int c; };
+#pragma pack(push, ALIGN)
+#pragma pack(pop)
+#include "once_macro.h"
+#include "once_macro.h"
+"#;
+    let out = pp_mem(src, &headers, &config);
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        out.diagnostics.items()
+    );
+    let toks = texts(&out.tokens);
+    let pos_b = toks.iter().position(|t| *t == "B").expect("struct B") - 1;
+    let pos_c = toks.iter().position(|t| *t == "C").expect("struct C") - 1;
+    assert_eq!(out.pragma_packs.len(), 4);
+    assert_eq!(out.pragma_packs[0].action, PackAction::Push(None, Some(1)));
+    assert_eq!(
+        out.pragma_packs[0].token_index, pos_b,
+        "_Pragma(pack(push, 1)) must sit right before struct B, toks={toks:?}"
+    );
+    assert_eq!(out.pragma_packs[1].action, PackAction::Pop(None));
+    assert_eq!(
+        out.pragma_packs[1].token_index, pos_c,
+        "_Pragma(pack(pop)) must sit right before struct C, toks={toks:?}"
+    );
+    assert_eq!(
+        out.pragma_packs[2].action,
+        PackAction::Push(None, Some(4)),
+        "#pragma pack(push, ALIGN) must expand macro ALIGN to 4"
+    );
+    assert_eq!(out.pragma_packs[3].action, PackAction::Pop(None));
+    assert_eq!(
+        toks.iter().filter(|t| **t == "once_only").count(),
+        1,
+        "_Pragma(\"once\") via macro must prevent double inclusion"
+    );
+}
+
+#[test]
+fn test_v2_pp_11_include_next_mixed_quote_and_angle() {
+    // P0 #4: mixing quote and angle includes with #include_next must use a unified directory index.
+    let mut config = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    config.quote_include_dirs = vec!["q1".to_owned(), "q2".to_owned()];
+    config.include_dirs = vec!["i1".to_owned(), "i2".to_owned()];
+    config.system_include_dirs = vec!["s1".to_owned()];
+    let headers = [
+        ("q1/foo.h", "#include_next <foo.h>\nint from_q1;\n"),
+        ("q2/foo.h", "#include_next <foo.h>\nint from_q2;\n"),
+        ("i1/foo.h", "#include_next \"foo.h\"\nint from_i1;\n"),
+        ("i2/foo.h", "#include_next \"foo.h\"\nint from_i2;\n"),
+        ("s1/foo.h", "int from_s1;\n"),
+    ];
+    let out1 = pp_mem("#include \"foo.h\"\n", &headers, &config);
+    assert!(
+        !out1.diagnostics.has_errors(),
+        "quote->next angle failed: {:?}",
+        out1.diagnostics.items()
+    );
+    assert_eq!(
+        texts(&out1.tokens),
+        vec![
+            "int", "from_s1", ";", "int", "from_i2", ";", "int", "from_i1", ";", "int", "from_q2",
+            ";", "int", "from_q1", ";",
+        ]
+    );
+
+    let out2 = pp_mem("#include <foo.h>\n", &headers, &config);
+    assert!(
+        !out2.diagnostics.has_errors(),
+        "angle->next quote failed: {:?}",
+        out2.diagnostics.items()
+    );
+    assert_eq!(
+        texts(&out2.tokens),
+        vec![
+            "int", "from_s1", ";", "int", "from_i2", ";", "int", "from_i1", ";"
+        ]
+    );
+}
+
+#[test]
+fn test_v2_pp_12_conditional_pragma_once_not_blindly_applied() {
+    // P0 #5: #pragma once inside an inactive #ifdef branch must NOT prevent double include.
+    let mut config = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    config.include_dirs = vec!["inc".to_owned()];
+    let headers = [(
+        "inc/cond_once.h",
+        "#ifdef USE_PRAGMA_ONCE\n#pragma once\n#endif\nextern int x;\n",
+    )];
+    let src = "#include \"cond_once.h\"\n#include \"cond_once.h\"\n";
+    let out = pp_mem(src, &headers, &config);
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        out.diagnostics.items()
+    );
+    assert_eq!(
+        texts(&out.tokens),
+        vec!["extern", "int", "x", ";", "extern", "int", "x", ";"]
+    );
+}
+
+#[test]
+fn test_v2_pp_13_linear_macro_expansion_stress() {
+    // P0 #6: 2,000 macro invocations in a single directive-free chunk must finish quickly.
+    let mut src = String::from("#define ID(x) ((x) + 1)\n");
+    for i in 0..2000 {
+        src.push_str(&format!("ID({i}); "));
+    }
+    let start = std::time::Instant::now();
+    let out = pp_mem(
+        &src,
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    let elapsed = start.elapsed();
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        out.diagnostics.items()
+    );
+    assert_eq!(out.tokens.iter().filter(|t| t.text == "+").count(), 2000);
+    assert!(
+        elapsed.as_secs() < 2,
+        "2,000 macro invocations took too long ({elapsed:?}), likely O(N^2)"
+    );
+}
+
+#[test]
+fn test_v2_pp_14_p1_regressions() {
+    // P1 #7: __VA_OPT__ checks emptiness on expanded __VA_ARGS__.
+    let va_src = r#"
+#define EMPTY
+#define F(fmt, ...) printf(fmt __VA_OPT__(,) __VA_ARGS__)
+F("hi", EMPTY)
+"#;
+    let va_out = pp_mem(
+        va_src,
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu23),
+    );
+    assert!(
+        !va_out.diagnostics.has_errors(),
+        "va_opt errors: {:?}",
+        va_out.diagnostics.items()
+    );
+    assert_eq!(joined(&va_out.tokens), "printf(\"hi\")");
+
+    // P1 #8: `true` in C11 is 0; in C23 is 1.
+    let c11_true = pp_mem(
+        "#if true\nT\n#else\nF\n#endif\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::C11),
+    );
+    assert!(!c11_true.diagnostics.has_errors());
+    assert_eq!(texts(&c11_true.tokens), vec!["F"]);
+    let c23_true = pp_mem(
+        "#if true\nT\n#else\nF\n#endif\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::C23),
+    );
+    assert!(!c23_true.diagnostics.has_errors());
+    assert_eq!(texts(&c23_true.tokens), vec!["T"]);
+
+    // P1 #9: __is_identifier(foo) == 1, __is_identifier(int) == 0.
+    let is_id = pp_mem(
+        "#if __is_identifier(foo) && !__is_identifier(int)\nOK_ID\n#endif\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(!is_id.diagnostics.has_errors());
+    assert_eq!(texts(&is_id.tokens), vec!["OK_ID"]);
+
+    // P1 #10: large decimal literal promotes to unsigned; '\xff' sign-extends on signed-char target; float errors.
+    let num_ok = pp_mem(
+        "#if 9223372036854775808 > 0\nBIG_OK\n#endif\n#if '\\xff' < 0\nCHAR_NEG\n#endif\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(
+        !num_ok.diagnostics.has_errors(),
+        "{:?}",
+        num_ok.diagnostics.items()
+    );
+    assert_eq!(texts(&num_ok.tokens), vec!["BIG_OK", "CHAR_NEG"]);
+
+    let float_err = pp_mem(
+        "#if 1.0\nBAD\n#endif\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(
+        float_err.diagnostics.has_errors(),
+        "expected error for floating-point literal in #if"
+    );
+
+    // P1 #11: macro-expanded `defined` (matches clang -E: `#define IS_DEF(x) defined(x)` with FOO undefined, and object macro HAS_DEF).
+    let mdef = pp_mem(
+        "#define IS_DEF(x) defined(x)\n#if IS_DEF(FOO)\nBAD\n#else\nOK_IS_DEF\n#endif\n#define BAR 1\n#define HAS_BAR defined(BAR)\n#if HAS_BAR\nOK_HAS_BAR\n#endif\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(
+        !mdef.diagnostics.has_errors(),
+        "macro-expanded defined errors: {:?}",
+        mdef.diagnostics.items()
+    );
+    assert_eq!(texts(&mdef.tokens), vec!["OK_IS_DEF", "OK_HAS_BAR"]);
+
+    // P1 #12: Target-specific predefined macros.
+    let arm_linux = pp_mem(
+        "#if __SIZEOF_LONG_DOUBLE__ == 16 && defined(__WCHAR_UNSIGNED__) && __WCHAR_MIN__ == 0U && __WCHAR_MAX__ == 4294967295U\nOK_ARM_LINUX\n#endif\n",
+        &[],
+        &cfg("aarch64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(!arm_linux.diagnostics.has_errors());
+    assert_eq!(texts(&arm_linux.tokens), vec!["OK_ARM_LINUX"]);
+
+    let arm_darwin = pp_mem(
+        "#define CHK_EQ(a, b) CHK_EQ_I(a, b)\n#define CHK_EQ_I(a, b) #a #b\nCHK_EQ(__INT64_C_SUFFIX__, __UINT64_C_SUFFIX__)\n",
+        &[],
+        &cfg("aarch64-apple-darwin", CStandard::Gnu11),
+    );
+    assert!(!arm_darwin.diagnostics.has_errors());
+    assert_eq!(texts(&arm_darwin.tokens), vec!["\"LL\"", "\"ULL\""]);
+
+    let wasm_ld = pp_mem(
+        "#if __SIZEOF_LONG_DOUBLE__ == 16 && defined(__STRICT_ANSI__) && __ATOMIC_INT_LOCK_FREE == 2\nOK_WASM_STRICT\n#endif\n",
+        &[],
+        &cfg("wasm32-unknown-unknown", CStandard::C11),
+    );
+    assert!(!wasm_ld.diagnostics.has_errors());
+    assert_eq!(texts(&wasm_ld.tokens), vec!["OK_WASM_STRICT"]);
+
+    let c23_strict = pp_mem(
+        "#if defined(__STRICT_ANSI__)\nOK_C23_STRICT\n#endif\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::C23),
+    );
+    assert!(!c23_strict.diagnostics.has_errors());
+    assert_eq!(texts(&c23_strict.tokens), vec!["OK_C23_STRICT"]);
+
+    // P1 #14: header lexer error propagated to out.diagnostics.
+    let mut hcfg = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    hcfg.include_dirs = vec!["inc".to_owned()];
+    let bad_hdr = pp_mem(
+        "#include \"bad.h\"\n",
+        &[("inc/bad.h", "const char *s = \"unterminated;\n")],
+        &hcfg,
+    );
+    assert!(
+        bad_hdr.diagnostics.has_errors(),
+        "header lexer error must be propagated into out.diagnostics"
+    );
+
+    // P1 #15: unterminated function-like macro invocation emits error.
+    let unterm_macro = pp_mem(
+        "#define FOO(a, b) ((a) + (b))\nFOO(1, 2\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(
+        unterm_macro.diagnostics.has_errors(),
+        "unterminated macro invocation must emit error"
+    );
+
+    // P1 #16: _Pragma(P) where P expands to a string literal.
+    let pragma_macro = pp_mem(
+        "#define P \"pack(1)\"\n_Pragma(P)\n",
+        &[],
+        &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11),
+    );
+    assert!(
+        !pragma_macro.diagnostics.has_errors(),
+        "{:?}",
+        pragma_macro.diagnostics.items()
+    );
+    assert_eq!(pragma_macro.pragma_packs.len(), 1);
+    assert_eq!(
+        pragma_macro.pragma_packs[0].action,
+        PackAction::Set(Some(1))
+    );
+
+    // P1 #17: malformed #define param lists and #elifdef without identifier emit errors.
+    for bad in [
+        "#define F(a b) a\n",
+        "#define F(a, a) a\n",
+        "#if 0\n#elifdef\n#endif\n",
+    ] {
+        let out = pp_mem(bad, &[], &cfg("x86_64-unknown-linux-gnu", CStandard::Gnu23));
+        assert!(
+            out.diagnostics.has_errors(),
+            "expected diagnostic error for malformed directive: {bad:?}"
+        );
     }
 }

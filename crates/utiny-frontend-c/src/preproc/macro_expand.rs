@@ -184,51 +184,109 @@ pub struct ExpandState<'a> {
     pub virtual_file: Option<&'a str>,
     pub line_offset: i64,
     pub diagnostics: &'a mut DiagnosticBag,
-    pub pragmas: &'a mut Vec<(String, PpLocation)>,
+    pub pragmas: &'a mut Vec<(usize, String, PpLocation)>,
     pub depth: usize,
 }
 
 const MAX_EXPAND_DEPTH: usize = 256;
+const MAX_EXPAND_STEPS: usize = 200_000;
 
 impl<'a> ExpandState<'a> {
     /// Expands all macros in `tokens`, leaving non-macro tokens and hide-set protected tokens intact.
     pub fn expand_tokens(&mut self, tokens: Vec<PpToken>) -> Vec<PpToken> {
         let mut out = Vec::with_capacity(tokens.len());
-        let mut stream = tokens;
-        let mut i = 0usize;
-        while i < stream.len() {
-            let tok = stream[i].clone();
+        let mut pending = tokens;
+        pending.reverse();
+        self.expand_pending(&mut pending, &mut out, 0, false);
+        out
+    }
+
+    /// Expands macros for `#if` / `#elif`, keeping any `defined(NAME)` / `defined NAME`
+    /// produced by macro expansion intact so `NAME` is not expanded before `defined` runs.
+    pub fn expand_if_tokens(&mut self, tokens: Vec<PpToken>) -> Vec<PpToken> {
+        let mut out = Vec::with_capacity(tokens.len());
+        let mut pending = tokens;
+        pending.reverse();
+        self.expand_pending(&mut pending, &mut out, 0, true);
+        out
+    }
+
+    fn expand_pending(
+        &mut self,
+        pending: &mut Vec<PpToken>,
+        out: &mut Vec<PpToken>,
+        pragma_base: usize,
+        preserve_defined: bool,
+    ) {
+        let mut steps = 0usize;
+        while let Some(tok) = pending.pop() {
             if tok.placemarker {
-                i += 1;
                 continue;
             }
+            if preserve_defined && tok.kind == PpTokenKind::Ident && tok.text == "defined" {
+                let len = pending.len();
+                if len >= 3
+                    && pending[len - 1].is_punct("(")
+                    && pending[len - 2].kind == PpTokenKind::Ident
+                    && pending[len - 3].is_punct(")")
+                {
+                    let lp = pending.pop().expect("(");
+                    let id = pending.pop().expect("ident");
+                    let rp = pending.pop().expect(")");
+                    out.push(tok);
+                    out.push(lp);
+                    out.push(id);
+                    out.push(rp);
+                    continue;
+                }
+                if len >= 1 && pending[len - 1].kind == PpTokenKind::Ident {
+                    let id = pending.pop().expect("ident");
+                    out.push(tok);
+                    out.push(id);
+                    continue;
+                }
+            }
             if tok.kind == PpTokenKind::Ident && tok.text == "_Pragma" {
-                if let Some((pragma_text, next_i)) = self.try_consume_pragma_op(&stream, i) {
-                    self.pragmas.push((pragma_text, tok.loc.clone()));
-                    i = next_i;
+                if let Some((pragma_text, consumed)) = self.try_consume_pragma_op(pending, &tok) {
+                    let new_len = pending.len().saturating_sub(consumed);
+                    pending.truncate(new_len);
+                    self.pragmas
+                        .push((pragma_base + out.len(), pragma_text, tok.loc));
                     continue;
                 }
             }
             if tok.kind == PpTokenKind::Ident && !tok.has_hide(&tok.text) {
                 if let Some(dyn_tok) = self.expand_dynamic(&tok) {
                     out.push(dyn_tok);
-                    i += 1;
                     continue;
                 }
                 if let Some(def) = self.macros.get(&tok.text).cloned() {
-                    if let Some((expanded, consumed)) = self.try_expand_macro(&def, &stream, i) {
-                        let tail = stream.split_off(consumed);
-                        stream = expanded;
-                        stream.extend(tail);
-                        i = 0;
+                    if let Some((expanded, consumed)) =
+                        self.try_expand_macro(&def, &tok, pending, pragma_base + out.len())
+                    {
+                        steps += 1;
+                        if steps > MAX_EXPAND_STEPS {
+                            self.diagnostics.push_boxed(syntax_error(
+                                "E-C-PREPROC",
+                                format!(
+                                    "macro expansion step limit ({MAX_EXPAND_STEPS}) exceeded at `{}`",
+                                    def.name
+                                ),
+                                tok.loc.to_source_span(),
+                                "simplify recursive or explosive macro expansions",
+                            ));
+                            out.push(tok);
+                            continue;
+                        }
+                        let new_len = pending.len().saturating_sub(consumed);
+                        pending.truncate(new_len);
+                        pending.extend(expanded.into_iter().rev());
                         continue;
                     }
                 }
             }
             out.push(tok);
-            i += 1;
         }
-        out
     }
 
     fn expand_dynamic(&mut self, tok: &PpToken) -> Option<PpToken> {
@@ -263,36 +321,73 @@ impl<'a> ExpandState<'a> {
         })
     }
 
-    fn try_consume_pragma_op(&mut self, stream: &[PpToken], idx: usize) -> Option<(String, usize)> {
-        let lp = stream.get(idx + 1)?;
-        if !lp.is_punct("(") {
+    fn try_consume_pragma_op(
+        &mut self,
+        pending: &[PpToken],
+        op_tok: &PpToken,
+    ) -> Option<(String, usize)> {
+        if !pending.last().is_some_and(|t| t.is_punct("(")) {
             return None;
         }
-        let str_tok = stream.get(idx + 2)?;
-        let rp = stream.get(idx + 3)?;
-        if str_tok.kind != PpTokenKind::StringLit || !rp.is_punct(")") {
+        let Some((args, consumed)) = parse_macro_args_rev(pending) else {
+            self.diagnostics.push_boxed(syntax_error(
+                "E-C-PREPROC",
+                "unterminated `_Pragma(...)` operator",
+                op_tok.loc.to_source_span(),
+                "add a closing `)` to `_Pragma(\"...\")`",
+            ));
             return None;
+        };
+        let mut raw_inner = Vec::new();
+        for (ai, grp) in args.into_iter().enumerate() {
+            if ai > 0 {
+                raw_inner.push(PpToken {
+                    kind: PpTokenKind::Punct,
+                    text: ",".to_owned(),
+                    loc: op_tok.loc.clone(),
+                    leading_space: false,
+                    at_bol: false,
+                    hide_set: Vec::new(),
+                    placemarker: false,
+                });
+            }
+            raw_inner.extend(grp);
         }
-        let destringized = destringize_c_string(&str_tok.text);
-        Some((destringized, idx + 4))
+        let expanded: Vec<PpToken> = self
+            .expand_tokens(raw_inner)
+            .into_iter()
+            .filter(|t| !t.placemarker)
+            .collect();
+        if expanded.len() == 1 && expanded[0].kind == PpTokenKind::StringLit {
+            let destringized = destringize_c_string(&expanded[0].text);
+            Some((destringized, consumed))
+        } else {
+            self.diagnostics.push_boxed(syntax_error(
+                "E-C-PREPROC",
+                "`_Pragma` takes a single string literal",
+                op_tok.loc.to_source_span(),
+                "pass a string literal (or macro expanding to one) to `_Pragma(...)`",
+            ));
+            Some((String::new(), consumed))
+        }
     }
 
     fn try_expand_macro(
         &mut self,
         def: &MacroDef,
-        stream: &[PpToken],
-        idx: usize,
+        call_tok: &PpToken,
+        pending: &[PpToken],
+        pragma_base: usize,
     ) -> Option<(Vec<PpToken>, usize)> {
         if self.depth >= MAX_EXPAND_DEPTH {
             self.diagnostics.push_boxed(syntax_error(
                 "E-C-PREPROC",
                 format!("macro expansion depth limit exceeded at `{}`", def.name),
-                stream[idx].loc.to_source_span(),
+                call_tok.loc.to_source_span(),
                 "simplify deeply nested or cyclic macro expansions",
             ));
             return None;
         }
-        let call_tok = &stream[idx];
         match &def.kind {
             MacroKind::Object => {
                 let mut hide = call_tok.hide_set.clone();
@@ -310,27 +405,33 @@ impl<'a> ExpandState<'a> {
                     &call_tok.loc,
                     call_tok.leading_space,
                     call_tok.at_bol,
+                    pragma_base,
                 );
                 self.depth -= 1;
-                // Preserve leading_space / at_bol on first emitted token.
                 if let Some(first) = body.first_mut() {
                     first.leading_space = call_tok.leading_space;
                     first.at_bol = call_tok.at_bol;
                 }
-                Some((body, idx + 1))
+                Some((body, 0))
             }
             MacroKind::Function {
                 params,
                 variadic,
                 variadic_name,
             } => {
-                // Find opening `(` (must exist after the macro name).
-                let lp_idx = idx + 1;
-                if !stream.get(lp_idx).is_some_and(|t| t.is_punct("(")) {
+                if !pending.last().is_some_and(|t| t.is_punct("(")) {
                     return None;
                 }
-                let (raw_args, rp_idx) = parse_macro_args(stream, lp_idx)?;
-                let close_tok = &stream[rp_idx];
+                let Some((raw_args, consumed)) = parse_macro_args_rev(pending) else {
+                    self.diagnostics.push_boxed(syntax_error(
+                        "E-C-PREPROC",
+                        format!("unterminated argument list invoking macro `{}`", def.name),
+                        call_tok.loc.to_source_span(),
+                        "add the closing `)` for the macro invocation",
+                    ));
+                    return None;
+                };
+                let close_tok = &pending[pending.len() - consumed];
                 // Compute Prosser hide-set intersection + macro name.
                 let mut hide: Vec<Arc<str>> = call_tok
                     .hide_set
@@ -371,7 +472,7 @@ impl<'a> ExpandState<'a> {
                             call_tok.loc.to_source_span(),
                             "provide all required macro arguments",
                         ));
-                        return Some((Vec::new(), rp_idx + 1));
+                        return Some((Vec::new(), consumed));
                     }
                 } else if adjusted_args.len() != params.len() {
                     self.diagnostics.push_boxed(syntax_error(
@@ -385,7 +486,7 @@ impl<'a> ExpandState<'a> {
                         call_tok.loc.to_source_span(),
                         "match the macro parameter count",
                     ));
-                    return Some((Vec::new(), rp_idx + 1));
+                    return Some((Vec::new(), consumed));
                 }
 
                 let (fixed_args, va_args) = if *variadic {
@@ -428,15 +529,15 @@ impl<'a> ExpandState<'a> {
                     &call_tok.loc,
                     call_tok.leading_space,
                     call_tok.at_bol,
+                    pragma_base,
                 );
-                // Avoid unused warning if variadic_name is stored on def.
                 let _ = variadic_name;
                 self.depth -= 1;
                 if let Some(first) = body.first_mut() {
                     first.leading_space = call_tok.leading_space;
                     first.at_bol = call_tok.at_bol;
                 }
-                Some((body, rp_idx + 1))
+                Some((body, consumed))
             }
         }
     }
@@ -453,7 +554,9 @@ impl<'a> ExpandState<'a> {
         call_loc: &PpLocation,
         first_space: bool,
         first_bol: bool,
+        pragma_base: usize,
     ) -> Vec<PpToken> {
+        let is_variadic = matches!(def.kind, MacroKind::Function { variadic: true, .. });
         let param_index = |name: &str| -> Option<ParamSlot> {
             if let Some(p) = params.iter().position(|x| x == name) {
                 return Some(ParamSlot::Fixed(p));
@@ -482,8 +585,25 @@ impl<'a> ExpandState<'a> {
         let mut expanded_fixed: Vec<Option<Vec<PpToken>>> = vec![None; fixed_args.len()];
         let mut expanded_va: Option<Vec<PpToken>> = None;
 
-        // First expand C23 `__VA_OPT__(...)` segments inside the replacement list.
-        let body_tokens = expand_va_opt(&def.body, has_va);
+        // C23 `__VA_OPT__(...)` only runs for variadic function-like macros and checks
+        // emptiness on the expanded `__VA_ARGS__` (ISO C23 §6.10.3.1).
+        let body_tokens = if is_variadic && def.body.iter().any(|t| t.is_ident("__VA_OPT__")) {
+            let va_opt_non_empty = if has_va {
+                let raw = va_args.unwrap_or(&[]).to_vec();
+                let mut exp = Vec::with_capacity(raw.len());
+                let mut p = raw;
+                p.reverse();
+                self.expand_pending(&mut p, &mut exp, pragma_base, false);
+                let non_empty = exp.iter().any(|t| !t.placemarker);
+                expanded_va = Some(exp);
+                non_empty
+            } else {
+                false
+            };
+            expand_va_opt(&def.body, va_opt_non_empty, call_loc)
+        } else {
+            def.body.clone()
+        };
 
         let mut out: Vec<PpToken> = Vec::with_capacity(body_tokens.len());
         let mut i = 0usize;
@@ -505,7 +625,7 @@ impl<'a> ExpandState<'a> {
                                 hide_set: hide.to_vec(),
                                 placemarker: false,
                             };
-                            set_expansion_from(&mut st.loc, call_loc);
+                            set_expansion_from(&mut st.loc, &def.def_loc);
                             out.push(st);
                             i += 2;
                             continue;
@@ -533,35 +653,36 @@ impl<'a> ExpandState<'a> {
                     continue;
                 }
                 let lhs_tokens = if let Some(last) = out.pop() {
-                    if last.placemarker {
-                        Vec::new()
-                    } else {
-                        vec![last]
-                    }
+                    vec![last]
                 } else {
                     Vec::new()
                 };
-                let rhs_tokens: Vec<PpToken> = if let Some(slot) = rhs_slot {
-                    raw_arg_for(slot)
-                        .iter()
-                        .enumerate()
-                        .map(|(ri, t)| {
-                            let mut c = t.clone();
-                            if ri == 0 && out.last().is_some_and(|l| l.is_punct(",")) {
-                                c.leading_space = true;
-                            }
-                            c.union_hide(hide);
-                            set_expansion_from(&mut c.loc, call_loc);
-                            c
-                        })
-                        .collect()
+                let rhs_tokens: Vec<PpToken> = if rhs_tok.placemarker {
+                    vec![rhs_tok.clone()]
+                } else if let Some(slot) = rhs_slot {
+                    let raw = raw_arg_for(slot);
+                    if raw.is_empty() {
+                        vec![PpToken::new_placemarker(call_loc.clone())]
+                    } else {
+                        raw.iter()
+                            .enumerate()
+                            .map(|(ri, t)| {
+                                let mut c = t.clone();
+                                if ri == 0 && out.last().is_some_and(|l| l.is_punct(",")) {
+                                    c.leading_space = true;
+                                }
+                                set_expansion_from(&mut c.loc, call_loc);
+                                c
+                            })
+                            .collect()
+                    }
                 } else {
                     let mut c = rhs_tok.clone();
                     c.union_hide(hide);
                     set_expansion_from(&mut c.loc, call_loc);
                     vec![c]
                 };
-                let pasted = paste_token_lists(lhs_tokens, rhs_tokens, call_loc, hide);
+                let pasted = paste_token_lists(lhs_tokens, rhs_tokens, call_loc);
                 out.extend(pasted);
                 i += 2;
                 continue;
@@ -581,7 +702,6 @@ impl<'a> ExpandState<'a> {
                                 if ri == 0 {
                                     c.leading_space = tok.leading_space;
                                 }
-                                c.union_hide(hide);
                                 set_expansion_from(&mut c.loc, call_loc);
                                 out.push(c);
                             }
@@ -591,14 +711,32 @@ impl<'a> ExpandState<'a> {
                             ParamSlot::Fixed(fi) => {
                                 if expanded_fixed[fi].is_none() {
                                     let raw = raw_arg_for(slot).to_vec();
-                                    expanded_fixed[fi] = Some(self.expand_tokens(raw));
+                                    let mut ev = Vec::with_capacity(raw.len());
+                                    let mut p = raw;
+                                    p.reverse();
+                                    self.expand_pending(
+                                        &mut p,
+                                        &mut ev,
+                                        pragma_base + out.len(),
+                                        false,
+                                    );
+                                    expanded_fixed[fi] = Some(ev);
                                 }
                                 expanded_fixed[fi].as_deref().unwrap_or(&[])
                             }
                             ParamSlot::Variadic => {
                                 if expanded_va.is_none() {
                                     let raw = raw_arg_for(slot).to_vec();
-                                    expanded_va = Some(self.expand_tokens(raw));
+                                    let mut ev = Vec::with_capacity(raw.len());
+                                    let mut p = raw;
+                                    p.reverse();
+                                    self.expand_pending(
+                                        &mut p,
+                                        &mut ev,
+                                        pragma_base + out.len(),
+                                        false,
+                                    );
+                                    expanded_va = Some(ev);
                                 }
                                 expanded_va.as_deref().unwrap_or(&[])
                             }
@@ -617,6 +755,12 @@ impl<'a> ExpandState<'a> {
                     i += 1;
                     continue;
                 }
+            }
+
+            if tok.placemarker {
+                out.push(tok.clone());
+                i += 1;
+                continue;
             }
 
             let mut c = tok.clone();
@@ -645,19 +789,23 @@ enum ParamSlot {
     Variadic,
 }
 
-fn parse_macro_args(stream: &[PpToken], lp_idx: usize) -> Option<(Vec<Vec<PpToken>>, usize)> {
+/// Parses a balanced macro argument list from the back of a reversed token stack.
+///
+/// Expects `pending.last()` to be `(`. Returns `(args, consumed_count)` where
+/// `consumed_count` includes both opening `(` and closing `)`.
+fn parse_macro_args_rev(pending: &[PpToken]) -> Option<(Vec<Vec<PpToken>>, usize)> {
     let mut args: Vec<Vec<PpToken>> = vec![Vec::new()];
     let mut depth = 1usize;
-    let mut i = lp_idx + 1;
-    while i < stream.len() {
-        let tok = &stream[i];
+    let mut offset = 2usize; // offset=1 is '(' at pending[len - 1]
+    while offset <= pending.len() {
+        let tok = &pending[pending.len() - offset];
         if tok.is_punct("(") {
             depth += 1;
             args.last_mut().expect("non-empty").push(tok.clone());
         } else if tok.is_punct(")") {
             depth -= 1;
             if depth == 0 {
-                return Some((args, i));
+                return Some((args, offset));
             }
             args.last_mut().expect("non-empty").push(tok.clone());
         } else if tok.is_punct(",") && depth == 1 {
@@ -665,12 +813,12 @@ fn parse_macro_args(stream: &[PpToken], lp_idx: usize) -> Option<(Vec<Vec<PpToke
         } else {
             args.last_mut().expect("non-empty").push(tok.clone());
         }
-        i += 1;
+        offset += 1;
     }
     None
 }
 
-fn expand_va_opt(body: &[PpToken], has_va: bool) -> Vec<PpToken> {
+fn expand_va_opt(body: &[PpToken], has_va: bool, call_loc: &PpLocation) -> Vec<PpToken> {
     let mut out = Vec::with_capacity(body.len());
     let mut i = 0usize;
     while i < body.len() {
@@ -689,7 +837,18 @@ fn expand_va_opt(body: &[PpToken], has_va: bool) -> Vec<PpToken> {
                 j += 1;
             }
             if has_va {
-                out.extend(body[i + 2..j].iter().cloned());
+                let inner = &body[i + 2..j];
+                if inner.is_empty() {
+                    out.push(PpToken::new_placemarker(call_loc.clone()));
+                } else {
+                    out.extend(inner.iter().cloned());
+                }
+            } else {
+                let prev_is_paste = i > 0 && body[i - 1].is_punct("##");
+                let next_is_paste = body.get(j + 1).is_some_and(|t| t.is_punct("##"));
+                if prev_is_paste || next_is_paste {
+                    out.push(PpToken::new_placemarker(call_loc.clone()));
+                }
             }
             i = (j + 1).min(body.len());
             continue;
@@ -700,12 +859,21 @@ fn expand_va_opt(body: &[PpToken], has_va: bool) -> Vec<PpToken> {
     out
 }
 
+fn intersect_hide_sets(lhs: &[Arc<str>], rhs: &[Arc<str>]) -> Vec<Arc<str>> {
+    lhs.iter()
+        .filter(|h| rhs.iter().any(|rh| rh.as_ref() == h.as_ref()))
+        .cloned()
+        .collect()
+}
+
 fn paste_token_lists(
     mut lhs: Vec<PpToken>,
     mut rhs: Vec<PpToken>,
     call_loc: &PpLocation,
-    hide: &[Arc<str>],
 ) -> Vec<PpToken> {
+    if lhs.is_empty() && rhs.is_empty() {
+        return vec![PpToken::new_placemarker(call_loc.clone())];
+    }
     if lhs.is_empty() {
         return rhs;
     }
@@ -714,13 +882,33 @@ fn paste_token_lists(
     }
     let left = lhs.pop().expect("non-empty");
     let right = rhs.remove(0);
+
+    // Placemarker paste rules (ISO C11 §6.10.3.3p2).
+    if left.placemarker && right.placemarker {
+        lhs.push(PpToken::new_placemarker(call_loc.clone()));
+        lhs.extend(rhs);
+        return lhs;
+    }
+    if left.placemarker {
+        lhs.push(right);
+        lhs.extend(rhs);
+        return lhs;
+    }
+    if right.placemarker {
+        lhs.push(left);
+        lhs.extend(rhs);
+        return lhs;
+    }
+
     // In GNU `, ## __VA_ARGS__`, when __VA_ARGS__ is non-empty, keep the comma and the argument as separate tokens.
-    if left.is_punct(",") && !right.placemarker {
+    if left.is_punct(",") {
         lhs.push(left);
         lhs.push(right);
         lhs.extend(rhs);
         return lhs;
     }
+
+    let pasted_hide = intersect_hide_sets(&left.hide_set, &right.hide_set);
     let combined = format!("{}{}", left.text, right.text);
     let file = Arc::clone(&left.loc.file);
     let mut diag = DiagnosticBag::default();
@@ -730,10 +918,14 @@ fn paste_token_lists(
     } else {
         for (idx, rt) in relexed.iter_mut().enumerate() {
             rt.loc = call_loc.clone();
-            set_expansion_from(&mut rt.loc, call_loc);
+            if left.loc != *call_loc {
+                set_expansion_from(&mut rt.loc, &left.loc);
+            } else if right.loc != *call_loc {
+                set_expansion_from(&mut rt.loc, &right.loc);
+            }
             rt.leading_space = if idx == 0 { left.leading_space } else { false };
             rt.at_bol = if idx == 0 { left.at_bol } else { false };
-            rt.union_hide(hide);
+            rt.hide_set = pasted_hide.clone();
         }
         lhs.append(&mut relexed);
     }
@@ -781,6 +973,7 @@ pub fn quote_c_string(s: &str) -> String {
     out
 }
 
+/// Destringizes a `_Pragma` string literal per ISO C11 §6.10.9p1 (only `\"` and `\\`).
 fn destringize_c_string(s: &str) -> String {
     let inner = s
         .strip_prefix('L')
@@ -799,13 +992,11 @@ fn destringize_c_string(s: &str) -> String {
             match chars.next() {
                 Some('"') => out.push('"'),
                 Some('\\') => out.push('\\'),
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
                 Some(other) => {
                     out.push('\\');
                     out.push(other);
                 }
-                None => {}
+                None => out.push('\\'),
             }
         } else {
             out.push(c);

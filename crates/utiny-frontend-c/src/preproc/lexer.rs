@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use utiny_base::diagnostic::SourceSpan;
+use utiny_base::diagnostic::{Diagnostic, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::diag::syntax_error;
 
@@ -138,6 +138,7 @@ impl PpToken {
 pub struct LexedHeader {
     pub file: Arc<str>,
     pub tokens: Vec<PpToken>,
+    pub diagnostics: Vec<Diagnostic>,
     pub has_pragma_once: bool,
     pub include_guard: Option<String>,
 }
@@ -742,20 +743,20 @@ fn lex_punct(cur: &mut CharCursor<'_>, start: LogicalChar) -> (String, usize) {
         }
         // Digraphs (ISO C11 §6.4.6p3)
         ('<', Some(':'), _) => {
-            let _ = cur.bump();
-            return ("[".to_owned(), cur.pos);
+            let c1 = cur.bump().expect(":");
+            return ("[".to_owned(), c1.byte_end);
         }
         (':', Some('>'), _) => {
-            let _ = cur.bump();
-            return ("]".to_owned(), cur.pos);
+            let c1 = cur.bump().expect(">");
+            return ("]".to_owned(), c1.byte_end);
         }
         ('<', Some('%'), _) => {
-            let _ = cur.bump();
-            return ("{".to_owned(), cur.pos);
+            let c1 = cur.bump().expect("%");
+            return ("{".to_owned(), c1.byte_end);
         }
         ('%', Some('>'), _) => {
-            let _ = cur.bump();
-            return ("}".to_owned(), cur.pos);
+            let c1 = cur.bump().expect(">");
+            return ("}".to_owned(), c1.byte_end);
         }
         ('%', Some(':'), _) => {
             let c1 = cur.bump().expect(":");
@@ -773,24 +774,12 @@ fn lex_punct(cur: &mut CharCursor<'_>, start: LogicalChar) -> (String, usize) {
     (s, end_byte)
 }
 
-/// Scans a pre-lexed token stream for `#pragma once` or a classic `#ifndef G / #define G ... #endif` guard.
+/// Scans a pre-lexed token stream for a classic `#ifndef G / #define G ... #endif` guard.
+///
+/// `#pragma once` is intentionally NOT detected blindly here because it may live
+/// inside an inactive `#if`/`#ifdef` branch; active `handle_pragma` and `_Pragma("once")`
+/// record `pragma_once` accurately during directive processing.
 pub fn detect_header_guards(tokens: &[PpToken]) -> (bool, Option<String>) {
-    let mut has_pragma_once = false;
-    let mut i = 0usize;
-    while i < tokens.len() {
-        if tokens[i].at_bol
-            && tokens[i].is_punct("#")
-            && i + 2 < tokens.len()
-            && !tokens[i + 1].at_bol
-            && tokens[i + 1].is_ident("pragma")
-            && !tokens[i + 2].at_bol
-            && tokens[i + 2].is_ident("once")
-        {
-            has_pragma_once = true;
-        }
-        i += 1;
-    }
-
     // Classic guard: first tokens `#ifndef GUARD` (BOL), immediately followed on next line by `#define GUARD`,
     // and matching `#endif` is the last directive with depth never hitting 0 in between.
     let mut guard: Option<String> = None;
@@ -857,5 +846,5 @@ pub fn detect_header_guards(tokens: &[PpToken]) -> (bool, Option<String>) {
         }
     }
 
-    (has_pragma_once, guard)
+    (false, guard)
 }

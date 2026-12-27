@@ -228,12 +228,24 @@ impl<'a> Preprocessor<'a> {
                                     virtual_file.as_deref(),
                                     line_offset,
                                 ),
-                                "elifdef" => args.first().is_some_and(|t| {
-                                    t.kind == PpTokenKind::Ident && self.macros.is_defined(&t.text)
-                                }),
-                                _ => args.first().is_some_and(|t| {
-                                    t.kind == PpTokenKind::Ident && !self.macros.is_defined(&t.text)
-                                }),
+                                "elifdef" | "elifndef" => {
+                                    let want_defined = dname == "elifdef";
+                                    match args.first() {
+                                        Some(t) if t.kind == PpTokenKind::Ident => {
+                                            self.macros.is_defined(&t.text) == want_defined
+                                        }
+                                        _ => {
+                                            self.diagnostics.push_boxed(syntax_error(
+                                                "E-C-PREPROC",
+                                                format!("expected macro name after `#{dname}`"),
+                                                hash_tok.loc.to_source_span(),
+                                                format!("write `#{dname} MACRO`"),
+                                            ));
+                                            false
+                                        }
+                                    }
+                                }
+                                _ => false,
                             }
                         } else {
                             false
@@ -304,7 +316,9 @@ impl<'a> Preprocessor<'a> {
                             &mut line_offset,
                         );
                     }
-                    "pragma" if is_active => self.handle_pragma(args),
+                    "pragma" if is_active => {
+                        self.handle_pragma(args, file, depth, virtual_file.as_deref(), line_offset);
+                    }
                     "error" if is_active => {
                         let msg = join_directive_text(args);
                         self.diagnostics.push_boxed(syntax_error(
@@ -343,6 +357,7 @@ impl<'a> Preprocessor<'a> {
                 i += 1;
             }
             let chunk = tokens[start..i].to_vec();
+            let base_len = self.output.len();
             let mut pragmas = Vec::new();
             let expanded = {
                 let mut ex = ExpandState {
@@ -358,10 +373,12 @@ impl<'a> Preprocessor<'a> {
                 };
                 ex.expand_tokens(chunk)
             };
-            for (ptext, _ploc) in pragmas {
-                self.dispatch_pragma_string(&ptext);
-            }
             self.output.extend(expanded);
+            for (offset, ptext, ploc) in pragmas {
+                let target_file = ploc.file.as_ref();
+                let tok_idx = (base_len + offset).min(self.output.len());
+                self.dispatch_pragma_string(&ptext, tok_idx, target_file, Some(&ploc));
+            }
         }
 
         for frame in cond_stack {
@@ -389,7 +406,8 @@ impl<'a> Preprocessor<'a> {
         let config = self.config;
         let provider = self.provider;
         let macros = &self.macros;
-        let include_guards = &self.include_guards;
+        let is_c23 = config.standard.is_c23();
+        let char_unsigned = config.unsigned_char || config.target.arch == "aarch64";
         let mut ex = ExpandState {
             macros,
             counter: &mut self.counter,
@@ -401,15 +419,15 @@ impl<'a> Preprocessor<'a> {
             pragmas: &mut pragmas,
             depth: 0,
         };
-        let res = eval_if_expr(args, hash_loc, &mut ex, |q| {
-            let _ = include_guards;
+        let res = eval_if_expr(args, hash_loc, &mut ex, is_c23, char_unsigned, |q| {
             resolve_include_with(
                 config, provider, q.name, q.is_angle, q.is_next, file, search_idx,
             )
             .is_some()
         });
-        for (ptext, _) in pragmas {
-            self.dispatch_pragma_string(&ptext);
+        let tok_idx = self.output.len();
+        for (_, ptext, ploc) in pragmas {
+            self.dispatch_pragma_string(&ptext, tok_idx, ploc.file.as_ref(), Some(&ploc));
         }
         res
     }
@@ -442,37 +460,105 @@ impl<'a> Preprocessor<'a> {
         // Function-like macro iff `(` immediately follows macro name with NO whitespace.
         if let Some(lp) = args.get(1) {
             if !lp.leading_space && lp.is_punct("(") {
-                let mut params = Vec::new();
+                let mut params: Vec<String> = Vec::new();
                 let mut variadic = false;
                 let mut variadic_name = None;
+                let mut expect_comma = false;
+                let mut saw_trailing_comma = false;
+                let mut closed = false;
                 let mut j = 2usize;
                 while j < args.len() {
-                    if args[j].is_punct(")") {
+                    let cur = &args[j];
+                    if cur.is_punct(")") {
+                        if saw_trailing_comma {
+                            self.diagnostics.push_boxed(syntax_error(
+                                "E-C-PREPROC",
+                                format!("expected parameter name before `)` in macro `{name}`"),
+                                cur.loc.to_source_span(),
+                                "remove the trailing comma in the macro parameter list",
+                            ));
+                            return;
+                        }
+                        closed = true;
                         j += 1;
                         break;
                     }
-                    if args[j].is_punct(",") {
-                        j += 1;
-                        continue;
+                    if variadic {
+                        self.diagnostics.push_boxed(syntax_error(
+                            "E-C-PREPROC",
+                            format!("expected `)` after `...` in macro `{name}`"),
+                            cur.loc.to_source_span(),
+                            "place `...` as the last macro parameter",
+                        ));
+                        return;
                     }
-                    if args[j].is_punct("...") {
+                    if expect_comma {
+                        if cur.is_punct(",") {
+                            expect_comma = false;
+                            saw_trailing_comma = true;
+                            j += 1;
+                            continue;
+                        }
+                        self.diagnostics.push_boxed(syntax_error(
+                            "E-C-PREPROC",
+                            format!(
+                                "expected `,` or `)` in macro `{name}` parameter list, found `{}`",
+                                cur.text
+                            ),
+                            cur.loc.to_source_span(),
+                            "separate macro parameters with commas",
+                        ));
+                        return;
+                    }
+                    if cur.is_punct("...") {
                         variadic = true;
+                        saw_trailing_comma = false;
                         j += 1;
                         continue;
                     }
-                    if args[j].kind == PpTokenKind::Ident {
-                        let pname = args[j].text.clone();
+                    if cur.kind == PpTokenKind::Ident {
+                        let pname = cur.text.clone();
+                        if params.iter().any(|p| p == &pname) {
+                            self.diagnostics.push_boxed(syntax_error(
+                                "E-C-PREPROC",
+                                format!("duplicate macro parameter name `{pname}` in `{name}`"),
+                                cur.loc.to_source_span(),
+                                "give each macro parameter a unique name",
+                            ));
+                            return;
+                        }
                         if args.get(j + 1).is_some_and(|n| n.is_punct("...")) {
                             variadic = true;
                             variadic_name = Some(pname);
+                            saw_trailing_comma = false;
                             j += 2;
                             continue;
                         }
                         params.push(pname);
+                        expect_comma = true;
+                        saw_trailing_comma = false;
                         j += 1;
                         continue;
                     }
-                    j += 1;
+                    self.diagnostics.push_boxed(syntax_error(
+                        "E-C-PREPROC",
+                        format!(
+                            "invalid token `{}` in macro `{name}` parameter list",
+                            cur.text
+                        ),
+                        cur.loc.to_source_span(),
+                        "use identifier names or `...` as macro parameters",
+                    ));
+                    return;
+                }
+                if !closed {
+                    self.diagnostics.push_boxed(syntax_error(
+                        "E-C-PREPROC",
+                        format!("unterminated parameter list for macro `{name}`"),
+                        lp.loc.to_source_span(),
+                        "add a closing `)` to the `#define` parameter list",
+                    ));
+                    return;
                 }
                 let mut body = args[j..].to_vec();
                 if let Some(first) = body.first_mut() {
@@ -628,6 +714,9 @@ impl<'a> Preprocessor<'a> {
             }
             return;
         };
+        for diag in &header.diagnostics {
+            self.diagnostics.push_boxed(Box::new(diag.clone()));
+        }
         self.included_files.insert(norm.clone());
         if header.has_pragma_once {
             self.pragma_once.insert(norm.clone());
@@ -695,7 +784,14 @@ impl<'a> Preprocessor<'a> {
         }
     }
 
-    fn handle_pragma(&mut self, args: &[PpToken]) {
+    fn handle_pragma(
+        &mut self,
+        args: &[PpToken],
+        file: &str,
+        depth: usize,
+        virtual_file: Option<&str>,
+        line_offset: i64,
+    ) {
         if args.is_empty() {
             return;
         }
@@ -704,13 +800,44 @@ impl<'a> Preprocessor<'a> {
             self.pragma_once.insert(f);
             return;
         }
-        let text = join_directive_text(args);
-        self.dispatch_pragma_string(&text);
+        let expanded = if args[0].is_ident("pack") {
+            // ISO C11 §6.10.6 / GCC/Clang: macro-expand arguments inside `#pragma pack(...)`.
+            let mut pragmas = Vec::new();
+            let mut ex = ExpandState {
+                macros: &self.macros,
+                counter: &mut self.counter,
+                include_level: depth,
+                base_file: &self.base_file,
+                virtual_file,
+                line_offset,
+                diagnostics: &mut self.diagnostics,
+                pragmas: &mut pragmas,
+                depth: 0,
+            };
+            ex.expand_tokens(args.to_vec())
+        } else {
+            args.to_vec()
+        };
+        let text = join_directive_text(&expanded);
+        let tok_idx = self.output.len();
+        self.dispatch_pragma_string(&text, tok_idx, file, Some(&args[0].loc));
     }
 
-    fn dispatch_pragma_string(&mut self, text: &str) {
+    fn dispatch_pragma_string(
+        &mut self,
+        text: &str,
+        token_index: usize,
+        current_file: &str,
+        loc: Option<&PpLocation>,
+    ) {
         let t = text.trim();
-        let token_index = self.output.len();
+        if t.is_empty() {
+            return;
+        }
+        if t == "once" {
+            self.pragma_once.insert(normalize_path(current_file));
+            return;
+        }
         if let Some(rest) = t.strip_prefix("pack") {
             if let Some(inner) = rest
                 .trim()
@@ -730,7 +857,15 @@ impl<'a> Preprocessor<'a> {
                         if let Ok(n) = arg.parse::<u32>() {
                             PackAction::Set(Some(n))
                         } else {
-                            PackAction::Set(None)
+                            if let Some(ploc) = loc {
+                                self.diagnostics.push_boxed(syntax_error(
+                                    "E-C-PREPROC",
+                                    format!("invalid `#pragma pack` argument `{arg}`"),
+                                    ploc.to_source_span(),
+                                    "use a power-of-two integer, `push`, `pop`, or empty `pack()`",
+                                ));
+                            }
+                            return;
                         }
                     }
                     ["push", arg] => {
@@ -859,23 +994,19 @@ fn resolve_include_with(
         return provider.read_lexed_header(&abs).map(|_| (abs, None));
     }
 
-    // Build ordered search path list matching GCC/Clang:
+    // Build unified ordered search path list matching GCC/Clang:
     // quote dirs -> -I -> -isystem -> -idirafter
-    let mut dirs: Vec<&str> = Vec::new();
-    if !is_angle {
-        for d in &config.quote_include_dirs {
-            dirs.push(d.as_str());
-        }
-    }
-    for d in &config.include_dirs {
-        dirs.push(d.as_str());
-    }
-    for d in &config.system_include_dirs {
-        dirs.push(d.as_str());
-    }
-    for d in &config.after_include_dirs {
-        dirs.push(d.as_str());
-    }
+    let quote_len = config.quote_include_dirs.len();
+    let mut dirs: Vec<&str> = Vec::with_capacity(
+        quote_len
+            + config.include_dirs.len()
+            + config.system_include_dirs.len()
+            + config.after_include_dirs.len(),
+    );
+    dirs.extend(config.quote_include_dirs.iter().map(String::as_str));
+    dirs.extend(config.include_dirs.iter().map(String::as_str));
+    dirs.extend(config.system_include_dirs.iter().map(String::as_str));
+    dirs.extend(config.after_include_dirs.iter().map(String::as_str));
 
     // For `#include "foo.h"` (non-next), check directory of current file first.
     if !is_angle && !is_next {
@@ -890,8 +1021,12 @@ fn resolve_include_with(
         }
     }
 
+    // `#include_next` always advances from the unified index of the current header,
+    // even when switching between quote and angle forms (matching Clang/GCC).
     let start_idx = if is_next {
-        current_search_idx.map_or(0, |idx| idx + 1)
+        current_search_idx.map_or(if is_angle { quote_len } else { 0 }, |idx| idx + 1)
+    } else if is_angle {
+        quote_len
     } else {
         0
     };
@@ -1102,10 +1237,12 @@ pub fn lex_header_once(path: &str, src: &str) -> Arc<crate::preproc::lexer::Lexe
     let file: Arc<str> = Arc::from(normalize_path(path));
     let mut diag = DiagnosticBag::default();
     let tokens = lex_pp_tokens(&file, src, &mut diag);
+    let diagnostics = diag.items().to_vec();
     let (has_pragma_once, include_guard) = crate::preproc::lexer::detect_header_guards(&tokens);
     Arc::new(crate::preproc::lexer::LexedHeader {
         file,
         tokens,
+        diagnostics,
         has_pragma_once,
         include_guard,
     })

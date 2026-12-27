@@ -2,7 +2,7 @@
 //!
 //! Strictly consumes `config.target` (`TargetSpec`), `config.standard`,
 //! `config.freestanding`, `config.unsigned_char`, and `config.short_wchar`.
-//! Zero `#[cfg(target_*)]` host leakage.
+//! Zero host-target conditional compilation leakage.
 
 use utiny_frontend_kit::TargetSpec;
 
@@ -54,6 +54,13 @@ fn def_target_arch(table: &mut MacroTable, target: TargetSpec) {
             def_obj(table, "__wasm32__", "1");
             def_obj(table, "__ILP32__", "1");
             def_obj(table, "_ILP32", "1");
+            def_obj(table, "__ATOMIC_BOOL_LOCK_FREE", "2");
+            def_obj(table, "__ATOMIC_CHAR_LOCK_FREE", "2");
+            def_obj(table, "__ATOMIC_SHORT_LOCK_FREE", "2");
+            def_obj(table, "__ATOMIC_INT_LOCK_FREE", "2");
+            def_obj(table, "__ATOMIC_LONG_LOCK_FREE", "2");
+            def_obj(table, "__ATOMIC_LLONG_LOCK_FREE", "2");
+            def_obj(table, "__ATOMIC_POINTER_LOCK_FREE", "2");
         }
         _ => {}
     }
@@ -89,6 +96,9 @@ fn def_data_model(
     short_wchar: bool,
 ) {
     let is_lp64 = target.pointer_width == 8;
+    let is_apple_lp64 = is_lp64 && target.is_apple();
+    let int64_is_long = is_lp64 && !is_apple_lp64;
+    let wchar_unsigned = short_wchar || (target.arch == "aarch64" && target.is_linux());
     let ptr_bytes = u32::from(target.pointer_width);
     let long_bytes = if is_lp64 { 8u32 } else { 4u32 };
     let ptr_bits = ptr_bytes * 8;
@@ -100,11 +110,16 @@ fn def_data_model(
         def_obj(table, "__SIZEOF_INT128__", "16");
     }
 
-    def_obj(table, "__BYTE_ORDER__", "1234");
     def_obj(table, "__ORDER_LITTLE_ENDIAN__", "1234");
     def_obj(table, "__ORDER_BIG_ENDIAN__", "4321");
     def_obj(table, "__ORDER_PDP_ENDIAN__", "3412");
-    def_obj(table, "__LITTLE_ENDIAN__", "1");
+    if target.endianness == "big" {
+        def_obj(table, "__BYTE_ORDER__", "4321");
+        def_obj(table, "__BIG_ENDIAN__", "1");
+    } else {
+        def_obj(table, "__BYTE_ORDER__", "1234");
+        def_obj(table, "__LITTLE_ENDIAN__", "1");
+    }
 
     def_obj(table, "__CHAR_BIT__", "8");
     def_obj(table, "__SIZEOF_SHORT__", "2");
@@ -116,11 +131,15 @@ fn def_data_model(
     def_obj(table, "__SIZEOF_SIZE_T__", &ptr_bytes.to_string());
     def_obj(table, "__SIZEOF_FLOAT__", "4");
     def_obj(table, "__SIZEOF_DOUBLE__", "8");
-    def_obj(
-        table,
-        "__SIZEOF_LONG_DOUBLE__",
-        if target.arch == "x86_64" { "16" } else { "8" },
-    );
+    let ld_size = if target.arch == "x86_64"
+        || target.arch == "wasm32"
+        || (target.arch == "aarch64" && target.is_linux())
+    {
+        "16"
+    } else {
+        "8"
+    };
+    def_obj(table, "__SIZEOF_LONG_DOUBLE__", ld_size);
     def_obj(
         table,
         "__SIZEOF_WCHAR_T__",
@@ -146,16 +165,27 @@ fn def_data_model(
         },
     );
     def_obj(table, "__LONG_LONG_MAX__", "9223372036854775807LL");
+    if wchar_unsigned {
+        def_obj(table, "__WCHAR_UNSIGNED__", "1");
+    }
     def_obj(
         table,
         "__WCHAR_MAX__",
-        if short_wchar { "65535" } else { "2147483647" },
+        if short_wchar {
+            "65535"
+        } else if wchar_unsigned {
+            "4294967295U"
+        } else {
+            "2147483647"
+        },
     );
     def_obj(
         table,
         "__WCHAR_MIN__",
         if short_wchar {
             "0"
+        } else if wchar_unsigned {
+            "0U"
         } else {
             "(-2147483647 - 1)"
         },
@@ -169,7 +199,11 @@ fn def_data_model(
     def_obj(
         table,
         "__INT64_TYPE__",
-        if is_lp64 { "long int" } else { "long long int" },
+        if int64_is_long {
+            "long int"
+        } else {
+            "long long int"
+        },
     );
     def_obj(table, "__UINT8_TYPE__", "unsigned char");
     def_obj(table, "__UINT16_TYPE__", "unsigned short");
@@ -177,7 +211,7 @@ fn def_data_model(
     def_obj(
         table,
         "__UINT64_TYPE__",
-        if is_lp64 {
+        if int64_is_long {
             "long unsigned int"
         } else {
             "long long unsigned int"
@@ -189,7 +223,7 @@ fn def_data_model(
     def_obj(
         table,
         "__INT64_MAX__",
-        if is_lp64 {
+        if int64_is_long {
             "9223372036854775807L"
         } else {
             "9223372036854775807LL"
@@ -201,7 +235,7 @@ fn def_data_model(
     def_obj(
         table,
         "__UINT64_MAX__",
-        if is_lp64 {
+        if int64_is_long {
             "18446744073709551615UL"
         } else {
             "18446744073709551615ULL"
@@ -252,7 +286,13 @@ fn def_data_model(
     def_obj(
         table,
         "__WCHAR_TYPE__",
-        if short_wchar { "unsigned short" } else { "int" },
+        if short_wchar {
+            "unsigned short"
+        } else if wchar_unsigned {
+            "unsigned int"
+        } else {
+            "int"
+        },
     );
     def_obj(table, "__WINT_TYPE__", "unsigned int");
     def_obj(table, "__CHAR16_TYPE__", "unsigned short");
@@ -333,7 +373,7 @@ fn def_data_model(
     def_obj(
         table,
         "__INT64_C_SUFFIX__",
-        if is_lp64 { "L" } else { "LL" },
+        if int64_is_long { "L" } else { "LL" },
     );
     def_obj(table, "__UINT8_C_SUFFIX__", "");
     def_obj(table, "__UINT16_C_SUFFIX__", "");
@@ -341,7 +381,7 @@ fn def_data_model(
     def_obj(
         table,
         "__UINT64_C_SUFFIX__",
-        if is_lp64 { "UL" } else { "ULL" },
+        if int64_is_long { "UL" } else { "ULL" },
     );
 
     def_obj(table, "__BIGGEST_ALIGNMENT__", "16");
@@ -371,12 +411,12 @@ pub fn install_predefined_macros(table: &mut MacroTable, config: &PreprocConfig)
         def_obj(table, "__GNUC_PATCHLEVEL__", "0");
         def_obj(table, "__GNUC_STDC_INLINE__", "1");
         def_obj(table, "__GCC_ASM_FLAG_OUTPUTS__", "1");
-        def_obj(table, "__EXTENSION__", "__extension__");
+    } else {
+        def_obj(table, "__STRICT_ANSI__", "1");
     }
 
     // Standard compatibility macros expected by system headers even in C11/C23 mode.
     def_obj(table, "__UTINY_COMPILER__", "1");
-    def_obj(table, "__clang_major__", "18");
     def_obj(table, "__PRAGMA_REDEFINE_EXTNAME", "1");
     def_obj(table, "__REGISTER_PREFIX__", "");
     def_obj(

@@ -1,7 +1,7 @@
 //! Industrial C11/C23/GNU11 PP-token stream preprocessor (`Task 3A.1`).
 //!
 //! Public entry point: [`preprocess`]. Uses pure [`TargetSpec`] target facts
-//! (zero `#[cfg(target_*)]` leakage), `BTreeMap`/`BTreeSet` deterministic
+//! (zero host-target conditional compilation leakage), `BTreeMap`/`BTreeSet` deterministic
 //! state, and caches pre-lexed headers across translation units via
 //! [`CachedHeaderProvider`].
 
@@ -244,31 +244,46 @@ pub fn parent_dir(path: &str) -> String {
 
 /// Discovers the compiler builtin header directory (for `<stddef.h>`, `<stdarg.h>`, etc.).
 pub fn compiler_builtin_include_dir() -> Option<String> {
-    if let Ok(out) = Command::new("clang").arg("-print-resource-dir").output() {
-        if out.status.success() {
-            let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if !dir.is_empty() {
-                let inc = format!("{dir}/include");
-                if Path::new(&inc).is_dir() {
-                    return Some(normalize_path(&inc));
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            if let Ok(out) = Command::new("clang").arg("-print-resource-dir").output() {
+                if out.status.success() {
+                    let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                    if !dir.is_empty() {
+                        let inc = format!("{dir}/include");
+                        if Path::new(&inc).is_dir() {
+                            return Some(normalize_path(&inc));
+                        }
+                    }
                 }
             }
-        }
-    }
-    for root in ["/usr/lib/clang", "/usr/lib/llvm-18/lib/clang"] {
-        if let Ok(rd) = std::fs::read_dir(root) {
-            let mut candidates: Vec<String> = rd
-                .flatten()
-                .map(|e| format!("{}/include", e.path().display()))
-                .filter(|p| Path::new(p).is_dir())
-                .collect();
-            candidates.sort();
-            if let Some(best) = candidates.pop() {
-                return Some(normalize_path(&best));
+            for root in ["/usr/lib/clang", "/usr/lib/llvm-18/lib/clang"] {
+                if let Ok(rd) = std::fs::read_dir(root) {
+                    let mut candidates: Vec<(Vec<u32>, String)> = rd
+                        .flatten()
+                        .filter_map(|e| {
+                            let ver_name = e.file_name().to_string_lossy().into_owned();
+                            let inc = format!("{}/include", e.path().display());
+                            if !Path::new(&inc).is_dir() {
+                                return None;
+                            }
+                            let key: Vec<u32> = ver_name
+                                .split('.')
+                                .filter_map(|part| part.parse::<u32>().ok())
+                                .collect();
+                            Some((key, inc))
+                        })
+                        .collect();
+                    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    if let Some((_, best)) = candidates.pop() {
+                        return Some(normalize_path(&best));
+                    }
+                }
             }
-        }
-    }
-    None
+            None
+        })
+        .clone()
 }
 
 /// Computes deterministic default system include directories strictly from [`TargetSpec`] and `sysroot`.

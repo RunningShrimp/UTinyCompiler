@@ -54,6 +54,8 @@ pub fn eval_if_expr(
     tokens: &[PpToken],
     err_loc: &PpLocation,
     expand: &mut ExpandState<'_>,
+    is_c23: bool,
+    char_unsigned: bool,
     mut include_query: impl FnMut(IncludeQuery<'_>) -> bool,
 ) -> bool {
     if tokens.is_empty() {
@@ -66,17 +68,19 @@ pub fn eval_if_expr(
         return false;
     }
 
-    // Step 1: resolve `defined` and `__has_*` probes while preserving macro operands.
-    let pre = preprocess_if_tokens(tokens, expand, &mut include_query);
-    // Step 2: macro-expand remaining tokens.
-    let expanded = expand.expand_tokens(pre);
-    // Step 3: replace any remaining identifiers (C23 `true`/`false`, else `0`).
+    // Step 1: resolve direct `defined` and `__has_*` probes while preserving macro operands.
+    let pre = preprocess_if_tokens(tokens, expand, is_c23, &mut include_query);
+    // Step 2: macro-expand remaining tokens, preserving operands of macro-expanded `defined`.
+    let expanded = expand.expand_if_tokens(pre);
+    // Step 3: resolve any `defined` operator produced via macro expansion (GCC/Clang compatibility).
+    let expanded = resolve_defined_after_expand(expanded, expand);
+    // Step 4: replace any remaining identifiers (C23 `true` -> `1`, else `0`).
     let normalized: Vec<PpToken> = expanded
         .into_iter()
         .filter(|t| !t.placemarker)
         .map(|mut t| {
             if t.kind == PpTokenKind::Ident {
-                let val = if t.text == "true" { "1" } else { "0" };
+                let val = if is_c23 && t.text == "true" { "1" } else { "0" };
                 t.kind = PpTokenKind::Number;
                 t.text = val.to_owned();
             }
@@ -98,6 +102,7 @@ pub fn eval_if_expr(
         tokens: &normalized,
         pos: 0,
         err_loc,
+        char_unsigned,
         diagnostics: expand.diagnostics,
     };
     let val = parser.parse_comma(true);
@@ -128,6 +133,7 @@ fn make_num_tok(val: u64, loc: &PpLocation) -> PpToken {
 fn preprocess_if_tokens(
     tokens: &[PpToken],
     expand: &mut ExpandState<'_>,
+    is_c23: bool,
     include_query: &mut impl FnMut(IncludeQuery<'_>) -> bool,
 ) -> Vec<PpToken> {
     let mut out = Vec::with_capacity(tokens.len());
@@ -155,7 +161,9 @@ fn preprocess_if_tokens(
                     | "__has_cpp_attribute"
                     | "__is_identifier"
             ) {
-                if let Some((val, next_i)) = consume_has_query(tokens, i, expand, include_query) {
+                if let Some((val, next_i)) =
+                    consume_has_query(tokens, i, expand, is_c23, include_query)
+                {
                     out.push(make_num_tok(val, &tok.loc));
                     i = next_i;
                     continue;
@@ -163,6 +171,28 @@ fn preprocess_if_tokens(
             }
         }
         out.push(tok.clone());
+        i += 1;
+    }
+    out
+}
+
+fn resolve_defined_after_expand(
+    tokens: Vec<PpToken>,
+    expand: &mut ExpandState<'_>,
+) -> Vec<PpToken> {
+    if !tokens.iter().any(|t| t.is_ident("defined")) {
+        return tokens;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if tokens[i].is_ident("defined") {
+            let (val, next_i) = consume_defined(&tokens, i, expand);
+            out.push(make_num_tok(u64::from(val), &tokens[i].loc));
+            i = next_i;
+            continue;
+        }
+        out.push(tokens[i].clone());
         i += 1;
     }
     out
@@ -203,10 +233,83 @@ fn consume_defined(tokens: &[PpToken], idx: usize, expand: &mut ExpandState<'_>)
     (false, idx + 2)
 }
 
+fn is_c_keyword(name: &str, is_c23: bool) -> bool {
+    let base = matches!(
+        name,
+        "auto"
+            | "break"
+            | "case"
+            | "char"
+            | "const"
+            | "continue"
+            | "default"
+            | "do"
+            | "double"
+            | "else"
+            | "enum"
+            | "extern"
+            | "float"
+            | "for"
+            | "goto"
+            | "if"
+            | "inline"
+            | "int"
+            | "long"
+            | "register"
+            | "restrict"
+            | "return"
+            | "short"
+            | "signed"
+            | "sizeof"
+            | "static"
+            | "struct"
+            | "switch"
+            | "typedef"
+            | "union"
+            | "unsigned"
+            | "void"
+            | "volatile"
+            | "while"
+            | "_Alignas"
+            | "_Alignof"
+            | "_Atomic"
+            | "_Bool"
+            | "_Complex"
+            | "_Generic"
+            | "_Imaginary"
+            | "_Noreturn"
+            | "_Static_assert"
+            | "_Thread_local"
+    );
+    if base {
+        return true;
+    }
+    is_c23
+        && matches!(
+            name,
+            "alignas"
+                | "alignof"
+                | "bool"
+                | "constexpr"
+                | "false"
+                | "nullptr"
+                | "static_assert"
+                | "thread_local"
+                | "true"
+                | "typeof"
+                | "typeof_unqual"
+                | "_BitInt"
+                | "_Decimal32"
+                | "_Decimal64"
+                | "_Decimal128"
+        )
+}
+
 fn consume_has_query(
     tokens: &[PpToken],
     idx: usize,
     expand: &mut ExpandState<'_>,
+    is_c23: bool,
     include_query: &mut impl FnMut(IncludeQuery<'_>) -> bool,
 ) -> Option<(u64, usize)> {
     let kind = tokens[idx].text.as_str();
@@ -266,6 +369,13 @@ fn consume_has_query(
                 .find(|t| t.kind == PpTokenKind::Ident)
                 .map(|t| t.text.as_str());
             u64::from(name.is_some_and(is_known_feature))
+        }
+        "__is_identifier" => {
+            let name = inner
+                .iter()
+                .find(|t| t.kind == PpTokenKind::Ident)
+                .map(|t| t.text.as_str());
+            u64::from(name.is_some_and(|n| !is_c_keyword(n, is_c23)))
         }
         _ => 0,
     };
@@ -338,6 +448,7 @@ struct IfParser<'a> {
     tokens: &'a [PpToken],
     pos: usize,
     err_loc: &'a PpLocation,
+    char_unsigned: bool,
     diagnostics: &'a mut DiagnosticBag,
 }
 
@@ -654,8 +765,21 @@ impl<'a> IfParser<'a> {
         }
         self.pos += 1;
         match tok.kind {
-            PpTokenKind::Number => parse_pp_int(&tok.text),
-            PpTokenKind::CharLit => parse_pp_char(&tok.text),
+            PpTokenKind::Number => {
+                if is_float_pp_number(&tok.text) {
+                    if eval {
+                        self.diagnostics.push_boxed(syntax_error(
+                            "E-C-PREPROC",
+                            format!("floating constant `{}` in `#if` expression", tok.text),
+                            tok.loc.to_source_span(),
+                            "use integer or character constant expressions in `#if`",
+                        ));
+                    }
+                    return PpVal::signed(0);
+                }
+                parse_pp_int(&tok.text)
+            }
+            PpTokenKind::CharLit => parse_pp_char(&tok.text, self.char_unsigned),
             _ => {
                 if eval {
                     self.diagnostics.push_boxed(syntax_error(
@@ -669,6 +793,15 @@ impl<'a> IfParser<'a> {
             }
         }
     }
+}
+
+fn is_float_pp_number(raw: &str) -> bool {
+    let is_hex = raw.starts_with("0x") || raw.starts_with("0X");
+    raw.chars().any(|c| match c {
+        '.' | 'p' | 'P' => true,
+        'e' | 'E' => !is_hex,
+        _ => false,
+    })
 }
 
 /// Parses an integer preprocessing literal into a signed/unsigned 64-bit [`PpVal`].
@@ -716,8 +849,8 @@ pub fn parse_pp_int(raw: &str) -> PpVal {
             .wrapping_mul(u64::from(radix))
             .wrapping_add(u64::from(d));
     }
-    // ISO C11 §6.4.4.1 / §6.10.1: non-decimal literals exceeding i64::MAX promote to unsigned.
-    if !unsigned && radix != 10 && val > i64::MAX as u64 {
+    // ISO C11 §6.4.4.1 / §6.10.1: literals exceeding i64::MAX promote to unsigned.
+    if !unsigned && val > i64::MAX as u64 {
         unsigned = true;
     }
     PpVal {
@@ -727,13 +860,18 @@ pub fn parse_pp_int(raw: &str) -> PpVal {
 }
 
 /// Parses a character literal (`'A'`, `'\n'`, `'\x41'`, `'\101'`, `L'...'`, etc.).
-pub fn parse_pp_char(raw: &str) -> PpVal {
-    let s = raw
-        .strip_prefix('L')
-        .or_else(|| raw.strip_prefix("u8"))
-        .or_else(|| raw.strip_prefix('u'))
-        .or_else(|| raw.strip_prefix('U'))
-        .unwrap_or(raw);
+pub fn parse_pp_char(raw: &str, char_unsigned: bool) -> PpVal {
+    let (prefixed, s) = if let Some(rest) = raw.strip_prefix('L') {
+        (true, rest)
+    } else if let Some(rest) = raw.strip_prefix("u8") {
+        (true, rest)
+    } else if let Some(rest) = raw.strip_prefix('u') {
+        (true, rest)
+    } else if let Some(rest) = raw.strip_prefix('U') {
+        (true, rest)
+    } else {
+        (false, raw)
+    };
     let inner = s
         .strip_prefix('\'')
         .and_then(|x| x.strip_suffix('\''))
@@ -791,5 +929,9 @@ pub fn parse_pp_char(raw: &str) -> PpVal {
             None => 0,
         }
     };
-    PpVal::signed(val as i64)
+    if !prefixed && !char_unsigned && val <= 0xff {
+        PpVal::signed(i64::from((val as u8) as i8))
+    } else {
+        PpVal::signed(val as i64)
+    }
 }

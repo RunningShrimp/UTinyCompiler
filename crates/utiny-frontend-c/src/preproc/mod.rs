@@ -326,6 +326,7 @@ pub fn preprocess(
     let file_arc: Arc<str> = Arc::from(normalize_path(entry_file));
     let tokens = lex_pp_tokens(&file_arc, source, &mut pp.diagnostics);
     pp.process_tokens(file_arc.as_ref(), &tokens, None, 0);
+    pp.emit_unused_include_warnings();
     PreprocOutput {
         tokens: pp.output,
         included_files: pp.included_files,

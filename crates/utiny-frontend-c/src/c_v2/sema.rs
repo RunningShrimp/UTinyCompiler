@@ -155,6 +155,7 @@ pub struct CSemaConfig {
     pub default_visibility: Visibility,
     pub pragma_packs: Vec<PragmaPackEvent>,
     pub macro_origins: Vec<MacroOriginEntry>,
+    pub source_text: Option<String>,
 }
 
 impl CSemaConfig {
@@ -167,6 +168,7 @@ impl CSemaConfig {
             default_visibility: Visibility::Default,
             pragma_packs: Vec::new(),
             macro_origins: Vec::new(),
+            source_text: None,
         }
     }
 }
@@ -257,6 +259,8 @@ struct AttrInfo {
     weak: bool,
     used: bool,
     unused: bool,
+    nodiscard: bool,
+    deprecated: bool,
     gnu_inline: bool,
     constructor: bool,
     destructor: bool,
@@ -297,10 +301,20 @@ struct Sema<'a> {
     pending_tentative: Vec<TentativeEntry>,
     tentative_spans: BTreeMap<SymbolId, SourceSpan>,
     poisoned_locals: BTreeSet<SymbolId>,
+    constexpr_syms: BTreeSet<SymbolId>,
+    nodiscard_syms: BTreeSet<SymbolId>,
+    deprecated_syms: BTreeSet<SymbolId>,
+    initialized_locals: BTreeSet<SymbolId>,
+    read_locals: BTreeSet<SymbolId>,
+    written_locals: BTreeSet<SymbolId>,
+    null_ptr_locals: BTreeSet<SymbolId>,
     current_ret_type: Option<TypeId>,
+    current_fn_ret_span: Option<SourceSpan>,
     current_fn_is_main: bool,
     current_fn_params: Vec<SymbolId>,
     current_fn_locals: Vec<SymbolId>,
+    loop_depth: usize,
+    switch_depth: usize,
     in_function: bool,
     depth: DepthGuard,
     diags: DiagnosticBag,
@@ -404,10 +418,20 @@ impl<'a> Sema<'a> {
             pending_tentative: Vec::new(),
             tentative_spans: BTreeMap::new(),
             poisoned_locals: BTreeSet::new(),
+            constexpr_syms: BTreeSet::new(),
+            nodiscard_syms: BTreeSet::new(),
+            deprecated_syms: BTreeSet::new(),
+            initialized_locals: BTreeSet::new(),
+            read_locals: BTreeSet::new(),
+            written_locals: BTreeSet::new(),
+            null_ptr_locals: BTreeSet::new(),
             current_ret_type: None,
+            current_fn_ret_span: None,
             current_fn_is_main: false,
             current_fn_params: Vec::new(),
             current_fn_locals: Vec::new(),
+            loop_depth: 0,
+            switch_depth: 0,
             in_function: false,
             depth: DepthGuard::new(MAX_SEMA_DEPTH),
             diags: DiagnosticBag::new(DiagnosticLimits::default()),
@@ -662,6 +686,8 @@ impl<'a> Sema<'a> {
                 "weak" => info.weak = true,
                 "used" => info.used = true,
                 "unused" | "maybe_unused" => info.unused = true,
+                "nodiscard" | "warn_unused_result" => info.nodiscard = true,
+                "deprecated" => info.deprecated = true,
                 "gnu_inline" => info.gnu_inline = true,
                 "constructor" => info.constructor = true,
                 "destructor" => info.destructor = true,
@@ -721,6 +747,8 @@ impl<'a> Sema<'a> {
         a.weak |= b.weak;
         a.used |= b.used;
         a.unused |= b.unused;
+        a.nodiscard |= b.nodiscard;
+        a.deprecated |= b.deprecated;
         a.gnu_inline |= b.gnu_inline;
         a.constructor |= b.constructor;
         a.destructor |= b.destructor;
@@ -914,6 +942,20 @@ impl<'a> Sema<'a> {
             }
         }
 
+        if has_signed && has_unsigned {
+            self.emit_type_error(
+                "cannot combine `signed` and `unsigned` type specifiers",
+                specs.span.clone(),
+                "specify at most one of `signed` or `unsigned`",
+            );
+        }
+        if long_count > 2 {
+            self.emit_type_error(
+                "type specifier `long` specified more than twice",
+                specs.span.clone(),
+                "use at most `long long`",
+            );
+        }
         let base = if let Some(ty) = explicit_ty {
             if matches!(ts_bit_int(&specs.type_specs), Some(true)) && has_unsigned {
                 if let CTypeKind::BitInt { bits, .. } = self.types.get(ty).kind {
@@ -1193,6 +1235,19 @@ impl<'a> Sema<'a> {
                 attr_info.transparent_union,
                 pack_align,
             );
+            const MAX_AGGREGATE_BYTES: u64 = 16 * 1024 * 1024;
+            let rec_size = self.types.record(rid).size;
+            if rec_size > MAX_AGGREGATE_BYTES {
+                self.diags.push_boxed(Diagnostic::user_source_with_span(
+                    "E-IR-AGGREGATE-SIZE",
+                    "type_check",
+                    format!(
+                        "by-value aggregate exceeds the 16 MiB ({MAX_AGGREGATE_BYTES}-byte) limit (got {rec_size} bytes)"
+                    ),
+                    rec.span.clone(),
+                    "allocate large buffers dynamically on the heap or reduce the array/struct size below 16 MiB",
+                ));
+            }
             self.leave_depth();
         }
 
@@ -1208,16 +1263,15 @@ impl<'a> Sema<'a> {
         spec_attrs.min_align = spec_attrs.min_align.max(spec_align);
 
         if field.declarators.is_empty() {
-            // Only untagged struct/union specifiers declare anonymous members (C11 §6.7.2.1p13).
+            // Promote memberless nested struct/union definitions (C11 §6.7.2.1p13 + GNU struct_group).
             if let CTypeKind::Record(rid) = self.types.get(base_ty).kind {
-                if self.types.record(rid).tag.is_none() {
-                    out.push(FieldLayoutInput {
-                        name: None,
-                        ty: base_ty,
-                        bit_width: None,
-                        min_align: spec_attrs.min_align,
-                    });
-                }
+                let _ = rid;
+                out.push(FieldLayoutInput {
+                    name: None,
+                    ty: base_ty,
+                    bit_width: None,
+                    min_align: spec_attrs.min_align,
+                });
             }
             return;
         }
@@ -1646,6 +1700,9 @@ impl<'a> Sema<'a> {
             }
         }
 
+        let is_constexpr = decl.specs.storage.contains(&StorageClass::Constexpr);
+        let mut constexpr_val: Option<i128> = None;
+        let mut init_is_null_ptr = false;
         // Handle initializer checking and array size completion.
         let mut init_failed = false;
         if let Some(init) = &id_decl.init {
@@ -1668,6 +1725,39 @@ impl<'a> Sema<'a> {
                 if !ok {
                     init_failed = true;
                 }
+            }
+            if let Initializer::Expr(e) = init {
+                if self.types.is_ptr(ty) && self.is_null_ptr_const(e) {
+                    init_is_null_ptr = true;
+                }
+                if is_constexpr && !init_failed {
+                    match self.eval_const_expr(e) {
+                        Some(cv) => {
+                            constexpr_val = cv.as_i128();
+                        }
+                        None => {
+                            self.diags.push_boxed(type_error(
+                                "E-C23-CONSTEXPR",
+                                format!(
+                                    "`constexpr` variable `{name}` initializer is not a constant expression"
+                                ),
+                                e.span.clone(),
+                                "initialize `constexpr` objects with a compile-time constant expression",
+                            ));
+                            init_failed = true;
+                        }
+                    }
+                }
+            } else if is_constexpr {
+                self.diags.push_boxed(type_error(
+                    "E-C23-CONSTEXPR",
+                    format!(
+                        "`constexpr` variable `{name}` initializer is not a constant expression"
+                    ),
+                    id_decl.declarator.span.clone(),
+                    "initialize `constexpr` objects with a compile-time constant expression",
+                ));
+                init_failed = true;
             }
         }
 
@@ -1720,10 +1810,20 @@ impl<'a> Sema<'a> {
             cleanup_fn: cleanup_name,
             asm_label,
             min_align: attrs.min_align,
-            const_val: None,
+            const_val: constexpr_val,
             referenced: false,
             span: id_decl.declarator.span.clone(),
         });
+
+        if is_constexpr {
+            self.constexpr_syms.insert(sym_id);
+        }
+        if attrs.nodiscard {
+            self.nodiscard_syms.insert(sym_id);
+        }
+        if attrs.deprecated {
+            self.deprecated_syms.insert(sym_id);
+        }
 
         if is_tentative {
             self.tentative_spans
@@ -1743,6 +1843,21 @@ impl<'a> Sema<'a> {
             && self.in_function
         {
             self.current_fn_locals.push(sym_id);
+            if id_decl.init.is_some()
+                || storage == SymbolStorage::Static
+                || matches!(
+                    self.types.get(ty).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Record(_)
+                )
+            {
+                self.initialized_locals.insert(sym_id);
+            }
+            if id_decl.init.is_some() {
+                self.written_locals.insert(sym_id);
+            }
+            if init_is_null_ptr {
+                self.null_ptr_locals.insert(sym_id);
+            }
         }
 
         Some(sym_id)
@@ -1953,7 +2068,7 @@ impl<'a> Sema<'a> {
         &mut self,
         target_ty: TypeId,
         init: &Initializer,
-        span: &SourceSpan,
+        _span: &SourceSpan,
         _name: &str,
     ) -> (TypeId, bool) {
         match init {
@@ -1967,7 +2082,7 @@ impl<'a> Sema<'a> {
                     return (ty, true);
                 }
                 let rhs_ty = self.check_expr_decayed(expr);
-                let ok = self.check_assignable(target_ty, rhs_ty, expr, span);
+                let ok = self.check_assignable(target_ty, rhs_ty, expr, &expr.span);
                 if (self.types.is_int(rhs_ty) || self.types.is_float(rhs_ty))
                     && !self.const_values.contains_key(&(expr.expr_id as u32))
                 {
@@ -2206,7 +2321,49 @@ impl<'a> Sema<'a> {
         }
         let lk = self.types.get(lhs_ty).kind.clone();
         let rk = self.types.get(rhs_ty).kind.clone();
+        let mut inner_rhs = rhs_expr;
+        while let ExprKind::Paren(e) = &inner_rhs.kind {
+            inner_rhs = e;
+        }
+        if matches!(inner_rhs.kind, ExprKind::Nullptr)
+            && !matches!(lk, CTypeKind::Ptr(_) | CTypeKind::Bool)
+            && self.config.standard.is_c23()
+        {
+            self.emit_type_error(
+                "cannot implicitly convert `nullptr` to non-pointer type",
+                span.clone(),
+                "assign `nullptr` only to pointer types or `nullptr_t`",
+            );
+            return false;
+        }
         match (&lk, &rk) {
+            (CTypeKind::Ptr(lp), CTypeKind::Ptr(rp)) => {
+                if !matches!(inner_rhs.kind, ExprKind::Str(_)) {
+                    let l_ty = self.types.get(*lp);
+                    let r_ty = self.types.get(*rp);
+                    let discards_const = r_ty.is_const && !l_ty.is_const;
+                    let discards_volatile = r_ty.is_volatile && !l_ty.is_volatile;
+                    if discards_const || discards_volatile {
+                        let qual = if discards_const && discards_volatile {
+                            "const volatile"
+                        } else if discards_const {
+                            "const"
+                        } else {
+                            "volatile"
+                        };
+                        self.diags.push_boxed(type_error(
+                            "E-TYPE-QUALIFIER-DISCARD",
+                            format!(
+                                "implicit pointer conversion discards `{qual}` qualifier from target type"
+                            ),
+                            span.clone(),
+                            format!("preserve `{qual}` on the destination pointer type or cast explicitly"),
+                        ));
+                        return false;
+                    }
+                }
+                true
+            }
             (CTypeKind::Record(la), CTypeKind::Record(rb)) => {
                 if la == rb {
                     return true;
@@ -2254,7 +2411,38 @@ impl<'a> Sema<'a> {
                 );
                 false
             }
-            _ => true,
+            _ => {
+                let lhs_unqual = self.types.unqual(lhs_ty);
+                if self.types.is_int(lhs_ty)
+                    && !matches!(self.types.get(lhs_unqual).kind, CTypeKind::Bool)
+                {
+                    let lhs_bits = self.types.sizeof(lhs_ty).unwrap_or(0) * 8;
+                    if self.types.is_float(rhs_ty) && self.eval_const_expr_quiet(rhs_expr).is_none()
+                    {
+                        self.emit_warning(
+                            "W-C11-IMPLICIT-NARROWING",
+                            "implicit conversion from floating-point to integer truncates fractional part",
+                            span.clone(),
+                            "add an explicit cast if truncation is intended",
+                        );
+                    } else if self.types.is_int(rhs_ty)
+                        && self.eval_const_expr_quiet(rhs_expr).is_none()
+                    {
+                        let rhs_bits = self.types.sizeof(rhs_ty).unwrap_or(0) * 8;
+                        if rhs_bits > lhs_bits && lhs_bits > 0 {
+                            self.emit_warning(
+                                "W-C11-IMPLICIT-NARROWING",
+                                format!(
+                                    "implicit narrowing conversion from {rhs_bits}-bit integer to {lhs_bits}-bit integer"
+                                ),
+                                span.clone(),
+                                "add an explicit cast if truncation is intended",
+                            );
+                        }
+                    }
+                }
+                true
+            }
         }
     }
 
@@ -2521,6 +2709,12 @@ impl<'a> Sema<'a> {
             referenced: false,
             span: fdef.declarator.span.clone(),
         });
+        if attrs.nodiscard {
+            self.nodiscard_syms.insert(sym_id);
+        }
+        if attrs.deprecated {
+            self.deprecated_syms.insert(sym_id);
+        }
         if let Some(slot) = self.decl_symbols.get_mut(fdef.decl_id) {
             *slot = Some(sym_id);
         }
@@ -2532,11 +2726,39 @@ impl<'a> Sema<'a> {
             CTypeKind::Func { ret, .. } => ret,
             _ => CTypeArena::INT,
         };
+        let prev_ret_span = self.current_fn_ret_span.replace(fdef.specs.span.clone());
         self.current_ret_type = Some(ret_ty);
 
         let errs_before = self.diags.error_count();
         self.check_stmt(&fdef.body, false);
         let errs_after = self.diags.error_count();
+
+        let is_noreturn = fdef.specs.func_specs.is_noreturn || attrs.noreturn;
+        if errs_after == errs_before
+            && !self.current_fn_is_main
+            && !is_noreturn
+            && !matches!(
+                self.types.get(ret_ty).kind,
+                CTypeKind::Void | CTypeKind::Error
+            )
+            && !stmt_definitely_exits(&fdef.body)
+        {
+            let fn_name = self.symbols[sym_id.0 as usize].name.clone();
+            let mut diag = Diagnostic::user_source_with_span(
+                "E-CHECK-MISSING-RETURN",
+                "type_check",
+                format!("non-void function `{fn_name}` does not return a value on all paths"),
+                fdef.declarator.span.clone(),
+                "add a `return` statement covering all control-flow paths",
+            );
+            diag.related.push(utiny_base::diagnostic::RelatedSpan::new(
+                fdef.specs.span.file.clone(),
+                fdef.specs.span.start,
+                fdef.specs.span.end,
+                format!("return type declared here for `{fn_name}`"),
+            ));
+            self.diags.push_boxed(diag);
+        }
 
         if errs_after == errs_before {
             self.emit_unused_warnings();
@@ -2546,6 +2768,7 @@ impl<'a> Sema<'a> {
         self.sym_scopes.pop();
 
         self.current_ret_type = prev_ret;
+        self.current_fn_ret_span = prev_ret_span;
         self.current_fn_is_main = prev_main;
         self.current_fn_params = prev_params;
         self.current_fn_locals = prev_locals;
@@ -2577,13 +2800,15 @@ impl<'a> Sema<'a> {
         let locals = self.current_fn_locals.clone();
         for lid in locals {
             let sym = &self.symbols[lid.0 as usize];
-            if !sym.referenced
-                && !sym.is_unused
-                && !sym.is_used
-                && sym.storage != SymbolStorage::Extern
-                && sym.cleanup_fn.is_none()
-                && !sym.name.starts_with('_')
+            if sym.is_unused
+                || sym.is_used
+                || sym.storage == SymbolStorage::Extern
+                || sym.cleanup_fn.is_some()
+                || sym.name.starts_with('_')
             {
+                continue;
+            }
+            if !sym.referenced {
                 let msg = format!("unused local variable `{}`", sym.name);
                 let span = sym.span.clone();
                 self.emit_warning(
@@ -2591,6 +2816,15 @@ impl<'a> Sema<'a> {
                     msg,
                     span,
                     "remove the variable, prefix with `_`, or mark with `[[maybe_unused]]`",
+                );
+            } else if self.written_locals.contains(&lid) && !self.read_locals.contains(&lid) {
+                let msg = format!("variable `{}` is written but never read", sym.name);
+                let span = sym.span.clone();
+                self.emit_warning(
+                    "W-WRITE-ONLY-LOCAL",
+                    msg,
+                    span,
+                    "read the variable, remove the dead writes, or cast `(void)var;`",
                 );
             }
         }
@@ -2634,11 +2868,41 @@ impl<'a> Sema<'a> {
                     self.sym_scopes.push();
                     self.tag_scopes.push();
                 }
+                let mut terminated = false;
+                let mut warned_unreachable = false;
                 for item in items {
+                    let is_label = matches!(
+                        item,
+                        BlockItem::Stmt(Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..))
+                    );
+                    if is_label {
+                        terminated = false;
+                        warned_unreachable = false;
+                    } else if terminated && !warned_unreachable {
+                        let span = match item {
+                            BlockItem::Decl(d) => d.span.clone(),
+                            BlockItem::StaticAssert(sa) => sa.span.clone(),
+                            BlockItem::Stmt(s) => Self::stmt_span(s).clone(),
+                        };
+                        self.emit_warning(
+                            "W-UNREACHABLE-CODE",
+                            "unreachable statement or declaration",
+                            span,
+                            "remove the dead code or fix the preceding control flow",
+                        );
+                        warned_unreachable = true;
+                    }
                     match item {
                         BlockItem::Decl(d) => self.check_declaration(d, false),
                         BlockItem::StaticAssert(sa) => self.check_static_assert(sa),
-                        BlockItem::Stmt(s) => self.check_stmt(s, true),
+                        BlockItem::Stmt(s) => {
+                            self.check_stmt(s, true);
+                            if stmt_definitely_exits(s)
+                                || matches!(s, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..))
+                            {
+                                terminated = true;
+                            }
+                        }
                     }
                 }
                 if open_scope {
@@ -2650,6 +2914,22 @@ impl<'a> Sema<'a> {
             Stmt::Expr(opt, _) => {
                 if let Some(e) = opt {
                     let _ = self.check_expr_raw(e);
+                    if let ExprKind::Call(callee, _) = &e.kind {
+                        if let ExprKind::Ident(name) = &callee.kind {
+                            if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                                if self.nodiscard_syms.contains(&sym_id) {
+                                    self.emit_warning(
+                                        "W-C23-NODISCARD",
+                                        format!(
+                                            "ignoring return value of `[[nodiscard]]` function `{name}`"
+                                        ),
+                                        e.span.clone(),
+                                        "use the return value or explicitly cast `(void)`",
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Stmt::If {
@@ -2659,21 +2939,132 @@ impl<'a> Sema<'a> {
                 ..
             } => {
                 let _ = self.check_expr_decayed(cond);
+                if self.eval_const_expr_quiet(cond).is_some() {
+                    self.emit_warning(
+                        "W-CONST-CONDITION",
+                        "condition is always constant",
+                        cond.span.clone(),
+                        "remove the redundant branch or use a runtime condition",
+                    );
+                }
+                let before = self.initialized_locals.clone();
                 self.check_stmt(then_branch, true);
+                let after_then = self.initialized_locals.clone();
+                let then_exits = stmt_definitely_exits(then_branch);
                 if let Some(el) = else_branch {
+                    self.initialized_locals = before;
                     self.check_stmt(el, true);
+                    let after_else = self.initialized_locals.clone();
+                    let else_exits = stmt_definitely_exits(el);
+                    self.initialized_locals = match (then_exits, else_exits) {
+                        (true, false) => after_else,
+                        (false, true) => after_then,
+                        (true, true) => after_then,
+                        (false, false) => after_then.intersection(&after_else).copied().collect(),
+                    };
+                } else {
+                    self.initialized_locals = before;
                 }
             }
-            Stmt::Switch { cond, body, .. } => {
+            Stmt::Switch { cond, body, span } => {
                 let _ = self.check_expr_decayed(cond);
+                let mut has_default = false;
+                if let Stmt::Compound(items, _) = body.as_ref() {
+                    for (idx, item) in items.iter().enumerate() {
+                        if matches!(item, BlockItem::Stmt(Stmt::Default(..))) {
+                            has_default = true;
+                        }
+                        // Check fallthrough between non-empty case arms.
+                        if let BlockItem::Stmt(Stmt::Case { stmt: inner, .. }) = item {
+                            // Unwrap nested Case labels (stacked `case 0: case 1:`)
+                            let mut cur = inner.as_ref();
+                            while let Stmt::Case { stmt: next, .. } = cur {
+                                cur = next.as_ref();
+                            }
+                            if matches!(cur, Stmt::Default(..)) {
+                                has_default = true;
+                                continue;
+                            }
+                            let mut arm_stmts: Vec<&Stmt> = vec![cur];
+                            let mut next_is_case = false;
+                            let mut has_fallthrough_attr = false;
+                            let mut next_case_start = None;
+                            for next in items.iter().skip(idx + 1) {
+                                match next {
+                                    BlockItem::Stmt(
+                                        Stmt::Case { span: cs, .. } | Stmt::Default(_, cs),
+                                    ) => {
+                                        next_is_case = true;
+                                        next_case_start = Some(cs.start);
+                                        break;
+                                    }
+                                    BlockItem::Stmt(s) => {
+                                        arm_stmts.push(s);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(last) = arm_stmts.last() {
+                                if let Stmt::Expr(None, _) = last {
+                                    // Empty statement (e.g. `[[fallthrough]];`)
+                                    has_fallthrough_attr = true;
+                                } else if let (Some(src), Some(next_start)) =
+                                    (&self.config.source_text, next_case_start)
+                                {
+                                    let last_end = Self::stmt_span(last).end;
+                                    if last_end <= next_start && next_start <= src.len() {
+                                        let gap = &src[last_end..next_start];
+                                        if gap.to_ascii_lowercase().contains("fallthrough")
+                                            || gap.to_ascii_lowercase().contains("fall through")
+                                        {
+                                            has_fallthrough_attr = true;
+                                        }
+                                    }
+                                }
+                            }
+                            let ends_transfer = arm_stmts.iter().any(|s| {
+                                stmt_definitely_exits(s)
+                                    || matches!(
+                                        s,
+                                        Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..)
+                                    )
+                            });
+                            if next_is_case && !ends_transfer && !has_fallthrough_attr {
+                                if let Some(last) = arm_stmts.last() {
+                                    self.emit_warning(
+                                        "W-C11-SWITCH-FALLTHROUGH",
+                                        "implicit fallthrough between switch cases",
+                                        Self::stmt_span(last).clone(),
+                                        "add `break;`, `return;`, or `[[fallthrough]];`",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if !has_default {
+                        self.emit_warning(
+                            "W-C11-SWITCH-DEFAULT",
+                            "switch statement has no `default:` label",
+                            span.clone(),
+                            "add a `default:` branch to handle unexpected values",
+                        );
+                    }
+                }
+                self.switch_depth += 1;
                 self.check_stmt(body, true);
+                self.switch_depth -= 1;
             }
             Stmt::While { cond, body, .. } => {
                 let _ = self.check_expr_decayed(cond);
+                // `while (1)` / `while (true)` is intentionally exempt from W-CONST-CONDITION.
+                self.loop_depth += 1;
                 self.check_stmt(body, true);
+                self.loop_depth -= 1;
             }
             Stmt::DoWhile { body, cond, .. } => {
+                self.loop_depth += 1;
                 self.check_stmt(body, true);
+                self.loop_depth -= 1;
                 let _ = self.check_expr_decayed(cond);
             }
             Stmt::For {
@@ -2699,7 +3090,9 @@ impl<'a> Sema<'a> {
                 if let Some(s) = step {
                     let _ = self.check_expr_raw(s);
                 }
+                self.loop_depth += 1;
                 self.check_stmt(body, true);
+                self.loop_depth -= 1;
                 self.tag_scopes.pop();
                 self.sym_scopes.pop();
             }
@@ -2732,6 +3125,35 @@ impl<'a> Sema<'a> {
                             }
                         } else {
                             let _ = self.check_assignable(ret_ty, et, e, &e.span);
+                            if self.types.is_ptr(ret_ty) {
+                                let mut inner = e;
+                                while let ExprKind::Paren(p) = &inner.kind {
+                                    inner = p;
+                                }
+                                if let ExprKind::Unary(UnaryOp::AddrOf, target) = &inner.kind {
+                                    if let ExprKind::Ident(name) = &target.kind {
+                                        if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                                            let sym = &self.symbols[sym_id.0 as usize];
+                                            if !sym.is_file_scope
+                                                && sym.kind == SymbolKind::Var
+                                                && !matches!(
+                                                    sym.storage,
+                                                    SymbolStorage::Static | SymbolStorage::Extern
+                                                )
+                                            {
+                                                self.diags.push_boxed(type_error(
+                                                    "E-CHECK-ESCAPING-LOCAL",
+                                                    format!(
+                                                        "returning address of local variable `{name}`"
+                                                    ),
+                                                    e.span.clone(),
+                                                    "return by value, allocate dynamically, or make the variable `static`",
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2751,7 +3173,25 @@ impl<'a> Sema<'a> {
             }
             Stmt::Default(inner, _) => self.check_stmt(inner, true),
             Stmt::Asm(asm) => self.check_asm_stmt(asm),
-            Stmt::Goto(..) | Stmt::Continue(_) | Stmt::Break(_) | Stmt::Error(_) => {}
+            Stmt::Break(span) => {
+                if self.loop_depth == 0 && self.switch_depth == 0 {
+                    self.emit_type_error(
+                        "`break` statement not within loop or switch",
+                        span.clone(),
+                        "move `break` inside a loop or switch statement",
+                    );
+                }
+            }
+            Stmt::Continue(span) => {
+                if self.loop_depth == 0 {
+                    self.emit_type_error(
+                        "`continue` statement not within a loop",
+                        span.clone(),
+                        "move `continue` inside a loop statement",
+                    );
+                }
+            }
+            Stmt::Goto(..) | Stmt::Error(_) => {}
         }
     }
 
@@ -2884,8 +3324,28 @@ impl<'a> Sema<'a> {
             }
             ExprKind::Call(callee, args) => self.check_call(callee, args),
             ExprKind::Index(base, idx) => {
-                let bt = self.check_expr_decayed(base);
+                let raw_bt = self.check_expr_raw(base);
+                let bt = self.types.decay(raw_bt);
                 let it = self.check_expr_decayed(idx);
+                if let CTypeKind::Array {
+                    len: Some(arr_len), ..
+                } = self.types.get(raw_bt).kind
+                {
+                    if let Some(cv) = self.eval_const_expr_quiet(idx) {
+                        if let Some(iv) = cv.as_i128() {
+                            if iv < 0 || (iv as u128) >= u128::from(arr_len) {
+                                self.diags.push_boxed(type_error(
+                                    "E-CHECK-ARRAY-BOUNDS",
+                                    format!(
+                                        "array index {iv} is out of bounds for array of length {arr_len}"
+                                    ),
+                                    idx.span.clone(),
+                                    format!("use an index in range `0..{}`", arr_len.saturating_sub(1)),
+                                ));
+                            }
+                        }
+                    }
+                }
                 if let CTypeKind::Ptr(elem) = self.types.get(bt).kind {
                     elem
                 } else if let CTypeKind::Ptr(elem) = self.types.get(it).kind {
@@ -2900,6 +3360,14 @@ impl<'a> Sema<'a> {
             }
             ExprKind::PtrMember(base, field) => {
                 let bt = self.check_expr_decayed(base);
+                if self.is_obvious_null_ptr(base) {
+                    self.diags.push_boxed(type_error(
+                        "E-CHECK-NULL-DEREF",
+                        "dereference of null pointer",
+                        base.span.clone(),
+                        "check that the pointer is non-null before dereferencing",
+                    ));
+                }
                 if let CTypeKind::Ptr(pointee) = self.types.get(bt).kind {
                     self.check_member_access(pointee, field, &expr.span)
                 } else {
@@ -2916,6 +3384,15 @@ impl<'a> Sema<'a> {
             }
             ExprKind::SizeofType(tn) => {
                 let ty = self.resolve_type_name(tn);
+                if !self.config.standard.is_gnu()
+                    && matches!(self.types.get(ty).kind, CTypeKind::Void)
+                {
+                    self.emit_type_error(
+                        "invalid application of `sizeof` to incomplete type `void`",
+                        expr.span.clone(),
+                        "pass a complete type to `sizeof` or compile in GNU mode",
+                    );
+                }
                 if let Some(sz) = self.sizeof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(sz)));
@@ -3145,6 +3622,10 @@ impl<'a> Sema<'a> {
     }
 
     fn resolve_ident_expr(&mut self, name: &str, expr: &Expr) -> TypeId {
+        self.resolve_ident_mode(name, expr, true)
+    }
+
+    fn resolve_ident_mode(&mut self, name: &str, expr: &Expr, is_read: bool) -> TypeId {
         if self.in_function && matches!(name, "__func__" | "__FUNCTION__" | "__PRETTY_FUNCTION__") {
             let cc = self.types.qualify(CTypeArena::CHAR, true, false, false);
             return self.types.ptr_to(cc);
@@ -3152,6 +3633,43 @@ impl<'a> Sema<'a> {
         if let Some(&sym_id) = self.sym_scopes.lookup(name) {
             self.symbols[sym_id.0 as usize].referenced = true;
             self.set_expr_symbol(expr, sym_id);
+            if self.deprecated_syms.contains(&sym_id) {
+                self.emit_warning(
+                    "W-C23-DEPRECATED",
+                    format!("use of deprecated symbol `{name}`"),
+                    expr.span.clone(),
+                    "migrate away from the deprecated symbol",
+                );
+            }
+            if is_read && self.in_function {
+                let sym = &self.symbols[sym_id.0 as usize];
+                if !sym.is_file_scope
+                    && sym.kind == SymbolKind::Var
+                    && sym.storage != SymbolStorage::Static
+                    && sym.storage != SymbolStorage::Extern
+                    && !self.initialized_locals.contains(&sym_id)
+                    && !self.poisoned_locals.contains(&sym_id)
+                {
+                    let decl_span = sym.span.clone();
+                    let mut diag = Diagnostic::user_source_with_span(
+                        "E-CHECK-UNINIT-READ",
+                        "type_check",
+                        format!("read of uninitialized local variable `{name}`"),
+                        expr.span.clone(),
+                        "initialize the variable on all paths before reading it",
+                    );
+                    diag.related.push(utiny_base::diagnostic::RelatedSpan::new(
+                        decl_span.file,
+                        decl_span.start,
+                        decl_span.end,
+                        format!("variable `{name}` declared here without initializer"),
+                    ));
+                    self.diags.push_boxed(diag);
+                    // Avoid cascading duplicate uninit reports for the same variable.
+                    self.initialized_locals.insert(sym_id);
+                }
+                self.read_locals.insert(sym_id);
+            }
             if self.poisoned_locals.contains(&sym_id) {
                 return CTypeArena::ERROR;
             }
@@ -3167,13 +3685,24 @@ impl<'a> Sema<'a> {
         } else {
             format!("use of undeclared identifier `{name}`; {suffix}")
         };
-        let help = if suffix.is_empty() {
-            "declare the identifier before referencing it".to_owned()
+        let help = if let Some(sim) = suggestion.as_deref() {
+            format!("a similar name exists: `{sim}`")
         } else {
-            suffix
+            "declare the identifier before referencing it".to_owned()
         };
-        self.diags
-            .push_boxed(bind_error("E-C-UNDEF", msg, expr.span.clone(), help));
+        let mut diag = bind_error("E-C-UNDEF", msg, expr.span.clone(), help);
+        if let Some(sim) = suggestion.as_deref() {
+            if let Some(&sim_id) = self.sym_scopes.lookup(sim) {
+                let s = &self.symbols[sim_id.0 as usize].span;
+                diag.related.push(utiny_base::diagnostic::RelatedSpan::new(
+                    s.file.clone(),
+                    s.start,
+                    s.end,
+                    format!("`{sim}` declared here"),
+                ));
+            }
+        }
+        self.diags.push_boxed(diag);
         CTypeArena::ERROR
     }
 
@@ -3199,11 +3728,12 @@ impl<'a> Sema<'a> {
             _ => {}
         }
         if self.types.get(ty).is_const {
-            self.emit_type_error(
+            self.diags.push_boxed(type_error(
+                "E-TYPE-CONST-WRITE",
                 "cannot assign to const-qualified object",
                 span.clone(),
                 "remove `const` or assign to a non-const object",
-            );
+            ));
         }
     }
 
@@ -3215,7 +3745,18 @@ impl<'a> Sema<'a> {
                 self.types.unqual(ty)
             }
             UnaryOp::AddrOf => {
-                let ty = self.check_expr_raw(operand);
+                let ty = if let ExprKind::Ident(name) = &operand.kind {
+                    let t = self.resolve_ident_mode(name, operand, false);
+                    self.set_expr_type(operand, t);
+                    if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                        self.initialized_locals.insert(sym_id);
+                        self.read_locals.insert(sym_id);
+                        self.null_ptr_locals.remove(&sym_id);
+                    }
+                    t
+                } else {
+                    self.check_expr_raw(operand)
+                };
                 if matches!(self.types.get(ty).kind, CTypeKind::Error) {
                     CTypeArena::ERROR
                 } else {
@@ -3224,6 +3765,14 @@ impl<'a> Sema<'a> {
             }
             UnaryOp::Deref => {
                 let ty = self.check_expr_decayed(operand);
+                if self.is_obvious_null_ptr(operand) {
+                    self.diags.push_boxed(type_error(
+                        "E-CHECK-NULL-DEREF",
+                        "dereference of null pointer",
+                        operand.span.clone(),
+                        "check that the pointer is non-null before dereferencing",
+                    ));
+                }
                 match self.types.get(ty).kind {
                     CTypeKind::Ptr(pointee) => pointee,
                     CTypeKind::Error => CTypeArena::ERROR,
@@ -3243,6 +3792,15 @@ impl<'a> Sema<'a> {
                     self.types.int_promote(ty)
                 } else {
                     ty
+                }
+            }
+            UnaryOp::RealPart | UnaryOp::ImagPart => {
+                let ty = self.check_expr_decayed(operand);
+                match self.types.get(ty).kind {
+                    CTypeKind::ComplexFloat => CTypeArena::FLOAT,
+                    CTypeKind::ComplexDouble => CTypeArena::DOUBLE,
+                    CTypeKind::ComplexLongDouble => CTypeArena::LONG_DOUBLE,
+                    _ => ty,
                 }
             }
             UnaryOp::BitNot => {
@@ -3267,6 +3825,101 @@ impl<'a> Sema<'a> {
             || matches!(self.types.get(rt).kind, CTypeKind::Error)
         {
             return CTypeArena::ERROR;
+        }
+        if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge
+        ) {
+            let l_complex = matches!(
+                self.types.get(lt).kind,
+                CTypeKind::ComplexFloat | CTypeKind::ComplexDouble | CTypeKind::ComplexLongDouble
+            );
+            let r_complex = matches!(
+                self.types.get(rt).kind,
+                CTypeKind::ComplexFloat | CTypeKind::ComplexDouble | CTypeKind::ComplexLongDouble
+            );
+            if l_complex || r_complex {
+                self.emit_type_error(
+                    "ordered relational comparison is invalid on `_Complex` operands",
+                    lhs.span.clone(),
+                    "compare `__real__` and `__imag__` components individually",
+                );
+                return CTypeArena::ERROR;
+            }
+        }
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem) && self.types.is_int(rt) {
+            if let Some(cv) = self.eval_const_expr_quiet(rhs) {
+                if cv.as_i128() == Some(0) {
+                    self.diags.push_boxed(type_error(
+                        "E-CHECK-DIV-ZERO",
+                        "division or remainder by zero",
+                        rhs.span.clone(),
+                        "ensure the divisor is non-zero",
+                    ));
+                }
+            }
+        }
+        if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Ne
+        ) && self.types.is_int(lt)
+            && self.types.is_int(rt)
+        {
+            let ls = self.types.is_signed_int(lt);
+            let rs = self.types.is_signed_int(rt);
+            if ls != rs {
+                let lhs_nonneg_lit = self
+                    .eval_const_expr_quiet(lhs)
+                    .and_then(|v| v.as_i128())
+                    .is_some_and(|v| v >= 0);
+                let rhs_nonneg_lit = self
+                    .eval_const_expr_quiet(rhs)
+                    .and_then(|v| v.as_i128())
+                    .is_some_and(|v| v >= 0);
+                let lit_exempt = (ls && lhs_nonneg_lit && !rs) || (rs && rhs_nonneg_lit && !ls);
+                if !lit_exempt {
+                    self.emit_warning(
+                        "W-C11-SIGN-COMPARE",
+                        "comparison of integer expressions with different signedness",
+                        lhs.span.clone(),
+                        "cast both operands explicitly to the same signedness",
+                    );
+                }
+            }
+        }
+        if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
+            && self.types.is_int(lt)
+            && self.types.is_int(rt)
+            && self.types.is_signed_int(lt)
+            && self.types.is_signed_int(rt)
+        {
+            let lu = self.types.unqual(lt);
+            let ru = self.types.unqual(rt);
+            let l_is_32 = matches!(self.types.get(lu).kind, CTypeKind::Int);
+            let r_is_32 = matches!(self.types.get(ru).kind, CTypeKind::Int);
+            if l_is_32 && r_is_32 {
+                if let (Some(lv), Some(rv)) = (
+                    self.eval_const_expr_quiet(lhs).and_then(|v| v.as_i128()),
+                    self.eval_const_expr_quiet(rhs).and_then(|v| v.as_i128()),
+                ) {
+                    let full = match op {
+                        BinaryOp::Add => lv.checked_add(rv),
+                        BinaryOp::Sub => lv.checked_sub(rv),
+                        BinaryOp::Mul => lv.checked_mul(rv),
+                        _ => None,
+                    };
+                    if let Some(res) = full {
+                        if res > i32::MAX as i128 || res < i32::MIN as i128 {
+                            self.diags.push_boxed(type_error(
+                                "E-CHECK-CONST-OVERFLOW",
+                                format!("constant signed integer arithmetic overflow ({res})"),
+                                lhs.span.clone(),
+                                "use a wider integer type or reduce the constant operands",
+                            ));
+                        }
+                    }
+                }
+            }
         }
         match op {
             BinaryOp::Lt
@@ -3305,7 +3958,17 @@ impl<'a> Sema<'a> {
     }
 
     fn check_assign(&mut self, op: AssignOp, lhs: &Expr, rhs: &Expr, span: &SourceSpan) -> TypeId {
-        let lt = self.check_expr_raw(lhs);
+        let lt = if op == AssignOp::Assign {
+            if let ExprKind::Ident(name) = &lhs.kind {
+                let t = self.resolve_ident_mode(name, lhs, false);
+                self.set_expr_type(lhs, t);
+                t
+            } else {
+                self.check_expr_raw(lhs)
+            }
+        } else {
+            self.check_expr_raw(lhs)
+        };
         let rt = self.check_expr_decayed(rhs);
         if matches!(self.types.get(lt).kind, CTypeKind::Error) {
             return CTypeArena::ERROR;
@@ -3313,6 +3976,19 @@ impl<'a> Sema<'a> {
         self.check_modifiable(lt, &lhs.span);
         if op == AssignOp::Assign {
             let _ = self.check_assignable(lt, rt, rhs, span);
+        }
+        if let ExprKind::Ident(name) = &lhs.kind {
+            if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                self.initialized_locals.insert(sym_id);
+                self.written_locals.insert(sym_id);
+                if op == AssignOp::Assign && self.types.is_ptr(lt) {
+                    if self.is_obvious_null_ptr(rhs) {
+                        self.null_ptr_locals.insert(sym_id);
+                    } else {
+                        self.null_ptr_locals.remove(&sym_id);
+                    }
+                }
+            }
         }
         self.types.unqual(lt)
     }
@@ -3575,6 +4251,54 @@ impl<'a> Sema<'a> {
     // Constant expression evaluator
     // ========================================================================
 
+    fn eval_const_expr_quiet(&mut self, expr: &Expr) -> Option<ConstVal> {
+        let mut inner = expr;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        match &inner.kind {
+            ExprKind::Int(lit) => Some(ConstVal::UInt(lit.value)),
+            ExprKind::Char(ch) => Some(self.char_lit_val(ch).0),
+            ExprKind::Bool(b) => Some(ConstVal::Int(i128::from(*b))),
+            ExprKind::Nullptr => Some(ConstVal::Int(0)),
+            ExprKind::Ident(name) => {
+                let sym_id = self.sym_scopes.lookup(name).copied()?;
+                let sym = &self.symbols[sym_id.0 as usize];
+                if sym.kind == SymbolKind::EnumConst || self.constexpr_syms.contains(&sym_id) {
+                    sym.const_val.map(ConstVal::Int)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Unary(UnaryOp::Minus, sub) => {
+                let v = self.eval_const_expr_quiet(sub)?;
+                match v {
+                    ConstVal::Int(i) => i.checked_neg().map(ConstVal::Int),
+                    ConstVal::UInt(u) => (u as i128).checked_neg().map(ConstVal::Int),
+                    ConstVal::Float(f) => Some(ConstVal::Float(-f)),
+                }
+            }
+            ExprKind::Unary(UnaryOp::Plus, sub) => self.eval_const_expr_quiet(sub),
+            _ => None,
+        }
+    }
+
+    fn is_obvious_null_ptr(&mut self, expr: &Expr) -> bool {
+        let mut inner = expr;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        if matches!(inner.kind, ExprKind::Nullptr) {
+            return true;
+        }
+        if let ExprKind::Ident(name) = &inner.kind {
+            if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                return self.null_ptr_locals.contains(&sym_id);
+            }
+        }
+        self.is_null_ptr_const(inner)
+    }
+
     fn eval_const_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
         self.eval_const_typed(expr).map(|(v, _)| v)
     }
@@ -3618,7 +4342,7 @@ impl<'a> Sema<'a> {
                 let sym_id = self.sym_scopes.lookup(name).copied()?;
                 self.set_expr_symbol(expr, sym_id);
                 let sym = &self.symbols[sym_id.0 as usize];
-                if sym.kind == SymbolKind::EnumConst {
+                if sym.kind == SymbolKind::EnumConst || self.constexpr_syms.contains(&sym_id) {
                     let ty = sym.ty;
                     let raw = sym.const_val?;
                     Some((self.cast_const_val(ConstVal::Int(raw), ty), ty))
@@ -4311,4 +5035,72 @@ fn ts_bit_int(specs: &[TypeSpec]) -> Option<bool> {
         .iter()
         .any(|s| matches!(s, TypeSpec::BitInt(_)))
         .then_some(true)
+}
+
+fn stmt_definitely_exits(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return(..) => true,
+        Stmt::Expr(Some(e), _) => {
+            matches!(
+                &e.kind,
+                ExprKind::Call(callee, _)
+                    if matches!(
+                        &callee.kind,
+                        ExprKind::Ident(n)
+                            if matches!(
+                                n.as_str(),
+                                "__builtin_unreachable" | "__builtin_trap" | "__builtin_abort" | "abort" | "exit"
+                            )
+                    )
+            )
+        }
+        Stmt::Compound(items, _) => items.iter().any(|item| match item {
+            BlockItem::Stmt(s) => stmt_definitely_exits(s),
+            _ => false,
+        }),
+        Stmt::If {
+            then_branch,
+            else_branch: Some(el),
+            ..
+        } => stmt_definitely_exits(then_branch) && stmt_definitely_exits(el),
+        Stmt::While { cond, body, .. } => is_always_true_expr(cond) && !stmt_has_break(body),
+        Stmt::For {
+            cond: None, body, ..
+        } => !stmt_has_break(body),
+        Stmt::Label(_, _, inner, _) => stmt_definitely_exits(inner),
+        _ => false,
+    }
+}
+
+fn is_always_true_expr(expr: &Expr) -> bool {
+    let mut inner = expr;
+    while let ExprKind::Paren(e) = &inner.kind {
+        inner = e;
+    }
+    match &inner.kind {
+        ExprKind::Int(lit) => lit.value != 0,
+        ExprKind::Bool(b) => *b,
+        _ => false,
+    }
+}
+
+fn stmt_has_break(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Break(_) => true,
+        Stmt::Compound(items, _) => items.iter().any(|item| match item {
+            BlockItem::Stmt(s) => stmt_has_break(s),
+            _ => false,
+        }),
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => stmt_has_break(then_branch) || else_branch.as_deref().is_some_and(stmt_has_break),
+        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+            stmt_has_break(inner)
+        }
+        // Inner loops/switches consume their own `break`.
+        Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::Switch { .. } => false,
+        _ => false,
+    }
 }

@@ -101,8 +101,8 @@ int main(void) {
         .expect("the signature mismatch must fire");
     let rendered = format!("{:?}", diagnostic.related);
     assert!(
-        rendered.contains("libc_builtins.c"),
-        "definition side must carry the libc_builtins.c span: {:?}",
+        rendered.contains("stdlib.h"),
+        "definition side must carry the canonical <stdlib.h> signature span: {:?}",
         diagnostic.related
     );
 }

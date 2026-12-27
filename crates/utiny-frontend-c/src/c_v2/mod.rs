@@ -159,7 +159,7 @@ impl Keyword {
             "_Bool" => Self::Bool,
             "_Complex" | "__complex" | "__complex__" => Self::Complex,
             "_Generic" => Self::Generic,
-            "_Imaginary" | "__imag__" => Self::Imaginary,
+            "_Imaginary" => Self::Imaginary,
             "_Noreturn" => Self::Noreturn,
             "_Static_assert" => Self::StaticAssert,
             "_Thread_local" | "__thread" => Self::ThreadLocal,
@@ -1677,6 +1677,8 @@ pub enum UnaryOp {
     Minus,
     BitNot,
     LogNot,
+    RealPart,
+    ImagPart,
 }
 
 /// GNU basic, extended, and `asm goto` statement.

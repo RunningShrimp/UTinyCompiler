@@ -4642,6 +4642,48 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             UnaryOp::PreInc => self.lower_inc_dec(inner, true, true, span),
             UnaryOp::PreDec => self.lower_inc_dec(inner, false, true, span),
             UnaryOp::Plus => self.lower_expr_rvalue(inner),
+            UnaryOp::RealPart => {
+                let rv = self.lower_expr_rvalue(inner);
+                if self.ml.c_is_complex(rv.c_ty) {
+                    let (re, _im, elem_ssa) = self.extract_complex(rv.val, rv.ssa_ty, span);
+                    RValue {
+                        val: re,
+                        c_ty: self.ml.complex_elem_c_ty(rv.c_ty),
+                        ssa_ty: elem_ssa,
+                    }
+                } else {
+                    rv
+                }
+            }
+            UnaryOp::ImagPart => {
+                let rv = self.lower_expr_rvalue(inner);
+                if self.ml.c_is_complex(rv.c_ty) {
+                    let (_re, im, elem_ssa) = self.extract_complex(rv.val, rv.ssa_ty, span);
+                    RValue {
+                        val: im,
+                        c_ty: self.ml.complex_elem_c_ty(rv.c_ty),
+                        ssa_ty: elem_ssa,
+                    }
+                } else {
+                    let val = if self.ml.type_cache.is_float(rv.ssa_ty) {
+                        self.emit(
+                            rv.ssa_ty,
+                            Inst::ConstFloat {
+                                ty: rv.ssa_ty,
+                                bits: 0,
+                            },
+                            Some(span),
+                        )
+                    } else {
+                        self.emit_const_int(rv.ssa_ty, 0, Some(span))
+                    };
+                    RValue {
+                        val,
+                        c_ty: rv.c_ty,
+                        ssa_ty: rv.ssa_ty,
+                    }
+                }
+            }
             UnaryOp::Minus => {
                 let rv = self.lower_expr_rvalue(inner);
                 if self.ml.c_is_complex(rv.c_ty) {

@@ -310,6 +310,7 @@ fn def_data_model(
     def_obj(table, "__LLONG_WIDTH__", "64");
     def_obj(table, "__INTMAX_WIDTH__", "64");
     def_obj(table, "__UINTMAX_WIDTH__", "64");
+    def_obj(table, "__BITINT_MAXWIDTH__", "64");
 
     def_obj(
         table,

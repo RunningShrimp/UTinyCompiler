@@ -2242,7 +2242,8 @@ fn direct_chunks(
                         }
                         AbiClass::Float => "double".to_owned(),
                         AbiClass::Integer | AbiClass::Memory => {
-                            int_chunk_llvm(slot_bytes).to_owned()
+                            let bytes = if occ_end <= 4 { occ_end } else { slot_bytes };
+                            int_chunk_llvm(bytes).to_owned()
                         }
                     };
                     (off, llvm)

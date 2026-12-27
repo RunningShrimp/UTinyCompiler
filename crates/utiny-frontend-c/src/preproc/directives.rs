@@ -32,6 +32,14 @@ struct CondFrame {
     loc: PpLocation,
 }
 
+#[derive(Debug, Clone)]
+struct DirectInclude {
+    include_name: String,
+    resolved_path: String,
+    span: utiny_base::diagnostic::SourceSpan,
+    out_range: std::ops::Range<usize>,
+}
+
 /// Active state of the recursive-descent directive processor.
 pub struct Preprocessor<'a> {
     pub config: &'a PreprocConfig,
@@ -46,6 +54,7 @@ pub struct Preprocessor<'a> {
     pub include_guards: std::collections::BTreeMap<String, String>,
     pub counter: u64,
     pub base_file: String,
+    direct_user_includes: Vec<DirectInclude>,
 }
 
 impl<'a> Preprocessor<'a> {
@@ -75,6 +84,7 @@ impl<'a> Preprocessor<'a> {
             include_guards: std::collections::BTreeMap::new(),
             counter: 0,
             base_file: normalize_path(entry_file),
+            direct_user_includes: Vec::new(),
         }
     }
 
@@ -113,6 +123,8 @@ impl<'a> Preprocessor<'a> {
         let mut cond_stack: Vec<CondFrame> = Vec::new();
         let mut virtual_file: Option<String> = None;
         let mut line_offset: i64 = 0;
+        let mut pending_chunk: Vec<PpToken> = Vec::new();
+        let mut paren_depth: usize = 0;
         let mut i = 0usize;
 
         while i < tokens.len() {
@@ -129,6 +141,13 @@ impl<'a> Preprocessor<'a> {
                     continue; // Null directive `#`
                 };
                 if head.kind == PpTokenKind::Number && is_active {
+                    self.flush_expanded_chunk(
+                        &mut pending_chunk,
+                        &mut paren_depth,
+                        depth,
+                        virtual_file.as_deref(),
+                        line_offset,
+                    );
                     self.handle_linemarker(rest, &mut virtual_file, &mut line_offset);
                     continue;
                 }
@@ -288,59 +307,102 @@ impl<'a> Preprocessor<'a> {
                             ));
                         }
                     }
-                    "define" if is_active => self.handle_define(args, &hash_tok.loc),
-                    "undef" if is_active => {
-                        if let Some(name) = args.first().filter(|t| t.kind == PpTokenKind::Ident) {
-                            self.macros.undef(&name.text);
-                        }
-                    }
-                    "include" | "include_next" if is_active => {
-                        self.handle_include(
-                            dname == "include_next",
-                            args,
-                            &hash_tok.loc,
-                            file,
-                            search_idx,
+                    "define" | "undef" | "include" | "include_next" | "line" | "pragma"
+                    | "error" | "warning"
+                        if is_active =>
+                    {
+                        self.flush_expanded_chunk(
+                            &mut pending_chunk,
+                            &mut paren_depth,
                             depth,
                             virtual_file.as_deref(),
                             line_offset,
                         );
-                    }
-                    "line" if is_active => {
-                        self.handle_line_directive(
-                            args,
-                            &hash_tok.loc,
-                            file,
-                            depth,
-                            &mut virtual_file,
-                            &mut line_offset,
-                        );
-                    }
-                    "pragma" if is_active => {
-                        self.handle_pragma(args, file, depth, virtual_file.as_deref(), line_offset);
-                    }
-                    "error" if is_active => {
-                        let msg = join_directive_text(args);
-                        self.diagnostics.push_boxed(syntax_error(
-                            "E-C-PREPROC-ERROR",
-                            format!("#error {msg}"),
-                            hash_tok.loc.to_source_span(),
-                            "check preprocessor feature macros and target flags",
-                        ));
-                    }
-                    "warning" if is_active => {
-                        let msg = join_directive_text(args);
-                        let mut d = Diagnostic::warning_with_span(
-                            "W-C-PREPROC-WARNING",
-                            "preprocess",
-                            format!("#warning {msg}"),
-                            hash_tok.loc.to_source_span(),
-                            "review the preprocessor warning condition",
-                        );
-                        d.explain_id = Some("preproc.warning".to_owned());
-                        self.diagnostics.push_boxed(d);
+                        match dname {
+                            "define" => self.handle_define(args, &hash_tok.loc),
+                            "undef" => {
+                                if let Some(name) =
+                                    args.first().filter(|t| t.kind == PpTokenKind::Ident)
+                                {
+                                    self.macros.undef(&name.text);
+                                }
+                            }
+                            "include" | "include_next" => {
+                                self.handle_include(
+                                    dname == "include_next",
+                                    args,
+                                    &hash_tok.loc,
+                                    file,
+                                    search_idx,
+                                    depth,
+                                    virtual_file.as_deref(),
+                                    line_offset,
+                                );
+                            }
+                            "line" => {
+                                self.handle_line_directive(
+                                    args,
+                                    &hash_tok.loc,
+                                    file,
+                                    depth,
+                                    &mut virtual_file,
+                                    &mut line_offset,
+                                );
+                            }
+                            "pragma" => {
+                                self.handle_pragma(
+                                    args,
+                                    file,
+                                    depth,
+                                    virtual_file.as_deref(),
+                                    line_offset,
+                                );
+                            }
+                            "error" => {
+                                let msg = join_directive_text(args);
+                                self.diagnostics.push_boxed(syntax_error(
+                                    "E-C-PREPROC-ERROR",
+                                    format!("#error {msg}"),
+                                    hash_tok.loc.to_source_span(),
+                                    "check preprocessor feature macros and target flags",
+                                ));
+                            }
+                            "warning" => {
+                                let msg = join_directive_text(args);
+                                let mut d = Diagnostic::warning_with_span(
+                                    "W-C-PREPROC-WARNING",
+                                    "preprocess",
+                                    format!("#warning {msg}"),
+                                    hash_tok.loc.to_source_span(),
+                                    "review the preprocessor warning condition",
+                                );
+                                d.explain_id = Some("preproc.warning".to_owned());
+                                self.diagnostics.push_boxed(d);
+                            }
+                            _ => {}
+                        }
                     }
                     _ => {}
+                }
+                if paren_depth == 0
+                    && matches!(
+                        dname,
+                        "if" | "ifdef"
+                            | "ifndef"
+                            | "elif"
+                            | "elifdef"
+                            | "elifndef"
+                            | "else"
+                            | "endif"
+                    )
+                {
+                    self.flush_expanded_chunk(
+                        &mut pending_chunk,
+                        &mut paren_depth,
+                        depth,
+                        virtual_file.as_deref(),
+                        line_offset,
+                    );
                 }
                 continue;
             }
@@ -356,30 +418,32 @@ impl<'a> Preprocessor<'a> {
             while i < tokens.len() && !(tokens[i].at_bol && tokens[i].is_punct("#")) {
                 i += 1;
             }
-            let chunk = tokens[start..i].to_vec();
-            let base_len = self.output.len();
-            let mut pragmas = Vec::new();
-            let expanded = {
-                let mut ex = ExpandState {
-                    macros: &self.macros,
-                    counter: &mut self.counter,
-                    include_level: depth,
-                    base_file: &self.base_file,
-                    virtual_file: virtual_file.as_deref(),
+            for tok in &tokens[start..i] {
+                if tok.is_punct("(") {
+                    paren_depth += 1;
+                } else if tok.is_punct(")") {
+                    paren_depth = paren_depth.saturating_sub(1);
+                }
+                pending_chunk.push(tok.clone());
+            }
+            if paren_depth == 0 {
+                self.flush_expanded_chunk(
+                    &mut pending_chunk,
+                    &mut paren_depth,
+                    depth,
+                    virtual_file.as_deref(),
                     line_offset,
-                    diagnostics: &mut self.diagnostics,
-                    pragmas: &mut pragmas,
-                    depth: 0,
-                };
-                ex.expand_tokens(chunk)
-            };
-            self.output.extend(expanded);
-            for (offset, ptext, ploc) in pragmas {
-                let target_file = ploc.file.as_ref();
-                let tok_idx = (base_len + offset).min(self.output.len());
-                self.dispatch_pragma_string(&ptext, tok_idx, target_file, Some(&ploc));
+                );
             }
         }
+
+        self.flush_expanded_chunk(
+            &mut pending_chunk,
+            &mut paren_depth,
+            depth,
+            virtual_file.as_deref(),
+            line_offset,
+        );
 
         for frame in cond_stack {
             self.diagnostics.push_boxed(syntax_error(
@@ -388,6 +452,44 @@ impl<'a> Preprocessor<'a> {
                 frame.loc.to_source_span(),
                 "add a matching `#endif` before end of file",
             ));
+        }
+    }
+
+    fn flush_expanded_chunk(
+        &mut self,
+        pending_chunk: &mut Vec<PpToken>,
+        paren_depth: &mut usize,
+        depth: usize,
+        virtual_file: Option<&str>,
+        line_offset: i64,
+    ) {
+        if pending_chunk.is_empty() {
+            *paren_depth = 0;
+            return;
+        }
+        let chunk = std::mem::take(pending_chunk);
+        *paren_depth = 0;
+        let base_len = self.output.len();
+        let mut pragmas = Vec::new();
+        let expanded = {
+            let mut ex = ExpandState {
+                macros: &self.macros,
+                counter: &mut self.counter,
+                include_level: depth,
+                base_file: &self.base_file,
+                virtual_file,
+                line_offset,
+                diagnostics: &mut self.diagnostics,
+                pragmas: &mut pragmas,
+                depth: 0,
+            };
+            ex.expand_tokens(chunk)
+        };
+        self.output.extend(expanded);
+        for (offset, ptext, ploc) in pragmas {
+            let target_file = ploc.file.as_ref();
+            let tok_idx = (base_len + offset).min(self.output.len());
+            self.dispatch_pragma_string(&ptext, tok_idx, target_file, Some(&ploc));
         }
     }
 
@@ -655,7 +757,17 @@ impl<'a> Preprocessor<'a> {
             current_file,
             current_search_idx,
         ) {
+            let out_start = self.output.len();
             self.include_file(&path, search_idx, depth + 1, Some(hash_loc));
+            let out_end = self.output.len();
+            if depth == 0 && !is_angle && !path.starts_with("/usr/") {
+                self.direct_user_includes.push(DirectInclude {
+                    include_name: hdr_name,
+                    resolved_path: normalize_path(&path),
+                    span: hash_loc.to_source_span(),
+                    out_range: out_start..out_end,
+                });
+            }
         } else {
             let delim_l = if is_angle { '<' } else { '"' };
             let delim_r = if is_angle { '>' } else { '"' };
@@ -665,6 +777,109 @@ impl<'a> Preprocessor<'a> {
                 hash_loc.to_source_span(),
                 "add the containing directory with `-I` or check `--sysroot`",
             ));
+        }
+    }
+
+    pub fn emit_unused_include_warnings(&mut self) {
+        if self.direct_user_includes.is_empty() {
+            return;
+        }
+        let mut root_idents: BTreeSet<&str> = BTreeSet::new();
+        let mut used_files: BTreeSet<&str> = BTreeSet::new();
+        for tok in &self.output {
+            if tok.loc.file.as_ref() == self.base_file.as_str() {
+                if tok.kind == PpTokenKind::Ident {
+                    root_idents.insert(tok.text.as_str());
+                }
+                let mut cur = tok.loc.expansion_from.as_deref();
+                while let Some(orig) = cur {
+                    used_files.insert(orig.file.as_ref());
+                    cur = orig.expansion_from.as_deref();
+                }
+            } else if tok
+                .loc
+                .expansion_from
+                .as_deref()
+                .is_some_and(|o| o.file.as_ref() == self.base_file.as_str())
+            {
+                // Macro expansion originating from header, invoked in base_file.
+                used_files.insert(tok.loc.file.as_ref());
+                let mut cur = tok.loc.expansion_from.as_deref();
+                while let Some(orig) = cur {
+                    used_files.insert(orig.file.as_ref());
+                    cur = orig.expansion_from.as_deref();
+                }
+            }
+        }
+        let is_c_kw = |s: &str| {
+            matches!(
+                s,
+                "auto"
+                    | "break"
+                    | "case"
+                    | "char"
+                    | "const"
+                    | "continue"
+                    | "default"
+                    | "do"
+                    | "double"
+                    | "else"
+                    | "enum"
+                    | "extern"
+                    | "float"
+                    | "for"
+                    | "goto"
+                    | "if"
+                    | "inline"
+                    | "int"
+                    | "long"
+                    | "register"
+                    | "restrict"
+                    | "return"
+                    | "short"
+                    | "signed"
+                    | "sizeof"
+                    | "static"
+                    | "struct"
+                    | "switch"
+                    | "typedef"
+                    | "union"
+                    | "unsigned"
+                    | "void"
+                    | "volatile"
+                    | "while"
+                    | "_Bool"
+                    | "_Alignas"
+                    | "_Alignof"
+                    | "_Atomic"
+                    | "_Complex"
+                    | "_Generic"
+                    | "_Noreturn"
+                    | "_Static_assert"
+                    | "_Thread_local"
+            )
+        };
+        let includes = std::mem::take(&mut self.direct_user_includes);
+        for inc in includes {
+            if used_files.contains(inc.resolved_path.as_str()) {
+                continue;
+            }
+            let seg = self.output.get(inc.out_range).unwrap_or(&[]);
+            let any_used = seg
+                .iter()
+                .filter(|t| t.kind == PpTokenKind::Ident && !is_c_kw(&t.text))
+                .any(|t| root_idents.contains(t.text.as_str()));
+            if !any_used {
+                let mut diag = Diagnostic::warning_with_span(
+                    "W-UNUSED-INCLUDE",
+                    "preprocess",
+                    format!("included header \"{}\" is not used", inc.include_name),
+                    inc.span,
+                    format!("remove unused `#include \"{}\"`", inc.include_name),
+                );
+                diag.anchor = Some(format!("include:{}", inc.include_name));
+                self.diagnostics.push_boxed(diag);
+            }
         }
     }
 

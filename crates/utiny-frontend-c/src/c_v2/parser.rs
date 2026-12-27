@@ -2625,6 +2625,8 @@ impl<'a> Parser<'a> {
                 Some(CTokenKind::Punct(Punct::Minus)) => Some(UnaryOp::Minus),
                 Some(CTokenKind::Punct(Punct::Tilde)) => Some(UnaryOp::BitNot),
                 Some(CTokenKind::Punct(Punct::Bang)) => Some(UnaryOp::LogNot),
+                Some(CTokenKind::Ident(s)) if s == "__real__" => Some(UnaryOp::RealPart),
+                Some(CTokenKind::Ident(s)) if s == "__imag__" => Some(UnaryOp::ImagPart),
                 _ => None,
             };
             if let Some(op) = unary {

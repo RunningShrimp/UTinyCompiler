@@ -569,6 +569,7 @@ impl SsaUnitCompiler for CFrontend {
             }
 
             let mut sema_cfg = CSemaConfig::new(target, standard);
+            sema_cfg.source_text = Some(src.to_owned());
             sema_cfg.pragma_packs = pp.pragma_packs;
             sema_cfg.macro_origins = macro_origins.clone();
             let mut checked = check_parsed(&parsed, &sema_cfg);

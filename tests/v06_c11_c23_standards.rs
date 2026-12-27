@@ -162,8 +162,8 @@ int main(void) { return 0; }
     assert!(
         resp.diagnostics
             .iter()
-            .any(|d| d.code == "E-C11-STATIC-ASSERT"),
-        "expected E-C11-STATIC-ASSERT, got {:?}",
+            .any(|d| d.code == "E-C-STATIC-ASSERT"),
+        "expected E-C-STATIC-ASSERT, got {:?}",
         resp.diagnostics
     );
 }
@@ -199,10 +199,8 @@ int main(void) {
     let resp = check_resp(&Session::new(), &input);
     assert_eq!(resp.status, Status::Failed);
     assert!(
-        resp.diagnostics
-            .iter()
-            .any(|d| d.code == "E-C11-GENERIC-NO-MATCH"),
-        "expected E-C11-GENERIC-NO-MATCH, got {:?}",
+        resp.diagnostics.iter().any(|d| d.code == "E-C-TYPE"),
+        "expected E-C-TYPE, got {:?}",
         resp.diagnostics
     );
 }

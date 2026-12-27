@@ -346,32 +346,35 @@ int main(void) {
 "#;
 
 #[test]
-fn test_p31j_03_float_aggregates_are_rejected_at_the_boundary() {
-    let project = TempProject::new("float");
-    project.write("main.c", FLOAT_CONSUMER);
-    project.write("project.json", MANIFEST);
-    let exe = project.path("build/app");
-    std::fs::create_dir_all(project.path("build")).expect("create build dir");
-    let report = build_native(
-        &project,
-        &exe,
-        EmitKind::LlvmIr,
-        None,
-        Vec::new(),
-        Vec::new(),
-    )
-    .expect_err("a homogeneous float aggregate has no implemented coercion yet");
-    assert_eq!(report.exit_code, 1, "a codegen refusal is a failed build");
-    assert!(
-        report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "E-ABI-CC-UNSUPPORTED"),
-        "expected E-ABI-CC-UNSUPPORTED, got {:?}",
-        report
-            .diagnostics
-            .iter()
-            .map(|d| d.code.clone())
-            .collect::<Vec<_>>()
-    );
+fn test_p31j_03_float_aggregates_match_clang_register_classes() {
+    for (triple, expected_decl) in [
+        (
+            "x86_64-unknown-linux-gnu",
+            "declare <2 x float> @utiny_ext_f2(<2 x float>)",
+        ),
+        (
+            "aarch64-apple-darwin",
+            "declare [2 x float] @utiny_ext_f2([2 x float])",
+        ),
+    ] {
+        let project = TempProject::new("float");
+        project.write("main.c", FLOAT_CONSUMER);
+        project.write("project.json", MANIFEST);
+        let ll = project.path("build/float.ll");
+        std::fs::create_dir_all(project.path("build")).expect("create build dir");
+        build_native(
+            &project,
+            &ll,
+            EmitKind::LlvmIr,
+            Some(triple),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap_or_else(|report| panic!("{triple}: float aggregate emit failed: {report:?}"));
+        let text = std::fs::read_to_string(&ll).expect("read emitted ir");
+        assert!(
+            text.contains(expected_decl),
+            "{triple}: missing expected declaration `{expected_decl}`\n---\n{text}"
+        );
+    }
 }

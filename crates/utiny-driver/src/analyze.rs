@@ -172,6 +172,16 @@ pub(crate) fn analyze_workspace_bag(
                     limits,
                     &mut bag,
                 );
+                if !bag.has_errors() {
+                    check_mixed_v2_v3_signatures(
+                        &outcome.v2_modules,
+                        &outcome.ssa_modules,
+                        &mut bag,
+                    );
+                    if ws.stdlib {
+                        check_c_stdlib_decl_signatures(&outcome.ssa_modules, &mut bag);
+                    }
+                }
                 let prog = if linked_v2.is_none() && !outcome.ssa_modules.is_empty() {
                     AnalyzedProgram::V3(outcome.ssa_modules.clone())
                 } else {
@@ -200,7 +210,7 @@ pub(crate) fn analyze_workspace_bag(
                         ssa_modules: Vec::new(),
                     };
                 };
-                let outcome = parallel::compile_modular_ssa_v3_parallel(
+                let mut outcome = parallel::compile_modular_ssa_v3_parallel(
                     frontend.as_ref(),
                     ssa_compiler,
                     ws,
@@ -211,6 +221,9 @@ pub(crate) fn analyze_workspace_bag(
                     jobs,
                     limits,
                 );
+                if !outcome.diagnostics.has_errors() && ws.stdlib {
+                    check_c_stdlib_decl_signatures(&outcome.modules, &mut outcome.diagnostics);
+                }
                 (
                     AnalyzedProgram::V3(outcome.modules.clone()),
                     outcome.diagnostics,
@@ -275,6 +288,9 @@ pub(crate) fn analyze_workspace_bag(
                 limits,
                 &mut bag,
             );
+            if is_mixed_v2v3 && !bag.has_errors() {
+                check_mixed_v2_v3_signatures(&v2_modules, &ssa_modules, &mut bag);
+            }
             let prog = if is_mixed_v2v3 {
                 AnalyzedProgram::Mixed {
                     v2: linked_prog,
@@ -383,6 +399,255 @@ fn link_v2_modules_if_ready(
         Err(link_bag) => {
             bag.merge(link_bag);
             None
+        }
+    }
+}
+
+fn check_mixed_v2_v3_signatures(
+    v2_modules: &[VerifiedModuleIrV2],
+    ssa_modules: &[SsaModule<Verified>],
+    bag: &mut DiagnosticBag,
+) {
+    use utiny_base::diagnostic::{RelatedSpan, SourceSpan};
+
+    struct V2Export<'a> {
+        module_id: &'a str,
+        profile: &'a str,
+        param_count: usize,
+        source: Option<&'a SourceSpan>,
+    }
+
+    let mut v2_exports: BTreeMap<&str, V2Export<'_>> = BTreeMap::new();
+    for vm in v2_modules {
+        let m = vm.module();
+        for exp in &m.exports {
+            if exp.is_public && !exp.is_hidden {
+                v2_exports.insert(
+                    exp.symbol.as_str(),
+                    V2Export {
+                        module_id: m.module_id.as_str(),
+                        profile: m.language_profile.as_str(),
+                        param_count: exp.params.len(),
+                        source: exp.source.as_ref(),
+                    },
+                );
+            }
+        }
+    }
+
+    for sm in ssa_modules {
+        let data = sm.data();
+        for (_, func) in data.functions.iter() {
+            if !func.is_declaration {
+                continue;
+            }
+            if let Some(exp) = v2_exports.get(func.name.as_str()) {
+                if func.params.len() != exp.param_count {
+                    let primary = func.span.clone().unwrap_or_else(|| SourceSpan {
+                        file: data
+                            .source_file
+                            .clone()
+                            .unwrap_or_else(|| data.module_id.clone()),
+                        start: 0,
+                        end: 0,
+                    });
+                    let mut diag = Diagnostic::user_source_with_span(
+                        "E-ABI-SIGNATURE-MISMATCH",
+                        "link",
+                        format!(
+                            "signature mismatch for external symbol {:?}: module {:?} imports {} parameter(s) but module {:?} ({}) defines {} parameter(s) (ABI-BOUND-01)",
+                            func.name,
+                            data.module_id,
+                            func.params.len(),
+                            exp.module_id,
+                            exp.profile,
+                            exp.param_count,
+                        ),
+                        primary,
+                        "declare the shared ABI symbol with matching parameter count and types on both sides (SPEC-ABI-001 7.2)",
+                    );
+                    if let Some(src) = exp.source {
+                        diag.related.push(RelatedSpan::new(
+                            src.file.clone(),
+                            src.start,
+                            src.end,
+                            format!("definition of {:?} exported here", func.name),
+                        ));
+                    }
+                    bag.push_boxed(diag);
+                }
+            }
+        }
+    }
+
+    let mut v3_defs: BTreeMap<&str, (&str, usize, Option<&SourceSpan>)> = BTreeMap::new();
+    for sm in ssa_modules {
+        let data = sm.data();
+        for (_, func) in data.functions.iter() {
+            if !func.is_declaration {
+                v3_defs.insert(
+                    func.name.as_str(),
+                    (
+                        data.module_id.as_str(),
+                        func.params.len(),
+                        func.span.as_ref(),
+                    ),
+                );
+            }
+        }
+    }
+    for vm in v2_modules {
+        let m = vm.module();
+        for imp in &m.imports {
+            if let Some(&(def_mod, def_params, def_span)) = v3_defs.get(imp.symbol.as_str()) {
+                if imp.params.len() != def_params {
+                    let mut diag = Diagnostic::user_source_with_span(
+                        "E-ABI-SIGNATURE-MISMATCH",
+                        "link",
+                        format!(
+                            "signature mismatch for external symbol {:?}: module {:?} ({}) imports {} parameter(s) but module {:?} defines {} parameter(s) (ABI-BOUND-01)",
+                            imp.symbol,
+                            m.module_id,
+                            m.language_profile,
+                            imp.params.len(),
+                            def_mod,
+                            def_params,
+                        ),
+                        imp.source.clone(),
+                        "declare the shared ABI symbol with matching parameter count and types on both sides (SPEC-ABI-001 7.2)",
+                    );
+                    if let Some(src) = def_span {
+                        diag.related.push(RelatedSpan::new(
+                            src.file.clone(),
+                            src.start,
+                            src.end,
+                            format!("definition of {:?} exported here", imp.symbol),
+                        ));
+                    }
+                    bag.push_boxed(diag);
+                }
+            }
+        }
+    }
+}
+
+fn check_c_stdlib_decl_signatures(ssa_modules: &[SsaModule<Verified>], bag: &mut DiagnosticBag) {
+    use std::collections::BTreeSet;
+    use utiny_base::diagnostic::{RelatedSpan, SourceSpan};
+    use utiny_ir::ssa::SsaType;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SigTy {
+        Void,
+        Ptr,
+        I32,
+        I64,
+    }
+
+    fn classify_ssa(ty: &SsaType) -> Option<SigTy> {
+        match ty {
+            SsaType::Void => Some(SigTy::Void),
+            SsaType::Ptr => Some(SigTy::Ptr),
+            SsaType::Int { bits: 32 } => Some(SigTy::I32),
+            SsaType::Int { bits: 64 } => Some(SigTy::I64),
+            _ => None,
+        }
+    }
+
+    fn expected_libc_sig(name: &str) -> Option<(&'static [SigTy], SigTy, &'static str)> {
+        match name {
+            "malloc" => Some((
+                &[SigTy::I64],
+                SigTy::Ptr,
+                "<stdlib.h>: void *malloc(size_t)",
+            )),
+            "free" => Some((&[SigTy::Ptr], SigTy::Void, "<stdlib.h>: void free(void *)")),
+            "calloc" => Some((
+                &[SigTy::I64, SigTy::I64],
+                SigTy::Ptr,
+                "<stdlib.h>: void *calloc(size_t, size_t)",
+            )),
+            "realloc" => Some((
+                &[SigTy::Ptr, SigTy::I64],
+                SigTy::Ptr,
+                "<stdlib.h>: void *realloc(void *, size_t)",
+            )),
+            "memcpy" | "memmove" => Some((
+                &[SigTy::Ptr, SigTy::Ptr, SigTy::I64],
+                SigTy::Ptr,
+                "<string.h>: void *(void *, const void *, size_t)",
+            )),
+            "memset" => Some((
+                &[SigTy::Ptr, SigTy::I32, SigTy::I64],
+                SigTy::Ptr,
+                "<string.h>: void *memset(void *, int, size_t)",
+            )),
+            "memcmp" => Some((
+                &[SigTy::Ptr, SigTy::Ptr, SigTy::I64],
+                SigTy::I32,
+                "<string.h>: int memcmp(const void *, const void *, size_t)",
+            )),
+            "strlen" => Some((
+                &[SigTy::Ptr],
+                SigTy::I64,
+                "<string.h>: size_t strlen(const char *)",
+            )),
+            _ => None,
+        }
+    }
+
+    let mut defined: BTreeSet<&str> = BTreeSet::new();
+    for sm in ssa_modules {
+        for (_, f) in sm.data().functions.iter() {
+            if !f.is_declaration {
+                defined.insert(f.name.as_str());
+            }
+        }
+    }
+
+    for sm in ssa_modules {
+        let data = sm.data();
+        for (_, func) in data.functions.iter() {
+            if !func.is_declaration || defined.contains(func.name.as_str()) {
+                continue;
+            }
+            let Some((exp_params, exp_ret, header_desc)) = expected_libc_sig(&func.name) else {
+                continue;
+            };
+            let ret_ok = data.types.get(func.ret_ty).and_then(classify_ssa) == Some(exp_ret);
+            let params_ok = func.params.len() == exp_params.len()
+                && func
+                    .params
+                    .iter()
+                    .zip(exp_params.iter())
+                    .all(|(p, &et)| data.types.get(p.ty).and_then(classify_ssa) == Some(et));
+            if !ret_ok || !params_ok {
+                let primary = func.span.clone().unwrap_or_else(|| SourceSpan {
+                    file: data
+                        .source_file
+                        .clone()
+                        .unwrap_or_else(|| data.module_id.clone()),
+                    start: 0,
+                    end: 0,
+                });
+                let mut diag = Diagnostic::user_source_with_span(
+                    "E-LINK-SIGNATURE-MISMATCH",
+                    "link",
+                    format!(
+                        "signature mismatch for standard library symbol {:?}: declared incompatible with ISO C11 {header_desc}",
+                        func.name,
+                    ),
+                    primary,
+                    format!("declare `{}` matching ISO C11 {header_desc}", func.name),
+                );
+                diag.related.push(RelatedSpan::new(
+                    header_desc.to_owned(),
+                    0,
+                    0,
+                    format!("canonical ISO C11 signature for {:?}", func.name),
+                ));
+                bag.push_boxed(diag);
+            }
         }
     }
 }

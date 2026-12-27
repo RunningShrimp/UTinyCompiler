@@ -450,7 +450,15 @@ fn run_verified_ssa_native_inner(
     };
 
     let call_args: Vec<String> = if !args.is_empty() {
-        args.iter().map(ScalarVal::llvm_arg).collect()
+        let expects_vec2f = ll.contains(&format!(" {sym}(<2 x float>"));
+        args.iter()
+            .map(|a| match (expects_vec2f, a) {
+                (true, ScalarVal::Complex64 { re_bits, im_bits }) => format!(
+                    "<2 x float> <float bitcast (i32 {re_bits} to float), float bitcast (i32 {im_bits} to float)>"
+                ),
+                _ => a.llvm_arg(),
+            })
+            .collect()
     } else if entry.is_none() && fn_ir.params.len() == 2 {
         vec!["i32 0".to_owned(), "ptr null".to_owned()]
     } else {

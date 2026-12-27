@@ -1947,6 +1947,223 @@ out:
             error_codes(&dg_res)
         ));
     }
+
+    // Residual P1: collect_assigned_syms_in_stmt skipping BlockItem::Decl / ForInit::Decl / StmtExpr Decl.
+    let decl_postinc = r#"
+void use(unsigned long v);
+int f(int feat, int cond) {
+    unsigned long maxlen;
+    int sq = -1;
+    if (!feat) { goto fail; }
+    maxlen = 64; sq = 10; goto fail;
+fail:
+    if (cond) {
+        int dummy = sq++;
+        (void)dummy;
+    }
+    if (sq != -1) { use(maxlen); }
+    return 0;
+}
+"#;
+    let dp_res = check_src(decl_postinc, CStandard::Gnu11);
+    if !error_codes(&dp_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "Residual P1 BlockItem::Decl sq++: got {:?}",
+            error_codes(&dp_res)
+        ));
+    }
+
+    let decl_assign = r#"
+void use(unsigned long v);
+int f(int feat, int cond) {
+    unsigned long maxlen;
+    int sq = -1;
+    if (!feat) { goto fail; }
+    maxlen = 64; sq = 10; goto fail;
+fail:
+    if (cond) {
+        int dummy = (sq = 10);
+        (void)dummy;
+    }
+    if (sq != -1) { use(maxlen); }
+    return 0;
+}
+"#;
+    let da_res = check_src(decl_assign, CStandard::Gnu11);
+    if !error_codes(&da_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "Residual P1 BlockItem::Decl (sq = 10): got {:?}",
+            error_codes(&da_res)
+        ));
+    }
+
+    let for_init_decl = r#"
+void use(unsigned long v);
+int f(int feat, int cond) {
+    unsigned long maxlen;
+    int sq = -1;
+    if (!feat) { goto fail; }
+    maxlen = 64; sq = 10; goto fail;
+fail:
+    if (cond) {
+        for (int d = (sq = 10); d < 10; d++) { (void)d; }
+    }
+    if (sq != -1) { use(maxlen); }
+    return 0;
+}
+"#;
+    let fd_res = check_src(for_init_decl, CStandard::Gnu11);
+    if !error_codes(&fd_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "Residual P1 ForInit::Decl (sq = 10): got {:?}",
+            error_codes(&fd_res)
+        ));
+    }
+
+    let stmts_expr_decl = r#"
+void use(unsigned long v);
+int f(int feat, int cond) {
+    unsigned long maxlen;
+    int sq = -1;
+    if (!feat) { goto fail; }
+    maxlen = 64; sq = 10; goto fail;
+fail:
+    if (cond) {
+        int v = ({ int d = (sq = 10); d; });
+        (void)v;
+    }
+    if (sq != -1) { use(maxlen); }
+    return 0;
+}
+"#;
+    let se_res = check_src(stmts_expr_decl, CStandard::Gnu11);
+    if !error_codes(&se_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "Residual P1 StmtExpr BlockItem::Decl (sq = 10): got {:?}",
+            error_codes(&se_res)
+        ));
+    }
+
+    let generic_assign = r#"
+void use(unsigned long v);
+int f(int feat, int cond) {
+    unsigned long maxlen;
+    int sq = -1;
+    if (!feat) { goto fail; }
+    maxlen = 64; sq = 10; goto fail;
+fail:
+    if (cond) {
+        int r = _Generic(1, int: (sq = 10), default: 0);
+        (void)r;
+    }
+    if (sq != -1) { use(maxlen); }
+    return 0;
+}
+"#;
+    let ga_res = check_src(generic_assign, CStandard::Gnu11);
+    if !error_codes(&ga_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "Residual P2 _Generic (sq = 10): got {:?}",
+            error_codes(&ga_res)
+        ));
+    }
+
+    let choose_assign = r#"
+void use(unsigned long v);
+int f(int feat, int cond) {
+    unsigned long maxlen;
+    int sq = -1;
+    if (!feat) { goto fail; }
+    maxlen = 64; sq = 10; goto fail;
+fail:
+    if (cond) {
+        int r = __builtin_choose_expr(0, (sq = 10), 0);
+        (void)r;
+    }
+    if (sq != -1) { use(maxlen); }
+    return 0;
+}
+"#;
+    let ca_res = check_src(choose_assign, CStandard::Gnu11);
+    if !error_codes(&ca_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "Residual P2 __builtin_choose_expr (sq = 10): got {:?}",
+            error_codes(&ca_res)
+        ));
+    }
+
+    let clit_assign = r#"
+void use(unsigned long v);
+int f(int feat, int cond) {
+    unsigned long maxlen;
+    int sq = -1;
+    if (!feat) { goto fail; }
+    maxlen = 64; sq = 10; goto fail;
+fail:
+    if (cond) {
+        int *p = (int[]){ (sq = 10) };
+        (void)p;
+    }
+    if (sq != -1) { use(maxlen); }
+    return 0;
+}
+"#;
+    let cl_res = check_src(clit_assign, CStandard::Gnu11);
+    if !error_codes(&cl_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "Residual P2 CompoundLiteral (sq = 10): got {:?}",
+            error_codes(&cl_res)
+        ));
+    }
+
+    // Exercise stmt_exits_or_jumps for Stmt::DoWhile:
+    // If then_jumps were falsely true, null_ptr_locals would take after_else_null ({p})
+    // and falsely report E-CHECK-NULL-DEREF on *p even though `then` can fall through with p = &x.
+    let do_continue_null = r#"
+int f(int x, int c) {
+    int *p = &x;
+    if (c) {
+        do {
+            continue;
+        } while (0);
+    } else {
+        p = (void *)0;
+    }
+    return *p;
+}
+"#;
+    let dcn_res = check_src(do_continue_null, CStandard::Gnu11);
+    if error_codes(&dcn_res).contains(&"E-CHECK-NULL-DEREF") {
+        missed.push(format!(
+            "Residual P2 do-while continue falsely reported E-CHECK-NULL-DEREF: got {:?}",
+            error_codes(&dcn_res)
+        ));
+    }
+
+    let do_goto_null = r#"
+int f(int x, int c) {
+    int *p = &x;
+    if (c) {
+        do {
+            if (c > 1) { goto inner; }
+            return 1;
+        inner:
+            ;
+        } while (0);
+    } else {
+        p = (void *)0;
+    }
+    return *p;
+}
+"#;
+    let dgn_res = check_src(do_goto_null, CStandard::Gnu11);
+    if error_codes(&dgn_res).contains(&"E-CHECK-NULL-DEREF") {
+        missed.push(format!(
+            "Residual P2 do-while internal goto falsely reported E-CHECK-NULL-DEREF: got {:?}",
+            error_codes(&dgn_res)
+        ));
+    }
+
     assert!(
         missed.is_empty(),
         "P1 soundness counterexamples missed ({}):\n{}",

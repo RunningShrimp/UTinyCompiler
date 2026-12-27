@@ -5227,15 +5227,37 @@ impl<'a> Sema<'a> {
         acc
     }
 
+    fn collect_assigned_syms_in_decl(&self, decl: &Declaration, out: &mut BTreeSet<SymbolId>) {
+        for id_decl in &decl.declarators {
+            if let Some(init) = &id_decl.init {
+                self.collect_assigned_syms_in_init(init, out);
+            }
+        }
+    }
+
+    fn collect_assigned_syms_in_init(&self, init: &Initializer, out: &mut BTreeSet<SymbolId>) {
+        match init {
+            Initializer::Expr(e) => self.collect_assigned_syms_in_expr(e, out),
+            Initializer::List(items, _) => {
+                for item in items {
+                    self.collect_assigned_syms_in_init(&item.init, out);
+                }
+            }
+        }
+    }
+
     fn collect_assigned_syms_in_stmt(&self, stmt: &Stmt, out: &mut BTreeSet<SymbolId>) {
         match stmt {
             Stmt::Compound(items, _) => {
                 for item in items {
-                    if let BlockItem::Stmt(s) = item {
-                        self.collect_assigned_syms_in_stmt(s, out);
+                    match item {
+                        BlockItem::Stmt(s) => self.collect_assigned_syms_in_stmt(s, out),
+                        BlockItem::Decl(d) => self.collect_assigned_syms_in_decl(d, out),
+                        BlockItem::StaticAssert(_) => {}
                     }
                 }
             }
+            Stmt::Decl(d) => self.collect_assigned_syms_in_decl(d, out),
             Stmt::Expr(Some(e), _) | Stmt::Return(Some(e), _) | Stmt::GotoExpr(e, _) => {
                 self.collect_assigned_syms_in_expr(e, out);
             }
@@ -5264,8 +5286,10 @@ impl<'a> Sema<'a> {
                 body,
                 ..
             } => {
-                if let Some(ForInit::Expr(e)) = init.as_deref() {
-                    self.collect_assigned_syms_in_expr(e, out);
+                match init.as_deref() {
+                    Some(ForInit::Expr(e)) => self.collect_assigned_syms_in_expr(e, out),
+                    Some(ForInit::Decl(d)) => self.collect_assigned_syms_in_decl(d, out),
+                    None => {}
                 }
                 if let Some(c) = cond {
                     self.collect_assigned_syms_in_expr(c, out);
@@ -5369,10 +5393,29 @@ impl<'a> Sema<'a> {
             ExprKind::Member(base, _) | ExprKind::PtrMember(base, _) => {
                 self.collect_assigned_syms_in_expr(base, out);
             }
+            ExprKind::Generic {
+                controlling,
+                assocs,
+            } => {
+                self.collect_assigned_syms_in_expr(controlling, out);
+                for assoc in assocs {
+                    self.collect_assigned_syms_in_expr(&assoc.expr, out);
+                }
+            }
+            ExprKind::ChooseExpr(cond, a, b) => {
+                self.collect_assigned_syms_in_expr(cond, out);
+                self.collect_assigned_syms_in_expr(a, out);
+                self.collect_assigned_syms_in_expr(b, out);
+            }
+            ExprKind::CompoundLiteral(_, init) => {
+                self.collect_assigned_syms_in_init(init, out);
+            }
             ExprKind::StmtExpr(items) => {
                 for item in items {
-                    if let BlockItem::Stmt(s) = item {
-                        self.collect_assigned_syms_in_stmt(s, out);
+                    match item {
+                        BlockItem::Stmt(s) => self.collect_assigned_syms_in_stmt(s, out),
+                        BlockItem::Decl(d) => self.collect_assigned_syms_in_decl(d, out),
+                        BlockItem::StaticAssert(_) => {}
                     }
                 }
             }
@@ -6190,7 +6233,10 @@ fn stmt_exits_or_jumps(stmt: &Stmt) -> bool {
             ..
         } => stmt_exits_or_jumps(then_branch) && stmt_exits_or_jumps(el),
         Stmt::DoWhile { body, .. } => {
-            !stmt_has_break(body) && !stmt_has_continue(body) && stmt_exits_or_jumps(body)
+            !stmt_has_break(body)
+                && !stmt_has_continue(body)
+                && !stmt_has_goto(body)
+                && stmt_exits_or_jumps(body)
         }
         Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
             stmt_exits_or_jumps(inner)

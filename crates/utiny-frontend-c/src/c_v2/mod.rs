@@ -4,11 +4,12 @@
 //! only), and designed so downstream semantic analysis and SSA lowering index
 //! AST nodes in O(1) via monotonic IDs stored on [`TranslationUnit`].
 
+pub mod lower;
 pub mod parser;
 pub mod sema;
 pub mod types;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use utiny_base::diagnostic::{DiagnosticLimits, DiagnosticLocation, RelatedSpan, SourceSpan};
@@ -21,6 +22,7 @@ use crate::preproc::{
     VisibilityKind, lex_pp_tokens, normalize_path, preprocess,
 };
 
+pub use lower::{CLowerConfig, lower_checked_unit};
 pub use parser::{parse_c_tokens_with_origins, parse_translation_unit_with_pragmas};
 pub use sema::{
     CSemaConfig, CheckedUnit, ConstVal, SymbolId, SymbolInfo, SymbolKind, SymbolStorage, TagId,
@@ -1205,6 +1207,8 @@ pub struct TranslationUnit {
     pub record_count: usize,
     pub record_pp_indices: Vec<usize>,
     pub enum_count: usize,
+    /// Per-file sorted `(byte_start, line, col)` entries captured from tokens for DWARF5.
+    pub line_map: BTreeMap<String, Vec<(usize, u32, u32)>>,
 }
 
 /// Result of parsing a C translation unit.

@@ -3404,6 +3404,96 @@ impl<'a> Sema<'a> {
                 }
                 Some(CTypeArena::ULLONG)
             }
+            "__builtin_add_overflow"
+            | "__builtin_sub_overflow"
+            | "__builtin_mul_overflow"
+            | "__builtin_add_overflow_p"
+            | "__builtin_sub_overflow_p"
+            | "__builtin_mul_overflow_p"
+            | "__atomic_compare_exchange_n"
+            | "__atomic_compare_exchange"
+            | "__sync_bool_compare_and_swap" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::BOOL)
+            }
+            "__builtin_unreachable"
+            | "__builtin_trap"
+            | "__builtin_abort"
+            | "__builtin_prefetch"
+            | "__builtin_assume"
+            | "__builtin_va_start"
+            | "__builtin_va_end"
+            | "__builtin_va_copy"
+            | "__atomic_store_n"
+            | "__atomic_store"
+            | "__atomic_thread_fence"
+            | "__atomic_signal_fence"
+            | "__sync_synchronize"
+            | "__sync_lock_release" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::VOID)
+            }
+            "__builtin_alloca" | "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memset" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::VOID_PTR)
+            }
+            "__builtin_strlen" | "__builtin_object_size" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(self.size_t_type())
+            }
+            "__builtin_strcmp" | "__builtin_strncmp" | "__builtin_memcmp" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::INT)
+            }
+            "__atomic_load_n"
+            | "__atomic_exchange_n"
+            | "__atomic_fetch_add"
+            | "__atomic_fetch_sub"
+            | "__atomic_fetch_and"
+            | "__atomic_fetch_or"
+            | "__atomic_fetch_xor"
+            | "__atomic_fetch_nand"
+            | "__atomic_add_fetch"
+            | "__atomic_sub_fetch"
+            | "__atomic_and_fetch"
+            | "__atomic_or_fetch"
+            | "__atomic_xor_fetch"
+            | "__atomic_nand_fetch"
+            | "__sync_fetch_and_add"
+            | "__sync_fetch_and_sub"
+            | "__sync_fetch_and_and"
+            | "__sync_fetch_and_or"
+            | "__sync_fetch_and_xor"
+            | "__sync_fetch_and_nand"
+            | "__sync_add_and_fetch"
+            | "__sync_sub_and_fetch"
+            | "__sync_and_and_fetch"
+            | "__sync_or_and_fetch"
+            | "__sync_xor_and_fetch"
+            | "__sync_nand_and_fetch"
+            | "__sync_val_compare_and_swap"
+            | "__sync_lock_test_and_set" => {
+                let mut first_pointee = CTypeArena::INT;
+                for (idx, a) in args.iter().enumerate() {
+                    let aty = self.check_expr_decayed(a);
+                    if idx == 0 {
+                        if let CTypeKind::Ptr(inner) = self.types.get(aty).kind {
+                            first_pointee = self.types.unqual(inner);
+                        }
+                    }
+                }
+                Some(first_pointee)
+            }
             _ => None,
         }
     }

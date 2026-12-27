@@ -5,6 +5,8 @@
 //! typedef/variable/enum scoping, full GNU/C23 attribute coverage, and bounded
 //! error recovery.
 
+use std::collections::BTreeMap;
+
 use utiny_base::diagnostic::{DiagnosticLimits, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::diag::syntax_error;
@@ -67,12 +69,37 @@ fn parse_c_tokens_internal(
 ) -> ParsedUnit {
     let limits = DiagnosticLimits::default();
     let mut parser = Parser::new(tokens, pp_indices, pragma_visibilities, target, limits);
-    let tu = parser.parse_tu();
+    let mut tu = parser.parse_tu();
+    tu.line_map = build_line_map(tokens);
     attach_macro_origins(&mut parser.diags, origins);
     ParsedUnit {
         tu,
         diagnostics: parser.diags,
     }
+}
+
+fn build_line_map(tokens: &[CToken]) -> BTreeMap<String, Vec<(usize, u32, u32)>> {
+    let mut map: BTreeMap<String, Vec<(usize, u32, u32)>> = BTreeMap::new();
+    for tok in tokens {
+        if matches!(tok.kind, CTokenKind::Eof) || tok.loc.line == 0 {
+            continue;
+        }
+        let line = tok.loc.line as u32;
+        let col = tok.loc.col.max(1) as u32;
+        let entry = map.entry(tok.loc.file.as_ref().to_owned()).or_default();
+        if entry
+            .last()
+            .is_some_and(|&(b, l, _)| l == line && tok.loc.byte_start >= b)
+        {
+            continue;
+        }
+        entry.push((tok.loc.byte_start, line, col));
+    }
+    for entries in map.values_mut() {
+        entries.sort_by_key(|&(b, l, c)| (b, l, c));
+        entries.dedup_by_key(|e| e.0);
+    }
+    map
 }
 
 struct Parser<'a> {
@@ -387,6 +414,7 @@ impl<'a> Parser<'a> {
             record_count: self.record_count,
             record_pp_indices: self.record_pp_indices.clone(),
             enum_count: self.enum_count,
+            line_map: BTreeMap::new(),
         }
     }
 

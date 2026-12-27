@@ -34,3 +34,4 @@ pub use pratt::{Assoc, InfixOp, PrattDriver, parse_expr_bp};
 pub use scope::ScopeStack;
 pub use ssa_builder::SsaFrontendBuilder;
 pub use token_stream::TokenStream;
+pub use utiny_abi::TargetSpec;

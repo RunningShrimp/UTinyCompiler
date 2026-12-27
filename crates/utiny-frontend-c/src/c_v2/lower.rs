@@ -14,7 +14,7 @@ use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, DebugLoc, DebugSubprogram,
     FCmpPred, FpCastOp, FuncBuilder, FuncId, GepIndex, GlobalData, GlobalId, GlobalInit, ICmpPred,
     InlineAsmPayload, Inst, Linkage, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable, SymbolRef,
-    Term, TrapCode, TypeId as SsaTypeId, UnaryOp as SsaUnaryOp, ValueId, ValueKind, Verified,
+    Term, TrapCode, TypeId as SsaTypeId, UnaryOp as SsaUnaryOp, VaOp, ValueId, ValueKind, Verified,
     verify_ssa,
 };
 
@@ -22,8 +22,8 @@ use crate::c_v2::sema::{CheckedUnit, ConstVal, SymbolId, SymbolKind, SymbolStora
 use crate::c_v2::types::{CTypeArena, CTypeKind, FieldLookup, RecordId, TypeId as CTypeId};
 use crate::c_v2::{
     AsmStmt, AssignOp, BinaryOp, BlockItem, Declaration, Designator, Expr, ExprKind, ExternalDecl,
-    FloatSuffix, ForInit, FuncDef, InitItem, Initializer, RecordKind, Stmt, StringLit,
-    StringPrefix, TranslationUnit, UnaryOp,
+    FloatSuffix, ForInit, FuncDef, InitItem, Initializer, RecordKind, Stmt, StorageClass,
+    StringLit, StringPrefix, TranslationUnit, UnaryOp,
 };
 use crate::preproc::CStandard;
 
@@ -152,8 +152,8 @@ struct ModuleLowerer<'a> {
     ptr_int_ty: SsaTypeId,
     /// File-scope functions by C linkage name.
     file_funcs: BTreeMap<String, FuncId>,
-    /// Signature metadata for registered functions (`(param_ssa_tys, ret_ssa_ty, variadic)`).
-    func_sigs: BTreeMap<FuncId, (Vec<SsaTypeId>, SsaTypeId, bool)>,
+    /// Signature metadata for registered functions (`(param_ssa_tys, param_c_tys, ret_ssa_ty, variadic)`).
+    func_sigs: BTreeMap<FuncId, (Vec<SsaTypeId>, Vec<CTypeId>, SsaTypeId, bool)>,
     /// File-scope globals by C linkage name.
     file_globals: BTreeMap<String, GlobalId>,
     /// Global SSA types keyed by `GlobalId`.
@@ -429,9 +429,17 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn lower_func_sig(&mut self, func_ty: CTypeId) -> (Vec<SsaTypeId>, SsaTypeId, bool) {
+        let (ssa, _, ret, var) = self.lower_func_sig_with_c(func_ty);
+        (ssa, ret, var)
+    }
+
+    fn lower_func_sig_with_c(
+        &mut self,
+        func_ty: CTypeId,
+    ) -> (Vec<SsaTypeId>, Vec<CTypeId>, SsaTypeId, bool) {
         let kind = self.checked.types.get(func_ty).kind.clone();
         match kind {
-            CTypeKind::Ptr(inner) => self.lower_func_sig(inner),
+            CTypeKind::Ptr(inner) => self.lower_func_sig_with_c(inner),
             CTypeKind::Func {
                 ret,
                 params,
@@ -443,19 +451,23 @@ impl<'a> ModuleLowerer<'a> {
                     self.lower_value_type(ret)
                 };
                 let mut ssa_params = Vec::with_capacity(params.len());
+                let mut c_params = Vec::with_capacity(params.len());
                 for p in params {
                     if matches!(self.checked.types.get(p).kind, CTypeKind::Void) {
                         continue;
                     }
-                    let adjusted = match self.checked.types.get(p).kind {
-                        CTypeKind::Array { .. } | CTypeKind::Func { .. } => SsaTypeTable::PTR,
-                        _ => self.lower_value_type(p),
+                    let (adjusted_ssa, adjusted_c) = match self.checked.types.get(p).kind {
+                        CTypeKind::Array { .. } | CTypeKind::Func { .. } => {
+                            (SsaTypeTable::PTR, CTypeArena::VOID_PTR)
+                        }
+                        _ => (self.lower_value_type(p), p),
                     };
-                    ssa_params.push(adjusted);
+                    ssa_params.push(adjusted_ssa);
+                    c_params.push(adjusted_c);
                 }
-                (ssa_params, ssa_ret, variadic)
+                (ssa_params, c_params, ssa_ret, variadic)
             }
-            _ => (Vec::new(), SsaTypeTable::I32, false),
+            _ => (Vec::new(), Vec::new(), SsaTypeTable::I32, false),
         }
     }
 
@@ -489,7 +501,8 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn intern_string_literal(&mut self, bytes: &[u8], prefix: StringPrefix) -> GlobalId {
-        let encoded = encode_c_string_bytes(bytes, prefix, &self.checked.types);
+        let big_endian = self.config.target.endianness == "big";
+        let encoded = encode_c_string_bytes(bytes, prefix, &self.checked.types, big_endian);
         let tag = prefix as u8;
         if let Some(&gid) = self.str_literals.get(&(encoded.clone(), tag)) {
             return gid;
@@ -529,7 +542,9 @@ impl<'a> ModuleLowerer<'a> {
             .mb
             .declare_function(name, CallingConv::C, params.clone(), ret, variadic);
         self.file_funcs.insert(name.to_owned(), fid);
-        self.func_sigs.insert(fid, (params, ret, variadic));
+        let c_params = vec![CTypeArena::VOID_PTR; params.len()];
+        self.func_sigs
+            .insert(fid, (params, c_params, ret, variadic));
         fid
     }
 
@@ -553,9 +568,10 @@ impl<'a> ModuleLowerer<'a> {
                         continue;
                     };
                     let name = sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
-                    let linkage = if sym.storage == SymbolStorage::Static
-                        || (sym.is_inline && sym.is_gnu_inline)
-                    {
+                    let is_extern_gnu_inline = sym.is_inline
+                        && sym.is_gnu_inline
+                        && fdef.specs.storage.contains(&StorageClass::Extern);
+                    let linkage = if sym.storage == SymbolStorage::Static || is_extern_gnu_inline {
                         Linkage::Internal
                     } else if sym.is_weak {
                         Linkage::Weak
@@ -661,8 +677,12 @@ impl<'a> ModuleLowerer<'a> {
                         }
                     }
                 }
+                ExternalDecl::Asm(asm) => {
+                    if !asm.template.trim().is_empty() {
+                        self.mb.push_module_asm(asm.template.clone());
+                    }
+                }
                 ExternalDecl::StaticAssert(_)
-                | ExternalDecl::Asm(_)
                 | ExternalDecl::PragmaVisibility(_)
                 | ExternalDecl::Empty(_) => {}
             }
@@ -705,12 +725,13 @@ impl<'a> ModuleLowerer<'a> {
             let Some(pf) = pending_funcs.get(name) else {
                 continue;
             };
-            let (params, ret, variadic) = self.lower_func_sig(pf.func_ty);
+            let (params, c_params, ret, variadic) = self.lower_func_sig_with_c(pf.func_ty);
             let fid =
                 self.mb
                     .declare_function(&pf.name, CallingConv::C, params.clone(), ret, variadic);
             self.file_funcs.insert(pf.name.clone(), fid);
-            self.func_sigs.insert(fid, (params, ret, variadic));
+            self.func_sigs
+                .insert(fid, (params, c_params, ret, variadic));
             if let Some(sid) = pf.sym_id {
                 self.sym_funcs.insert(sid, fid);
             }
@@ -776,6 +797,180 @@ impl<'a> ModuleLowerer<'a> {
         module
     }
 
+    fn try_unwrap_global_str_init(init: &Initializer) -> Option<&Expr> {
+        match init {
+            Initializer::Expr(e) => {
+                let inner = unwrap_paren(e);
+                matches!(inner.kind, ExprKind::Str(_)).then_some(inner)
+            }
+            Initializer::List(items, _) if items.len() == 1 && items[0].designators.is_empty() => {
+                Self::try_unwrap_global_str_init(&items[0].init)
+            }
+            _ => None,
+        }
+    }
+
+    fn compute_global_array_len(&self, items: &[InitItem], elem: CTypeId) -> usize {
+        let mut cursor = 0usize;
+        let mut max_len = 0usize;
+        let mut i = 0usize;
+        while i < items.len() {
+            let item = &items[i];
+            if !item.designators.is_empty() {
+                let (_start, end) = match item.designators.first() {
+                    Some(Designator::Index(e, _)) => {
+                        let idx = self
+                            .eval_const_expr(e)
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(cursor as u64) as usize;
+                        (idx, idx)
+                    }
+                    Some(Designator::IndexRange(lo, hi, _)) => {
+                        let l = self
+                            .eval_const_expr(lo)
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0) as usize;
+                        let h = self
+                            .eval_const_expr(hi)
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(l as u64) as usize;
+                        (l, h.max(l))
+                    }
+                    _ => (cursor, cursor),
+                };
+                max_len = max_len.max(end.saturating_add(1));
+                cursor = end.saturating_add(1);
+                i += 1;
+            } else {
+                max_len = max_len.max(cursor.saturating_add(1));
+                let elem_is_agg = matches!(
+                    self.checked.types.get(elem).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Record(_)
+                );
+                if elem_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                    let consume = self.count_flat_scalars(elem).max(1);
+                    i += consume;
+                } else {
+                    i += 1;
+                }
+                cursor += 1;
+            }
+        }
+        max_len
+    }
+
+    fn count_flat_scalars(&self, c_ty: CTypeId) -> usize {
+        match self.checked.types.get(c_ty).kind.clone() {
+            CTypeKind::Array { elem, len } => {
+                len.unwrap_or(1) as usize * self.count_flat_scalars(elem)
+            }
+            CTypeKind::Record(rid) => {
+                let rec = self.checked.types.record(rid);
+                if rec.kind == RecordKind::Union {
+                    rec.fields
+                        .first()
+                        .map(|f| self.count_flat_scalars(f.ty))
+                        .unwrap_or(1)
+                } else {
+                    rec.fields
+                        .iter()
+                        .map(|f| self.count_flat_scalars(f.ty))
+                        .sum()
+                }
+            }
+            _ => 1,
+        }
+    }
+
+    fn lower_global_string_init(
+        &mut self,
+        elem: CTypeId,
+        len: Option<u64>,
+        str_expr: &Expr,
+    ) -> (SsaTypeId, GlobalInit) {
+        let ExprKind::Str(parts) = &str_expr.kind else {
+            return (SsaTypeTable::I8, GlobalInit::ZeroInit);
+        };
+        let (bytes, prefix) = concat_string_lits(parts);
+        let big_endian = self.config.target.endianness == "big";
+        let encoded = encode_c_string_bytes(&bytes, prefix, &self.checked.types, big_endian);
+        let elem_sz = self.c_sizeof(elem).max(1) as usize;
+        if elem_sz == 1 {
+            let target_len = len.unwrap_or(encoded.len() as u64) as usize;
+            let mut buf = encoded;
+            buf.resize(target_len, 0);
+            let arr_ty = self.intern_type(SsaType::Array {
+                elem: SsaTypeTable::I8,
+                len: buf.len() as u64,
+            });
+            return (arr_ty, GlobalInit::Bytes(buf));
+        }
+        // P1 #13: wide string array global uses exact code-unit element type (I16/I32).
+        let unit_count = encoded.len() / elem_sz;
+        let target_len = len.unwrap_or(unit_count as u64) as usize;
+        let elem_ssa = self.int_ssa_ty((elem_sz * 8).clamp(8, 64) as u16);
+        let mut units = Vec::with_capacity(target_len);
+        for k in 0..target_len {
+            let val = if k < unit_count {
+                let start = k * elem_sz;
+                let slice = &encoded[start..start + elem_sz];
+                let mut v = 0u128;
+                if big_endian {
+                    for &b in slice {
+                        v = (v << 8) | u128::from(b);
+                    }
+                } else {
+                    for (idx, &b) in slice.iter().enumerate() {
+                        v |= u128::from(b) << (idx * 8);
+                    }
+                }
+                v
+            } else {
+                0
+            };
+            units.push(GlobalInit::Int {
+                ty: elem_ssa,
+                value: val,
+            });
+        }
+        let arr_ty = self.intern_type(SsaType::Array {
+            elem: elem_ssa,
+            len: target_len as u64,
+        });
+        (arr_ty, GlobalInit::Aggregate(units))
+    }
+
+    fn zero_global_init_for(&mut self, c_ty: CTypeId, ssa_ty: SsaTypeId) -> GlobalInit {
+        match self.checked.types.get(c_ty).kind.clone() {
+            CTypeKind::Int128
+            | CTypeKind::UInt128
+            | CTypeKind::BitInt { .. }
+            | CTypeKind::Char
+            | CTypeKind::SChar
+            | CTypeKind::UChar
+            | CTypeKind::Short
+            | CTypeKind::UShort
+            | CTypeKind::Int
+            | CTypeKind::UInt
+            | CTypeKind::Long
+            | CTypeKind::ULong
+            | CTypeKind::LLong
+            | CTypeKind::ULLong
+            | CTypeKind::Bool
+            | CTypeKind::Enum(_) => GlobalInit::Int {
+                ty: ssa_ty,
+                value: 0,
+            },
+            CTypeKind::Float | CTypeKind::Double | CTypeKind::LongDouble | CTypeKind::Float128 => {
+                GlobalInit::Float {
+                    ty: ssa_ty,
+                    bits: 0,
+                }
+            }
+            _ => GlobalInit::ZeroInit,
+        }
+    }
+
     fn lower_global_init(
         &mut self,
         c_ty: CTypeId,
@@ -783,69 +978,76 @@ impl<'a> ModuleLowerer<'a> {
         init: &Initializer,
     ) -> (SsaTypeId, GlobalInit) {
         let kind = self.checked.types.get(c_ty).kind.clone();
-        match (kind, init) {
-            // String literal initializing char/i8 array.
-            (CTypeKind::Array { elem, len }, Initializer::Expr(e)) => {
-                let inner = unwrap_paren(e);
-                if let ExprKind::Str(parts) = &inner.kind {
-                    let combined = concat_string_lits(parts);
-                    let encoded =
-                        encode_c_string_bytes(&combined.0, combined.1, &self.checked.types);
-                    let target_len = len.unwrap_or(encoded.len() as u64) as usize;
-                    let elem_sz = self.c_sizeof(elem).max(1) as usize;
-                    if elem_sz == 1 {
-                        let mut buf = encoded;
-                        buf.resize(target_len, 0);
-                        let arr_ty = self.intern_type(SsaType::Array {
-                            elem: SsaTypeTable::I8,
-                            len: buf.len() as u64,
-                        });
-                        return (arr_ty, GlobalInit::Bytes(buf));
-                    }
+        // P0 #12 + P1 #13: bare or braced string literal initializing char/wide array.
+        if let CTypeKind::Array { elem, len } = kind {
+            let elem_kind = self.checked.types.get(elem).kind.clone();
+            if matches!(
+                elem_kind,
+                CTypeKind::Char
+                    | CTypeKind::SChar
+                    | CTypeKind::UChar
+                    | CTypeKind::Short
+                    | CTypeKind::UShort
+                    | CTypeKind::Int
+                    | CTypeKind::UInt
+            ) {
+                if let Some(str_e) = Self::try_unwrap_global_str_init(init) {
+                    return self.lower_global_string_init(elem, len, str_e);
                 }
-                (ssa_ty, GlobalInit::ZeroInit)
             }
+        }
+        match (kind, init) {
             (CTypeKind::Array { elem, len }, Initializer::List(items, _)) => {
-                let n = len.unwrap_or(items.len() as u64) as usize;
+                let n = len
+                    .map(|l| l as usize)
+                    .unwrap_or_else(|| self.compute_global_array_len(items, elem));
                 let elem_ssa = self.lower_value_type(elem);
-                let mut slots: Vec<Option<GlobalInit>> = vec![None; n];
+                let mut slots: Vec<GlobalInit> = vec![GlobalInit::ZeroInit; n];
                 let mut cursor = 0usize;
-                for item in items {
-                    let (start, end) = self.eval_array_designator_range(item, cursor, n);
-                    let end_excl = end.saturating_add(1).min(n);
-                    if start < end_excl {
-                        let gi = if item.designators.len() > 1 {
-                            let sub = Initializer::List(
-                                vec![InitItem {
-                                    designators: item.designators[1..].to_vec(),
-                                    init: item.init.clone(),
-                                    span: item.span.clone(),
-                                }],
-                                item.span.clone(),
+                let mut i = 0usize;
+                while i < items.len() {
+                    let item = &items[i];
+                    if !item.designators.is_empty() {
+                        let (start, end) = self.eval_array_designator_range(item, cursor, n);
+                        let end_excl = end.saturating_add(1).min(n);
+                        for slot in slots.iter_mut().take(end_excl).skip(start) {
+                            self.apply_global_designators(
+                                slot,
+                                elem,
+                                elem_ssa,
+                                &item.designators[1..],
+                                &item.init,
                             );
-                            self.lower_global_init(elem, elem_ssa, &sub).1
-                        } else {
-                            self.lower_global_init(elem, elem_ssa, &item.init).1
-                        };
-                        for slot in &mut slots[start..end_excl] {
-                            *slot = Some(gi.clone());
                         }
+                        cursor = end.saturating_add(1);
+                        i += 1;
+                    } else if cursor < n {
+                        let elem_is_agg = matches!(
+                            self.checked.types.get(elem).kind,
+                            CTypeKind::Array { .. } | CTypeKind::Record(_)
+                        );
+                        if elem_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                            slots[cursor] =
+                                self.lower_global_init_from_slice(elem, elem_ssa, items, &mut i);
+                        } else {
+                            slots[cursor] = self.lower_global_init(elem, elem_ssa, &item.init).1;
+                            i += 1;
+                        }
+                        cursor += 1;
+                    } else {
+                        i += 1;
                     }
-                    cursor = end.saturating_add(1);
                 }
                 // Check if Bytes is possible for `[N x i8]`.
                 if elem_ssa == SsaTypeTable::I8
-                    && slots.iter().all(|s| {
-                        matches!(
-                            s,
-                            None | Some(GlobalInit::ZeroInit) | Some(GlobalInit::Int { .. })
-                        )
-                    })
+                    && slots
+                        .iter()
+                        .all(|s| matches!(s, GlobalInit::ZeroInit | GlobalInit::Int { .. }))
                 {
                     let bytes: Vec<u8> = slots
                         .into_iter()
                         .map(|s| match s {
-                            Some(GlobalInit::Int { value, .. }) => (value & 0xff) as u8,
+                            GlobalInit::Int { value, .. } => (value & 0xff) as u8,
                             _ => 0,
                         })
                         .collect();
@@ -855,108 +1057,89 @@ impl<'a> ModuleLowerer<'a> {
                     });
                     return (ty, GlobalInit::Bytes(bytes));
                 }
-                let final_items: Vec<GlobalInit> = slots
-                    .into_iter()
-                    .map(|s| s.unwrap_or(GlobalInit::ZeroInit))
-                    .collect();
                 let ty = self.intern_type(SsaType::Array {
                     elem: elem_ssa,
-                    len: final_items.len() as u64,
+                    len: slots.len() as u64,
                 });
-                (ty, GlobalInit::Aggregate(final_items))
+                (ty, GlobalInit::Aggregate(slots))
             }
             (CTypeKind::Record(rid), Initializer::List(items, _)) => {
                 let rec = self.checked.types.record(rid).clone();
                 if let Some(SsaType::Struct { fields, .. }) = self.type_cache.get(ssa_ty).cloned() {
                     if fields.len() == rec.fields.len() {
-                        let mut slot_inits: Vec<Option<GlobalInit>> = vec![None; fields.len()];
+                        let mut slot_inits: Vec<GlobalInit> =
+                            vec![GlobalInit::ZeroInit; fields.len()];
                         let mut cursor = 0usize;
-                        for item in items {
+                        let mut i = 0usize;
+                        while i < items.len() {
+                            let item = &items[i];
                             if let Some(Designator::Field(fname, _)) = item.designators.first() {
                                 if let Some(pos) = rec
                                     .fields
                                     .iter()
                                     .position(|f| f.name.as_deref() == Some(fname.as_str()))
                                 {
-                                    cursor = pos;
+                                    let fc_ty = rec.fields[pos].ty;
+                                    let fs_ty = fields[pos];
+                                    self.apply_global_designators(
+                                        &mut slot_inits[pos],
+                                        fc_ty,
+                                        fs_ty,
+                                        &item.designators[1..],
+                                        &item.init,
+                                    );
+                                    cursor = pos + 1;
+                                    i += 1;
+                                    continue;
                                 }
                             }
                             if cursor < fields.len() {
                                 let fc_ty = rec.fields[cursor].ty;
                                 let fs_ty = fields[cursor];
-                                let gi = if item.designators.len() > 1 {
-                                    let sub = Initializer::List(
-                                        vec![InitItem {
-                                            designators: item.designators[1..].to_vec(),
-                                            init: item.init.clone(),
-                                            span: item.span.clone(),
-                                        }],
-                                        item.span.clone(),
-                                    );
-                                    self.lower_global_init(fc_ty, fs_ty, &sub).1
+                                let f_is_agg = matches!(
+                                    self.checked.types.get(fc_ty).kind,
+                                    CTypeKind::Array { .. } | CTypeKind::Record(_)
+                                );
+                                if f_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                                    slot_inits[cursor] = self
+                                        .lower_global_init_from_slice(fc_ty, fs_ty, items, &mut i);
                                 } else {
-                                    self.lower_global_init(fc_ty, fs_ty, &item.init).1
-                                };
-                                slot_inits[cursor] = Some(gi);
+                                    slot_inits[cursor] =
+                                        self.lower_global_init(fc_ty, fs_ty, &item.init).1;
+                                    i += 1;
+                                }
+                            } else {
+                                i += 1;
                             }
                             cursor += 1;
                         }
-                        let vals: Vec<GlobalInit> = slot_inits
-                            .into_iter()
-                            .map(|s| s.unwrap_or(GlobalInit::ZeroInit))
-                            .collect();
-                        return (ssa_ty, GlobalInit::Aggregate(vals));
+                        return (ssa_ty, GlobalInit::Aggregate(slot_inits));
                     }
                 }
-                // Fallback byte buffer for unions/bitfields/packed records.
+                // P0 #11: fallback byte buffer for unions/bitfields/packed records WITH pointer reloc tracking.
                 let mut buf = vec![0u8; rec.size as usize];
-                let mut cursor = 0usize;
-                for item in items {
-                    if let Some(Designator::Field(fname, _)) = item.designators.first() {
-                        if let Some(pos) = rec
-                            .fields
-                            .iter()
-                            .position(|f| f.name.as_deref() == Some(fname.as_str()))
-                        {
-                            cursor = pos;
-                        }
-                    }
-                    if let Some(f) = rec.fields.get(cursor) {
-                        if let Initializer::Expr(e) = &item.init {
-                            if let Some(cv) = self.eval_const_expr(e) {
-                                let off = f.byte_offset as usize;
-                                if let Some(bw) = f.bit_width {
-                                    write_bitfield_const(
-                                        &mut buf,
-                                        off,
-                                        f.bit_offset.unwrap_or(0),
-                                        bw,
-                                        cv.as_u128().unwrap_or(0),
-                                    );
-                                } else {
-                                    let sz = self.c_sizeof(f.ty) as usize;
-                                    write_scalar_const_bytes(
-                                        &mut buf,
-                                        off,
-                                        sz,
-                                        f.ty,
-                                        cv,
-                                        &self.checked.types,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    cursor += 1;
-                }
-                let ty = self.intern_type(SsaType::Array {
-                    elem: SsaTypeTable::I8,
-                    len: buf.len() as u64,
-                });
-                (ty, GlobalInit::Bytes(buf))
+                let mut relocs: BTreeMap<usize, GlobalInit> = BTreeMap::new();
+                self.fill_global_record_bytes(rid, 0, items, &mut buf, &mut relocs);
+                self.finalize_global_bytes_with_relocs(buf, relocs)
             }
             (CTypeKind::Ptr(_), Initializer::Expr(e)) => (ssa_ty, self.lower_global_ptr_init(e)),
             (_, Initializer::Expr(e)) => {
+                if matches!(self.checked.types.get(c_ty).kind, CTypeKind::Bool)
+                    && ssa_ty == SsaTypeTable::I8
+                {
+                    // P1 #9: normalize global _Bool initializer (e.g. `_Bool g = 5;` -> 1).
+                    let val = self
+                        .eval_const_expr(e)
+                        .map(|cv| u128::from(cv.is_nonzero()))
+                        .unwrap_or(0);
+                    return (
+                        ssa_ty,
+                        GlobalInit::Int {
+                            ty: ssa_ty,
+                            value: val,
+                        },
+                    );
+                }
                 if self.type_cache.is_int(ssa_ty) {
                     if let Some(bits) = self.type_cache.int_bits(ssa_ty) {
                         if let Some(cv) = self.eval_const_expr(e) {
@@ -986,8 +1169,326 @@ impl<'a> ModuleLowerer<'a> {
                     (ssa_ty, GlobalInit::ZeroInit)
                 }
             }
-            _ => (ssa_ty, GlobalInit::ZeroInit),
+            (_, Initializer::List(items, _)) => {
+                if let Some(first) = items.first() {
+                    self.lower_global_init(c_ty, ssa_ty, &first.init)
+                } else {
+                    (ssa_ty, GlobalInit::ZeroInit)
+                }
+            }
         }
+    }
+
+    fn apply_global_designators(
+        &mut self,
+        slot: &mut GlobalInit,
+        c_ty: CTypeId,
+        ssa_ty: SsaTypeId,
+        desigs: &[Designator],
+        init: &Initializer,
+    ) {
+        let Some((first, rest)) = desigs.split_first() else {
+            *slot = self.lower_global_init(c_ty, ssa_ty, init).1;
+            return;
+        };
+        match (self.checked.types.get(c_ty).kind.clone(), first) {
+            (CTypeKind::Array { elem, len }, Designator::Index(idx_e, _)) => {
+                let idx = self
+                    .eval_const_expr(idx_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let n = len.unwrap_or(idx as u64 + 1) as usize;
+                let elem_ssa = self.lower_value_type(elem);
+                if !matches!(slot, GlobalInit::Aggregate(_)) {
+                    *slot = GlobalInit::Aggregate(vec![GlobalInit::ZeroInit; n]);
+                }
+                if let GlobalInit::Aggregate(items) = slot {
+                    if idx >= items.len() {
+                        items.resize(idx + 1, GlobalInit::ZeroInit);
+                    }
+                    self.apply_global_designators(&mut items[idx], elem, elem_ssa, rest, init);
+                }
+            }
+            (CTypeKind::Array { elem, len }, Designator::IndexRange(lo_e, hi_e, _)) => {
+                let lo = self
+                    .eval_const_expr(lo_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let hi = self
+                    .eval_const_expr(hi_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(lo as u64) as usize;
+                let n = len.unwrap_or(hi as u64 + 1) as usize;
+                let elem_ssa = self.lower_value_type(elem);
+                if !matches!(slot, GlobalInit::Aggregate(_)) {
+                    *slot = GlobalInit::Aggregate(vec![GlobalInit::ZeroInit; n]);
+                }
+                if let GlobalInit::Aggregate(items) = slot {
+                    let end = hi.min(items.len().saturating_sub(1));
+                    if lo <= end {
+                        for item in &mut items[lo..=end] {
+                            self.apply_global_designators(item, elem, elem_ssa, rest, init);
+                        }
+                    }
+                }
+            }
+            (CTypeKind::Record(rid), Designator::Field(fname, _)) => {
+                let rec = self.checked.types.record(rid).clone();
+                if let Some(SsaType::Struct { fields, .. }) = self.type_cache.get(ssa_ty).cloned() {
+                    if fields.len() == rec.fields.len() {
+                        if let Some(pos) = rec
+                            .fields
+                            .iter()
+                            .position(|f| f.name.as_deref() == Some(fname.as_str()))
+                        {
+                            if !matches!(slot, GlobalInit::Aggregate(_)) {
+                                let zeros: Vec<GlobalInit> = fields
+                                    .iter()
+                                    .zip(rec.fields.iter())
+                                    .map(|(&fs, f)| self.zero_global_init_for(f.ty, fs))
+                                    .collect();
+                                *slot = GlobalInit::Aggregate(zeros);
+                            }
+                            if let GlobalInit::Aggregate(items) = slot {
+                                let fc_ty = rec.fields[pos].ty;
+                                let fs_ty = fields[pos];
+                                self.apply_global_designators(
+                                    &mut items[pos],
+                                    fc_ty,
+                                    fs_ty,
+                                    rest,
+                                    init,
+                                );
+                            }
+                            return;
+                        }
+                    }
+                }
+                *slot = self.lower_global_init(c_ty, ssa_ty, init).1;
+            }
+            _ => {
+                *slot = self.lower_global_init(c_ty, ssa_ty, init).1;
+            }
+        }
+    }
+
+    fn lower_global_init_from_slice(
+        &mut self,
+        c_ty: CTypeId,
+        ssa_ty: SsaTypeId,
+        items: &[InitItem],
+        idx: &mut usize,
+    ) -> GlobalInit {
+        if *idx >= items.len() {
+            return GlobalInit::ZeroInit;
+        }
+        let kind = self.checked.types.get(c_ty).kind.clone();
+        match kind {
+            CTypeKind::Array { elem, len } => {
+                if let Some(str_e) = Self::try_unwrap_global_str_init(&items[*idx].init) {
+                    let elem_kind = self.checked.types.get(elem).kind.clone();
+                    if matches!(
+                        elem_kind,
+                        CTypeKind::Char
+                            | CTypeKind::SChar
+                            | CTypeKind::UChar
+                            | CTypeKind::Short
+                            | CTypeKind::UShort
+                            | CTypeKind::Int
+                            | CTypeKind::UInt
+                    ) {
+                        let (_, gi) = self.lower_global_string_init(elem, len, str_e);
+                        *idx += 1;
+                        return gi;
+                    }
+                }
+                let n = len.unwrap_or(0) as usize;
+                let elem_ssa = self.lower_value_type(elem);
+                let elem_is_agg = matches!(
+                    self.checked.types.get(elem).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Record(_)
+                );
+                let mut slots = vec![GlobalInit::ZeroInit; n];
+                for slot in &mut slots {
+                    if *idx >= items.len() || !items[*idx].designators.is_empty() {
+                        break;
+                    }
+                    if elem_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
+                        *slot = self.lower_global_init_from_slice(elem, elem_ssa, items, idx);
+                    } else {
+                        *slot = self.lower_global_init(elem, elem_ssa, &items[*idx].init).1;
+                        *idx += 1;
+                    }
+                }
+                GlobalInit::Aggregate(slots)
+            }
+            CTypeKind::Record(rid) => {
+                let rec = self.checked.types.record(rid).clone();
+                if let Some(SsaType::Struct { fields, .. }) = self.type_cache.get(ssa_ty).cloned() {
+                    if fields.len() == rec.fields.len() {
+                        let mut slots = vec![GlobalInit::ZeroInit; fields.len()];
+                        for (pos, f) in rec.fields.iter().enumerate() {
+                            if *idx >= items.len() || !items[*idx].designators.is_empty() {
+                                break;
+                            }
+                            let fs_ty = fields[pos];
+                            let f_is_agg = matches!(
+                                self.checked.types.get(f.ty).kind,
+                                CTypeKind::Array { .. } | CTypeKind::Record(_)
+                            );
+                            if f_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
+                                slots[pos] =
+                                    self.lower_global_init_from_slice(f.ty, fs_ty, items, idx);
+                            } else {
+                                slots[pos] =
+                                    self.lower_global_init(f.ty, fs_ty, &items[*idx].init).1;
+                                *idx += 1;
+                            }
+                        }
+                        return GlobalInit::Aggregate(slots);
+                    }
+                }
+                let gi = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init).1;
+                *idx += 1;
+                gi
+            }
+            _ => {
+                let gi = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init).1;
+                *idx += 1;
+                gi
+            }
+        }
+    }
+
+    fn fill_global_record_bytes(
+        &mut self,
+        rid: RecordId,
+        base_off: usize,
+        items: &[InitItem],
+        buf: &mut [u8],
+        relocs: &mut BTreeMap<usize, GlobalInit>,
+    ) {
+        let rec = self.checked.types.record(rid).clone();
+        let big_endian = self.config.target.endianness == "big";
+        let ptr_w = usize::from(self.config.target.pointer_width).max(4);
+        let mut cursor = 0usize;
+        for item in items {
+            if let Some(Designator::Field(fname, _)) = item.designators.first() {
+                if let Some(pos) = rec
+                    .fields
+                    .iter()
+                    .position(|f| f.name.as_deref() == Some(fname.as_str()))
+                {
+                    cursor = pos;
+                }
+            }
+            if let Some(f) = rec.fields.get(cursor) {
+                let off = base_off + f.byte_offset as usize;
+                let f_kind = self.checked.types.get(f.ty).kind.clone();
+                if let Some(bw) = f.bit_width {
+                    if let Initializer::Expr(e) = &item.init {
+                        if let Some(cv) = self.eval_const_expr(e) {
+                            write_bitfield_const(
+                                buf,
+                                off,
+                                f.bit_offset.unwrap_or(0),
+                                bw,
+                                cv.as_u128().unwrap_or(0),
+                                big_endian,
+                            );
+                        }
+                    }
+                } else if matches!(f_kind, CTypeKind::Ptr(_)) {
+                    if let Initializer::Expr(e) = &item.init {
+                        let gi = self.lower_global_ptr_init(e);
+                        // Clear overlapping relocs (e.g. union overwriting another pointer).
+                        relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
+                        if matches!(gi, GlobalInit::SymbolAddr(_)) {
+                            relocs.insert(off, gi);
+                        } else if let Some(cv) = self.eval_const_expr(e) {
+                            write_scalar_const_bytes(
+                                buf,
+                                off,
+                                ptr_w,
+                                f.ty,
+                                cv,
+                                &self.checked.types,
+                                big_endian,
+                            );
+                        }
+                    }
+                } else if let (CTypeKind::Record(sub_rid), Initializer::List(sub_items, _)) =
+                    (f_kind, &item.init)
+                {
+                    self.fill_global_record_bytes(sub_rid, off, sub_items, buf, relocs);
+                } else if let Initializer::Expr(e) = &item.init {
+                    if let Some(cv) = self.eval_const_expr(e) {
+                        let sz = self.c_sizeof(f.ty) as usize;
+                        relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
+                        write_scalar_const_bytes(
+                            buf,
+                            off,
+                            sz,
+                            f.ty,
+                            cv,
+                            &self.checked.types,
+                            big_endian,
+                        );
+                    }
+                }
+            }
+            cursor += 1;
+        }
+    }
+
+    fn finalize_global_bytes_with_relocs(
+        &mut self,
+        buf: Vec<u8>,
+        relocs: BTreeMap<usize, GlobalInit>,
+    ) -> (SsaTypeId, GlobalInit) {
+        if relocs.is_empty() {
+            let ty = self.intern_type(SsaType::Array {
+                elem: SsaTypeTable::I8,
+                len: buf.len() as u64,
+            });
+            return (ty, GlobalInit::Bytes(buf));
+        }
+        let ptr_w = usize::from(self.config.target.pointer_width).max(4);
+        let mut fields = Vec::new();
+        let mut inits = Vec::new();
+        let mut pos = 0usize;
+        for (roff, rinit) in relocs {
+            if roff < pos || roff + ptr_w > buf.len() {
+                continue;
+            }
+            if roff > pos {
+                let slice = buf[pos..roff].to_vec();
+                let gap_ty = self.intern_type(SsaType::Array {
+                    elem: SsaTypeTable::I8,
+                    len: slice.len() as u64,
+                });
+                fields.push(gap_ty);
+                inits.push(GlobalInit::Bytes(slice));
+            }
+            fields.push(SsaTypeTable::PTR);
+            inits.push(rinit);
+            pos = roff + ptr_w;
+        }
+        if pos < buf.len() {
+            let tail = buf[pos..].to_vec();
+            let tail_ty = self.intern_type(SsaType::Array {
+                elem: SsaTypeTable::I8,
+                len: tail.len() as u64,
+            });
+            fields.push(tail_ty);
+            inits.push(GlobalInit::Bytes(tail));
+        }
+        let ty = self.intern_type(SsaType::Struct {
+            name: None,
+            fields,
+            packed: true,
+        });
+        (ty, GlobalInit::Aggregate(inits))
     }
 
     fn lower_global_ptr_init(&mut self, e: &Expr) -> GlobalInit {
@@ -1000,11 +1501,53 @@ impl<'a> ModuleLowerer<'a> {
                 let gid = self.intern_string_literal(&bytes, prefix);
                 GlobalInit::SymbolAddr(SymbolRef::Global(gid))
             }
+            ExprKind::CompoundLiteral(tn, init) => {
+                let c_ty = self.checked.type_name_type(tn.type_name_id);
+                let ssa_ty = self.lower_value_type(c_ty);
+                let align = self.c_alignof(c_ty);
+                let is_const = self.checked.types.get(c_ty).is_const;
+                let (eff_ty, ginit) = self.lower_global_init(c_ty, ssa_ty, init);
+                let name = format!(".compound.{}", self.next_static_id);
+                self.next_static_id += 1;
+                let gid = self.mb.add_global(GlobalData {
+                    name,
+                    ty: eff_ty,
+                    linkage: Linkage::Internal,
+                    is_const,
+                    align,
+                    section: None,
+                    init: ginit,
+                    span: Some(e.span.clone()),
+                });
+                self.global_types.insert(gid, eff_ty);
+                GlobalInit::SymbolAddr(SymbolRef::Global(gid))
+            }
             ExprKind::Unary(UnaryOp::AddrOf, inner) => {
-                if let Some(sym_ref) = self.resolve_expr_sym_ref(inner) {
-                    GlobalInit::SymbolAddr(sym_ref)
-                } else {
-                    GlobalInit::ZeroInit
+                let base = unwrap_paren(inner);
+                if let Some(sym_ref) = self.resolve_expr_sym_ref(base) {
+                    return GlobalInit::SymbolAddr(sym_ref);
+                }
+                match &base.kind {
+                    ExprKind::CompoundLiteral(..) => self.lower_global_ptr_init(base),
+                    ExprKind::Member(obj, _field) => {
+                        let o = unwrap_paren(obj);
+                        if matches!(o.kind, ExprKind::CompoundLiteral(..)) {
+                            self.lower_global_ptr_init(o)
+                        } else if let Some(sym_ref) = self.resolve_expr_sym_ref(o) {
+                            GlobalInit::SymbolAddr(sym_ref)
+                        } else {
+                            GlobalInit::ZeroInit
+                        }
+                    }
+                    ExprKind::Index(obj, _idx) => {
+                        let o = unwrap_paren(obj);
+                        if let Some(sym_ref) = self.resolve_expr_sym_ref(o) {
+                            GlobalInit::SymbolAddr(sym_ref)
+                        } else {
+                            GlobalInit::ZeroInit
+                        }
+                    }
+                    _ => GlobalInit::ZeroInit,
                 }
             }
             ExprKind::Ident(_) => {
@@ -1184,6 +1727,7 @@ impl<'a> ModuleLowerer<'a> {
             locals: BTreeMap::new(),
             labels: BTreeMap::new(),
             label_ids: BTreeMap::new(),
+            label_scope_depths: BTreeMap::new(),
             addr_taken_labels: Vec::new(),
             cleanup_stack: Vec::new(),
             loop_stack: Vec::new(),
@@ -1277,6 +1821,7 @@ struct FuncLower<'a, 'b> {
     locals: BTreeMap<SymbolId, LocalVar>,
     labels: BTreeMap<String, BlockIdAlias>,
     label_ids: BTreeMap<String, u64>,
+    label_scope_depths: BTreeMap<String, usize>,
     addr_taken_labels: Vec<(u64, BlockIdAlias)>,
     cleanup_stack: Vec<CleanupScope>,
     loop_stack: Vec<LoopTargets>,
@@ -1390,37 +1935,153 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     }
 
     fn prescan_labels(&mut self, stmt: &Stmt) {
+        self.prescan_labels_at_depth(stmt, 0);
+    }
+
+    fn prescan_labels_at_depth(&mut self, stmt: &Stmt, depth: usize) {
         match stmt {
             Stmt::Label(name, _, inner, _) => {
                 if !self.labels.contains_key(name) {
                     let bb = self.fb.new_block(format!("lbl.{name}"));
                     self.labels.insert(name.clone(), bb);
                 }
-                self.prescan_labels(inner);
+                self.label_scope_depths.entry(name.clone()).or_insert(depth);
+                self.prescan_labels_at_depth(inner, depth);
             }
             Stmt::Compound(items, _) => {
+                let d = depth + 1;
                 for item in items {
-                    if let BlockItem::Stmt(s) = item {
-                        self.prescan_labels(s);
+                    match item {
+                        BlockItem::Stmt(s) => self.prescan_labels_at_depth(s, d),
+                        BlockItem::Decl(decl) => {
+                            for id in &decl.declarators {
+                                if let Some(init) = &id.init {
+                                    self.prescan_labels_in_init(init, d);
+                                }
+                            }
+                        }
+                        BlockItem::StaticAssert(_) => {}
                     }
                 }
             }
+            Stmt::Expr(Some(e), _) => self.prescan_labels_in_expr(e, depth),
             Stmt::If {
+                cond,
                 then_branch,
                 else_branch,
                 ..
             } => {
-                self.prescan_labels(then_branch);
+                self.prescan_labels_in_expr(cond, depth);
+                self.prescan_labels_at_depth(then_branch, depth);
                 if let Some(el) = else_branch {
-                    self.prescan_labels(el);
+                    self.prescan_labels_at_depth(el, depth);
                 }
             }
-            Stmt::Switch { body, .. }
-            | Stmt::While { body, .. }
-            | Stmt::DoWhile { body, .. }
-            | Stmt::For { body, .. }
-            | Stmt::Case { stmt: body, .. }
-            | Stmt::Default(body, _) => self.prescan_labels(body),
+            Stmt::Switch { cond, body, .. } => {
+                self.prescan_labels_in_expr(cond, depth);
+                self.prescan_labels_at_depth(body, depth + 1);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.prescan_labels_in_expr(cond, depth);
+                self.prescan_labels_at_depth(body, depth + 1);
+            }
+            Stmt::DoWhile { body, cond, .. } => {
+                self.prescan_labels_at_depth(body, depth + 1);
+                self.prescan_labels_in_expr(cond, depth);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                let init_d = depth + 1;
+                if let Some(fi) = init {
+                    match fi.as_ref() {
+                        ForInit::Decl(decl) => {
+                            for id in &decl.declarators {
+                                if let Some(i) = &id.init {
+                                    self.prescan_labels_in_init(i, init_d);
+                                }
+                            }
+                        }
+                        ForInit::Expr(e) => self.prescan_labels_in_expr(e, init_d),
+                    }
+                }
+                if let Some(c) = cond {
+                    self.prescan_labels_in_expr(c, init_d);
+                }
+                if let Some(st) = step {
+                    self.prescan_labels_in_expr(st, init_d);
+                }
+                self.prescan_labels_at_depth(body, init_d + 1);
+            }
+            Stmt::Case { stmt: body, .. } | Stmt::Default(body, _) => {
+                self.prescan_labels_at_depth(body, depth);
+            }
+            Stmt::Return(Some(e), _) | Stmt::GotoExpr(e, _) => {
+                self.prescan_labels_in_expr(e, depth);
+            }
+            _ => {}
+        }
+    }
+
+    fn prescan_labels_in_init(&mut self, init: &Initializer, depth: usize) {
+        match init {
+            Initializer::Expr(e) => self.prescan_labels_in_expr(e, depth),
+            Initializer::List(items, _) => {
+                for item in items {
+                    self.prescan_labels_in_init(&item.init, depth);
+                }
+            }
+        }
+    }
+
+    fn prescan_labels_in_expr(&mut self, expr: &Expr, depth: usize) {
+        match &expr.kind {
+            ExprKind::StmtExpr(items) => {
+                let d = depth + 1;
+                for item in items {
+                    if let BlockItem::Stmt(s) = item {
+                        self.prescan_labels_at_depth(s, d);
+                    }
+                }
+            }
+            ExprKind::Paren(e)
+            | ExprKind::Unary(_, e)
+            | ExprKind::PostInc(e)
+            | ExprKind::PostDec(e)
+            | ExprKind::Cast(_, e)
+            | ExprKind::VaArg(e, _) => self.prescan_labels_in_expr(e, depth),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::Assign(_, a, b)
+            | ExprKind::Comma(a, b)
+            | ExprKind::Index(a, b) => {
+                self.prescan_labels_in_expr(a, depth);
+                self.prescan_labels_in_expr(b, depth);
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.prescan_labels_in_expr(cond, depth);
+                if let Some(t) = then_expr {
+                    self.prescan_labels_in_expr(t, depth);
+                }
+                self.prescan_labels_in_expr(else_expr, depth);
+            }
+            ExprKind::Call(callee, args) => {
+                self.prescan_labels_in_expr(callee, depth);
+                for a in args {
+                    self.prescan_labels_in_expr(a, depth);
+                }
+            }
+            ExprKind::Member(e, _) | ExprKind::PtrMember(e, _) => {
+                self.prescan_labels_in_expr(e, depth);
+            }
+            ExprKind::CompoundLiteral(_, init) => self.prescan_labels_in_init(init, depth),
             _ => {}
         }
     }
@@ -1453,12 +2114,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             self.ml
                 .get_or_declare_func(fn_name, vec![SsaTypeTable::PTR], SsaTypeTable::VOID, false)
         };
-        let (param_tys, ret_ty, _) = self
-            .ml
-            .func_sigs
-            .get(&fid)
-            .cloned()
-            .unwrap_or_else(|| (vec![SsaTypeTable::PTR], SsaTypeTable::VOID, false));
+        let (param_tys, _, ret_ty, _) = self.ml.func_sigs.get(&fid).cloned().unwrap_or_else(|| {
+            (
+                vec![SsaTypeTable::PTR],
+                vec![CTypeArena::VOID_PTR],
+                SsaTypeTable::VOID,
+                false,
+            )
+        });
         let mut args = Vec::new();
         if !param_tys.is_empty() {
             args.push(var_ptr);
@@ -1474,6 +2137,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
     fn emit_all_cleanups(&mut self, span: Option<&SourceSpan>) {
         let scopes = self.cleanup_stack.clone();
+        for scope in scopes.iter().rev() {
+            self.emit_cleanups_in_scope(&scope.items, span);
+        }
+    }
+
+    fn emit_cleanups_down_to(&mut self, target_depth: usize, span: Option<&SourceSpan>) {
+        if self.cleanup_stack.len() <= target_depth {
+            return;
+        }
+        let scopes: Vec<CleanupScope> = self.cleanup_stack[target_depth..].to_vec();
         for scope in scopes.iter().rev() {
             self.emit_cleanups_in_scope(&scope.items, span);
         }
@@ -1642,8 +2315,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 body,
                 ..
             } => {
+                // Separate `for`-init scope (`is_loop: false`) from loop-body scope (`is_loop: true`)
+                // so `continue` does NOT run cleanups on `for`-init variables (P1 #4).
                 self.cleanup_stack.push(CleanupScope {
-                    is_loop: true,
+                    is_loop: false,
                     is_switch: false,
                     items: Vec::new(),
                 });
@@ -1677,8 +2352,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     continue_bb: step_bb,
                     break_bb: end_bb,
                 });
+                self.cleanup_stack.push(CleanupScope {
+                    is_loop: true,
+                    is_switch: false,
+                    items: Vec::new(),
+                });
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
+                if let Some(body_scope) = self.cleanup_stack.pop() {
+                    if !self.terminated {
+                        self.emit_cleanups_in_scope(&body_scope.items, None);
+                    }
+                }
                 if !self.terminated {
                     self.terminate(Term::Br(step_bb));
                 }
@@ -1691,23 +2376,27 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     self.terminate(Term::Br(cond_bb));
                 }
                 self.switch_to_block(end_bb);
-                if let Some(scope) = self.cleanup_stack.pop() {
-                    self.emit_cleanups_in_scope(&scope.items, None);
+                if let Some(init_scope) = self.cleanup_stack.pop() {
+                    self.emit_cleanups_in_scope(&init_scope.items, None);
                 }
             }
-            Stmt::Switch { cond, body, .. } => {
-                let rv = self.lower_expr_rvalue(cond);
-                let mut scrut = rv.val;
-                if !self.ml.type_cache.is_int(rv.ssa_ty) {
-                    scrut = self.cast_value(rv, CTypeArena::INT, &cond.span).val;
-                }
-                let scrut_ty = if self.ml.type_cache.is_int(rv.ssa_ty) {
-                    rv.ssa_ty
+            Stmt::Switch { cond, body, span } => {
+                let raw_rv = self.lower_expr_rvalue(cond);
+                // P1 #14: promote switch scrutinee to `int` (or wider) per C integer promotions.
+                let promoted_c = if self.ml.type_cache.is_int(raw_rv.ssa_ty) {
+                    self.ml.checked.types.int_promote(raw_rv.c_ty)
+                } else {
+                    CTypeArena::INT
+                };
+                let promoted_ssa = self.ml.lower_value_type(promoted_c);
+                let scrut_ty = if self.ml.type_cache.is_int(promoted_ssa) {
+                    promoted_ssa
                 } else {
                     SsaTypeTable::I32
                 };
+                let scrut = self.cast_to_ssa(raw_rv, promoted_c, scrut_ty, Some(&cond.span));
                 let scrut_bits = self.ml.type_cache.int_bits(scrut_ty).unwrap_or(32);
-                let scrut_signed = self.ml.c_is_signed(rv.c_ty);
+                let scrut_signed = self.ml.c_is_signed(promoted_c);
 
                 let switch_bb = self.cur_bb;
                 let end_bb = self.new_block("switch.end");
@@ -1730,11 +2419,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 let body_dead = self.new_block("switch.body");
                 self.switch_to_block(body_dead);
                 self.lower_stmt(body);
+                if let Some(scope) = self.cleanup_stack.pop() {
+                    if !self.terminated {
+                        self.emit_cleanups_in_scope(&scope.items, Some(span));
+                    }
+                }
                 if !self.terminated {
                     self.terminate(Term::Br(end_bb));
-                }
-                if let Some(scope) = self.cleanup_stack.pop() {
-                    let _ = scope;
                 }
                 let ctx = self.switch_stack.pop().expect("switch ctx");
                 let default_bb = ctx.default_bb.unwrap_or(end_bb);
@@ -1756,35 +2447,45 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     self.terminate(Term::Br(case_bb));
                 }
                 if let Some(ctx) = self.switch_stack.last_mut() {
-                    let lo_val = self
-                        .ml
-                        .eval_const_expr(low)
-                        .and_then(|v| {
+                    let lo_cv = self.ml.eval_const_expr(low);
+                    let hi_cv = high.as_ref().and_then(|h| self.ml.eval_const_expr(h));
+                    let valid_range = match (lo_cv, hi_cv) {
+                        (Some(lo), Some(hi)) => {
                             if ctx.scrutinee_signed {
-                                v.as_i128().map(|x| x as u128)
+                                lo.as_i128().unwrap_or(0) <= hi.as_i128().unwrap_or(0)
                             } else {
-                                v.as_u128()
+                                lo.as_u128().unwrap_or(0) <= hi.as_u128().unwrap_or(0)
                             }
-                        })
-                        .unwrap_or(0);
-                    let hi_val = high
-                        .as_ref()
-                        .and_then(|h| self.ml.eval_const_expr(h))
-                        .and_then(|v| {
-                            if ctx.scrutinee_signed {
-                                v.as_i128().map(|x| x as u128)
-                            } else {
-                                v.as_u128()
+                        }
+                        _ => true,
+                    };
+                    if valid_range {
+                        let lo_val = lo_cv
+                            .and_then(|v| {
+                                if ctx.scrutinee_signed {
+                                    v.as_i128().map(|x| x as u128)
+                                } else {
+                                    v.as_u128()
+                                }
+                            })
+                            .unwrap_or(0);
+                        let hi_val = hi_cv
+                            .and_then(|v| {
+                                if ctx.scrutinee_signed {
+                                    v.as_i128().map(|x| x as u128)
+                                } else {
+                                    v.as_u128()
+                                }
+                            })
+                            .unwrap_or(lo_val);
+                        // Guard against huge GCC case ranges exhausting memory.
+                        let count = hi_val.wrapping_sub(lo_val).min(4096);
+                        for offset in 0..=count {
+                            let raw = lo_val.wrapping_add(offset);
+                            let masked = mask_to_bits(ctx.scrutinee_bits, raw);
+                            if ctx.seen_values.insert(masked) {
+                                ctx.cases.push((masked, case_bb));
                             }
-                        })
-                        .unwrap_or(lo_val);
-                    // Guard against huge GCC case ranges exhausting memory.
-                    let count = hi_val.wrapping_sub(lo_val).min(4096);
-                    for offset in 0..=count {
-                        let raw = lo_val.wrapping_add(offset);
-                        let masked = mask_to_bits(ctx.scrutinee_bits, raw);
-                        if ctx.seen_values.insert(masked) {
-                            ctx.cases.push((masked, case_bb));
                         }
                     }
                 }
@@ -1812,7 +2513,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 self.switch_to_block(lbl_bb);
                 self.lower_stmt(inner);
             }
-            Stmt::Goto(name, _) => {
+            Stmt::Goto(name, span) => {
+                let target_depth = self.label_scope_depths.get(name).copied().unwrap_or(0);
+                self.emit_cleanups_down_to(target_depth, Some(span));
                 let target = self.get_or_create_label(name);
                 self.terminate(Term::Br(target));
             }
@@ -1830,6 +2533,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 } else {
                     self.cast_int(rv.val, rv.ssa_ty, SsaTypeTable::I64, false, Some(span))
                 };
+                if let Some(min_depth) = self
+                    .label_ids
+                    .keys()
+                    .filter_map(|k| self.label_scope_depths.get(k).copied())
+                    .min()
+                {
+                    self.emit_cleanups_down_to(min_depth, Some(span));
+                }
                 let mut seen = BTreeSet::new();
                 let mut cases = Vec::new();
                 for &(tag, bb) in &self.addr_taken_labels {
@@ -1923,18 +2634,64 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 continue;
             }
 
-            // Check if this is a VLA (array with non-constant runtime size).
+            // Check if this is a VLA (array with non-constant runtime size expression(s)).
             let c_kind = self.ml.checked.types.get(sym.ty).kind.clone();
             if let CTypeKind::Array { elem, len: None } = c_kind {
                 if init_decl.init.is_none() {
-                    let elem_ty = self.ml.lower_value_type(elem);
-                    let align = self.ml.c_alignof(elem);
+                    let mut cur_elem = elem;
+                    let mut dim_exprs: Vec<&Expr> = Vec::new();
+                    for step in &init_decl.declarator.derived {
+                        if let crate::c_v2::DerivedDecl::Array(arr) = step {
+                            if let Some(sz_expr) = &arr.size {
+                                dim_exprs.push(sz_expr.as_ref());
+                            }
+                            if let CTypeKind::Array { elem: next_e, .. } =
+                                self.ml.checked.types.get(cur_elem).kind
+                            {
+                                cur_elem = next_e;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    // Innermost element type for 1D `int a[n];` is `elem` (`int`).
+                    let alloc_elem = if dim_exprs.len() <= 1 { elem } else { cur_elem };
+                    let count_val = if dim_exprs.is_empty() {
+                        self.emit_const_int(SsaTypeTable::I64, 0, Some(&init_decl.span))
+                    } else {
+                        let mut prod: Option<ValueId> = None;
+                        for de in dim_exprs {
+                            let rv = self.lower_expr_rvalue(de);
+                            let d64 = self.cast_int(
+                                rv.val,
+                                rv.ssa_ty,
+                                SsaTypeTable::I64,
+                                self.ml.c_is_signed(rv.c_ty),
+                                Some(&de.span),
+                            );
+                            prod = Some(match prod {
+                                None => d64,
+                                Some(acc) => self.emit(
+                                    SsaTypeTable::I64,
+                                    Inst::BinOp {
+                                        op: BinOp::Mul,
+                                        lhs: acc,
+                                        rhs: d64,
+                                    },
+                                    Some(&de.span),
+                                ),
+                            });
+                        }
+                        prod.unwrap()
+                    };
+                    let elem_ty = self.ml.lower_value_type(alloc_elem);
+                    let align = self.ml.c_alignof(alloc_elem);
                     let vla_ptr = self.emit(
                         SsaTypeTable::PTR,
                         Inst::Alloca {
                             ty: elem_ty,
                             align,
-                            count: None,
+                            count: Some(count_val),
                         },
                         Some(&init_decl.span),
                     );
@@ -1980,57 +2737,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
     fn lower_local_init(&mut self, slot: ValueId, c_ty: CTypeId, align: u32, init: &Initializer) {
         let kind = self.ml.checked.types.get(c_ty).kind.clone();
-        match (kind, init) {
-            (CTypeKind::Array { elem, len }, Initializer::Expr(e)) => {
-                let inner = unwrap_paren(e);
-                if let ExprKind::Str(parts) = &inner.kind {
-                    let (bytes, prefix) = concat_string_lits(parts);
-                    let encoded = encode_c_string_bytes(&bytes, prefix, &self.ml.checked.types);
-                    let arr_len = len.unwrap_or(encoded.len() as u64) as usize;
-                    let sz = self.ml.c_sizeof(c_ty).max(arr_len as u64);
-                    // Zero-fill first, then copy literal bytes.
-                    let z8 = self.emit_const_int(SsaTypeTable::I8, 0, Some(&e.span));
-                    let len_v =
-                        self.emit_const_int(SsaTypeTable::I64, u128::from(sz), Some(&e.span));
-                    self.emit(
-                        SsaTypeTable::VOID,
-                        Inst::Memset {
-                            dst: slot,
-                            val: z8,
-                            len: len_v,
-                            volatile: false,
-                        },
-                        Some(&e.span),
-                    );
-                    let gid = self.ml.intern_string_literal(&bytes, prefix);
-                    let src = self.emit(
-                        SsaTypeTable::PTR,
-                        Inst::ConstAddr {
-                            sym: SymbolRef::Global(gid),
-                        },
-                        Some(&e.span),
-                    );
-                    let copy_n = (encoded.len() as u64).min(sz);
-                    let cn_v =
-                        self.emit_const_int(SsaTypeTable::I64, u128::from(copy_n), Some(&e.span));
-                    self.emit(
-                        SsaTypeTable::VOID,
-                        Inst::Memcpy {
-                            dst: slot,
-                            src,
-                            len: cn_v,
-                            volatile: false,
-                            allow_overlap: false,
-                        },
-                        Some(&e.span),
-                    );
-                    let _ = elem;
-                    return;
-                }
-                let rv = self.lower_expr_rvalue(e);
-                self.store_to_ptr(slot, c_ty, align, false, false, rv, &e.span);
-            }
-            (CTypeKind::Array { elem, len }, Initializer::List(items, span)) => {
+        // Zero-fill top-level aggregates ONCE so nested designated initializers never wipe siblings.
+        if let Initializer::List(_, span) = init {
+            if matches!(kind, CTypeKind::Array { .. } | CTypeKind::Record(_)) {
                 let total_sz = self.ml.c_sizeof(c_ty);
                 if total_sz > 0 {
                     let z8 = self.emit_const_int(SsaTypeTable::I8, 0, Some(span));
@@ -2047,80 +2756,195 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         Some(span),
                     );
                 }
+            }
+        }
+        self.lower_local_init_inner(slot, c_ty, align, init);
+    }
+
+    fn try_unwrap_str_init(init: &Initializer) -> Option<&Expr> {
+        match init {
+            Initializer::Expr(e) => {
+                let inner = unwrap_paren(e);
+                matches!(inner.kind, ExprKind::Str(_)).then_some(inner)
+            }
+            Initializer::List(items, _) if items.len() == 1 && items[0].designators.is_empty() => {
+                Self::try_unwrap_str_init(&items[0].init)
+            }
+            _ => None,
+        }
+    }
+
+    fn emit_local_string_init(
+        &mut self,
+        slot: ValueId,
+        c_ty: CTypeId,
+        elem: CTypeId,
+        len: Option<u64>,
+        str_expr: &Expr,
+    ) -> bool {
+        let ExprKind::Str(parts) = &str_expr.kind else {
+            return false;
+        };
+        let (bytes, prefix) = concat_string_lits(parts);
+        let big_endian = self.ml.config.target.endianness == "big";
+        let encoded = encode_c_string_bytes(&bytes, prefix, &self.ml.checked.types, big_endian);
+        let elem_sz = self.ml.c_sizeof(elem).max(1);
+        let unit_count = encoded.len() as u64 / elem_sz.max(1);
+        let arr_len = len.unwrap_or(unit_count);
+        let total_sz = self.ml.c_sizeof(c_ty).max(arr_len.saturating_mul(elem_sz));
+        // Caller may have already zero-filled list inits, but for bare Expr string init zero tail.
+        let gid = self.ml.intern_string_literal(&bytes, prefix);
+        let src = self.emit(
+            SsaTypeTable::PTR,
+            Inst::ConstAddr {
+                sym: SymbolRef::Global(gid),
+            },
+            Some(&str_expr.span),
+        );
+        let copy_n = (encoded.len() as u64).min(total_sz);
+        if total_sz > copy_n {
+            let z8 = self.emit_const_int(SsaTypeTable::I8, 0, Some(&str_expr.span));
+            let len_v = self.emit_const_int(
+                SsaTypeTable::I64,
+                u128::from(total_sz),
+                Some(&str_expr.span),
+            );
+            self.emit(
+                SsaTypeTable::VOID,
+                Inst::Memset {
+                    dst: slot,
+                    val: z8,
+                    len: len_v,
+                    volatile: false,
+                },
+                Some(&str_expr.span),
+            );
+        }
+        let cn_v = self.emit_const_int(SsaTypeTable::I64, u128::from(copy_n), Some(&str_expr.span));
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Memcpy {
+                dst: slot,
+                src,
+                len: cn_v,
+                volatile: false,
+                allow_overlap: false,
+            },
+            Some(&str_expr.span),
+        );
+        true
+    }
+
+    fn lower_local_init_inner(
+        &mut self,
+        slot: ValueId,
+        c_ty: CTypeId,
+        align: u32,
+        init: &Initializer,
+    ) {
+        let kind = self.ml.checked.types.get(c_ty).kind.clone();
+        // P0 #12 + P1 #13: string literal (bare or braced `{"hi"}`) initializing char/wide array.
+        if let CTypeKind::Array { elem, len } = kind {
+            let elem_kind = self.ml.checked.types.get(elem).kind.clone();
+            if matches!(
+                elem_kind,
+                CTypeKind::Char
+                    | CTypeKind::SChar
+                    | CTypeKind::UChar
+                    | CTypeKind::Short
+                    | CTypeKind::UShort
+                    | CTypeKind::Int
+                    | CTypeKind::UInt
+            ) {
+                if let Some(str_e) = Self::try_unwrap_str_init(init) {
+                    let _ = self.emit_local_string_init(slot, c_ty, elem, len, str_e);
+                    return;
+                }
+            }
+        }
+        match (kind, init) {
+            (CTypeKind::Array { elem, len }, Initializer::List(items, _)) => {
                 let n = len.unwrap_or(items.len() as u64) as usize;
                 let elem_sz = self.ml.c_sizeof(elem);
                 let elem_align = self.ml.c_alignof(elem);
                 let mut cursor = 0usize;
-                for item in items {
-                    let (start, end) = self.ml.eval_array_designator_range(item, cursor, n);
-                    for idx in start..=end {
-                        let off = (idx as u64).saturating_mul(elem_sz);
-                        let elem_ptr = self.emit_byte_gep(slot, off, Some(&item.span));
-                        if item.designators.len() > 1 {
-                            let sub = Initializer::List(
-                                vec![InitItem {
-                                    designators: item.designators[1..].to_vec(),
-                                    init: item.init.clone(),
-                                    span: item.span.clone(),
-                                }],
-                                item.span.clone(),
+                let mut i = 0usize;
+                while i < items.len() {
+                    let item = &items[i];
+                    if !item.designators.is_empty() {
+                        let (start, end) = self.ml.eval_array_designator_range(item, cursor, n);
+                        for idx in start..=end {
+                            let off = (idx as u64).saturating_mul(elem_sz);
+                            let elem_ptr = self.emit_byte_gep(slot, off, Some(&item.span));
+                            self.apply_local_designators(
+                                elem_ptr,
+                                elem,
+                                elem_align,
+                                &item.designators[1..],
+                                &item.init,
+                                &item.span,
                             );
-                            self.lower_local_init(elem_ptr, elem, elem_align, &sub);
-                        } else {
-                            self.lower_local_init(elem_ptr, elem, elem_align, &item.init);
                         }
+                        cursor = end.saturating_add(1);
+                        i += 1;
+                    } else if cursor < n {
+                        let off = (cursor as u64).saturating_mul(elem_sz);
+                        let elem_ptr = self.emit_byte_gep(slot, off, Some(&item.span));
+                        let elem_is_agg = matches!(
+                            self.ml.checked.types.get(elem).kind,
+                            CTypeKind::Array { .. } | CTypeKind::Record(_)
+                        );
+                        if elem_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                            self.lower_local_init_from_slice(
+                                elem_ptr, elem, elem_align, items, &mut i,
+                            );
+                        } else {
+                            self.lower_local_init_inner(elem_ptr, elem, elem_align, &item.init);
+                            i += 1;
+                        }
+                        cursor += 1;
+                    } else {
+                        i += 1;
                     }
-                    cursor = end.saturating_add(1);
                 }
             }
-            (CTypeKind::Record(rid), Initializer::List(items, span)) => {
+            (CTypeKind::Record(rid), Initializer::List(items, _)) => {
                 let rec = self.ml.checked.types.record(rid).clone();
-                if rec.size > 0 {
-                    let z8 = self.emit_const_int(SsaTypeTable::I8, 0, Some(span));
-                    let len_v =
-                        self.emit_const_int(SsaTypeTable::I64, u128::from(rec.size), Some(span));
-                    self.emit(
-                        SsaTypeTable::VOID,
-                        Inst::Memset {
-                            dst: slot,
-                            val: z8,
-                            len: len_v,
-                            volatile: false,
-                        },
-                        Some(span),
-                    );
-                }
                 let mut cursor = 0usize;
-                for item in items {
+                let mut i = 0usize;
+                while i < items.len() {
+                    let item = &items[i];
                     if let Some(Designator::Field(fname, _)) = item.designators.first() {
                         if let Some(found) = self.ml.checked.types.lookup_field(rid, fname) {
                             let fptr =
                                 self.emit_byte_gep(slot, found.byte_offset, Some(&item.span));
                             if let Some(bw) = found.bit_width {
-                                if let Initializer::Expr(e) = &item.init {
-                                    let rv = self.lower_expr_rvalue(e);
-                                    let bf = BitfieldAccess {
-                                        bit_offset: found.bit_offset.unwrap_or(0),
-                                        bit_width: bw,
-                                        storage_unit_bytes: found.storage_unit_bytes.unwrap_or(4),
-                                        signed: self.ml.c_is_signed(found.ty),
-                                    };
-                                    self.store_bitfield(fptr, bf, found.ty, rv, &item.span);
+                                if item.designators.len() == 1 {
+                                    if let Initializer::Expr(e) = &item.init {
+                                        let rv = self.lower_expr_rvalue(e);
+                                        let bf = BitfieldAccess {
+                                            bit_offset: found.bit_offset.unwrap_or(0),
+                                            bit_width: bw,
+                                            storage_unit_bytes: found
+                                                .storage_unit_bytes
+                                                .unwrap_or(4),
+                                            signed: self.ml.c_is_signed(found.ty),
+                                        };
+                                        self.store_bitfield(
+                                            fptr, bf, found.ty, false, rv, &item.span,
+                                        );
+                                    }
                                 }
-                            } else if item.designators.len() > 1 {
-                                let sub = Initializer::List(
-                                    vec![InitItem {
-                                        designators: item.designators[1..].to_vec(),
-                                        init: item.init.clone(),
-                                        span: item.span.clone(),
-                                    }],
-                                    item.span.clone(),
-                                );
-                                let fa = self.ml.c_alignof(found.ty);
-                                self.lower_local_init(fptr, found.ty, fa, &sub);
                             } else {
                                 let fa = self.ml.c_alignof(found.ty);
-                                self.lower_local_init(fptr, found.ty, fa, &item.init);
+                                self.apply_local_designators(
+                                    fptr,
+                                    found.ty,
+                                    fa,
+                                    &item.designators[1..],
+                                    &item.init,
+                                    &item.span,
+                                );
                             }
                             if let Some(p) = rec
                                 .fields
@@ -2129,6 +2953,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             {
                                 cursor = p + 1;
                             }
+                            i += 1;
                             continue;
                         }
                     }
@@ -2143,12 +2968,24 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                     storage_unit_bytes: f.storage_unit_bytes.unwrap_or(4),
                                     signed: self.ml.c_is_signed(f.ty),
                                 };
-                                self.store_bitfield(fptr, bf, f.ty, rv, &item.span);
+                                self.store_bitfield(fptr, bf, f.ty, false, rv, &item.span);
                             }
+                            i += 1;
                         } else {
                             let fa = self.ml.c_alignof(f.ty);
-                            self.lower_local_init(fptr, f.ty, fa, &item.init);
+                            let f_is_agg = matches!(
+                                self.ml.checked.types.get(f.ty).kind,
+                                CTypeKind::Array { .. } | CTypeKind::Record(_)
+                            );
+                            if f_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                                self.lower_local_init_from_slice(fptr, f.ty, fa, items, &mut i);
+                            } else {
+                                self.lower_local_init_inner(fptr, f.ty, fa, &item.init);
+                                i += 1;
+                            }
                         }
+                    } else {
+                        i += 1;
                     }
                     cursor += 1;
                 }
@@ -2181,10 +3018,209 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 let rv = self.lower_expr_rvalue(e);
                 self.store_to_ptr(slot, c_ty, align, false, false, rv, &e.span);
             }
-            (_, Initializer::List(items, _)) => {
+            (_, Initializer::List(items, span)) => {
                 if let Some(first) = items.first() {
-                    self.lower_local_init(slot, c_ty, align, &first.init);
+                    self.lower_local_init_inner(slot, c_ty, align, &first.init);
+                } else {
+                    // C23 empty initializer on scalar: `int x = {};`.
+                    let ssa_ty = self.ml.lower_value_type(c_ty);
+                    let z = self.emit_zero_val(ssa_ty, Some(span));
+                    self.emit(
+                        SsaTypeTable::VOID,
+                        Inst::Store {
+                            ptr: slot,
+                            val: z,
+                            align,
+                            volatile: false,
+                            atomic: None,
+                        },
+                        Some(span),
+                    );
                 }
+            }
+        }
+    }
+
+    fn apply_local_designators(
+        &mut self,
+        slot: ValueId,
+        c_ty: CTypeId,
+        align: u32,
+        desigs: &[Designator],
+        init: &Initializer,
+        span: &SourceSpan,
+    ) {
+        let Some((first, rest)) = desigs.split_first() else {
+            self.lower_local_init_inner(slot, c_ty, align, init);
+            return;
+        };
+        match (self.ml.checked.types.get(c_ty).kind.clone(), first) {
+            (CTypeKind::Array { elem, len }, Designator::Index(idx_e, _)) => {
+                let idx = self
+                    .ml
+                    .eval_const_expr(idx_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let n = len.unwrap_or(idx as u64 + 1) as usize;
+                if idx < n {
+                    let off = (idx as u64).saturating_mul(self.ml.c_sizeof(elem));
+                    let ep = self.emit_byte_gep(slot, off, Some(span));
+                    self.apply_local_designators(
+                        ep,
+                        elem,
+                        self.ml.c_alignof(elem),
+                        rest,
+                        init,
+                        span,
+                    );
+                }
+            }
+            (CTypeKind::Array { elem, len }, Designator::IndexRange(lo_e, hi_e, _)) => {
+                let lo = self
+                    .ml
+                    .eval_const_expr(lo_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let hi = self
+                    .ml
+                    .eval_const_expr(hi_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(lo as u64) as usize;
+                let n = len.unwrap_or(hi as u64 + 1) as usize;
+                if lo <= hi {
+                    let esz = self.ml.c_sizeof(elem);
+                    let ea = self.ml.c_alignof(elem);
+                    for idx in lo..=hi.min(n.saturating_sub(1)) {
+                        let ep =
+                            self.emit_byte_gep(slot, (idx as u64).saturating_mul(esz), Some(span));
+                        self.apply_local_designators(ep, elem, ea, rest, init, span);
+                    }
+                }
+            }
+            (CTypeKind::Record(rid), Designator::Field(fname, _)) => {
+                if let Some(found) = self.ml.checked.types.lookup_field(rid, fname) {
+                    let fptr = self.emit_byte_gep(slot, found.byte_offset, Some(span));
+                    if let Some(bw) = found.bit_width {
+                        if rest.is_empty() {
+                            if let Initializer::Expr(e) = init {
+                                let rv = self.lower_expr_rvalue(e);
+                                let bf = BitfieldAccess {
+                                    bit_offset: found.bit_offset.unwrap_or(0),
+                                    bit_width: bw,
+                                    storage_unit_bytes: found.storage_unit_bytes.unwrap_or(4),
+                                    signed: self.ml.c_is_signed(found.ty),
+                                };
+                                self.store_bitfield(fptr, bf, found.ty, false, rv, span);
+                            }
+                        }
+                    } else {
+                        self.apply_local_designators(
+                            fptr,
+                            found.ty,
+                            self.ml.c_alignof(found.ty),
+                            rest,
+                            init,
+                            span,
+                        );
+                    }
+                }
+            }
+            _ => self.lower_local_init_inner(slot, c_ty, align, init),
+        }
+    }
+
+    fn lower_local_init_from_slice(
+        &mut self,
+        slot: ValueId,
+        c_ty: CTypeId,
+        align: u32,
+        items: &[InitItem],
+        idx: &mut usize,
+    ) {
+        if *idx >= items.len() {
+            return;
+        }
+        let kind = self.ml.checked.types.get(c_ty).kind.clone();
+        match kind {
+            CTypeKind::Array { elem, len } => {
+                if let Some(str_e) = Self::try_unwrap_str_init(&items[*idx].init) {
+                    let elem_kind = self.ml.checked.types.get(elem).kind.clone();
+                    if matches!(
+                        elem_kind,
+                        CTypeKind::Char
+                            | CTypeKind::SChar
+                            | CTypeKind::UChar
+                            | CTypeKind::Short
+                            | CTypeKind::UShort
+                            | CTypeKind::Int
+                            | CTypeKind::UInt
+                    ) {
+                        let _ = self.emit_local_string_init(slot, c_ty, elem, len, str_e);
+                        *idx += 1;
+                        return;
+                    }
+                }
+                let n = len.unwrap_or(0) as usize;
+                let esz = self.ml.c_sizeof(elem);
+                let ea = self.ml.c_alignof(elem);
+                let elem_is_agg = matches!(
+                    self.ml.checked.types.get(elem).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Record(_)
+                );
+                for k in 0..n {
+                    if *idx >= items.len() || !items[*idx].designators.is_empty() {
+                        break;
+                    }
+                    let ep = self.emit_byte_gep(
+                        slot,
+                        (k as u64).saturating_mul(esz),
+                        Some(&items[*idx].span),
+                    );
+                    if elem_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
+                        self.lower_local_init_from_slice(ep, elem, ea, items, idx);
+                    } else {
+                        self.lower_local_init_inner(ep, elem, ea, &items[*idx].init);
+                        *idx += 1;
+                    }
+                }
+            }
+            CTypeKind::Record(rid) => {
+                let rec = self.ml.checked.types.record(rid).clone();
+                for f in &rec.fields {
+                    if *idx >= items.len() || !items[*idx].designators.is_empty() {
+                        break;
+                    }
+                    let fp = self.emit_byte_gep(slot, f.byte_offset, Some(&items[*idx].span));
+                    if let Some(bw) = f.bit_width {
+                        if let Initializer::Expr(e) = &items[*idx].init {
+                            let rv = self.lower_expr_rvalue(e);
+                            let bf = BitfieldAccess {
+                                bit_offset: f.bit_offset.unwrap_or(0),
+                                bit_width: bw,
+                                storage_unit_bytes: f.storage_unit_bytes.unwrap_or(4),
+                                signed: self.ml.c_is_signed(f.ty),
+                            };
+                            self.store_bitfield(fp, bf, f.ty, false, rv, &items[*idx].span);
+                        }
+                        *idx += 1;
+                    } else {
+                        let fa = self.ml.c_alignof(f.ty);
+                        let f_is_agg = matches!(
+                            self.ml.checked.types.get(f.ty).kind,
+                            CTypeKind::Array { .. } | CTypeKind::Record(_)
+                        );
+                        if f_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
+                            self.lower_local_init_from_slice(fp, f.ty, fa, items, idx);
+                        } else {
+                            self.lower_local_init_inner(fp, f.ty, fa, &items[*idx].init);
+                            *idx += 1;
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.lower_local_init_inner(slot, c_ty, align, &items[*idx].init);
+                *idx += 1;
             }
         }
     }
@@ -2212,7 +3248,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
     fn load_from_lvalue(&mut self, lv: &LValue, span: &SourceSpan) -> RValue {
         if let Some(bf) = lv.bitfield {
-            return self.load_bitfield(lv.ptr, bf, lv.c_ty, span);
+            return self.load_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, span);
         }
         let kind = self.ml.checked.types.get(lv.c_ty).kind.clone();
         if matches!(kind, CTypeKind::Array { .. } | CTypeKind::Func { .. }) {
@@ -2287,11 +3323,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         unit_ptr: ValueId,
         bf: BitfieldAccess,
         field_c_ty: CTypeId,
+        volatile: bool,
         span: &SourceSpan,
     ) -> RValue {
         let wide_bits = bf_wide_bits(bf.storage_unit_bytes);
         let wide_ty = self.ml.int_ssa_ty(wide_bits);
-        let raw = self.load_bf_unit(unit_ptr, bf.storage_unit_bytes, wide_ty, span);
+        let raw = self.load_bf_unit(unit_ptr, bf.storage_unit_bytes, wide_ty, volatile, span);
         let shifted = if bf.bit_offset > 0 {
             let sh = self.emit_const_int(wide_ty, u128::from(bf.bit_offset), Some(span));
             self.emit(
@@ -2361,12 +3398,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         unit_ptr: ValueId,
         bf: BitfieldAccess,
         field_c_ty: CTypeId,
+        volatile: bool,
         rv: RValue,
         span: &SourceSpan,
     ) -> RValue {
         let wide_bits = bf_wide_bits(bf.storage_unit_bytes);
         let wide_ty = self.ml.int_ssa_ty(wide_bits);
-        let old = self.load_bf_unit(unit_ptr, bf.storage_unit_bytes, wide_ty, span);
+        let old = self.load_bf_unit(unit_ptr, bf.storage_unit_bytes, wide_ty, volatile, span);
         let bw = bf.bit_width.min(u32::from(wide_bits));
         let val_wide = self.cast_to_ssa(rv, field_c_ty, wide_ty, Some(span));
         let field_mask = if bw >= 128 {
@@ -2423,9 +3461,41 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             },
             Some(span),
         );
-        self.store_bf_unit(unit_ptr, bf.storage_unit_bytes, wide_ty, combined, span);
+        self.store_bf_unit(
+            unit_ptr,
+            bf.storage_unit_bytes,
+            wide_ty,
+            combined,
+            volatile,
+            span,
+        );
+        // P0 #6: sign-extend signed bitfield store result (`s.x = -1` evaluates to `-1`, not `7`).
+        let returned_wide = if bf.signed && bw > 0 && bw < u32::from(wide_bits) {
+            let amt = u128::from(wide_bits) - u128::from(bw);
+            let amt_v = self.emit_const_int(wide_ty, amt, Some(span));
+            let up = self.emit(
+                wide_ty,
+                Inst::BinOp {
+                    op: BinOp::Shl,
+                    lhs: masked_new,
+                    rhs: amt_v,
+                },
+                Some(span),
+            );
+            self.emit(
+                wide_ty,
+                Inst::BinOp {
+                    op: BinOp::AShr,
+                    lhs: up,
+                    rhs: amt_v,
+                },
+                Some(span),
+            )
+        } else {
+            masked_new
+        };
         let dst_ssa = self.ml.lower_value_type(field_c_ty);
-        let out = self.cast_int(masked_new, wide_ty, dst_ssa, bf.signed, Some(span));
+        let out = self.cast_int(returned_wide, wide_ty, dst_ssa, bf.signed, Some(span));
         RValue {
             val: out,
             c_ty: field_c_ty,
@@ -2438,6 +3508,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         unit_ptr: ValueId,
         storage_unit_bytes: u64,
         wide_ty: SsaTypeId,
+        volatile: bool,
         span: &SourceSpan,
     ) -> ValueId {
         if matches!(storage_unit_bytes, 1 | 2 | 4 | 8) {
@@ -2447,13 +3518,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ptr: unit_ptr,
                     ty: wide_ty,
                     align: 1,
-                    volatile: false,
+                    volatile,
                     atomic: None,
                 },
                 Some(span),
             );
         }
-        // Multi-byte little-endian load for non-power-of-two or >8-byte straddling bitfields.
+        // Multi-byte load honoring target endianness for non-power-of-two or >8-byte straddling bitfields.
+        let big_endian = self.ml.config.target.endianness == "big";
         let n = storage_unit_bytes.clamp(1, 16);
         let mut acc = self.emit_const_int(wide_ty, 0, Some(span));
         for k in 0..n {
@@ -2464,14 +3536,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ptr: bp,
                     ty: SsaTypeTable::I8,
                     align: 1,
-                    volatile: false,
+                    volatile,
                     atomic: None,
                 },
                 Some(span),
             );
             let z = self.cast_int(b, SsaTypeTable::I8, wide_ty, false, Some(span));
-            let part = if k > 0 {
-                let sh = self.emit_const_int(wide_ty, u128::from(k * 8), Some(span));
+            let shift_bytes = if big_endian { n - 1 - k } else { k };
+            let part = if shift_bytes > 0 {
+                let sh = self.emit_const_int(wide_ty, u128::from(shift_bytes * 8), Some(span));
                 self.emit(
                     wide_ty,
                     Inst::BinOp {
@@ -2503,6 +3576,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         storage_unit_bytes: u64,
         wide_ty: SsaTypeId,
         val: ValueId,
+        volatile: bool,
         span: &SourceSpan,
     ) {
         if matches!(storage_unit_bytes, 1 | 2 | 4 | 8) {
@@ -2512,17 +3586,19 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ptr: unit_ptr,
                     val,
                     align: 1,
-                    volatile: false,
+                    volatile,
                     atomic: None,
                 },
                 Some(span),
             );
             return;
         }
+        let big_endian = self.ml.config.target.endianness == "big";
         let n = storage_unit_bytes.clamp(1, 16);
         for k in 0..n {
-            let shifted = if k > 0 {
-                let sh = self.emit_const_int(wide_ty, u128::from(k * 8), Some(span));
+            let shift_bytes = if big_endian { n - 1 - k } else { k };
+            let shifted = if shift_bytes > 0 {
+                let sh = self.emit_const_int(wide_ty, u128::from(shift_bytes * 8), Some(span));
                 self.emit(
                     wide_ty,
                     Inst::BinOp {
@@ -2543,7 +3619,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ptr: bp,
                     val: b,
                     align: 1,
-                    volatile: false,
+                    volatile,
                     atomic: None,
                 },
                 Some(span),
@@ -3205,12 +4281,17 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 })
             }
             ExprKind::VaArg(ap, tn) => {
-                // SSA IR v3 `Inst` has no `VaArg` variant; evaluate `ap` and return a typed zero
-                // placeholder (documented as a residual caveat for M3).
-                let _ = self.lower_expr_rvalue(ap);
+                let ap_ptr = self.lower_va_list_ptr(ap);
                 let dst_c_ty = self.ml.checked.type_name_type(tn.type_name_id);
                 let dst_ssa = self.ml.lower_value_type(dst_c_ty);
-                let v = self.emit_zero_val(dst_ssa, Some(&expr.span));
+                let v = self.emit(
+                    dst_ssa,
+                    Inst::VaArg {
+                        ap: ap_ptr,
+                        ty: dst_ssa,
+                    },
+                    Some(&expr.span),
+                );
                 RValue {
                     val: v,
                     c_ty: dst_c_ty,
@@ -3262,33 +4343,22 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
             }
             UnaryOp::Deref => {
-                if let Some(lv) = self.try_lower_lvalue(&Expr {
-                    expr_id: usize::MAX,
-                    kind: ExprKind::Unary(UnaryOp::Deref, Box::new(inner.clone())),
-                    span: span.clone(),
-                }) {
-                    self.load_from_lvalue(&lv, span)
-                } else {
-                    let rv = self.lower_expr_rvalue(inner);
-                    let ptr = self.ensure_ptr(rv, &inner.span);
-                    let ssa_ty = self.ml.lower_value_type(res_c_ty);
-                    let v = self.emit(
-                        ssa_ty,
-                        Inst::Load {
-                            ptr,
-                            ty: ssa_ty,
-                            align: self.ml.c_alignof(res_c_ty),
-                            volatile: false,
-                            atomic: None,
-                        },
-                        Some(span),
-                    );
-                    RValue {
-                        val: v,
-                        c_ty: res_c_ty,
-                        ssa_ty,
-                    }
-                }
+                let rv = self.lower_expr_rvalue(inner);
+                let ptr = self.ensure_ptr(rv, &inner.span);
+                let pointee = match self.ml.checked.types.get(rv.c_ty).kind {
+                    CTypeKind::Ptr(p) => p,
+                    CTypeKind::Array { elem, .. } => elem,
+                    _ => res_c_ty,
+                };
+                let lv = LValue {
+                    ptr,
+                    c_ty: pointee,
+                    align: self.ml.c_alignof(pointee),
+                    is_volatile: self.ml.checked.types.get(pointee).is_volatile,
+                    is_atomic: self.ml.checked.types.get(pointee).is_atomic,
+                    bitfield: None,
+                };
+                self.load_from_lvalue(&lv, span)
             }
             UnaryOp::PreInc => self.lower_inc_dec(inner, true, true, span),
             UnaryOp::PreDec => self.lower_inc_dec(inner, false, true, span),
@@ -3502,7 +4572,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
         };
         let stored = if let Some(bf) = lv.bitfield {
-            self.store_bitfield(lv.ptr, bf, lv.c_ty, next, span)
+            self.store_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, next, span)
         } else {
             self.store_to_ptr(
                 lv.ptr,
@@ -3546,7 +4616,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
             let rv = self.lower_expr_rvalue(rhs);
             if let Some(bf) = lv.bitfield {
-                return self.store_bitfield(lv.ptr, bf, lv.c_ty, rv, span);
+                return self.store_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, rv, span);
             }
             return self.store_to_ptr(
                 lv.ptr,
@@ -3576,7 +4646,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         let rhs_rv = self.lower_expr_rvalue(rhs);
         let res = self.lower_binary_values(bin_op, old, rhs_rv, lv.c_ty, span);
         if let Some(bf) = lv.bitfield {
-            self.store_bitfield(lv.ptr, bf, lv.c_ty, res, span)
+            self.store_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, res, span)
         } else {
             self.store_to_ptr(
                 lv.ptr,
@@ -3845,24 +4915,25 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     _ => CTypeArena::CHAR,
                 };
                 let elem_sz = self.ml.c_sizeof(elem_c).max(1);
+                let diff_ty = self.ml.ptr_int_ty;
                 let li = self.emit(
-                    SsaTypeTable::I64,
+                    diff_ty,
                     Inst::PtrToInt {
                         val: l.val,
-                        to: SsaTypeTable::I64,
+                        to: diff_ty,
                     },
                     Some(span),
                 );
                 let ri = self.emit(
-                    SsaTypeTable::I64,
+                    diff_ty,
                     Inst::PtrToInt {
                         val: r.val,
-                        to: SsaTypeTable::I64,
+                        to: diff_ty,
                     },
                     Some(span),
                 );
                 let diff = self.emit(
-                    SsaTypeTable::I64,
+                    diff_ty,
                     Inst::BinOp {
                         op: BinOp::Sub,
                         lhs: li,
@@ -3871,10 +4942,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     Some(span),
                 );
                 let out = if elem_sz > 1 {
-                    let sz_v =
-                        self.emit_const_int(SsaTypeTable::I64, u128::from(elem_sz), Some(span));
+                    let sz_v = self.emit_const_int(diff_ty, u128::from(elem_sz), Some(span));
                     self.emit(
-                        SsaTypeTable::I64,
+                        diff_ty,
                         Inst::BinOp {
                             op: BinOp::SDiv,
                             lhs: diff,
@@ -3888,7 +4958,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 return RValue {
                     val: out,
                     c_ty: res_c_ty,
-                    ssa_ty: SsaTypeTable::I64,
+                    ssa_ty: diff_ty,
                 };
             }
             if l_is_ptr {
@@ -4413,6 +5483,49 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn promote_variadic_arg(&mut self, rv: RValue, span: &SourceSpan) -> ValueId {
+        if rv.ssa_ty == SsaTypeTable::F32 {
+            self.emit(
+                SsaTypeTable::F64,
+                Inst::FpCast {
+                    op: FpCastOp::FpExt,
+                    val: rv.val,
+                    to: SsaTypeTable::F64,
+                },
+                Some(span),
+            )
+        } else if self
+            .ml
+            .type_cache
+            .int_bits(rv.ssa_ty)
+            .is_some_and(|b| b < 32)
+        {
+            self.cast_int(
+                rv.val,
+                rv.ssa_ty,
+                SsaTypeTable::I32,
+                self.ml.c_is_signed(rv.c_ty),
+                Some(span),
+            )
+        } else {
+            rv.val
+        }
+    }
+
+    fn lower_va_list_ptr(&mut self, expr: &Expr) -> ValueId {
+        let c_ty = self.ml.checked.expr_type(expr.expr_id);
+        if matches!(self.ml.checked.types.get(c_ty).kind, CTypeKind::Ptr(_)) {
+            let rv = self.lower_expr_rvalue(expr);
+            return self.ensure_ptr(rv, &expr.span);
+        }
+        if let Some(lv) = self.try_lower_lvalue(expr) {
+            lv.ptr
+        } else {
+            let rv = self.lower_expr_rvalue(expr);
+            self.ensure_ptr(rv, &expr.span)
+        }
+    }
+
     fn lower_call(
         &mut self,
         callee: &Expr,
@@ -4439,45 +5552,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         };
 
         if let Some(fid) = direct_fid {
-            let (param_tys, ret_ty, variadic) = self
-                .ml
-                .func_sigs
-                .get(&fid)
-                .cloned()
-                .unwrap_or_else(|| (Vec::new(), self.ml.lower_type(res_c_ty), false));
+            let (param_tys, param_c_tys, ret_ty, variadic) =
+                self.ml.func_sigs.get(&fid).cloned().unwrap_or_else(|| {
+                    (Vec::new(), Vec::new(), self.ml.lower_type(res_c_ty), false)
+                });
             let mut ssa_args = Vec::with_capacity(args.len());
             for (i, a) in args.iter().enumerate() {
                 let rv = self.lower_expr_rvalue(a);
                 let val = if let Some(&expected_ty) = param_tys.get(i) {
-                    self.cast_to_ssa(rv, rv.c_ty, expected_ty, Some(&a.span))
+                    let expected_c = param_c_tys.get(i).copied().unwrap_or(rv.c_ty);
+                    self.cast_to_ssa(rv, expected_c, expected_ty, Some(&a.span))
                 } else {
-                    // Default argument promotion for variadic args.
-                    if rv.ssa_ty == SsaTypeTable::F32 {
-                        self.emit(
-                            SsaTypeTable::F64,
-                            Inst::FpCast {
-                                op: FpCastOp::FpExt,
-                                val: rv.val,
-                                to: SsaTypeTable::F64,
-                            },
-                            Some(&a.span),
-                        )
-                    } else if self
-                        .ml
-                        .type_cache
-                        .int_bits(rv.ssa_ty)
-                        .is_some_and(|b| b < 32)
-                    {
-                        self.cast_int(
-                            rv.val,
-                            rv.ssa_ty,
-                            SsaTypeTable::I32,
-                            self.ml.c_is_signed(rv.c_ty),
-                            Some(&a.span),
-                        )
-                    } else {
-                        rv.val
-                    }
+                    self.promote_variadic_arg(rv, &a.span)
                 };
                 ssa_args.push(val);
             }
@@ -4516,7 +5602,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         // Indirect call via function pointer.
         let callee_rv = self.lower_expr_rvalue(callee);
         let callee_ptr = self.ensure_ptr(callee_rv, &callee.span);
-        let (param_tys, ret_ty, variadic) = self.ml.lower_func_sig(callee_rv.c_ty);
+        let (param_tys, param_c_tys, ret_ty, variadic) =
+            self.ml.lower_func_sig_with_c(callee_rv.c_ty);
         let sig_ty = self.ml.intern_type(SsaType::Func {
             params: param_tys.clone(),
             ret: ret_ty,
@@ -4526,9 +5613,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         for (i, a) in args.iter().enumerate() {
             let rv = self.lower_expr_rvalue(a);
             let val = if let Some(&expected_ty) = param_tys.get(i) {
-                self.cast_to_ssa(rv, rv.c_ty, expected_ty, Some(&a.span))
+                let expected_c = param_c_tys.get(i).copied().unwrap_or(rv.c_ty);
+                self.cast_to_ssa(rv, expected_c, expected_ty, Some(&a.span))
             } else {
-                rv.val
+                self.promote_variadic_arg(rv, &a.span)
             };
             ssa_args.push(val);
         }
@@ -4561,6 +5649,487 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 c_ty: res_c_ty,
                 ssa_ty: ret_ty,
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_cmpxchg_common(
+        &mut self,
+        ptr_expr: &Expr,
+        exp_expr: &Expr,
+        desired_expr: &Expr,
+        desired_is_ptr: bool,
+        succ_expr: Option<&Expr>,
+        fail_expr: Option<&Expr>,
+        span: &SourceSpan,
+    ) -> RValue {
+        let ptr_rv = self.lower_expr_rvalue(ptr_expr);
+        let ptr = self.ensure_ptr(ptr_rv, &ptr_expr.span);
+        let exp_ptr_rv = self.lower_expr_rvalue(exp_expr);
+        let exp_ptr = self.ensure_ptr(exp_ptr_rv, &exp_expr.span);
+        let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
+            CTypeKind::Ptr(p) => p,
+            _ => CTypeArena::INT,
+        };
+        let val_ssa = self.ml.lower_value_type(val_c_ty);
+        let align = self.ml.c_alignof(val_c_ty);
+        let desired = if desired_is_ptr {
+            let des_ptr_rv = self.lower_expr_rvalue(desired_expr);
+            let des_ptr = self.ensure_ptr(des_ptr_rv, &desired_expr.span);
+            self.emit(
+                val_ssa,
+                Inst::Load {
+                    ptr: des_ptr,
+                    ty: val_ssa,
+                    align,
+                    volatile: false,
+                    atomic: None,
+                },
+                Some(&desired_expr.span),
+            )
+        } else {
+            let desired_rv = self.lower_expr_rvalue(desired_expr);
+            self.cast_to_ssa(desired_rv, val_c_ty, val_ssa, Some(&desired_expr.span))
+        };
+        let expected = self.emit(
+            val_ssa,
+            Inst::Load {
+                ptr: exp_ptr,
+                ty: val_ssa,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+            Some(span),
+        );
+        let succ = self.eval_ordering(succ_expr);
+        let fail = clamp_cmpxchg_failure(succ, self.eval_ordering(fail_expr));
+        let pair_ty = self.ml.intern_type(SsaType::Struct {
+            name: None,
+            fields: vec![val_ssa, SsaTypeTable::I1],
+            packed: false,
+        });
+        let pair = self.emit(
+            pair_ty,
+            Inst::CmpXchg {
+                ptr,
+                expected,
+                new_val: desired,
+                success: succ,
+                failure: fail,
+            },
+            Some(span),
+        );
+        let old_val = self.emit(
+            val_ssa,
+            Inst::ExtractValue {
+                agg: pair,
+                agg_ty: pair_ty,
+                indices: vec![0],
+            },
+            Some(span),
+        );
+        let ok_i1 = self.emit(
+            SsaTypeTable::I1,
+            Inst::ExtractValue {
+                agg: pair,
+                agg_ty: pair_ty,
+                indices: vec![1],
+            },
+            Some(span),
+        );
+        // C11/GCC semantics (P0 #7): update *expected ONLY on failure.
+        let fail_bb = self.new_block("cmpxchg.fail");
+        let done_bb = self.new_block("cmpxchg.done");
+        self.terminate(Term::CondBr {
+            cond: ok_i1,
+            then_bb: done_bb,
+            else_bb: fail_bb,
+        });
+        self.switch_to_block(fail_bb);
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Store {
+                ptr: exp_ptr,
+                val: old_val,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+            Some(span),
+        );
+        self.terminate(Term::Br(done_bb));
+        self.switch_to_block(done_bb);
+        let out = self.emit(
+            SsaTypeTable::I8,
+            Inst::ZExt {
+                val: ok_i1,
+                to: SsaTypeTable::I8,
+            },
+            Some(span),
+        );
+        RValue {
+            val: out,
+            c_ty: CTypeArena::BOOL,
+            ssa_ty: SsaTypeTable::I8,
+        }
+    }
+
+    fn lower_overflow_builtin(
+        &mut self,
+        bop: BinOp,
+        a_expr: &Expr,
+        b_expr: &Expr,
+        out_c: CTypeId,
+        out_ptr_expr: Option<&Expr>,
+        span: &SourceSpan,
+    ) -> RValue {
+        let a = self.lower_expr_rvalue(a_expr);
+        let b = self.lower_expr_rvalue(b_expr);
+        let out_ptr = out_ptr_expr.map(|ep| {
+            let rp = self.lower_expr_rvalue(ep);
+            self.ensure_ptr(rp, &ep.span)
+        });
+        let eff_out_c = if let Some(ep) = out_ptr_expr {
+            match self
+                .ml
+                .checked
+                .types
+                .get(self.ml.checked.expr_type(ep.expr_id))
+                .kind
+            {
+                CTypeKind::Ptr(p) => p,
+                _ => out_c,
+            }
+        } else {
+            out_c
+        };
+        let out_ssa = self.ml.lower_value_type(eff_out_c);
+        let out_bits = self.ml.type_cache.int_bits(out_ssa).unwrap_or(32);
+        let r_signed = self.ml.c_is_signed(eff_out_c);
+        let a_bits = self.ml.type_cache.int_bits(a.ssa_ty).unwrap_or(32);
+        let b_bits = self.ml.type_cache.int_bits(b.ssa_ty).unwrap_or(32);
+        let a_signed = self.ml.c_is_signed(a.c_ty);
+        let b_signed = self.ml.c_is_signed(b.c_ty);
+
+        let same_domain = a_bits == out_bits
+            && b_bits == out_bits
+            && a_signed == r_signed
+            && b_signed == r_signed;
+
+        let (res, ovf_i1) = if same_domain {
+            let av = self.cast_to_ssa(a, eff_out_c, out_ssa, Some(&a_expr.span));
+            let bv = self.cast_to_ssa(b, eff_out_c, out_ssa, Some(&b_expr.span));
+            let res = self.emit(
+                out_ssa,
+                Inst::BinOp {
+                    op: bop,
+                    lhs: av,
+                    rhs: bv,
+                },
+                Some(span),
+            );
+            let zero = self.emit_const_int(out_ssa, 0, Some(span));
+            let ovf = if bop == BinOp::Add && r_signed {
+                // P0 #1: b_neg ^ r_lt_a directly (NO trailing xor 1!).
+                let b_neg = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Slt,
+                        lhs: bv,
+                        rhs: zero,
+                    },
+                    Some(span),
+                );
+                let r_lt_a = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Slt,
+                        lhs: res,
+                        rhs: av,
+                    },
+                    Some(span),
+                );
+                self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::Xor,
+                        lhs: b_neg,
+                        rhs: r_lt_a,
+                    },
+                    Some(span),
+                )
+            } else if bop == BinOp::Add {
+                self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ult,
+                        lhs: res,
+                        rhs: av,
+                    },
+                    Some(span),
+                )
+            } else if bop == BinOp::Sub && r_signed {
+                let b_neg = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Slt,
+                        lhs: bv,
+                        rhs: zero,
+                    },
+                    Some(span),
+                );
+                let r_gt_a = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Sgt,
+                        lhs: res,
+                        rhs: av,
+                    },
+                    Some(span),
+                );
+                self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::Xor,
+                        lhs: b_neg,
+                        rhs: r_gt_a,
+                    },
+                    Some(span),
+                )
+            } else if bop == BinOp::Sub {
+                self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ult,
+                        lhs: av,
+                        rhs: bv,
+                    },
+                    Some(span),
+                )
+            } else if r_signed {
+                // P0 #2: explicitly guard `a == -1 && b == INT_MIN` so SDiv(INT_MIN, -1) never traps!
+                let a_nz = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ne,
+                        lhs: av,
+                        rhs: zero,
+                    },
+                    Some(span),
+                );
+                let neg1_bits = mask_to_bits(out_bits, u128::MAX);
+                let int_min_bits = if out_bits >= 128 {
+                    1u128 << 127
+                } else {
+                    1u128 << (out_bits - 1)
+                };
+                let neg1_v = self.emit_const_int(out_ssa, neg1_bits, Some(span));
+                let min_v = self.emit_const_int(out_ssa, int_min_bits, Some(span));
+                let a_is_neg1 = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Eq,
+                        lhs: av,
+                        rhs: neg1_v,
+                    },
+                    Some(span),
+                );
+                let b_is_min = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Eq,
+                        lhs: bv,
+                        rhs: min_v,
+                    },
+                    Some(span),
+                );
+                let is_neg1_min = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::And,
+                        lhs: a_is_neg1,
+                        rhs: b_is_min,
+                    },
+                    Some(span),
+                );
+                let one_i1 = self.emit_const_int(SsaTypeTable::I1, 1, Some(span));
+                let not_neg1_min = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::Xor,
+                        lhs: is_neg1_min,
+                        rhs: one_i1,
+                    },
+                    Some(span),
+                );
+                let safe_cond = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::And,
+                        lhs: a_nz,
+                        rhs: not_neg1_min,
+                    },
+                    Some(span),
+                );
+                let one_val = self.emit_const_int(out_ssa, 1, Some(span));
+                let safe_a = self.emit(
+                    out_ssa,
+                    Inst::Select {
+                        cond: safe_cond,
+                        then_val: av,
+                        else_val: one_val,
+                    },
+                    Some(span),
+                );
+                let q = self.emit(
+                    out_ssa,
+                    Inst::BinOp {
+                        op: BinOp::SDiv,
+                        lhs: res,
+                        rhs: safe_a,
+                    },
+                    Some(span),
+                );
+                let mismatch = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ne,
+                        lhs: q,
+                        rhs: bv,
+                    },
+                    Some(span),
+                );
+                let div_ovf = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::And,
+                        lhs: a_nz,
+                        rhs: mismatch,
+                    },
+                    Some(span),
+                );
+                self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::Or,
+                        lhs: is_neg1_min,
+                        rhs: div_ovf,
+                    },
+                    Some(span),
+                )
+            } else {
+                let a_nz = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ne,
+                        lhs: av,
+                        rhs: zero,
+                    },
+                    Some(span),
+                );
+                let one_val = self.emit_const_int(out_ssa, 1, Some(span));
+                let safe_a = self.emit(
+                    out_ssa,
+                    Inst::Select {
+                        cond: a_nz,
+                        then_val: av,
+                        else_val: one_val,
+                    },
+                    Some(span),
+                );
+                let q = self.emit(
+                    out_ssa,
+                    Inst::BinOp {
+                        op: BinOp::UDiv,
+                        lhs: res,
+                        rhs: safe_a,
+                    },
+                    Some(span),
+                );
+                let mismatch = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ne,
+                        lhs: q,
+                        rhs: bv,
+                    },
+                    Some(span),
+                );
+                self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::And,
+                        lhs: a_nz,
+                        rhs: mismatch,
+                    },
+                    Some(span),
+                )
+            };
+            (res, ovf)
+        } else {
+            // P1 #2: mixed-width or mixed-signedness — compute on wider common domain
+            // without prematurely truncating operands to the result type.
+            let need_bits = if bop == BinOp::Mul {
+                a_bits
+                    .saturating_add(b_bits)
+                    .saturating_add(2)
+                    .max(out_bits + 1)
+            } else {
+                a_bits.max(b_bits).max(out_bits).saturating_add(2)
+            };
+            let work_bits = need_bits.clamp(32, 128);
+            let work_ty = self.ml.int_ssa_ty(work_bits);
+            let av_w = self.cast_int(a.val, a.ssa_ty, work_ty, a_signed, Some(&a_expr.span));
+            let bv_w = self.cast_int(b.val, b.ssa_ty, work_ty, b_signed, Some(&b_expr.span));
+            let res_w = self.emit(
+                work_ty,
+                Inst::BinOp {
+                    op: bop,
+                    lhs: av_w,
+                    rhs: bv_w,
+                },
+                Some(span),
+            );
+            let res = self.cast_int(res_w, work_ty, out_ssa, r_signed, Some(span));
+            let roundtrip = self.cast_int(res, out_ssa, work_ty, r_signed, Some(span));
+            let ovf = self.emit(
+                SsaTypeTable::I1,
+                Inst::ICmp {
+                    pred: ICmpPred::Ne,
+                    lhs: res_w,
+                    rhs: roundtrip,
+                },
+                Some(span),
+            );
+            (res, ovf)
+        };
+
+        if let Some(ptr) = out_ptr {
+            self.emit(
+                SsaTypeTable::VOID,
+                Inst::Store {
+                    ptr,
+                    val: res,
+                    align: self.ml.c_alignof(eff_out_c),
+                    volatile: false,
+                    atomic: None,
+                },
+                Some(span),
+            );
+        }
+        let out = self.emit(
+            SsaTypeTable::I8,
+            Inst::ZExt {
+                val: ovf_i1,
+                to: SsaTypeTable::I8,
+            },
+            Some(span),
+        );
+        RValue {
+            val: out,
+            c_ty: CTypeArena::BOOL,
+            ssa_ty: SsaTypeTable::I8,
         }
     }
 
@@ -4607,6 +6176,42 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ssa_ty: val_ssa,
                 })
             }
+            "__atomic_load" if args.len() >= 2 => {
+                let ptr_rv = self.lower_expr_rvalue(&args[0]);
+                let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
+                let ret_rv = self.lower_expr_rvalue(&args[1]);
+                let ret_ptr = self.ensure_ptr(ret_rv, &args[1].span);
+                let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
+                    CTypeKind::Ptr(p) => p,
+                    _ => CTypeArena::INT,
+                };
+                let val_ssa = self.ml.lower_value_type(val_c_ty);
+                let align = self.ml.c_alignof(val_c_ty);
+                let ord = clamp_load_ordering(self.eval_ordering(args.get(2)));
+                let v = self.emit(
+                    val_ssa,
+                    Inst::Load {
+                        ptr,
+                        ty: val_ssa,
+                        align,
+                        volatile: false,
+                        atomic: Some(ord),
+                    },
+                    Some(span),
+                );
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::Store {
+                        ptr: ret_ptr,
+                        val: v,
+                        align,
+                        volatile: false,
+                        atomic: None,
+                    },
+                    Some(span),
+                );
+                Some(void_rv(self))
+            }
             "__atomic_store_n" if args.len() >= 2 => {
                 let ptr_rv = self.lower_expr_rvalue(&args[0]);
                 let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
@@ -4631,6 +6236,64 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 );
                 Some(void_rv(self))
             }
+            "__atomic_store" if args.len() >= 2 => {
+                let ptr_rv = self.lower_expr_rvalue(&args[0]);
+                let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
+                let val_ptr_rv = self.lower_expr_rvalue(&args[1]);
+                let val_ptr = self.ensure_ptr(val_ptr_rv, &args[1].span);
+                let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
+                    CTypeKind::Ptr(p) => p,
+                    _ => CTypeArena::INT,
+                };
+                let val_ssa = self.ml.lower_value_type(val_c_ty);
+                let align = self.ml.c_alignof(val_c_ty);
+                let v = self.emit(
+                    val_ssa,
+                    Inst::Load {
+                        ptr: val_ptr,
+                        ty: val_ssa,
+                        align,
+                        volatile: false,
+                        atomic: None,
+                    },
+                    Some(span),
+                );
+                let ord = clamp_store_ordering(self.eval_ordering(args.get(2)));
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::Store {
+                        ptr,
+                        val: v,
+                        align,
+                        volatile: false,
+                        atomic: Some(ord),
+                    },
+                    Some(span),
+                );
+                Some(void_rv(self))
+            }
+            "__sync_lock_release" if !args.is_empty() => {
+                let ptr_rv = self.lower_expr_rvalue(&args[0]);
+                let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
+                let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
+                    CTypeKind::Ptr(p) => p,
+                    _ => CTypeArena::INT,
+                };
+                let val_ssa = self.ml.lower_value_type(val_c_ty);
+                let z = self.emit_zero_val(val_ssa, Some(span));
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::Store {
+                        ptr,
+                        val: z,
+                        align: self.ml.c_alignof(val_c_ty),
+                        volatile: false,
+                        atomic: Some(AtomicOrdering::Release),
+                    },
+                    Some(span),
+                );
+                Some(void_rv(self))
+            }
             "__atomic_exchange_n" | "__sync_lock_test_and_set" if args.len() >= 2 => {
                 Some(self.lower_atomic_rmw(AtomicRmwOp::Xchg, args, res_c_ty, false, span))
             }
@@ -4649,6 +6312,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             "__atomic_fetch_xor" => {
                 Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, false, span))
             }
+            "__atomic_fetch_nand" | "__sync_fetch_and_nand" => {
+                Some(self.lower_atomic_nand(args, res_c_ty, false, span))
+            }
             "__atomic_add_fetch" => {
                 Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, true, span))
             }
@@ -4663,6 +6329,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
             "__atomic_xor_fetch" => {
                 Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, true, span))
+            }
+            "__atomic_nand_fetch" | "__sync_nand_and_fetch" => {
+                Some(self.lower_atomic_nand(args, res_c_ty, true, span))
             }
             "__sync_fetch_and_add" => {
                 Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, false, span))
@@ -4694,90 +6363,24 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             "__sync_xor_and_fetch" => {
                 Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, true, span))
             }
-            "__atomic_compare_exchange_n" if args.len() >= 3 => {
-                let ptr_rv = self.lower_expr_rvalue(&args[0]);
-                let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
-                let exp_ptr_rv = self.lower_expr_rvalue(&args[1]);
-                let exp_ptr = self.ensure_ptr(exp_ptr_rv, &args[1].span);
-                let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
-                    CTypeKind::Ptr(p) => p,
-                    _ => CTypeArena::INT,
-                };
-                let val_ssa = self.ml.lower_value_type(val_c_ty);
-                let desired_rv = self.lower_expr_rvalue(&args[2]);
-                let desired = self.cast_to_ssa(desired_rv, val_c_ty, val_ssa, Some(&args[2].span));
-                let expected = self.emit(
-                    val_ssa,
-                    Inst::Load {
-                        ptr: exp_ptr,
-                        ty: val_ssa,
-                        align: self.ml.c_alignof(val_c_ty),
-                        volatile: false,
-                        atomic: None,
-                    },
-                    Some(span),
-                );
-                let succ = self.eval_ordering(args.get(4));
-                let fail = clamp_cmpxchg_failure(succ, self.eval_ordering(args.get(5)));
-                let pair_ty = self.ml.intern_type(SsaType::Struct {
-                    name: None,
-                    fields: vec![val_ssa, SsaTypeTable::I1],
-                    packed: false,
-                });
-                let pair = self.emit(
-                    pair_ty,
-                    Inst::CmpXchg {
-                        ptr,
-                        expected,
-                        new_val: desired,
-                        success: succ,
-                        failure: fail,
-                    },
-                    Some(span),
-                );
-                let old_val = self.emit(
-                    val_ssa,
-                    Inst::ExtractValue {
-                        agg: pair,
-                        agg_ty: pair_ty,
-                        indices: vec![0],
-                    },
-                    Some(span),
-                );
-                let ok_i1 = self.emit(
-                    SsaTypeTable::I1,
-                    Inst::ExtractValue {
-                        agg: pair,
-                        agg_ty: pair_ty,
-                        indices: vec![1],
-                    },
-                    Some(span),
-                );
-                self.emit(
-                    SsaTypeTable::VOID,
-                    Inst::Store {
-                        ptr: exp_ptr,
-                        val: old_val,
-                        align: self.ml.c_alignof(val_c_ty),
-                        volatile: false,
-                        atomic: None,
-                    },
-                    Some(span),
-                );
-                let out = self.emit(
-                    SsaTypeTable::I8,
-                    Inst::ZExt {
-                        val: ok_i1,
-                        to: SsaTypeTable::I8,
-                    },
-                    Some(span),
-                );
-                Some(RValue {
-                    val: out,
-                    c_ty: CTypeArena::BOOL,
-                    ssa_ty: SsaTypeTable::I8,
-                })
-            }
+            "__atomic_compare_exchange_n" if args.len() >= 3 => Some(self.lower_cmpxchg_common(
+                &args[0],
+                &args[1],
+                &args[2],
+                false,
+                args.get(4),
+                args.get(5),
+                span,
+            )),
+            "__atomic_compare_exchange" if args.len() >= 3 => Some(self.lower_cmpxchg_common(
+                &args[0],
+                &args[1],
+                &args[2],
+                true,
+                args.get(4),
+                args.get(5),
+                span,
+            )),
             "__sync_bool_compare_and_swap" | "__sync_val_compare_and_swap" if args.len() >= 3 => {
                 let is_bool = name == "__sync_bool_compare_and_swap";
                 let ptr_rv = self.lower_expr_rvalue(&args[0]);
@@ -4872,7 +6475,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     .ml
                     .checked
                     .const_values
-                    .contains_key(&(args[0].expr_id as u32));
+                    .contains_key(&(args[0].expr_id as u32))
+                    || self.ml.eval_const_expr(&args[0]).is_some();
                 let v = self.emit_const_int(SsaTypeTable::I32, u128::from(is_const), Some(span));
                 Some(RValue {
                     val: v,
@@ -4889,15 +6493,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 Some(void_rv(self))
             }
             "__builtin_alloca" => {
-                if let Some(a) = args.first() {
-                    let _ = self.lower_expr_rvalue(a);
-                }
+                let count = if let Some(a) = args.first() {
+                    let rv = self.lower_expr_rvalue(a);
+                    self.cast_int(rv.val, rv.ssa_ty, SsaTypeTable::I64, false, Some(&a.span))
+                } else {
+                    self.emit_const_int(SsaTypeTable::I64, 0, Some(span))
+                };
                 let ptr = self.emit(
                     SsaTypeTable::PTR,
                     Inst::Alloca {
                         ty: SsaTypeTable::I8,
                         align: 16,
-                        count: None,
+                        count: Some(count),
                     },
                     Some(span),
                 );
@@ -4908,6 +6515,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 })
             }
             "__builtin_memcpy" | "__builtin_memmove" if args.len() >= 3 => {
+                let allow_overlap = name == "__builtin_memmove";
                 let dst_rv = self.lower_expr_rvalue(&args[0]);
                 let src_rv = self.lower_expr_rvalue(&args[1]);
                 let len_rv = self.lower_expr_rvalue(&args[2]);
@@ -4927,7 +6535,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         src,
                         len,
                         volatile: false,
-                        allow_overlap: false,
+                        allow_overlap,
                     },
                     Some(span),
                 );
@@ -4972,222 +6580,181 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ssa_ty: SsaTypeTable::PTR,
                 })
             }
-            "__builtin_va_start" | "__builtin_va_end" | "__builtin_prefetch"
-            | "__builtin_assume" => {
-                for a in args {
-                    let _ = self.lower_expr_rvalue(a);
-                }
+            "__builtin_strlen" if !args.is_empty() => {
+                let s_rv = self.lower_expr_rvalue(&args[0]);
+                let s_ptr = self.ensure_ptr(s_rv, &args[0].span);
+                let ret_ty = self.ml.ptr_int_ty;
+                let fid =
+                    self.ml
+                        .get_or_declare_func("strlen", vec![SsaTypeTable::PTR], ret_ty, false);
+                let v = self.emit(
+                    ret_ty,
+                    Inst::Call {
+                        callee: fid,
+                        args: vec![s_ptr],
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: v,
+                    c_ty: res_c_ty,
+                    ssa_ty: ret_ty,
+                })
+            }
+            "__builtin_strcmp" if args.len() >= 2 => {
+                let a_rv = self.lower_expr_rvalue(&args[0]);
+                let b_rv = self.lower_expr_rvalue(&args[1]);
+                let a_ptr = self.ensure_ptr(a_rv, &args[0].span);
+                let b_ptr = self.ensure_ptr(b_rv, &args[1].span);
+                let fid = self.ml.get_or_declare_func(
+                    "strcmp",
+                    vec![SsaTypeTable::PTR, SsaTypeTable::PTR],
+                    SsaTypeTable::I32,
+                    false,
+                );
+                let v = self.emit(
+                    SsaTypeTable::I32,
+                    Inst::Call {
+                        callee: fid,
+                        args: vec![a_ptr, b_ptr],
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: v,
+                    c_ty: CTypeArena::INT,
+                    ssa_ty: SsaTypeTable::I32,
+                })
+            }
+            "__builtin_strncmp" | "__builtin_memcmp" if args.len() >= 3 => {
+                let lib_name = if name == "__builtin_strncmp" {
+                    "strncmp"
+                } else {
+                    "memcmp"
+                };
+                let a_rv = self.lower_expr_rvalue(&args[0]);
+                let b_rv = self.lower_expr_rvalue(&args[1]);
+                let n_rv = self.lower_expr_rvalue(&args[2]);
+                let a_ptr = self.ensure_ptr(a_rv, &args[0].span);
+                let b_ptr = self.ensure_ptr(b_rv, &args[1].span);
+                let size_ty = self.ml.ptr_int_ty;
+                let n_val =
+                    self.cast_int(n_rv.val, n_rv.ssa_ty, size_ty, false, Some(&args[2].span));
+                let fid = self.ml.get_or_declare_func(
+                    lib_name,
+                    vec![SsaTypeTable::PTR, SsaTypeTable::PTR, size_ty],
+                    SsaTypeTable::I32,
+                    false,
+                );
+                let v = self.emit(
+                    SsaTypeTable::I32,
+                    Inst::Call {
+                        callee: fid,
+                        args: vec![a_ptr, b_ptr, n_val],
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: v,
+                    c_ty: CTypeArena::INT,
+                    ssa_ty: SsaTypeTable::I32,
+                })
+            }
+            "__builtin_object_size" if !args.is_empty() => {
+                let kind = args
+                    .get(1)
+                    .and_then(|e| self.ml.eval_const_expr(e))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let size_ty = self.ml.ptr_int_ty;
+                let bits = self.ml.type_cache.int_bits(size_ty).unwrap_or(64);
+                let unknown = if (kind & 2) != 0 {
+                    0u128
+                } else {
+                    mask_to_bits(bits, u128::MAX)
+                };
+                let v = self.emit_const_int(size_ty, unknown, Some(span));
+                Some(RValue {
+                    val: v,
+                    c_ty: res_c_ty,
+                    ssa_ty: size_ty,
+                })
+            }
+            "__builtin_va_start" if !args.is_empty() => {
+                let ap = self.lower_va_list_ptr(&args[0]);
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::VaCtl {
+                        op: VaOp::Start,
+                        ap,
+                        src: None,
+                    },
+                    Some(span),
+                );
+                Some(void_rv(self))
+            }
+            "__builtin_va_end" if !args.is_empty() => {
+                let ap = self.lower_va_list_ptr(&args[0]);
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::VaCtl {
+                        op: VaOp::End,
+                        ap,
+                        src: None,
+                    },
+                    Some(span),
+                );
                 Some(void_rv(self))
             }
             "__builtin_va_copy" if args.len() >= 2 => {
-                let dst_lv = self.try_lower_lvalue(&args[0]);
-                let src_lv = self.try_lower_lvalue(&args[1]);
-                if let (Some(dl), Some(sl)) = (dst_lv, src_lv) {
-                    let sz = self.ml.c_sizeof(CTypeArena::VA_LIST).max(8);
-                    let len_v = self.emit_const_int(SsaTypeTable::I64, u128::from(sz), Some(span));
-                    self.emit(
-                        SsaTypeTable::VOID,
-                        Inst::Memcpy {
-                            dst: dl.ptr,
-                            src: sl.ptr,
-                            len: len_v,
-                            volatile: false,
-                            allow_overlap: false,
-                        },
-                        Some(span),
-                    );
+                let ap = self.lower_va_list_ptr(&args[0]);
+                let src = self.lower_va_list_ptr(&args[1]);
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::VaCtl {
+                        op: VaOp::Copy,
+                        ap,
+                        src: Some(src),
+                    },
+                    Some(span),
+                );
+                Some(void_rv(self))
+            }
+            "__builtin_prefetch" | "__builtin_assume" => {
+                for a in args {
+                    let _ = self.lower_expr_rvalue(a);
                 }
                 Some(void_rv(self))
             }
             "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow"
                 if args.len() >= 3 =>
             {
-                let a = self.lower_expr_rvalue(&args[0]);
-                let b = self.lower_expr_rvalue(&args[1]);
-                let rp = self.lower_expr_rvalue(&args[2]);
-                let out_ptr = self.ensure_ptr(rp, &args[2].span);
-                let out_c = match self.ml.checked.types.get(rp.c_ty).kind {
-                    CTypeKind::Ptr(p) => p,
-                    _ => CTypeArena::INT,
-                };
-                let out_ssa = self.ml.lower_value_type(out_c);
-                let signed = self.ml.c_is_signed(out_c);
-                let av = self.cast_to_ssa(a, out_c, out_ssa, Some(&args[0].span));
-                let bv = self.cast_to_ssa(b, out_c, out_ssa, Some(&args[1].span));
                 let bop = match name {
                     "__builtin_add_overflow" => BinOp::Add,
                     "__builtin_sub_overflow" => BinOp::Sub,
                     _ => BinOp::Mul,
                 };
-                let res = self.emit(
-                    out_ssa,
-                    Inst::BinOp {
-                        op: bop,
-                        lhs: av,
-                        rhs: bv,
-                    },
-                    Some(span),
-                );
-                self.emit(
-                    SsaTypeTable::VOID,
-                    Inst::Store {
-                        ptr: out_ptr,
-                        val: res,
-                        align: self.ml.c_alignof(out_c),
-                        volatile: false,
-                        atomic: None,
-                    },
-                    Some(span),
-                );
-                // Compute overflow flag in I1.
-                let zero = self.emit_const_int(out_ssa, 0, Some(span));
-                let ovf_i1 = if bop == BinOp::Add && signed {
-                    let b_neg = self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Slt,
-                            lhs: bv,
-                            rhs: zero,
-                        },
-                        Some(span),
-                    );
-                    let r_lt_a = self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Slt,
-                            lhs: res,
-                            rhs: av,
-                        },
-                        Some(span),
-                    );
-                    let one = self.emit_const_int(SsaTypeTable::I1, 1, Some(span));
-                    let eq_flag = self.emit(
-                        SsaTypeTable::I1,
-                        Inst::BinOp {
-                            op: BinOp::Xor,
-                            lhs: b_neg,
-                            rhs: r_lt_a,
-                        },
-                        Some(span),
-                    );
-                    self.emit(
-                        SsaTypeTable::I1,
-                        Inst::BinOp {
-                            op: BinOp::Xor,
-                            lhs: eq_flag,
-                            rhs: one,
-                        },
-                        Some(span),
-                    )
-                } else if bop == BinOp::Add {
-                    self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Ult,
-                            lhs: res,
-                            rhs: av,
-                        },
-                        Some(span),
-                    )
-                } else if bop == BinOp::Sub && signed {
-                    let b_neg = self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Slt,
-                            lhs: bv,
-                            rhs: zero,
-                        },
-                        Some(span),
-                    );
-                    let r_gt_a = self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Sgt,
-                            lhs: res,
-                            rhs: av,
-                        },
-                        Some(span),
-                    );
-                    self.emit(
-                        SsaTypeTable::I1,
-                        Inst::BinOp {
-                            op: BinOp::Xor,
-                            lhs: b_neg,
-                            rhs: r_gt_a,
-                        },
-                        Some(span),
-                    )
-                } else if bop == BinOp::Sub {
-                    self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Ult,
-                            lhs: av,
-                            rhs: bv,
-                        },
-                        Some(span),
-                    )
-                } else {
-                    let a_nz = self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Ne,
-                            lhs: av,
-                            rhs: zero,
-                        },
-                        Some(span),
-                    );
-                    let one_val = self.emit_const_int(out_ssa, 1, Some(span));
-                    let safe_a = self.emit(
-                        out_ssa,
-                        Inst::Select {
-                            cond: a_nz,
-                            then_val: av,
-                            else_val: one_val,
-                        },
-                        Some(span),
-                    );
-                    let q = self.emit(
-                        out_ssa,
-                        Inst::BinOp {
-                            op: if signed { BinOp::SDiv } else { BinOp::UDiv },
-                            lhs: res,
-                            rhs: safe_a,
-                        },
-                        Some(span),
-                    );
-                    let mismatch = self.emit(
-                        SsaTypeTable::I1,
-                        Inst::ICmp {
-                            pred: ICmpPred::Ne,
-                            lhs: q,
-                            rhs: bv,
-                        },
-                        Some(span),
-                    );
-                    self.emit(
-                        SsaTypeTable::I1,
-                        Inst::BinOp {
-                            op: BinOp::And,
-                            lhs: a_nz,
-                            rhs: mismatch,
-                        },
-                        Some(span),
-                    )
+                Some(self.lower_overflow_builtin(
+                    bop,
+                    &args[0],
+                    &args[1],
+                    CTypeArena::INT,
+                    Some(&args[2]),
+                    span,
+                ))
+            }
+            "__builtin_add_overflow_p"
+            | "__builtin_sub_overflow_p"
+            | "__builtin_mul_overflow_p"
+                if args.len() >= 3 =>
+            {
+                let bop = match name {
+                    "__builtin_add_overflow_p" => BinOp::Add,
+                    "__builtin_sub_overflow_p" => BinOp::Sub,
+                    _ => BinOp::Mul,
                 };
-                let out = self.emit(
-                    SsaTypeTable::I8,
-                    Inst::ZExt {
-                        val: ovf_i1,
-                        to: SsaTypeTable::I8,
-                    },
-                    Some(span),
-                );
-                Some(RValue {
-                    val: out,
-                    c_ty: CTypeArena::BOOL,
-                    ssa_ty: SsaTypeTable::I8,
-                })
+                let out_c = self.ml.checked.expr_type(args[2].expr_id);
+                Some(self.lower_overflow_builtin(bop, &args[0], &args[1], out_c, None, span))
             }
             "__builtin_bswap16" if !args.is_empty() => {
                 let rv = self.lower_expr_rvalue(&args[0]);
@@ -5272,7 +6839,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     SsaTypeTable::I32
                 };
                 let bits = if is_64 { 64u16 } else { 32u16 };
-                let v = self.cast_int(rv.val, rv.ssa_ty, ty, false, Some(span));
+                let v = self.cast_int(
+                    rv.val,
+                    rv.ssa_ty,
+                    ty,
+                    self.ml.c_is_signed(rv.c_ty),
+                    Some(span),
+                );
                 let out = if name.starts_with("__builtin_popcount") {
                     self.emit_popcount(v, ty, bits, span)
                 } else if name.starts_with("__builtin_parity") {
@@ -5358,11 +6931,38 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             _ => res_c_ty,
         };
         let val_ssa = self.ml.lower_value_type(val_c_ty);
+        let is_ptr_val = val_ssa == SsaTypeTable::PTR;
+        let rmw_ssa = if is_ptr_val {
+            self.ml.ptr_int_ty
+        } else {
+            val_ssa
+        };
         let rhs_rv = self.lower_expr_rvalue(&args[1]);
-        let rhs = self.cast_to_ssa(rhs_rv, val_c_ty, val_ssa, Some(&args[1].span));
+        let rhs = if is_ptr_val {
+            if rhs_rv.ssa_ty == SsaTypeTable::PTR {
+                self.emit(
+                    rmw_ssa,
+                    Inst::PtrToInt {
+                        val: rhs_rv.val,
+                        to: rmw_ssa,
+                    },
+                    Some(&args[1].span),
+                )
+            } else {
+                self.cast_int(
+                    rhs_rv.val,
+                    rhs_rv.ssa_ty,
+                    rmw_ssa,
+                    self.ml.c_is_signed(rhs_rv.c_ty),
+                    Some(&args[1].span),
+                )
+            }
+        } else {
+            self.cast_to_ssa(rhs_rv, val_c_ty, rmw_ssa, Some(&args[1].span))
+        };
         let ord = self.eval_ordering(args.get(2));
         let old = self.emit(
-            val_ssa,
+            rmw_ssa,
             Inst::AtomicRmw {
                 op,
                 ptr,
@@ -5371,37 +6971,217 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             },
             Some(span),
         );
-        let out = if return_new {
+        let out_int = if return_new {
             let bop = match op {
-                AtomicRmwOp::Add => BinOp::Add,
-                AtomicRmwOp::Sub => BinOp::Sub,
-                AtomicRmwOp::And => BinOp::And,
-                AtomicRmwOp::Or => BinOp::Or,
-                AtomicRmwOp::Xor => BinOp::Xor,
-                _ => {
-                    return RValue {
-                        val: rhs,
-                        c_ty: val_c_ty,
-                        ssa_ty: val_ssa,
-                    };
-                }
+                AtomicRmwOp::Add => Some(BinOp::Add),
+                AtomicRmwOp::Sub => Some(BinOp::Sub),
+                AtomicRmwOp::And => Some(BinOp::And),
+                AtomicRmwOp::Or => Some(BinOp::Or),
+                AtomicRmwOp::Xor => Some(BinOp::Xor),
+                _ => None,
             };
+            if let Some(op_bin) = bop {
+                self.emit(
+                    rmw_ssa,
+                    Inst::BinOp {
+                        op: op_bin,
+                        lhs: old,
+                        rhs,
+                    },
+                    Some(span),
+                )
+            } else {
+                rhs
+            }
+        } else {
+            old
+        };
+        let out = if is_ptr_val {
             self.emit(
-                val_ssa,
-                Inst::BinOp {
-                    op: bop,
-                    lhs: old,
-                    rhs,
+                SsaTypeTable::PTR,
+                Inst::IntToPtr {
+                    val: out_int,
+                    to: SsaTypeTable::PTR,
                 },
                 Some(span),
             )
         } else {
-            old
+            out_int
         };
         RValue {
             val: out,
             c_ty: val_c_ty,
             ssa_ty: val_ssa,
+        }
+    }
+
+    fn lower_atomic_nand(
+        &mut self,
+        args: &[Expr],
+        res_c_ty: CTypeId,
+        return_new: bool,
+        span: &SourceSpan,
+    ) -> RValue {
+        if args.len() < 2 {
+            let z = self.emit_const_int(SsaTypeTable::I32, 0, Some(span));
+            return RValue {
+                val: z,
+                c_ty: CTypeArena::INT,
+                ssa_ty: SsaTypeTable::I32,
+            };
+        }
+        let ptr_rv = self.lower_expr_rvalue(&args[0]);
+        let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
+        let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
+            CTypeKind::Ptr(p) => p,
+            _ => res_c_ty,
+        };
+        let val_ssa = self.ml.lower_value_type(val_c_ty);
+        let rmw_ssa = if self.ml.type_cache.is_int(val_ssa) {
+            val_ssa
+        } else {
+            self.ml.ptr_int_ty
+        };
+        let rhs_rv = self.lower_expr_rvalue(&args[1]);
+        let rhs = self.cast_to_ssa(rhs_rv, val_c_ty, rmw_ssa, Some(&args[1].span));
+        let succ = self.eval_ordering(args.get(2));
+        let fail = clamp_cmpxchg_failure(succ, succ);
+        let align = self.ml.c_alignof(val_c_ty);
+
+        let cur_slot = self.emit_entry_alloca(rmw_ssa, align);
+        let new_slot = self.emit_entry_alloca(rmw_ssa, align);
+        let init_val = self.emit(
+            rmw_ssa,
+            Inst::Load {
+                ptr,
+                ty: rmw_ssa,
+                align,
+                volatile: false,
+                atomic: Some(AtomicOrdering::Relaxed),
+            },
+            Some(span),
+        );
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Store {
+                ptr: cur_slot,
+                val: init_val,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+            Some(span),
+        );
+        let loop_bb = self.new_block("atomic.nand.loop");
+        let done_bb = self.new_block("atomic.nand.done");
+        self.terminate(Term::Br(loop_bb));
+        self.switch_to_block(loop_bb);
+        let exp = self.emit(
+            rmw_ssa,
+            Inst::Load {
+                ptr: cur_slot,
+                ty: rmw_ssa,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+            Some(span),
+        );
+        let and_v = self.emit(
+            rmw_ssa,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: exp,
+                rhs,
+            },
+            Some(span),
+        );
+        let nand_v = self.emit(
+            rmw_ssa,
+            Inst::UnaryOp {
+                op: SsaUnaryOp::BitNot,
+                operand: and_v,
+            },
+            Some(span),
+        );
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Store {
+                ptr: new_slot,
+                val: nand_v,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+            Some(span),
+        );
+        let pair_ty = self.ml.intern_type(SsaType::Struct {
+            name: None,
+            fields: vec![rmw_ssa, SsaTypeTable::I1],
+            packed: false,
+        });
+        let pair = self.emit(
+            pair_ty,
+            Inst::CmpXchg {
+                ptr,
+                expected: exp,
+                new_val: nand_v,
+                success: succ,
+                failure: fail,
+            },
+            Some(span),
+        );
+        let old_val = self.emit(
+            rmw_ssa,
+            Inst::ExtractValue {
+                agg: pair,
+                agg_ty: pair_ty,
+                indices: vec![0],
+            },
+            Some(span),
+        );
+        let ok_i1 = self.emit(
+            SsaTypeTable::I1,
+            Inst::ExtractValue {
+                agg: pair,
+                agg_ty: pair_ty,
+                indices: vec![1],
+            },
+            Some(span),
+        );
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Store {
+                ptr: cur_slot,
+                val: old_val,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+            Some(span),
+        );
+        self.terminate(Term::CondBr {
+            cond: ok_i1,
+            then_bb: done_bb,
+            else_bb: loop_bb,
+        });
+        self.switch_to_block(done_bb);
+        let out_slot = if return_new { new_slot } else { cur_slot };
+        let res = self.emit(
+            rmw_ssa,
+            Inst::Load {
+                ptr: out_slot,
+                ty: rmw_ssa,
+                align,
+                volatile: false,
+                atomic: None,
+            },
+            Some(span),
+        );
+        RValue {
+            val: res,
+            c_ty: val_c_ty,
+            ssa_ty: rmw_ssa,
         }
     }
 
@@ -5819,8 +7599,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     }
 
     fn lower_asm_stmt(&mut self, asm: &AsmStmt) {
-        if asm.template.trim().is_empty() && !asm.is_goto {
-            // Empty compiler barrier like `asm volatile("" ::: "memory")`.
+        if asm.template.trim().is_empty()
+            && !asm.is_goto
+            && asm.outputs.is_empty()
+            && asm.inputs.is_empty()
+        {
+            // Pure compiler barrier like `asm volatile("" ::: "memory")`.
             self.emit(
                 SsaTypeTable::VOID,
                 Inst::Fence {
@@ -5830,36 +7614,176 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             );
             return;
         }
-        let template = if asm.template.trim().is_empty() {
-            "nop".to_owned()
+        let raw_template = if asm.template.trim().is_empty() {
+            "/* empty */"
         } else {
-            asm.template.clone()
+            asm.template.as_str()
         };
 
-        let mut constraints: Vec<String> = Vec::new();
+        let num_out = asm.outputs.len();
+        let num_in = asm.inputs.len();
+        let num_lbl = asm.goto_labels.len();
+        let mut gcc_to_llvm: Vec<usize> = vec![0; num_out + num_in + num_lbl];
+        let mut name_to_llvm: BTreeMap<String, usize> = BTreeMap::new();
+
+        let mut ret_constraints: Vec<String> = Vec::new();
         let mut out_lvs: Vec<Option<LValue>> = Vec::new();
         let mut out_tys: Vec<SsaTypeId> = Vec::new();
-        for out in &asm.outputs {
-            constraints.push(out.constraint.clone());
-            let lv = self.try_lower_lvalue(&out.expr);
-            let ty = self
-                .ml
-                .lower_value_type(self.ml.checked.expr_type(out.expr.expr_id));
-            out_tys.push(ty);
-            out_lvs.push(lv);
+
+        // Collect synthesized tied inputs from `+` read-write outputs.
+        let mut tied_rw_inputs: Vec<(usize, LValue, CTypeId, SourceSpan)> = Vec::new();
+
+        // Pass 1: register-like return outputs get LLVM indices 0..ret_out_count.
+        let mut is_indirect_out = vec![false; num_out];
+        let mut out_llvm_idx = vec![0usize; num_out];
+        for (i, out) in asm.outputs.iter().enumerate() {
+            let trimmed = out.constraint.trim();
+            if is_pure_mem_constraint(trimmed) {
+                is_indirect_out[i] = true;
+            } else {
+                let llvm_idx = ret_constraints.len();
+                out_llvm_idx[i] = llvm_idx;
+                gcc_to_llvm[i] = llvm_idx;
+                if let Some(n) = &out.name {
+                    name_to_llvm.insert(n.clone(), llvm_idx);
+                }
+                let is_rw = trimmed.starts_with('+');
+                let rewritten = if let Some(rest) = trimmed.strip_prefix('+') {
+                    format!("={rest}")
+                } else if trimmed.starts_with('=') {
+                    trimmed.to_owned()
+                } else {
+                    format!("={trimmed}")
+                };
+                ret_constraints.push(rewritten);
+                let lv = self.try_lower_lvalue(&out.expr);
+                let c_ty = self.ml.checked.expr_type(out.expr.expr_id);
+                let ty = self.ml.lower_value_type(c_ty);
+                out_tys.push(ty);
+                if is_rw {
+                    if let Some(lv_ref) = lv.clone() {
+                        tied_rw_inputs.push((llvm_idx, lv_ref, c_ty, out.span.clone()));
+                    }
+                }
+                out_lvs.push(lv);
+            }
         }
 
-        let mut args = Vec::new();
-        let mut arg_types = Vec::new();
-        for inp in &asm.inputs {
-            constraints.push(inp.constraint.clone());
-            let rv = self.lower_expr_rvalue(&inp.expr);
+        let ret_out_count = ret_constraints.len();
+        let mut arg_constraints: Vec<String> = Vec::new();
+        let mut args: Vec<ValueId> = Vec::new();
+        let mut arg_types: Vec<SsaTypeId> = Vec::new();
+
+        // Pass 2: indirect memory outputs become leading pointer args (`=*m`).
+        for (i, out) in asm.outputs.iter().enumerate() {
+            if !is_indirect_out[i] {
+                continue;
+            }
+            let llvm_idx = ret_out_count + args.len();
+            out_llvm_idx[i] = llvm_idx;
+            gcc_to_llvm[i] = llvm_idx;
+            if let Some(n) = &out.name {
+                name_to_llvm.insert(n.clone(), llvm_idx);
+            }
+            let ptr = if let Some(lv) = self.try_lower_lvalue(&out.expr) {
+                lv.ptr
+            } else {
+                let c_ty = self.ml.checked.expr_type(out.expr.expr_id);
+                let ssa_ty = self.ml.lower_value_type(c_ty);
+                self.emit_entry_alloca(ssa_ty, self.ml.c_alignof(c_ty))
+            };
+            arg_constraints.push("=*m".to_owned());
+            args.push(ptr);
+            arg_types.push(SsaTypeTable::PTR);
+        }
+
+        // Pass 3: explicit inputs.
+        for (i, inp) in asm.inputs.iter().enumerate() {
+            let g_idx = num_out + i;
+            let llvm_idx = ret_out_count + args.len();
+            gcc_to_llvm[g_idx] = llvm_idx;
+            if let Some(n) = &inp.name {
+                name_to_llvm.insert(n.clone(), llvm_idx);
+            }
+            let trimmed = inp.constraint.trim();
+            if is_pure_mem_constraint(trimmed) {
+                let ptr = if let Some(lv) = self.try_lower_lvalue(&inp.expr) {
+                    lv.ptr
+                } else {
+                    let rv = self.lower_expr_rvalue(&inp.expr);
+                    let slot = self.emit_entry_alloca(rv.ssa_ty, self.ml.c_alignof(rv.c_ty));
+                    self.emit(
+                        SsaTypeTable::VOID,
+                        Inst::Store {
+                            ptr: slot,
+                            val: rv.val,
+                            align: self.ml.c_alignof(rv.c_ty),
+                            volatile: false,
+                            atomic: None,
+                        },
+                        Some(&inp.span),
+                    );
+                    slot
+                };
+                arg_constraints.push("*m".to_owned());
+                args.push(ptr);
+                arg_types.push(SsaTypeTable::PTR);
+            } else if let Some(tied) = parse_tied_constraint_ref(trimmed) {
+                let target_llvm = match tied {
+                    TiedRef::Index(gi) => out_llvm_idx
+                        .get(gi)
+                        .copied()
+                        .or_else(|| gcc_to_llvm.get(gi).copied())
+                        .unwrap_or(gi),
+                    TiedRef::Name(ref n) => name_to_llvm.get(n).copied().unwrap_or(0),
+                };
+                let rv = self.lower_expr_rvalue(&inp.expr);
+                let val = if let Some(&target_ty) = out_tys.get(target_llvm) {
+                    self.cast_to_ssa(
+                        rv,
+                        self.ml.checked.expr_type(inp.expr.expr_id),
+                        target_ty,
+                        Some(&inp.span),
+                    )
+                } else {
+                    rv.val
+                };
+                let val_ty = out_tys.get(target_llvm).copied().unwrap_or(rv.ssa_ty);
+                arg_constraints.push(target_llvm.to_string());
+                args.push(val);
+                arg_types.push(val_ty);
+            } else {
+                let rv = self.lower_expr_rvalue(&inp.expr);
+                arg_constraints.push(trimmed.to_owned());
+                args.push(rv.val);
+                arg_types.push(rv.ssa_ty);
+            }
+        }
+
+        // Pass 4: synthesized tied inputs for `+r` read-write outputs (appended after explicit inputs
+        // so explicit GCC operand indices never shift).
+        for (target_llvm, lv, _c_ty, sp) in tied_rw_inputs {
+            let rv = self.load_from_lvalue(&lv, &sp);
+            arg_constraints.push(target_llvm.to_string());
             args.push(rv.val);
             arg_types.push(rv.ssa_ty);
         }
+
+        // Pass 5: `asm goto` labels get indices right after outputs and all args.
+        for (i, lbl) in asm.goto_labels.iter().enumerate() {
+            let g_idx = num_out + num_in + i;
+            let llvm_idx = ret_out_count + args.len() + i;
+            gcc_to_llvm[g_idx] = llvm_idx;
+            name_to_llvm.insert(lbl.clone(), llvm_idx);
+        }
+
+        let mut constraints: Vec<String> = ret_constraints;
+        constraints.extend(arg_constraints);
         for clob in &asm.clobbers {
             constraints.push(format!("~{{{clob}}}"));
         }
+
+        let template = translate_gcc_asm_template(raw_template, &gcc_to_llvm, &name_to_llvm);
 
         let payload = InlineAsmPayload {
             template,
@@ -5901,10 +7825,22 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 indirect,
             });
             self.switch_to_block(normal);
+            self.store_asm_outputs(result, ret_ty, &out_lvs, &out_tys, &asm.span);
             return;
         }
 
         let res = self.emit(ret_ty, Inst::InlineAsm(payload), Some(&asm.span));
+        self.store_asm_outputs(res, ret_ty, &out_lvs, &out_tys, &asm.span);
+    }
+
+    fn store_asm_outputs(
+        &mut self,
+        res: ValueId,
+        ret_ty: SsaTypeId,
+        out_lvs: &[Option<LValue>],
+        out_tys: &[SsaTypeId],
+        span: &SourceSpan,
+    ) {
         if out_lvs.len() == 1 {
             if let Some(lv) = &out_lvs[0] {
                 self.emit(
@@ -5916,7 +7852,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         volatile: lv.is_volatile,
                         atomic: None,
                     },
-                    Some(&asm.span),
+                    Some(span),
                 );
             }
         } else if out_lvs.len() > 1 {
@@ -5929,7 +7865,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             agg_ty: ret_ty,
                             indices: vec![i as u32],
                         },
-                        Some(&asm.span),
+                        Some(span),
                     );
                     self.emit(
                         SsaTypeTable::VOID,
@@ -5940,7 +7876,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             volatile: lv.is_volatile,
                             atomic: None,
                         },
-                        Some(&asm.span),
+                        Some(span),
                     );
                 }
             }
@@ -6161,15 +8097,34 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         dst_ssa: SsaTypeId,
         span: Option<&SourceSpan>,
     ) -> ValueId {
-        if rv.ssa_ty == dst_ssa {
-            return rv.val;
-        }
         let dummy_span = SourceSpan {
             file: String::new(),
             start: 0,
             end: 0,
         };
         let sp = span.unwrap_or(&dummy_span);
+
+        // _Bool normalization (non-zero -> 1, zero -> 0).
+        // Must run BEFORE both the same-SSA-type fast path (P0 #3: char/u8 -> _Bool)
+        // and the complex-to-real extraction (P0 #5: _Complex -> _Bool must check im too).
+        if matches!(self.ml.checked.types.get(dst_c_ty).kind, CTypeKind::Bool)
+            && dst_ssa == SsaTypeTable::I8
+            && !matches!(self.ml.checked.types.get(rv.c_ty).kind, CTypeKind::Bool)
+        {
+            let b = self.value_to_i1(rv, sp);
+            return self.emit(
+                SsaTypeTable::I8,
+                Inst::ZExt {
+                    val: b,
+                    to: SsaTypeTable::I8,
+                },
+                Some(sp),
+            );
+        }
+
+        if rv.ssa_ty == dst_ssa {
+            return rv.val;
+        }
 
         // Complex <-> real / int / complex conversions.
         if self.ml.c_is_complex(dst_c_ty)
@@ -6179,8 +8134,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             let elem_ssa = self.ml.lower_value_type(elem_c);
             if self.ml.c_is_complex(rv.c_ty) {
                 let (re, im, src_et) = self.extract_complex(rv.val, rv.ssa_ty, sp);
-                let cre = self.cast_float_or_int(re, src_et, elem_ssa, false, sp);
-                let cim = self.cast_float_or_int(im, src_et, elem_ssa, false, sp);
+                let cre = self.cast_float_or_int(re, src_et, elem_ssa, false, true, sp);
+                let cim = self.cast_float_or_int(im, src_et, elem_ssa, false, true, sp);
                 return self.make_complex(dst_ssa, cre, cim, sp);
             }
             let re = self.cast_float_or_int(
@@ -6188,6 +8143,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 rv.ssa_ty,
                 elem_ssa,
                 self.ml.c_is_signed(rv.c_ty),
+                true,
                 sp,
             );
             let zero = self.emit(
@@ -6202,21 +8158,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
         if self.ml.c_is_complex(rv.c_ty) {
             let (re, _, src_et) = self.extract_complex(rv.val, rv.ssa_ty, sp);
-            return self.cast_float_or_int(re, src_et, dst_ssa, self.ml.c_is_signed(dst_c_ty), sp);
-        }
-
-        // _Bool normalization (non-zero -> 1, zero -> 0).
-        if matches!(self.ml.checked.types.get(dst_c_ty).kind, CTypeKind::Bool)
-            && dst_ssa == SsaTypeTable::I8
-        {
-            let b = self.value_to_i1(rv, sp);
-            return self.emit(
-                SsaTypeTable::I8,
-                Inst::ZExt {
-                    val: b,
-                    to: SsaTypeTable::I8,
-                },
-                Some(sp),
+            return self.cast_float_or_int(
+                re,
+                src_et,
+                dst_ssa,
+                self.ml.c_is_signed(rv.c_ty),
+                self.ml.c_is_signed(dst_c_ty),
+                sp,
             );
         }
 
@@ -6379,6 +8327,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         src_ssa: SsaTypeId,
         dst_ssa: SsaTypeId,
         src_signed: bool,
+        dst_signed: bool,
         span: &SourceSpan,
     ) -> ValueId {
         if src_ssa == dst_ssa {
@@ -6417,10 +8366,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 Some(span),
             )
         } else if src_f && !dst_f {
+            let op = if dst_signed {
+                FpCastOp::FpToSI
+            } else {
+                FpCastOp::FpToUI
+            };
             self.emit(
                 dst_ssa,
                 Inst::FpCast {
-                    op: FpCastOp::FpToSI,
+                    op,
                     val,
                     to: dst_ssa,
                 },
@@ -6556,7 +8510,26 @@ fn concat_string_lits(parts: &[StringLit]) -> (Vec<u8>, StringPrefix) {
     (bytes, prefix)
 }
 
-fn encode_c_string_bytes(bytes: &[u8], prefix: StringPrefix, types: &CTypeArena) -> Vec<u8> {
+fn encode_c_string_bytes(
+    bytes: &[u8],
+    prefix: StringPrefix,
+    types: &CTypeArena,
+    big_endian: bool,
+) -> Vec<u8> {
+    let push_u16 = |out: &mut Vec<u8>, v: u16| {
+        if big_endian {
+            out.extend_from_slice(&v.to_be_bytes());
+        } else {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    let push_u32 = |out: &mut Vec<u8>, v: u32| {
+        if big_endian {
+            out.extend_from_slice(&v.to_be_bytes());
+        } else {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    };
     match prefix {
         StringPrefix::None | StringPrefix::U8 => {
             let mut out = bytes.to_vec();
@@ -6566,47 +8539,58 @@ fn encode_c_string_bytes(bytes: &[u8], prefix: StringPrefix, types: &CTypeArena)
         StringPrefix::U16 => {
             let mut out = Vec::with_capacity((bytes.len() + 1) * 2);
             for &b in bytes {
-                out.extend_from_slice(&u16::from(b).to_le_bytes());
+                push_u16(&mut out, u16::from(b));
             }
-            out.extend_from_slice(&0u16.to_le_bytes());
+            push_u16(&mut out, 0);
             out
         }
         StringPrefix::U32 => {
             let mut out = Vec::with_capacity((bytes.len() + 1) * 4);
             for &b in bytes {
-                out.extend_from_slice(&u32::from(b).to_le_bytes());
+                push_u32(&mut out, u32::from(b));
             }
-            out.extend_from_slice(&0u32.to_le_bytes());
+            push_u32(&mut out, 0);
             out
         }
         StringPrefix::L => {
             if types.short_wchar {
                 let mut out = Vec::with_capacity((bytes.len() + 1) * 2);
                 for &b in bytes {
-                    out.extend_from_slice(&u16::from(b).to_le_bytes());
+                    push_u16(&mut out, u16::from(b));
                 }
-                out.extend_from_slice(&0u16.to_le_bytes());
+                push_u16(&mut out, 0);
                 out
             } else {
                 let mut out = Vec::with_capacity((bytes.len() + 1) * 4);
                 for &b in bytes {
-                    out.extend_from_slice(&u32::from(b).to_le_bytes());
+                    push_u32(&mut out, u32::from(b));
                 }
-                out.extend_from_slice(&0u32.to_le_bytes());
+                push_u32(&mut out, 0);
                 out
             }
         }
     }
 }
 
-fn write_bitfield_const(buf: &mut [u8], byte_off: usize, bit_off: u32, width: u32, val: u128) {
+fn write_bitfield_const(
+    buf: &mut [u8],
+    byte_off: usize,
+    bit_off: u32,
+    width: u32,
+    val: u128,
+    big_endian: bool,
+) {
     let w = width.min(64) as usize;
     let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
     let v = (val as u64) & mask;
     for i in 0..w {
         let bit_pos = bit_off as usize + i;
         let b_idx = byte_off + bit_pos / 8;
-        let b_bit = bit_pos % 8;
+        let b_bit = if big_endian {
+            7 - (bit_pos % 8)
+        } else {
+            bit_pos % 8
+        };
         if b_idx >= buf.len() {
             break;
         }
@@ -6625,25 +8609,178 @@ fn write_scalar_const_bytes(
     c_ty: CTypeId,
     cv: ConstVal,
     types: &CTypeArena,
+    big_endian: bool,
 ) {
     if byte_off >= buf.len() {
         return;
     }
     let avail = buf.len() - byte_off;
     let n = size.min(avail);
-    if types.is_float(c_ty) {
+    let val_bytes: Vec<u8> = if types.is_float(c_ty) {
         let f = cv.as_f64();
-        let bytes: Vec<u8> = if n == 4 {
-            (f as f32).to_le_bytes().to_vec()
+        if n == 4 {
+            let b = if big_endian {
+                (f as f32).to_be_bytes()
+            } else {
+                (f as f32).to_le_bytes()
+            };
+            b.to_vec()
         } else {
-            f.to_le_bytes().to_vec()
-        };
-        let copy_n = n.min(bytes.len());
-        buf[byte_off..byte_off + copy_n].copy_from_slice(&bytes[..copy_n]);
+            let b = if big_endian {
+                f.to_be_bytes()
+            } else {
+                f.to_le_bytes()
+            };
+            b.to_vec()
+        }
     } else {
-        let v = cv.as_u128().unwrap_or(0);
-        let bytes = v.to_le_bytes();
-        let copy_n = n.min(bytes.len());
-        buf[byte_off..byte_off + copy_n].copy_from_slice(&bytes[..copy_n]);
+        let raw = if matches!(types.get(c_ty).kind, CTypeKind::Bool) {
+            u128::from(cv.is_nonzero())
+        } else {
+            cv.as_u128().unwrap_or(0)
+        };
+        if big_endian {
+            let full = raw.to_be_bytes();
+            let start = full.len().saturating_sub(n);
+            full[start..].to_vec()
+        } else {
+            raw.to_le_bytes().to_vec()
+        }
+    };
+    let copy_n = n.min(val_bytes.len());
+    buf[byte_off..byte_off + copy_n].copy_from_slice(&val_bytes[..copy_n]);
+}
+
+/// Returns `true` when a GCC constraint string describes a pure indirect memory operand
+/// (e.g. `"m"`, `"=m"`, `"+m"`, `"=o"`, `"Q"`, `"V"` without register alternatives).
+fn is_pure_mem_constraint(constraint: &str) -> bool {
+    let mut saw_mem = false;
+    let mut saw_other = false;
+    let mut chars = constraint.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '=' | '+' | '&' | '%' | '#' | '*' => {}
+            '{' => {
+                // Register name constraint like `{rax}`.
+                saw_other = true;
+                for ch in chars.by_ref() {
+                    if ch == '}' {
+                        break;
+                    }
+                }
+            }
+            'm' | 'o' | 'V' | 'Q' => saw_mem = true,
+            ',' => {}
+            _ => saw_other = true,
+        }
     }
+    saw_mem && !saw_other
+}
+
+/// Parses a pure numeric or `[name]` tied-operand constraint reference.
+fn parse_tied_constraint_ref(constraint: &str) -> Option<TiedRef> {
+    let s = constraint.trim();
+    if let Some(inner) = s.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        if !inner.is_empty() {
+            return Some(TiedRef::Name(inner.to_owned()));
+        }
+    }
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<usize>().ok().map(TiedRef::Index);
+    }
+    None
+}
+
+enum TiedRef {
+    Index(usize),
+    Name(String),
+}
+
+/// Translates GCC inline asm template escapes to LLVM inline asm syntax.
+///
+/// Handles `%%reg` -> `%reg`, `%=` -> `${:uid}`, `%[name]` -> `$<idx>`,
+/// `%lN` / `%l[name]` -> `${<idx>:l}`, `%<mod>N` / `%<mod>[name]` -> `${<idx>:<mod>}`,
+/// and `%N` -> `$<idx>`.
+fn translate_gcc_asm_template(
+    template: &str,
+    gcc_to_llvm: &[usize],
+    name_to_llvm: &BTreeMap<String, usize>,
+) -> String {
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' || i + 1 >= bytes.len() {
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        let next = bytes[i + 1];
+        if next == b'%' {
+            out.push('%');
+            i += 2;
+            continue;
+        }
+        if next == b'=' {
+            out.push_str("${:uid}");
+            i += 2;
+            continue;
+        }
+        if next == b'[' {
+            if let Some(end) = template[i + 2..].find(']') {
+                let name = &template[i + 2..i + 2 + end];
+                if let Some(&idx) = name_to_llvm.get(name) {
+                    out.push('$');
+                    out.push_str(&idx.to_string());
+                    i += 2 + end + 1;
+                    continue;
+                }
+            }
+            out.push('%');
+            i += 1;
+            continue;
+        }
+        if next.is_ascii_digit() {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if let Ok(g_idx) = template[i + 1..j].parse::<usize>() {
+                let l_idx = gcc_to_llvm.get(g_idx).copied().unwrap_or(g_idx);
+                out.push('$');
+                out.push_str(&l_idx.to_string());
+                i = j;
+                continue;
+            }
+        }
+        // Modifier letter followed by `[name]` or digits (e.g. `%l1`, `%l[lbl]`, `%w0`, `%b0`, `%k0`, `%q0`, `%c0`).
+        if next.is_ascii_alphabetic() && i + 2 < bytes.len() {
+            let mod_ch = next as char;
+            let after = bytes[i + 2];
+            if after == b'[' {
+                if let Some(end) = template[i + 3..].find(']') {
+                    let name = &template[i + 3..i + 3 + end];
+                    if let Some(&idx) = name_to_llvm.get(name) {
+                        out.push_str(&format!("${{{idx}:{mod_ch}}}"));
+                        i += 3 + end + 1;
+                        continue;
+                    }
+                }
+            } else if after.is_ascii_digit() {
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if let Ok(g_idx) = template[i + 2..j].parse::<usize>() {
+                    let l_idx = gcc_to_llvm.get(g_idx).copied().unwrap_or(g_idx);
+                    out.push_str(&format!("${{{l_idx}:{mod_ch}}}"));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        out.push('%');
+        i += 1;
+    }
+    out
 }

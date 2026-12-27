@@ -836,3 +836,965 @@ int compute(int a, int b) {
     let m2 = lower_src("det", "det.c", src, CStandard::Gnu11);
     assert_eq!(dump_ssa_module(m1.data()), dump_ssa_module(m2.data()));
 }
+
+fn lower_src_target(
+    triple: &str,
+    module_id: &str,
+    file: &str,
+    src: &str,
+    standard: CStandard,
+) -> SsaModule<Verified> {
+    let t = TargetSpec::from_triple(triple).expect("supported target triple");
+    let pp_cfg = PreprocConfig::new(t, standard);
+    let pp = preprocess(file, src, &pp_cfg, &MemoryHeaderProvider::default());
+    assert!(
+        !pp.diagnostics.has_errors(),
+        "preproc errors in {file}:\n{:#?}",
+        pp.diagnostics.items()
+    );
+    let parsed =
+        parse_translation_unit_with_pragmas(&pp.tokens, &pp.pragma_visibilities, t, standard);
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "parse errors in {file}:\n{:#?}",
+        parsed.diagnostics.items()
+    );
+    let mut sema_cfg = CSemaConfig::new(t, standard);
+    sema_cfg.pragma_packs = pp.pragma_packs;
+    sema_cfg.macro_origins = extract_macro_origins(&pp.tokens);
+    let checked = check_parsed(&parsed, &sema_cfg);
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "sema errors in {file}:\n{:#?}",
+        checked.diagnostics.items()
+    );
+    let lower_cfg = CLowerConfig {
+        module_id: module_id.to_owned(),
+        source_file: Some(file.to_owned()),
+        target: t,
+        standard,
+        freestanding: false,
+    };
+    let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
+    let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut diags);
+    assert!(
+        !diags.has_errors(),
+        "lower/verify errors in {file}:\n{:#?}",
+        diags.items()
+    );
+    lowered.expect("expected verified SsaModule")
+}
+
+fn all_insts(func: &utiny_ir::ssa::SsaFunction) -> Vec<&utiny_ir::ssa::InstNode> {
+    func.blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .collect()
+}
+
+#[test]
+fn test_v2_c_low_p0_01_signed_add_overflow_no_inversion() {
+    let src = r#"
+int ovf_add(int a, int b) {
+    int r = 0;
+    return __builtin_add_overflow(a, b, &r);
+}
+"#;
+    let m = lower_src("p0_01", "p0_01.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "ovf_add");
+    let insts = all_insts(f);
+    // Must compute b_neg ^ r_lt_a directly and ZExt THAT xor result to I8 — NO trailing xor 1!
+    let zext_node = insts
+        .iter()
+        .copied()
+        .find(|n| matches!(n.inst, Inst::ZExt { to, .. } if to == utiny_ir::ssa::SsaTypeTable::I8))
+        .expect("expected ZExt to I8");
+    let Inst::ZExt { val: ovf_val, .. } = zext_node.inst else {
+        unreachable!();
+    };
+    let ovf_def = insts
+        .iter()
+        .copied()
+        .find(|n| n.result == ovf_val)
+        .expect("ovf_i1 definition");
+    let Inst::BinOp {
+        op: BinOp::Xor,
+        lhs,
+        rhs,
+    } = ovf_def.inst
+    else {
+        panic!(
+            "expected ovf_i1 to be Xor(b_neg, r_lt_a), got {:?}\n{m}",
+            ovf_def.inst
+        );
+    };
+    let lhs_def = insts.iter().find(|n| n.result == lhs).expect("lhs def");
+    let rhs_def = insts.iter().find(|n| n.result == rhs).expect("rhs def");
+    assert!(
+        matches!(
+            (&lhs_def.inst, &rhs_def.inst),
+            (
+                Inst::ICmp {
+                    pred: ICmpPred::Slt,
+                    ..
+                },
+                Inst::ICmp {
+                    pred: ICmpPred::Slt,
+                    ..
+                }
+            )
+        ),
+        "signed add overflow must be Xor(ICmp::Slt, ICmp::Slt) with NO trailing xor 1, got lhs={:?}, rhs={:?}\n{m}",
+        lhs_def.inst,
+        rhs_def.inst
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_02_signed_mul_overflow_guards_neg1_int_min() {
+    let src = r#"
+int ovf_mul(int a, int b) {
+    int r = 0;
+    return __builtin_mul_overflow(a, b, &r);
+}
+"#;
+    let m = lower_src("p0_02", "p0_02.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "ovf_mul");
+    let insts = all_insts(f);
+    // Must compare against -1 and INT_MIN (0x8000_0000 for i32) to guard SDiv(INT_MIN, -1).
+    let has_neg1 = insts.iter().any(|n| {
+        matches!(
+            n.inst,
+            Inst::ConstInt { value, .. } if value == 0xFFFF_FFFF
+        )
+    });
+    let has_int_min = insts.iter().any(|n| {
+        matches!(
+            n.inst,
+            Inst::ConstInt { value, .. } if value == 0x8000_0000
+        )
+    });
+    assert!(
+        has_neg1 && has_int_min,
+        "signed mul overflow must guard a == -1 && b == INT_MIN (has_neg1={has_neg1}, has_int_min={has_int_min})\n{m}"
+    );
+    // If SDiv is emitted, its divisor MUST be selected with a guard covering neg1_min (not just a != 0).
+    if let Some(sdiv) = insts.iter().find(|n| {
+        matches!(
+            n.inst,
+            Inst::BinOp {
+                op: BinOp::SDiv,
+                ..
+            }
+        )
+    }) {
+        let Inst::BinOp { rhs, .. } = sdiv.inst else {
+            unreachable!();
+        };
+        let sel = insts.iter().find(|n| n.result == rhs).expect("divisor def");
+        let Inst::Select { cond, .. } = sel.inst else {
+            panic!(
+                "SDiv divisor must come from guarded Select, got {:?}\n{m}",
+                sel.inst
+            );
+        };
+        let cond_def = insts.iter().find(|n| n.result == cond).expect("cond def");
+        assert!(
+            matches!(cond_def.inst, Inst::BinOp { op: BinOp::And, .. }),
+            "SDiv Select condition must combine a != 0 AND !(a == -1 && b == INT_MIN), got {:?}\n{m}",
+            cond_def.inst
+        );
+    }
+}
+
+#[test]
+fn test_v2_c_low_p0_03_bool_normalize_from_i8() {
+    let src = r#"
+_Bool from_uchar(unsigned char c) {
+    _Bool b = c;
+    return b;
+}
+_Bool cast_char(char x) {
+    return (_Bool)x;
+}
+"#;
+    let m = lower_src("p0_03", "p0_03.c", src, CStandard::Gnu11);
+    for fname in ["from_uchar", "cast_char"] {
+        let f = find_func(&m, fname);
+        assert!(
+            any_inst(f, |i| matches!(
+                i,
+                Inst::ICmp {
+                    pred: ICmpPred::Ne,
+                    ..
+                }
+            )),
+            "expected ICmp(Ne, val, 0) for _Bool normalization in {fname}:\n{m}"
+        );
+        assert!(
+            any_inst(f, |i| matches!(
+                i,
+                Inst::ZExt { to, .. } if *to == utiny_ir::ssa::SsaTypeTable::I8
+            )),
+            "expected ZExt to I8 for _Bool normalization in {fname}:\n{m}"
+        );
+    }
+}
+
+#[test]
+fn test_v2_c_low_p0_04_call_casts_to_param_type_direct_and_indirect() {
+    let src = r#"
+int fi(int x) { return x; }
+int gb(_Bool b) { return b; }
+int hc(_Complex double c) { return (int)c; }
+
+int call_direct(int (*pfi)(int), int (*pgb)(_Bool), int (*phc)(_Complex double)) {
+    return fi(-1.5) + gb(5) + hc(3.0) + pfi(-2.5) + pgb(7) + phc(4.0);
+}
+"#;
+    let m = lower_src("p0_04", "p0_04.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "call_direct");
+    let fptosi_count = all_insts(f)
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.inst,
+                Inst::FpCast {
+                    op: FpCastOp::FpToSI,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(
+        fptosi_count >= 2,
+        "expected >=2 FpToSI casts (direct + indirect), got {fptosi_count}:\n{m}"
+    );
+    let bool_cmp_count = all_insts(f)
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.inst,
+                Inst::ICmp {
+                    pred: ICmpPred::Ne,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(
+        bool_cmp_count >= 2,
+        "expected >=2 ICmp(Ne, val, 0) for _Bool args (direct + indirect), got {bool_cmp_count}:\n{m}"
+    );
+    // Complex double arg must construct a 2-field struct (2 stores of f64 into complex slot).
+    let complex_f64_stores = all_insts(f)
+        .iter()
+        .filter(|n| {
+            if let Inst::Store { val, .. } = n.inst {
+                f.values.get(val.0).map(|d| d.ty) == Some(utiny_ir::ssa::SsaTypeTable::F64)
+            } else {
+                false
+            }
+        })
+        .count();
+    assert!(
+        complex_f64_stores >= 4,
+        "expected >=4 f64 stores building 2 _Complex double args (direct + indirect), got {complex_f64_stores}:\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_05_complex_to_bool_checks_both_parts() {
+    let src = r#"
+_Bool complex_truth(_Complex double c) {
+    return (_Bool)c;
+}
+"#;
+    let m = lower_src("p0_05", "p0_05.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "complex_truth");
+    let fcmp_count = all_insts(f)
+        .iter()
+        .filter(|n| matches!(n.inst, Inst::FCmp { .. }))
+        .count();
+    assert!(
+        fcmp_count >= 2,
+        "expected >=2 FCmp checks (re != 0 || im != 0) for (_Bool)_Complex, got {fcmp_count}:\n{m}"
+    );
+    assert!(
+        any_inst(f, |i| matches!(i, Inst::BinOp { op: BinOp::Or, .. })),
+        "expected Or combining real and imag checks:\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_06_store_bitfield_sign_extends() {
+    let src = r#"
+struct S { int x : 3; };
+int assign_bf(struct S *s) {
+    return (s->x = -1);
+}
+"#;
+    let m = lower_src("p0_06", "p0_06.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "assign_bf");
+    assert!(
+        any_inst(f, |i| matches!(
+            i,
+            Inst::BinOp {
+                op: BinOp::AShr,
+                ..
+            } | Inst::SExt { .. }
+        )),
+        "expected AShr/SExt sign extension on signed bitfield store result:\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_07_cmpxchg_stores_expected_only_on_failure() {
+    let src = r#"
+int cas(int *p, int *expected, int desired) {
+    return __atomic_compare_exchange_n(p, expected, desired, 0, 5, 2);
+}
+"#;
+    let m = lower_src("p0_07", "p0_07.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "cas");
+    assert!(
+        any_term(f, |t| matches!(t, Term::CondBr { .. })),
+        "expected CondBr guarding *expected store on cmpxchg failure:\n{m}"
+    );
+    let cmpxchg_bb = f
+        .blocks
+        .iter()
+        .find(|(_, b)| {
+            b.insts
+                .iter()
+                .any(|n| matches!(n.inst, Inst::CmpXchg { .. }))
+        })
+        .map(|(id, _)| id)
+        .expect("block containing CmpXchg");
+    let exp_param = f.params[1].value;
+    let stores_to_exp_in_same_bb = f.blocks.get(cmpxchg_bb).unwrap().insts.iter().any(|n| {
+        if let Inst::Store { ptr, .. } = n.inst {
+            // Check not storing to exp_param directly or its alloca copy in same block as CmpXchg.
+            ptr == exp_param
+                || f.blocks
+                    .get(cmpxchg_bb)
+                    .unwrap()
+                    .insts
+                    .iter()
+                    .any(|ld| ld.result == ptr && matches!(ld.inst, Inst::Load { .. }))
+        } else {
+            false
+        }
+    });
+    assert!(
+        !stores_to_exp_in_same_bb,
+        "*expected must NOT be stored unconditionally in the CmpXchg block:\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_08_09_inline_asm_empty_rewrite_mem_and_goto_outputs() {
+    let src = r#"
+int empty_tied(int y) {
+    int x = 0;
+    __asm__("" : "=r"(x) : "0"(y));
+    return x;
+}
+
+int rw_and_named(int x, int y) {
+    int out = 0;
+    __asm__ volatile ("addl %[rhs], %0" : "+r"(x), "=r"(out) : [rhs] "r"(y) : "cc");
+    __asm__ volatile ("movl %%eax, %0" : "=m"(out) : "m"(y));
+    return x + out;
+}
+
+int goto_with_out(int x) {
+    int out = 0;
+    __asm__ goto ("addl %1, %0; jz %l2" : "=r"(out) : "r"(x) : "cc" : zero);
+    return out;
+zero:
+    return -1;
+}
+"#;
+    let m = lower_src("p0_08_09", "p0_08_09.c", src, CStandard::Gnu11);
+
+    let et = find_func(&m, "empty_tied");
+    let et_has_asm_or_store = any_inst(et, |i| matches!(i, Inst::InlineAsm(_)))
+        || all_insts(et)
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Store { .. }))
+            .count()
+            >= 3;
+    assert!(
+        et_has_asm_or_store,
+        "empty asm with outputs/tied input must NOT drop output:\n{m}"
+    );
+
+    let rn = find_func(&m, "rw_and_named");
+    let asms: Vec<_> = all_insts(rn)
+        .into_iter()
+        .filter_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert!(asms.len() >= 2, "expected 2 InlineAsm insts:\n{m}");
+    assert!(
+        asms[0].template.contains("$1") || asms[0].template.contains("$2"),
+        "expected %[rhs] translated to LLVM $N, got {:?}\n{m}",
+        asms[0].template
+    );
+    assert!(
+        !asms[0].template.contains("%[rhs]") && !asms[0].template.contains("%0"),
+        "GCC syntax leaked into LLVM template: {:?}",
+        asms[0].template
+    );
+    assert!(
+        asms[0].constraints.contains("=r") && asms[0].constraints.contains(",0"),
+        "expected +r rewritten to =r + tied input 0, got {:?}",
+        asms[0].constraints
+    );
+    assert!(
+        asms[1].template.contains("%eax") && !asms[1].template.contains("%%eax"),
+        "expected %%eax -> %eax, got {:?}",
+        asms[1].template
+    );
+    assert!(
+        asms[1].constraints.contains("=*m") && asms[1].constraints.contains("*m"),
+        "expected memory constraints rewritten to =*m / *m, got {:?}",
+        asms[1].constraints
+    );
+
+    let go = find_func(&m, "goto_with_out");
+    let normal_bb = go
+        .blocks
+        .iter()
+        .find_map(|(_, b)| match &b.term {
+            Term::CallBr { normal, asm, .. } => {
+                assert!(
+                    asm.template.contains("${2:l}") && asm.template.contains("$0"),
+                    "expected asm goto template translated to LLVM syntax, got {:?}",
+                    asm.template
+                );
+                Some(*normal)
+            }
+            _ => None,
+        })
+        .expect("CallBr terminator");
+    assert!(
+        go.blocks
+            .get(normal_bb.0)
+            .unwrap()
+            .insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::Store { .. })),
+        "asm goto must store outputs on the normal path:\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_10_nested_designated_init_merges_global_and_local() {
+    let src = r#"
+struct Inner { int x, y; };
+struct S { struct Inner a; };
+struct S g_s = { .a.x = 1, .a.y = 2 };
+int g_m[2][2] = { [0][0] = 1, [0][1] = 2 };
+
+int local_merge(void) {
+    struct S s = { .a.x = 1, .a.y = 2 };
+    int m[2][2] = { [0][0] = 1, [0][1] = 2 };
+    return s.a.x + s.a.y + m[0][0] + m[0][1];
+}
+"#;
+    let m = lower_src("p0_10", "p0_10.c", src, CStandard::Gnu11);
+    let gs = find_global(&m, "g_s");
+    match &gs.init {
+        GlobalInit::Aggregate(fields) => match &fields[0] {
+            GlobalInit::Aggregate(inner) => {
+                assert!(
+                    matches!(inner[0], GlobalInit::Int { value: 1, .. }),
+                    "lost .a.x: {gs:?}"
+                );
+                assert!(
+                    matches!(inner[1], GlobalInit::Int { value: 2, .. }),
+                    "lost .a.y: {gs:?}"
+                );
+            }
+            other => panic!("expected inner Aggregate, got {other:?}"),
+        },
+        other => panic!("expected Aggregate for g_s, got {other:?}"),
+    }
+    let gm = find_global(&m, "g_m");
+    match &gm.init {
+        GlobalInit::Aggregate(rows) => match &rows[0] {
+            GlobalInit::Aggregate(cols) => {
+                assert!(
+                    matches!(cols[0], GlobalInit::Int { value: 1, .. }),
+                    "lost [0][0]: {gm:?}"
+                );
+                assert!(
+                    matches!(cols[1], GlobalInit::Int { value: 2, .. }),
+                    "lost [0][1]: {gm:?}"
+                );
+            }
+            other => panic!("expected row Aggregate, got {other:?}"),
+        },
+        other => panic!("expected Aggregate for g_m, got {other:?}"),
+    }
+    let lf = find_func(&m, "local_merge");
+    // Must only memset each local object ONCE (2 total), NOT re-memset on every nested designator!
+    let memset_count = all_insts(lf)
+        .iter()
+        .filter(|n| matches!(n.inst, Inst::Memset { .. }))
+        .count();
+    assert_eq!(
+        memset_count, 2,
+        "local nested designated init must zero-fill each object once without wiping siblings (got {memset_count}):\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_11_packed_global_preserves_pointer_relocation() {
+    let src = r#"
+int g = 42;
+struct __attribute__((packed)) P { int a; int *p; };
+struct P p = { 1, &g };
+union U { long x; int *p; };
+union U u = { .p = &g };
+struct B { int x : 3; int *p; };
+struct B b = { 1, &g };
+"#;
+    let m = lower_src("p0_11", "p0_11.c", src, CStandard::Gnu11);
+    fn contains_sym_addr(init: &GlobalInit) -> bool {
+        match init {
+            GlobalInit::SymbolAddr(_) => true,
+            GlobalInit::Aggregate(items) => items.iter().any(contains_sym_addr),
+            _ => false,
+        }
+    }
+    for name in ["p", "u", "b"] {
+        let g = find_global(&m, name);
+        assert!(
+            contains_sym_addr(&g.init),
+            "global `{name}` must preserve SymbolAddr relocation, got {:?}\n{m}",
+            g.init
+        );
+    }
+}
+
+#[test]
+fn test_v2_c_low_p0_12_braced_string_and_brace_elision() {
+    let src = r#"
+struct S { int a[2]; int b; };
+int g_a[2][2] = { 1, 2, 3, 4 };
+struct S g_s = { 1, 2, 3 };
+char g_c[6] = {"hi"};
+
+int local_inits(void) {
+    char s[6] = {"hi"};
+    int a[2][2] = { 1, 2, 3, 4 };
+    struct S st = { 1, 2, 3 };
+    return s[0] + a[1][1] + st.a[1] + st.b;
+}
+"#;
+    let m = lower_src("p0_12", "p0_12.c", src, CStandard::Gnu11);
+    let gc = find_global(&m, "g_c");
+    assert!(
+        matches!(&gc.init, GlobalInit::Bytes(b) if b == b"hi\0\0\0\0"),
+        "expected braced string literal bytes for g_c, got {:?}",
+        gc.init
+    );
+    let ga = find_global(&m, "g_a");
+    match &ga.init {
+        GlobalInit::Aggregate(rows) => {
+            assert!(
+                matches!(&rows[0], GlobalInit::Aggregate(c) if matches!(c[0], GlobalInit::Int { value: 1, .. }) && matches!(c[1], GlobalInit::Int { value: 2, .. }))
+            );
+            assert!(
+                matches!(&rows[1], GlobalInit::Aggregate(c) if matches!(c[0], GlobalInit::Int { value: 3, .. }) && matches!(c[1], GlobalInit::Int { value: 4, .. }))
+            );
+        }
+        other => panic!("expected Aggregate for g_a, got {other:?}"),
+    }
+    let gs = find_global(&m, "g_s");
+    match &gs.init {
+        GlobalInit::Aggregate(fields) => {
+            assert!(
+                matches!(&fields[0], GlobalInit::Aggregate(c) if matches!(c[0], GlobalInit::Int { value: 1, .. }) && matches!(c[1], GlobalInit::Int { value: 2, .. }))
+            );
+            assert!(matches!(fields[1], GlobalInit::Int { value: 3, .. }));
+        }
+        other => panic!("expected Aggregate for g_s, got {other:?}"),
+    }
+    let lf = find_func(&m, "local_inits");
+    assert!(
+        any_inst(lf, |i| matches!(i, Inst::Memcpy { .. })),
+        "local char s[6] = {{\"hi\"}}; must memcpy string bytes:\n{m}"
+    );
+    let store_i32_count = all_insts(lf)
+        .iter()
+        .filter(|n| {
+            matches!(n.inst, Inst::Store { val, .. } if lf.values.get(val.0).map(|d| d.ty) == Some(utiny_ir::ssa::SsaTypeTable::I32))
+        })
+        .count();
+    assert!(
+        store_i32_count >= 7,
+        "expected 7 i32 stores for brace-elided a[2][2] (4) + st (3), got {store_i32_count}:\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p0_13_14_alloca_vla_and_va_ops() {
+    let src = r#"
+void *dyn_alloca(int n) {
+    return __builtin_alloca(n);
+}
+
+int vla_fn(int n) {
+    int a[n];
+    a[0] = n;
+    return a[0];
+}
+
+int va_fn(int n, ...) {
+    __builtin_va_list ap, ap2;
+    __builtin_va_start(ap, n);
+    __builtin_va_copy(ap2, ap);
+    int v = __builtin_va_arg(ap, int);
+    __builtin_va_end(ap2);
+    __builtin_va_end(ap);
+    return v;
+}
+"#;
+    let m = lower_src("p0_13_14", "p0_13_14.c", src, CStandard::Gnu11);
+
+    let da = find_func(&m, "dyn_alloca");
+    assert!(
+        any_inst(da, |i| matches!(
+            i,
+            Inst::Alloca {
+                ty,
+                align: 16,
+                count: Some(_),
+            } if *ty == utiny_ir::ssa::SsaTypeTable::I8
+        )),
+        "expected dynamic Alloca {{ ty: I8, align: 16, count: Some(_) }} for __builtin_alloca:\n{m}"
+    );
+
+    let vf = find_func(&m, "vla_fn");
+    assert!(
+        any_inst(vf, |i| matches!(
+            i,
+            Inst::Alloca {
+                ty,
+                count: Some(_),
+                ..
+            } if *ty == utiny_ir::ssa::SsaTypeTable::I32
+        )),
+        "expected dynamic Alloca {{ ty: I32, count: Some(_) }} for VLA:\n{m}"
+    );
+
+    let va = find_func(&m, "va_fn");
+    assert!(any_inst(va, |i| matches!(
+        i,
+        Inst::VaCtl {
+            op: utiny_ir::ssa::VaOp::Start,
+            ..
+        }
+    )));
+    assert!(any_inst(va, |i| matches!(
+        i,
+        Inst::VaCtl {
+            op: utiny_ir::ssa::VaOp::Copy,
+            ..
+        }
+    )));
+    assert!(any_inst(va, |i| matches!(
+        i,
+        Inst::VaCtl {
+            op: utiny_ir::ssa::VaOp::End,
+            ..
+        }
+    )));
+    assert!(any_inst(
+        va,
+        |i| matches!(i, Inst::VaArg { ty, .. } if *ty == utiny_ir::ssa::SsaTypeTable::I32)
+    ));
+}
+
+#[test]
+fn test_v2_c_low_p1_builtins_atomics_and_misc() {
+    let src = r#"
+typedef int wchar_t;
+__asm__(".globl test_mod_asm");
+
+_Bool g_bool = 5;
+int g_unsized[] = { [5] = 10 };
+wchar_t g_ws[] = L"hi";
+inline __attribute__((gnu_inline)) int non_ext_gnu_inl(int x) { return x; }
+
+int g_val = 1;
+int *g_ptr = &(struct { int v; }){ 7 }.v;
+void *g_cl = &(struct { int a; int b; }){ 1, 2 };
+
+int more_builtins(int a, int b, int *p, int *ret, int *valp, int *exp, int *des,
+                  const char *s1, const char *s2, void *dst, const void *src,
+                  void **pp, volatile struct { int x : 4; } *vbf) {
+    int op = __builtin_add_overflow_p(a, b, (signed char)0);
+    int op2 = __builtin_sub_overflow_p(a, b, (int)0);
+    int op3 = __builtin_mul_overflow_p(a, b, (int)0);
+    int ovr_wide_r = 0;
+    int ovr_wide = __builtin_add_overflow(300, 1, (unsigned char *)&ovr_wide_r);
+    int c1 = __builtin_constant_p(123);
+    int fn1 = __atomic_fetch_nand(p, b, 5);
+    int fn2 = __atomic_nand_fetch(p, b, 5);
+    int sn1 = __sync_fetch_and_nand(p, b);
+    int sn2 = __sync_nand_and_fetch(p, b);
+    __atomic_load(p, ret, 2);
+    __atomic_store(p, valp, 3);
+    int ace = __atomic_compare_exchange(p, exp, des, 0, 5, 2);
+    __sync_lock_release(p);
+    void *oldp = __atomic_fetch_add(pp, 8, 5);
+    void *exp_p = __atomic_exchange_n(pp, dst, 5);
+    __builtin_memmove(dst, src, 4);
+    int pop = __builtin_popcountll(-1);
+    unsigned long sl = __builtin_strlen(s1);
+    int sc = __builtin_strcmp(s1, s2);
+    int snc = __builtin_strncmp(s1, s2, 3);
+    int mc = __builtin_memcmp(dst, src, 4);
+    unsigned long os = __builtin_object_size(dst, 0);
+    vbf->x = 3;
+    int vbfr = vbf->x;
+    unsigned int fu = (unsigned int)1.5;
+    _Complex double c = 1.5 + 0.0i;
+    unsigned int cu = (unsigned int)c;
+    int empty_sc = {};
+    wchar_t ws[] = L"hi";
+    return op + op2 + op3 + ovr_wide + c1 + fn1 + fn2 + sn1 + sn2 + ace
+        + (oldp != 0) + (exp_p != 0) + pop + (int)sl + sc + snc + mc + (int)os + vbfr
+        + (int)fu + (int)cu + empty_sc + (int)ws[0];
+}
+
+int ptr_diff_test(int *a, int *b) {
+    return (int)(a - b);
+}
+
+int switch_promote(signed char c) {
+    switch (c) {
+        case -1: return 10;
+        case 5 ... 2: return 20;
+        default: return 30;
+    }
+}
+"#;
+    let m = lower_src("p1", "p1.c", src, CStandard::Gnu11);
+
+    // P1 #11: module_asm
+    assert!(
+        m.data()
+            .module_asm
+            .iter()
+            .any(|s| s.contains("test_mod_asm")),
+        "expected module_asm entry, got {:?}",
+        m.data().module_asm
+    );
+
+    // P1 #9: global _Bool normalized to 1
+    let gb = find_global(&m, "g_bool");
+    assert!(
+        matches!(gb.init, GlobalInit::Int { value: 1, .. }),
+        "expected g_bool = 1, got {:?}",
+        gb.init
+    );
+
+    // P1 #18: unsized global array with designator has length 6
+    let gu = find_global(&m, "g_unsized");
+    match m.types().get(gu.ty) {
+        Some(SsaType::Array { len, .. }) => assert_eq!(*len, 6, "expected len 6 for g_unsized"),
+        other => panic!("expected Array for g_unsized, got {other:?}"),
+    }
+
+    // P1 #13: wide string global uses code-unit elements (len == 3 for L"hi")
+    let gws = find_global(&m, "g_ws");
+    match m.types().get(gws.ty) {
+        Some(SsaType::Array { elem, len }) => {
+            assert_eq!(*len, 3, "expected 3 wide chars for L\"hi\"");
+            assert_eq!(m.types().int_bits(*elem), Some(32));
+        }
+        other => panic!("expected wide Array for g_ws, got {other:?}"),
+    }
+
+    // P1 #15: non-extern inline gnu_inline keeps External linkage
+    let negi = find_func(&m, "non_ext_gnu_inl");
+    assert_eq!(negi.linkage, Linkage::External);
+
+    // P1 #10: global compound literal address
+    let gcl = find_global(&m, "g_cl");
+    assert!(
+        matches!(gcl.init, GlobalInit::SymbolAddr(_)),
+        "g_cl: {:?}",
+        gcl.init
+    );
+
+    let mb = find_func(&m, "more_builtins");
+    // P1 #7: __builtin_memmove uses allow_overlap: true
+    assert!(
+        any_inst(mb, |i| matches!(
+            i,
+            Inst::Memcpy {
+                allow_overlap: true,
+                ..
+            }
+        )),
+        "expected memmove with allow_overlap: true:\n{m}"
+    );
+    // P1 #3: __builtin_constant_p(123) -> 1 (not 0)
+    // Check there's a call to strlen, strcmp, strncmp, memcmp (P1 #1)
+    let called_names: Vec<&str> = all_insts(mb)
+        .iter()
+        .filter_map(|n| match n.inst {
+            Inst::Call { callee, .. } => Some(m.functions().get(callee.0).unwrap().name.as_str()),
+            _ => None,
+        })
+        .collect();
+    for libfn in ["strlen", "strcmp", "strncmp", "memcmp"] {
+        assert!(
+            called_names.contains(&libfn),
+            "expected call to {libfn}, got {called_names:?}"
+        );
+    }
+    // P1 #8: __builtin_popcountll(-1) must sign-extend -1 (SExt) instead of ZExt
+    assert!(any_inst(mb, |i| matches!(i, Inst::SExt { .. })));
+    // P1 #12: volatile bitfield must emit volatile load & store
+    assert!(any_inst(mb, |i| matches!(
+        i,
+        Inst::Load { volatile: true, .. }
+    )));
+    assert!(any_inst(mb, |i| matches!(
+        i,
+        Inst::Store { volatile: true, .. }
+    )));
+    // P1 #19: FpToUI used for unsigned destination (both float->uint and complex->uint)
+    let fptoui_count = all_insts(mb)
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.inst,
+                Inst::FpCast {
+                    op: FpCastOp::FpToUI,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(
+        fptoui_count >= 2,
+        "expected >=2 FpToUI casts (including complex->unsigned), got {fptoui_count}:\n{m}"
+    );
+    // P1 #20: __atomic_fetch_add on pointer uses PtrToInt + AtomicRmw + IntToPtr
+    assert!(any_inst(mb, |i| matches!(i, Inst::PtrToInt { .. })));
+    assert!(any_inst(mb, |i| matches!(i, Inst::IntToPtr { .. })));
+
+    // P1 #16: wasm32 ptr diff uses I32
+    let wm = lower_src_target(
+        "wasm32-unknown-unknown",
+        "p1_wasm",
+        "p1_wasm.c",
+        "int pd(int *a, int *b) { return (int)(a - b); }",
+        CStandard::Gnu11,
+    );
+    let pd = find_func(&wm, "pd");
+    assert!(
+        any_inst(
+            pd,
+            |i| matches!(i, Inst::PtrToInt { to, .. } if *to == utiny_ir::ssa::SsaTypeTable::I32)
+        ),
+        "wasm32 ptr diff must use I32:\n{wm}"
+    );
+}
+
+#[test]
+fn test_v2_c_low_p1_03_constant_p_evaluates_to_one() {
+    let src = "int f(void) { return __builtin_constant_p(123); }\n";
+    let m = lower_src("cp", "cp.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "f");
+    let ret_val = f
+        .blocks
+        .iter()
+        .find_map(|(_, b)| match b.term {
+            Term::Ret(Some(v)) => Some(v),
+            _ => None,
+        })
+        .expect("ret value");
+    let def = all_insts(f)
+        .into_iter()
+        .find(|n| n.result == ret_val)
+        .expect("ret def");
+    assert!(
+        matches!(def.inst, Inst::ConstInt { value: 1, .. }),
+        "__builtin_constant_p(123) must return 1, got {:?}\n{m}",
+        def.inst
+    );
+}
+
+#[test]
+fn test_v2_c_low_p1_04_for_continue_goto_and_switch_cleanups() {
+    let src = r#"
+static void clean(int *p) { (void)p; }
+
+int cleanup_for_continue(int n) {
+    for (__attribute__((cleanup(clean))) int i = 0; i < n; i++) {
+        __attribute__((cleanup(clean))) int body_v = i;
+        if (i == 1) continue;
+        if (i == 2) goto out;
+    }
+out:
+    return n;
+}
+
+int cleanup_switch(int x) {
+    switch (x) {
+        __attribute__((cleanup(clean))) int sv = 1;
+        case 1:
+            return sv;
+        default:
+            break;
+    }
+    return x;
+}
+"#;
+    let m = lower_src("p1_04", "p1_04.c", src, CStandard::Gnu11);
+    let clean_id = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "clean")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("clean func");
+    let fc = find_func(&m, "cleanup_for_continue");
+    let calls: usize = all_insts(fc)
+        .iter()
+        .filter(|n| matches!(n.inst, Inst::Call { callee, .. } if callee == clean_id))
+        .count();
+    // continue cleans body_v (1), goto out cleans body_v + i (2), normal body end cleans body_v (1), loop end cleans i (1) -> >= 5
+    assert!(
+        calls >= 5,
+        "expected >=5 cleanup calls in cleanup_for_continue (got {calls}):\n{m}"
+    );
+    // The continue block must clean ONLY body_v (1 call), NOT i!
+    let cont_calls = fc
+        .blocks
+        .iter()
+        .filter(|(_, b)| matches!(b.term, Term::Br(dst) if fc.blocks.get(dst.0).unwrap().name.contains("for.step")))
+        .map(|(_, b)| {
+            b.insts
+                .iter()
+                .filter(|n| matches!(n.inst, Inst::Call { callee, .. } if callee == clean_id))
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    assert_eq!(
+        cont_calls, 1,
+        "continue must run only body_v cleanup, NOT for-init var i cleanup (got {cont_calls}):\n{m}"
+    );
+}

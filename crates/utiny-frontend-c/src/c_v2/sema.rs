@@ -3363,6 +3363,7 @@ impl<'a> Sema<'a> {
             "__builtin_constant_p" => {
                 for a in args {
                     let _ = self.check_expr_raw(a);
+                    let _ = self.eval_const_expr(a);
                 }
                 Some(CTypeArena::INT)
             }
@@ -3426,6 +3427,7 @@ impl<'a> Sema<'a> {
             | "__builtin_va_start"
             | "__builtin_va_end"
             | "__builtin_va_copy"
+            | "__atomic_load"
             | "__atomic_store_n"
             | "__atomic_store"
             | "__atomic_thread_fence"

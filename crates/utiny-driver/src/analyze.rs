@@ -9,12 +9,13 @@ use utiny_base::workspace_model::WorkspaceSnapshot;
 use utiny_base::workspace_model::validate_target;
 use utiny_frontends::registry::FrontendRegistry;
 use utiny_frontends::spi::{CompilationMode, FrontendProgram, ProjectCompileContext};
-use utiny_ir::v2::{ProgramIrV2, link_modules_v2_bag};
+use utiny_ir::ssa::{SsaModule, Verified};
+use utiny_ir::v2::{ProgramIrV2, VerifiedModuleIrV2, link_modules_v2_bag};
 
 use crate::cache::CacheAccess;
 use crate::diagnostics;
 use crate::outcomes::{AnalysisOutcome, AnalyzedProgram};
-use crate::parallel;
+use crate::parallel::{self, SsaBuildConfig};
 
 pub(crate) fn workspace_utf8_map(ws: &WorkspaceSnapshot) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
@@ -42,6 +43,7 @@ pub(crate) fn analyze_workspace_bag(
     limits: DiagnosticLimits,
     deny_warnings: bool,
     native_extern: bool,
+    ssa_cfg: &SsaBuildConfig,
 ) -> AnalysisOutcome {
     let sources = workspace_utf8_map(ws);
     if let Err(err) = validate_profile_with_registry(profile, registry)
@@ -56,6 +58,7 @@ pub(crate) fn analyze_workspace_bag(
             finalized,
             sources,
             modules: Vec::new(),
+            ssa_modules: Vec::new(),
         };
     }
 
@@ -77,6 +80,7 @@ pub(crate) fn analyze_workspace_bag(
             finalized,
             sources,
             modules: Vec::new(),
+            ssa_modules: Vec::new(),
         };
     };
 
@@ -85,13 +89,15 @@ pub(crate) fn analyze_workspace_bag(
         && !parallel::is_mixed_workspace(ws, profile)
         && !frontend.supports_modular_workspace(ws)
     {
-        // A ModularV2 frontend whose workspace shape needs whole-project
-        // resolution (e.g. go1 imports reaching another workspace module)
-        // keeps the old single-program path; mixed workspaces keep the
-        // grouped path inside the ModularV2 arm below.
         mode = CompilationMode::WholeProjectV2;
     }
-    let (program, mut bag, modules) = match mode {
+
+    let (program, mut bag, modules, ssa_modules): (
+        AnalyzedProgram,
+        DiagnosticBag,
+        Vec<VerifiedModuleIrV2>,
+        Vec<SsaModule<Verified>>,
+    ) = match mode {
         CompilationMode::WholeProjectV2 => {
             let Some(project_compiler) = frontend.as_project_compiler() else {
                 let mut bag = DiagnosticBag::new(limits);
@@ -108,6 +114,7 @@ pub(crate) fn analyze_workspace_bag(
                     finalized,
                     sources,
                     modules: Vec::new(),
+                    ssa_modules: Vec::new(),
                 };
             };
             let jobs = cache.jobs;
@@ -141,19 +148,84 @@ pub(crate) fn analyze_workspace_bag(
                 FrontendProgram::V2(p) => AnalyzedProgram::V2(Some(p)),
                 _ => AnalyzedProgram::V2(None),
             };
-            (prog, out.diagnostics, Vec::new())
+            (prog, out.diagnostics, Vec::new(), Vec::new())
+        }
+        CompilationMode::ModularSsaV3 => {
+            let jobs = cache.jobs;
+            let mixed = parallel::is_mixed_workspace(ws, profile);
+            if mixed {
+                let outcome = parallel::compile_mixed_modular_parallel(
+                    registry, ws, profile, target, ssa_cfg, cache, jobs, limits, false,
+                );
+                let mut bag = outcome.diagnostics;
+                let linked_v2 = link_v2_modules_if_ready(
+                    registry,
+                    ws,
+                    frontend.as_ref(),
+                    profile,
+                    target,
+                    &outcome.v2_modules,
+                    true,
+                    true,
+                    require_entry,
+                    limits,
+                    &mut bag,
+                );
+                let prog = if outcome.v2_modules.is_empty() {
+                    AnalyzedProgram::V3(outcome.ssa_modules.clone())
+                } else {
+                    AnalyzedProgram::Mixed {
+                        v2: linked_v2,
+                        v3: outcome.ssa_modules.clone(),
+                    }
+                };
+                (prog, bag, outcome.v2_modules, outcome.ssa_modules)
+            } else {
+                let Some(ssa_compiler) = frontend.as_ssa_unit_compiler() else {
+                    let mut bag = DiagnosticBag::new(limits);
+                    bag.push_boxed(Diagnostic::project_config(
+                        "E-SPI-MODE",
+                        format!(
+                            "frontend `{profile}` declares ModularSsaV3 but does not implement SsaUnitCompiler"
+                        ),
+                        "implement `SsaUnitCompiler` and return `Some(self)` from `as_ssa_unit_compiler()`",
+                    ));
+                    let finalized = bag.finalize_with_options(&sources, deny_warnings);
+                    return AnalysisOutcome {
+                        program: AnalyzedProgram::V3(Vec::new()),
+                        finalized,
+                        sources,
+                        modules: Vec::new(),
+                        ssa_modules: Vec::new(),
+                    };
+                };
+                let outcome = parallel::compile_modular_ssa_v3_parallel(
+                    frontend.as_ref(),
+                    ssa_compiler,
+                    ws,
+                    &ws.snapshot,
+                    profile,
+                    ssa_cfg,
+                    cache,
+                    jobs,
+                    limits,
+                );
+                (
+                    AnalyzedProgram::V3(outcome.modules.clone()),
+                    outcome.diagnostics,
+                    Vec::new(),
+                    outcome.modules,
+                )
+            }
         }
         CompilationMode::ModularV2 => {
             let jobs = cache.jobs;
-            // A schema_version 2 workspace may mix language profiles; each
-            // language group then compiles with its own ModularV2 frontend and
-            // the linker joins them through utiny.abi.v1. A single-profile
-            // workspace keeps the byte-identical old path.
             let mixed = parallel::is_mixed_workspace(ws, profile);
-            let outcome = if mixed {
-                parallel::compile_mixed_modular_v2_parallel(
-                    registry, ws, profile, target, cache, jobs, limits, false,
-                )
+            let (v2_modules, ssa_modules, mut bag) = if mixed {
+                let outcome = parallel::compile_mixed_modular_parallel(
+                    registry, ws, profile, target, ssa_cfg, cache, jobs, limits, false,
+                );
+                (outcome.v2_modules, outcome.ssa_modules, outcome.diagnostics)
             } else {
                 let Some(unit_compiler) = frontend.as_unit_compiler() else {
                     let mut bag = DiagnosticBag::new(limits);
@@ -170,9 +242,10 @@ pub(crate) fn analyze_workspace_bag(
                         finalized,
                         sources,
                         modules: Vec::new(),
+                        ssa_modules: Vec::new(),
                     };
                 };
-                parallel::compile_modular_v2_parallel(
+                let outcome = parallel::compile_modular_v2_parallel(
                     frontend.as_ref(),
                     unit_compiler,
                     ws,
@@ -183,64 +256,32 @@ pub(crate) fn analyze_workspace_bag(
                     jobs,
                     limits,
                     false,
-                )
+                );
+                (outcome.modules, Vec::new(), outcome.diagnostics)
             };
-            let mut bag = outcome.diagnostics;
-            let mut linked_prog: Option<ProgramIrV2> = None;
-            if !bag.has_errors() {
-                let entry_sym = frontend.entry_symbol();
-                let stdlib_libs = if mixed {
-                    parallel::mixed_stdlib_archives(registry, ws, profile)
-                } else {
-                    frontend.stdlib_archives(ws)
-                };
-                let has_entry = outcome
-                    .modules
-                    .iter()
-                    .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
-                if require_entry || has_entry {
-                    // Layer split (N-30 follow-up): `check` (require_entry=false)
-                    // verifies name resolution only -- an import with no defining
-                    // module stays a native-extern placeholder (AC-NATIVE-07), so
-                    // calls to declared-but-undefined functions (e.g. C++ friend
-                    // declarations) resolve without a link diagnostic. `build`
-                    // (require_entry=true) keeps strict resolution and reports
-                    // E-LINK-UNRESOLVED-SYMBOL.
-                    let link_result = if native_extern || !require_entry {
-                        utiny_ir::v2::link_modules_v2_bag_extern(
-                            profile,
-                            target,
-                            &ws.snapshot.id,
-                            entry_sym,
-                            &outcome.modules,
-                            &stdlib_libs,
-                            limits,
-                            true,
-                        )
-                    } else {
-                        link_modules_v2_bag(
-                            profile,
-                            target,
-                            &ws.snapshot.id,
-                            entry_sym,
-                            &outcome.modules,
-                            &stdlib_libs,
-                            limits,
-                        )
-                    };
-                    match link_result {
-                        Ok(verified) => {
-                            if require_entry {
-                                linked_prog = Some(verified.program().clone());
-                            }
-                        }
-                        Err(link_bag) => {
-                            bag.merge(link_bag);
-                        }
-                    }
+            let is_mixed_v2v3 = !ssa_modules.is_empty();
+            let linked_prog = link_v2_modules_if_ready(
+                registry,
+                ws,
+                frontend.as_ref(),
+                profile,
+                target,
+                &v2_modules,
+                mixed,
+                native_extern || is_mixed_v2v3,
+                require_entry,
+                limits,
+                &mut bag,
+            );
+            let prog = if is_mixed_v2v3 {
+                AnalyzedProgram::Mixed {
+                    v2: linked_prog,
+                    v3: ssa_modules.clone(),
                 }
-            }
-            (AnalyzedProgram::V2(linked_prog), bag, outcome.modules)
+            } else {
+                AnalyzedProgram::V2(linked_prog)
+            };
+            (prog, bag, v2_modules, ssa_modules)
         }
     };
 
@@ -261,5 +302,66 @@ pub(crate) fn analyze_workspace_bag(
         finalized,
         sources,
         modules,
+        ssa_modules,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn link_v2_modules_if_ready(
+    registry: &FrontendRegistry,
+    ws: &WorkspaceSnapshot,
+    frontend: &dyn utiny_frontends::spi::LanguageFrontend,
+    profile: &str,
+    target: &str,
+    v2_modules: &[VerifiedModuleIrV2],
+    mixed: bool,
+    native_extern: bool,
+    require_entry: bool,
+    limits: DiagnosticLimits,
+    bag: &mut DiagnosticBag,
+) -> Option<ProgramIrV2> {
+    if bag.has_errors() || v2_modules.is_empty() {
+        return None;
+    }
+    let entry_sym = frontend.entry_symbol();
+    let stdlib_libs = if mixed {
+        parallel::mixed_stdlib_archives(registry, ws, profile)
+    } else {
+        frontend.stdlib_archives(ws)
+    };
+    let has_entry = v2_modules
+        .iter()
+        .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
+    if !(require_entry || has_entry) {
+        return None;
+    }
+    let link_result = if native_extern || !require_entry {
+        utiny_ir::v2::link_modules_v2_bag_extern(
+            profile,
+            target,
+            &ws.snapshot.id,
+            entry_sym,
+            v2_modules,
+            &stdlib_libs,
+            limits,
+            true,
+        )
+    } else {
+        link_modules_v2_bag(
+            profile,
+            target,
+            &ws.snapshot.id,
+            entry_sym,
+            v2_modules,
+            &stdlib_libs,
+            limits,
+        )
+    };
+    match link_result {
+        Ok(verified) => require_entry.then(|| verified.program().clone()),
+        Err(link_bag) => {
+            bag.merge(link_bag);
+            None
+        }
     }
 }

@@ -67,18 +67,14 @@ pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
             profile: LANG_C.to_owned(),
             language_family: LANG_C.to_owned(),
             target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
-            supports_workspace_manifest: !legacy_02,
+            ir_version: IrVersion::V3,
+            supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
-            header_extensions: if legacy_02 {
-                Vec::new()
-            } else {
-                vec![".h".to_owned()]
-            },
+            header_extensions: vec![".h".to_owned()],
             source_extensions: vec![".c".to_owned()],
             entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: !legacy_02,
-            supports_parallel_modules: !legacy_02,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
             supports_multi_error_recovery: true,
         }),
         LANG_GO => Some(ProfileDescriptor {

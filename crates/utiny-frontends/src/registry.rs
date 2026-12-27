@@ -17,7 +17,7 @@ pub use utiny_frontend_cpp::{Cpp20Frontend, CppFrontend};
 pub use utiny_frontend_go::adapters::{Go1V2Frontend, Go1V3Frontend, Go127V4Frontend, GoFrontend};
 pub use utiny_frontend_python::{Py3Frontend, PythonFrontend};
 pub use utiny_frontend_rust::{Rust2024Frontend, RustFrontend};
-use utiny_frontend_spi::profiles::{C11_PROFILE, GO1_PROFILE, canonical_profile};
+use utiny_frontend_spi::profiles::{GO1_PROFILE, canonical_profile};
 use utiny_frontend_spi::spi::LanguageFrontend;
 
 pub struct FrontendRegistry {
@@ -68,7 +68,7 @@ impl FrontendRegistry {
 
     pub fn lookup_descriptor(&self, profile: &str) -> Option<ProfileDescriptor> {
         let mut desc = self.get(profile)?.descriptor();
-        if matches!(profile, C11_PROFILE | GO1_PROFILE) {
+        if profile == GO1_PROFILE {
             desc.supports_workspace_manifest = false;
             desc.supports_stdlib = false;
             desc.supports_parallel_modules = false;

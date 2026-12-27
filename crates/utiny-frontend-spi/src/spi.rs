@@ -4,7 +4,9 @@
 //! `UnitCompiler`, `ProjectCompiler`, `DiagnosticCatalog`) with zero panicking
 //! default methods.
 
-use std::collections::BTreeMap;
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, DiagnosticSuggestion, SourceSpan};
@@ -12,6 +14,7 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::diagnostic_explain::ExplainRule;
 use utiny_base::source::Snapshot;
 use utiny_base::workspace_model::{ModuleSnapshot, ProfileDescriptor, WorkspaceSnapshot};
+use utiny_ir::ssa::{SsaModule, Verified};
 use utiny_ir::v2::{ModuleIrV2, ProgramIrV2, VerifiedLibraryArchive, VerifiedModuleIrV2};
 
 use crate::facts::AnalysisFacts;
@@ -22,6 +25,7 @@ use crate::{BodyCacheV2, LexCache};
 pub enum CompilationMode {
     WholeProjectV2,
     ModularV2,
+    ModularSsaV3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +163,42 @@ pub trait UnitCompiler: Send + Sync {
     fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput;
 }
 
+pub struct SsaUnitCompileContext<'a> {
+    pub workspace: &'a WorkspaceSnapshot,
+    pub module: &'a ModuleSnapshot,
+    pub target_triple: &'a str,
+    pub sysroot: Option<&'a str>,
+    pub freestanding: bool,
+    pub snapshot_id: &'a str,
+    pub dep_interfaces: &'a BTreeMap<String, String>,
+    pub shared_state: Option<&'a (dyn Any + Send + Sync)>,
+    pub limits: DiagnosticLimits,
+}
+
+#[derive(Debug, Clone)]
+pub struct FrontendSsaUnitOutput {
+    pub module_id: String,
+    pub source_digest: String,
+    pub interface_digest: String,
+    pub included_files: BTreeSet<String>,
+    pub module: Option<SsaModule<Verified>>,
+    pub diagnostics: DiagnosticBag,
+}
+
+/// Modular per-unit compilation capability (`CompilationMode::ModularSsaV3`).
+pub trait SsaUnitCompiler: Send + Sync {
+    fn prepare_ssa_unit_key(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        target_triple: &str,
+        sysroot: Option<&str>,
+        dep_interfaces: &BTreeMap<String, String>,
+    ) -> Result<UnitCacheInput, DiagnosticBag>;
+
+    fn compile_ssa_unit(&self, ctx: &SsaUnitCompileContext<'_>) -> FrontendSsaUnitOutput;
+}
+
 /// Whole-project compilation capability (`CompilationMode::WholeProjectV2`).
 pub trait ProjectCompiler: Send + Sync {
     fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput;
@@ -188,7 +228,16 @@ pub trait LanguageFrontend: FrontendMetadata + WorkspaceDiscoverer + DiagnosticC
         None
     }
 
+    fn as_ssa_unit_compiler(&self) -> Option<&dyn SsaUnitCompiler> {
+        None
+    }
+
     fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
+        None
+    }
+
+    /// Optional per-compilation shared read/cache state (e.g. cached lexed system headers).
+    fn create_shared_state(&self) -> Option<Arc<dyn Any + Send + Sync>> {
         None
     }
 }

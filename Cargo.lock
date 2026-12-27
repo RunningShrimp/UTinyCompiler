@@ -669,6 +669,7 @@ dependencies = [
  "serde_json",
  "utiny-abi",
  "utiny-backend",
+ "utiny-backend-llvm",
  "utiny-base",
  "utiny-db",
  "utiny-frontends",
@@ -680,11 +681,9 @@ name = "utiny-frontend-c"
 version = "0.1.0"
 dependencies = [
  "utiny-base",
- "utiny-frontend-cpreproc",
  "utiny-frontend-kit",
  "utiny-frontend-spi",
  "utiny-ir",
- "utiny-stdlib",
 ]
 
 [[package]]
@@ -705,7 +704,6 @@ version = "0.1.0"
 dependencies = [
  "utiny-base",
  "utiny-frontend-spi",
- "utiny-stdlib",
 ]
 
 [[package]]

@@ -19,12 +19,16 @@ use utiny_frontends::graph::topo_layers_deps_first;
 use utiny_frontends::registry::FrontendRegistry;
 use utiny_frontends::spi::CompilationMode;
 use utiny_frontends::spi::FrontendDependencyGraph;
+use utiny_frontends::spi::FrontendSsaUnitOutput;
 use utiny_frontends::spi::FrontendUnitOutput;
 use utiny_frontends::spi::LanguageFrontend;
+use utiny_frontends::spi::SsaUnitCompileContext;
+use utiny_frontends::spi::SsaUnitCompiler as SpiSsaUnitCompiler;
 use utiny_frontends::spi::UnitCacheInput;
 use utiny_frontends::spi::UnitCompileContext;
 use utiny_frontends::spi::UnitCompiler as SpiUnitCompiler;
 use utiny_frontends::spi::UnitGranularity;
+use utiny_ir::ssa::{SsaModule, Verified};
 use utiny_ir::v2::VerifiedLibraryArchive;
 use utiny_ir::v2::VerifiedModuleIrV2;
 use utiny_ir::v2::verify_module_ir_v2;
@@ -146,24 +150,420 @@ pub(crate) fn is_mixed_workspace(ws: &WorkspaceSnapshot, entry_profile: &str) ->
     })
 }
 
-/// Compiles every language group of a mixed workspace and merges the results.
-///
-/// Group profiles are visited in sorted order and the merged modules are sorted
-/// by module_id, so diagnostics and modules do not depend on the manifest order
-/// or on `--jobs`. A profile whose frontend is not `ModularV2` is rejected with
-/// `E-ABI-MIXED-UNSUPPORTED` before any group compiles, because a whole-project
-/// frontend cannot hand the linker an independent module.
+#[derive(Debug, Clone)]
+pub(crate) struct SsaBuildConfig {
+    pub(crate) target_triple: String,
+    pub(crate) sysroot: Option<String>,
+    pub(crate) freestanding: bool,
+    pub(crate) opt_level: u8,
+    pub(crate) debug: bool,
+    pub(crate) safety_checks: bool,
+    pub(crate) sanitizers: Vec<String>,
+    pub(crate) toolchain_fp: String,
+}
+
+impl Default for SsaBuildConfig {
+    fn default() -> Self {
+        Self {
+            target_triple: host_default_triple().to_owned(),
+            sysroot: None,
+            freestanding: false,
+            opt_level: 0,
+            debug: false,
+            safety_checks: true,
+            sanitizers: Vec::new(),
+            toolchain_fp: String::new(),
+        }
+    }
+}
+
+pub(crate) fn host_default_triple() -> &'static str {
+    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "aarch64-apple-darwin"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    }
+}
+
+pub(crate) struct SsaModularCompileOutcome {
+    pub(crate) modules: Vec<SsaModule<Verified>>,
+    pub(crate) diagnostics: DiagnosticBag,
+}
+
+pub(crate) struct MixedModularCompileOutcome {
+    pub(crate) v2_modules: Vec<VerifiedModuleIrV2>,
+    pub(crate) ssa_modules: Vec<SsaModule<Verified>>,
+    #[allow(dead_code)]
+    pub(crate) facts: AnalysisFacts,
+    pub(crate) diagnostics: DiagnosticBag,
+}
+
+struct NoopDbHooks;
+
+impl utiny_db::CompilerHooks for NoopDbHooks {
+    fn parse_unit(
+        &self,
+        _source: &[u8],
+        closure_digest: [u8; 32],
+    ) -> utiny_db::TrackedOutput<Vec<u8>> {
+        utiny_db::TrackedOutput {
+            value: None,
+            diagnostics: Vec::new(),
+            interface_digest: closure_digest,
+        }
+    }
+
+    fn compile_unit_ir(
+        &self,
+        _parsed: &[u8],
+        interface_digest: [u8; 32],
+        _flags_digest: [u8; 32],
+    ) -> utiny_db::TrackedOutput<Vec<u8>> {
+        utiny_db::TrackedOutput {
+            value: None,
+            diagnostics: Vec::new(),
+            interface_digest,
+        }
+    }
+
+    fn emit_object(
+        &self,
+        _ir: &[u8],
+        interface_digest: [u8; 32],
+        _target_triple: &str,
+    ) -> utiny_db::TrackedOutput<Vec<u8>> {
+        utiny_db::TrackedOutput {
+            value: None,
+            diagnostics: Vec::new(),
+            interface_digest,
+        }
+    }
+}
+
+/// Wave-parallel compiler for any `LanguageFrontend` implementing
+/// `CompilationMode::ModularSsaV3` + `SsaUnitCompiler`, backed by `utiny-db`
+/// Salsa unit keys and atomic `.utenv` disk caching.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_mixed_modular_v2_parallel(
+pub(crate) fn compile_modular_ssa_v3_parallel(
+    frontend: &dyn LanguageFrontend,
+    unit_compiler: &dyn SpiSsaUnitCompiler,
+    ws: &WorkspaceSnapshot,
+    snapshot: &Snapshot,
+    profile: &str,
+    ssa_cfg: &SsaBuildConfig,
+    cache: &mut CacheAccess<'_>,
+    jobs: usize,
+    limits: DiagnosticLimits,
+) -> SsaModularCompileOutcome {
+    let workers = effective_jobs(jobs);
+    cache.reuse.jobs = workers;
+    let shared_cache = cache.shared_cache();
+    let mode = cache.mode();
+
+    let mut total_bag = DiagnosticBag::new(limits);
+    let dep_graph = match frontend.extract_dependencies(ws) {
+        Ok(g) => g,
+        Err(bag) => {
+            total_bag.merge(bag);
+            return SsaModularCompileOutcome {
+                modules: Vec::new(),
+                diagnostics: total_bag,
+            };
+        }
+    };
+
+    let Some((units_by_id, waves, module_deps)) =
+        build_unit_schedule(frontend, ws, dep_graph, &mut total_bag)
+    else {
+        return SsaModularCompileOutcome {
+            modules: Vec::new(),
+            diagnostics: total_bag,
+        };
+    };
+
+    // Build Salsa inputs once per compilation for deterministic unit_cache_key computation.
+    let db = utiny_db::CompilationDb::new(Arc::new(NoopDbHooks));
+    let mut header_inputs = Vec::with_capacity(ws.headers.len());
+    for h in &ws.headers {
+        header_inputs.push(utiny_db::HeaderInput::new(
+            &db,
+            h.logical_path.clone(),
+            h.bytes.clone(),
+        ));
+    }
+    let mut source_inputs_by_path: BTreeMap<String, utiny_db::SourceInput> = BTreeMap::new();
+    let mut all_source_inputs = Vec::with_capacity(ws.snapshot.files.len());
+    for f in &ws.snapshot.files {
+        let inp = utiny_db::SourceInput::new(&db, f.logical_path.clone(), f.bytes.clone());
+        source_inputs_by_path.insert(f.logical_path.clone(), inp);
+        all_source_inputs.push(inp);
+    }
+    let mut sorted_defines: Vec<(String, Option<String>)> = ws
+        .defines
+        .iter()
+        .map(|(k, v)| (k.clone(), Some(v.clone())))
+        .collect();
+    sorted_defines.sort();
+    let flags_input = utiny_db::FlagsInput::new(
+        &db,
+        profile.to_owned(),
+        ssa_cfg.target_triple.clone(),
+        sorted_defines,
+        ws.include_dirs.clone(),
+        ws.forced_includes.clone(),
+        ssa_cfg.opt_level,
+        ssa_cfg.debug,
+        ssa_cfg.safety_checks,
+        ssa_cfg.sanitizers.clone(),
+        ssa_cfg.toolchain_fp.clone(),
+    );
+    let ws_input =
+        utiny_db::WorkspaceInput::new(&db, all_source_inputs, header_inputs, flags_input);
+
+    let shared_state = frontend.create_shared_state();
+    let shared_state_ref = shared_state.as_deref();
+    let mut dep_interfaces: BTreeMap<String, String> = BTreeMap::new();
+    let mut verified_mods: Vec<SsaModule<Verified>> = Vec::new();
+
+    struct SsaUnitJob {
+        module_id: String,
+        salsa_key: String,
+    }
+
+    struct SsaUnitOutcome {
+        module_id: String,
+        source_digest: String,
+        interface_digest: String,
+        module: Option<SsaModule<Verified>>,
+        diagnostics: DiagnosticBag,
+        hit: bool,
+        reason: &'static str,
+    }
+
+    for wave in waves {
+        let mut wave_ids = wave;
+        wave_ids.sort();
+        let jobs_vec: Vec<SsaUnitJob> = wave_ids
+            .into_iter()
+            .map(|mid| {
+                let mut dep_buf = Vec::new();
+                if let Some(deps) = module_deps.get(&mid) {
+                    for dep_id in deps {
+                        if let Some(iface) = dep_interfaces.get(dep_id) {
+                            dep_buf.extend_from_slice(&(dep_id.len() as u64).to_be_bytes());
+                            dep_buf.extend_from_slice(dep_id.as_bytes());
+                            dep_buf.extend_from_slice(&(iface.len() as u64).to_be_bytes());
+                            dep_buf.extend_from_slice(iface.as_bytes());
+                        }
+                    }
+                }
+                let dep_digest = utiny_base::hash::blake3_digest(&dep_buf);
+                let salsa_key = units_by_id
+                    .get(&mid)
+                    .and_then(|u| u.files.first())
+                    .and_then(|f| source_inputs_by_path.get(f))
+                    .map(|&src| utiny_db::unit_cache_key(&db, src, ws_input, dep_digest).clone())
+                    .unwrap_or_else(|| utiny_base::hash::blake3_hex(mid.as_bytes()));
+                SsaUnitJob {
+                    module_id: mid,
+                    salsa_key,
+                }
+            })
+            .collect();
+
+        let dep_interfaces_ref = &dep_interfaces;
+        let compile_one = |job: SsaUnitJob| -> SsaUnitOutcome {
+            let mid = job.module_id;
+            let Some(mod_snap) = units_by_id.get(&mid) else {
+                return SsaUnitOutcome {
+                    module_id: mid,
+                    source_digest: String::new(),
+                    interface_digest: String::new(),
+                    module: None,
+                    diagnostics: DiagnosticBag::new(limits),
+                    hit: false,
+                    reason: "missing_unit",
+                };
+            };
+            let mut my_dep_ifaces = BTreeMap::new();
+            if let Some(deps) = module_deps.get(&mid) {
+                for dep_id in deps {
+                    if let Some(iface) = dep_interfaces_ref.get(dep_id) {
+                        my_dep_ifaces.insert(dep_id.clone(), iface.clone());
+                    }
+                }
+            }
+            let key_input = match unit_compiler.prepare_ssa_unit_key(
+                ws,
+                mod_snap,
+                &ssa_cfg.target_triple,
+                ssa_cfg.sysroot.as_deref(),
+                &my_dep_ifaces,
+            ) {
+                Ok(k) => k,
+                Err(bag) => {
+                    return SsaUnitOutcome {
+                        module_id: mid,
+                        source_digest: String::new(),
+                        interface_digest: String::new(),
+                        module: None,
+                        diagnostics: bag,
+                        hit: false,
+                        reason: "prepare_error",
+                    };
+                }
+            };
+            let cache_key = shared_cache.ssa_v3_unit_key(
+                profile,
+                &ssa_cfg.target_triple,
+                &mid,
+                &job.salsa_key,
+                &key_input.cache_key_material,
+            );
+            if mode == CacheMode::Default {
+                if let Some((vmod, iface, cached_warnings, reason)) =
+                    shared_cache.load_ssa_v3_unit(&cache_key)
+                {
+                    let mut cached_bag = DiagnosticBag::new(limits);
+                    for w in cached_warnings {
+                        cached_bag.push(w);
+                    }
+                    return SsaUnitOutcome {
+                        module_id: mid,
+                        source_digest: key_input.source_digest,
+                        interface_digest: iface,
+                        module: Some(vmod),
+                        diagnostics: cached_bag,
+                        hit: true,
+                        reason,
+                    };
+                }
+            }
+            let ctx = SsaUnitCompileContext {
+                workspace: ws,
+                module: mod_snap,
+                target_triple: &ssa_cfg.target_triple,
+                sysroot: ssa_cfg.sysroot.as_deref(),
+                freestanding: ssa_cfg.freestanding,
+                snapshot_id: &snapshot.id,
+                dep_interfaces: &my_dep_ifaces,
+                shared_state: shared_state_ref,
+                limits,
+            };
+            let out: FrontendSsaUnitOutput = unit_compiler.compile_ssa_unit(&ctx);
+            if mode == CacheMode::Default && !out.diagnostics.has_errors() {
+                if let Some(ref vmod) = out.module {
+                    let warnings: Vec<_> = out
+                        .diagnostics
+                        .items()
+                        .iter()
+                        .filter(|d| d.is_warning())
+                        .cloned()
+                        .collect();
+                    shared_cache.store_ssa_v3_unit(
+                        &cache_key,
+                        vmod,
+                        &out.interface_digest,
+                        &out.included_files,
+                        &warnings,
+                    );
+                }
+            }
+            SsaUnitOutcome {
+                module_id: mid,
+                source_digest: if out.source_digest.is_empty() {
+                    key_input.source_digest
+                } else {
+                    out.source_digest
+                },
+                interface_digest: out.interface_digest,
+                module: out.module,
+                diagnostics: out.diagnostics,
+                hit: false,
+                reason: if mode == CacheMode::Full {
+                    "forced_full"
+                } else {
+                    "new_key"
+                },
+            }
+        };
+
+        let mut results: Vec<SsaUnitOutcome> = run_in_pool(workers, || {
+            if workers <= 1 || jobs_vec.len() <= 1 {
+                jobs_vec.into_iter().map(compile_one).collect()
+            } else {
+                jobs_vec.into_par_iter().map(compile_one).collect()
+            }
+        });
+
+        results.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+        for out in results {
+            let mut reason = out.reason;
+            if out.hit {
+                cache.reuse.modules.hits += 1;
+            } else if !out.diagnostics.has_errors() {
+                cache.reuse.modules.misses += 1;
+                if mode == CacheMode::Default && !out.interface_digest.is_empty() {
+                    if let Some(prev) = shared_cache.load_v3_interface(profile, &out.module_id) {
+                        if prev.source_digest != out.source_digest
+                            && prev.interface_digest == out.interface_digest
+                        {
+                            cache.reuse.modules.early_cutoffs += 1;
+                            reason = "early_cutoff_recompiled";
+                        }
+                    }
+                    shared_cache.store_v3_interface(
+                        profile,
+                        &out.module_id,
+                        &out.source_digest,
+                        &out.interface_digest,
+                    );
+                }
+            } else {
+                cache.reuse.modules.misses += 1;
+            }
+            cache.reuse.modules.entries.push(ModuleReuseEntry {
+                module_id: out.module_id.clone(),
+                stage: "module",
+                reason,
+                interface_digest: out.interface_digest.clone(),
+            });
+            total_bag.merge(out.diagnostics);
+            if let Some(vm) = out.module {
+                dep_interfaces.insert(out.module_id, out.interface_digest);
+                verified_mods.push(vm);
+            }
+        }
+    }
+
+    verified_mods.sort_by(|a, b| a.module_id().cmp(b.module_id()));
+    SsaModularCompileOutcome {
+        modules: verified_mods,
+        diagnostics: total_bag,
+    }
+}
+
+/// Compiles every language group of a mixed workspace (`ModularV2` + `ModularSsaV3`)
+/// and merges the results in canonical `module_id` order.
+///
+/// Any profile whose frontend is neither `ModularV2` nor `ModularSsaV3` is
+/// rejected with `E-ABI-MIXED-UNSUPPORTED` before any group compiles.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_mixed_modular_parallel(
     registry: &FrontendRegistry,
     ws: &WorkspaceSnapshot,
     entry_profile: &str,
     target: &str,
+    ssa_cfg: &SsaBuildConfig,
     cache: &mut CacheAccess<'_>,
     jobs: usize,
     limits: DiagnosticLimits,
     collect_facts: bool,
-) -> ModularCompileOutcome {
+) -> MixedModularCompileOutcome {
     let mut groups: BTreeMap<&str, Vec<ModuleSnapshot>> = BTreeMap::new();
     for module in &ws.modules {
         let profile = if module.language_profile.is_empty() {
@@ -178,54 +578,80 @@ pub(crate) fn compile_mixed_modular_v2_parallel(
     for (profile, modules) in &groups {
         match registry.get(profile) {
             None => total_bag.push_boxed(unknown_profile(profile)),
-            Some(frontend)
-                if frontend.compilation_mode() != CompilationMode::ModularV2
-                    || frontend.as_unit_compiler().is_none() =>
-            {
-                total_bag.push_boxed(unsupported_profile(profile, modules));
-            }
-            Some(frontend) => {
-                let group_ws = group_workspace(ws, modules);
-                if !frontend.supports_modular_workspace(&group_ws) {
+            Some(frontend) => match frontend.compilation_mode() {
+                CompilationMode::ModularSsaV3 if frontend.as_ssa_unit_compiler().is_some() => {}
+                CompilationMode::ModularV2 if frontend.as_unit_compiler().is_some() => {
+                    let group_ws = group_workspace(ws, modules);
+                    if !frontend.supports_modular_workspace(&group_ws) {
+                        total_bag.push_boxed(unsupported_profile(profile, modules));
+                    }
+                }
+                _ => {
                     total_bag.push_boxed(unsupported_profile(profile, modules));
                 }
-            }
+            },
         }
     }
 
     let mut facts = AnalysisFacts::default();
-    let mut modules: Vec<VerifiedModuleIrV2> = Vec::new();
+    let mut v2_modules: Vec<VerifiedModuleIrV2> = Vec::new();
+    let mut ssa_modules: Vec<SsaModule<Verified>> = Vec::new();
     if !total_bag.has_errors() {
         for (profile, group_modules) in &groups {
             let Some(frontend) = registry.get(profile) else {
                 continue;
             };
-            let Some(unit_compiler) = frontend.as_unit_compiler() else {
-                continue;
-            };
             let group_ws = group_workspace(ws, group_modules);
-            let outcome = compile_modular_v2_parallel(
-                frontend.as_ref(),
-                unit_compiler,
-                &group_ws,
-                &group_ws.snapshot,
-                profile,
-                target,
-                cache,
-                jobs,
-                limits,
-                collect_facts,
-            );
-            modules.extend(outcome.modules);
-            facts.entities.extend(outcome.facts.entities);
-            facts.references.extend(outcome.facts.references);
-            total_bag.merge(outcome.diagnostics);
+            match frontend.compilation_mode() {
+                CompilationMode::ModularSsaV3 => {
+                    let Some(ssa_compiler) = frontend.as_ssa_unit_compiler() else {
+                        continue;
+                    };
+                    let outcome = compile_modular_ssa_v3_parallel(
+                        frontend.as_ref(),
+                        ssa_compiler,
+                        &group_ws,
+                        &group_ws.snapshot,
+                        profile,
+                        ssa_cfg,
+                        cache,
+                        jobs,
+                        limits,
+                    );
+                    ssa_modules.extend(outcome.modules);
+                    total_bag.merge(outcome.diagnostics);
+                }
+                CompilationMode::ModularV2 => {
+                    let Some(unit_compiler) = frontend.as_unit_compiler() else {
+                        continue;
+                    };
+                    let outcome = compile_modular_v2_parallel(
+                        frontend.as_ref(),
+                        unit_compiler,
+                        &group_ws,
+                        &group_ws.snapshot,
+                        profile,
+                        target,
+                        cache,
+                        jobs,
+                        limits,
+                        collect_facts,
+                    );
+                    v2_modules.extend(outcome.modules);
+                    facts.entities.extend(outcome.facts.entities);
+                    facts.references.extend(outcome.facts.references);
+                    total_bag.merge(outcome.diagnostics);
+                }
+                CompilationMode::WholeProjectV2 => {}
+            }
         }
     }
 
-    modules.sort_by(|a, b| a.module().module_id.cmp(&b.module().module_id));
-    ModularCompileOutcome {
-        modules,
+    v2_modules.sort_by(|a, b| a.module().module_id.cmp(&b.module().module_id));
+    ssa_modules.sort_by(|a, b| a.module_id().cmp(b.module_id()));
+    MixedModularCompileOutcome {
+        v2_modules,
+        ssa_modules,
         facts,
         diagnostics: total_bag,
     }
@@ -314,7 +740,7 @@ fn unsupported_profile(profile: &str, modules: &[ModuleSnapshot]) -> Box<Diagnos
             "mixed workspace module(s) {} use profile {profile:?}, whose frontend is not module-compilable (ABI-BOUND-16)",
             ids.join(", ")
         ),
-        "mixed workspaces need ModularV2 frontends (c11/0.3, c23/0.4, cpp20/0.1, rust2024/0.1, go1/0.3); expose a whole-project frontend through a C ABI static library instead",
+        "mixed workspaces need ModularSsaV3/ModularV2 frontends (c, c11/0.3, c23/0.4, cpp20/0.1, rust2024/0.1, go1/0.3); expose a whole-project frontend through a C ABI static library instead",
     );
     diag.stage = "module_load".to_owned();
     diag.anchor = Some(format!("mixed:{profile}"));

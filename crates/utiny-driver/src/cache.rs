@@ -1,7 +1,7 @@
 use crate::workspace::ProjectInput;
 use crate::{BUILD_ID, artifact_io::publish};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use utiny_base::diagnostic::Diagnostic;
 use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
 use utiny_frontends::{BodyCacheV2, CachedBodyV2, LexCache, TokenSpans};
+use utiny_ir::ssa::{SsaModule, SsaModuleData, Verified, verify_ssa};
 use utiny_ir::v2::{ModuleArtifact, VerifiedModuleIrV2};
 
 // --- body_access ---
@@ -383,11 +384,27 @@ pub enum CacheMode {
     Full,
 }
 
+#[derive(Debug, Clone)]
+struct SsaUnitMemEntry {
+    module: SsaModule<Verified>,
+    interface_digest: String,
+    included_file_hashes: BTreeMap<String, [u8; 32]>,
+    warnings: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SsaUnitDiskPayload {
+    module_data: SsaModuleData,
+    interface_digest: String,
+    included_file_hashes: BTreeMap<String, [u8; 32]>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Cache {
     entries: Mutex<BTreeMap<String, MemoryEntry>>,
     bodies_v2: Mutex<Vec<BodyBaselineV2>>,
     modules_v3: Mutex<BTreeMap<String, (VerifiedModuleIrV2, Vec<Diagnostic>)>>,
+    ssa_v3_units: Mutex<BTreeMap<String, SsaUnitMemEntry>>,
     ifaces_v3: Mutex<BTreeMap<String, InterfaceRecord>>,
     pub(crate) directory: Option<PathBuf>,
     pub(crate) max_bytes: u64,
@@ -399,6 +416,7 @@ impl Default for Cache {
             entries: Mutex::new(BTreeMap::new()),
             bodies_v2: Mutex::new(Vec::new()),
             modules_v3: Mutex::new(BTreeMap::new()),
+            ssa_v3_units: Mutex::new(BTreeMap::new()),
             ifaces_v3: Mutex::new(BTreeMap::new()),
             directory: None,
             max_bytes: DEFAULT_MAX_CACHE_BYTES,
@@ -633,6 +651,115 @@ impl Cache {
         let _ = disk.store("mod", key, &env);
     }
 
+    pub(crate) fn ssa_v3_unit_key(
+        &self,
+        profile: &str,
+        target_triple: &str,
+        unit_id: &str,
+        salsa_key: &str,
+        frontend_material: &[u8],
+    ) -> String {
+        let material_digest = utiny_base::hash::blake3_hex(frontend_material);
+        let bytes = serde_json::to_vec(&(
+            "utiny.ssa.v3",
+            env!("CARGO_PKG_VERSION"),
+            BUILD_ID,
+            DATA_MODEL_VERSION,
+            TYPE_RULES_VERSION,
+            NUMERIC_SEMANTICS_VERSION,
+            profile,
+            target_triple,
+            unit_id,
+            salsa_key,
+            material_digest,
+        ))
+        .expect("ssa v3 unit key serializable");
+        utiny_base::hash::blake3_hex(&bytes)
+    }
+
+    pub(crate) fn load_ssa_v3_unit(
+        &self,
+        key: &str,
+    ) -> Option<(SsaModule<Verified>, String, Vec<Diagnostic>, &'static str)> {
+        if let Ok(map) = self.ssa_v3_units.lock() {
+            if let Some(entry) = map.get(key) {
+                if included_files_fresh(&entry.included_file_hashes) {
+                    return Some((
+                        entry.module.clone(),
+                        entry.interface_digest.clone(),
+                        entry.warnings.clone(),
+                        "session_hit",
+                    ));
+                }
+            }
+        }
+        let dir = self.directory.as_ref()?;
+        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), self.max_bytes);
+        let env: utiny_db::TrackedOutput<SsaUnitDiskPayload> = disk.load("unit", key)?;
+        let payload = env.value?;
+        if !included_files_fresh(&payload.included_file_hashes) {
+            return None;
+        }
+        // R4: never trust cached IR bytes without re-running verify_ssa.
+        let verified = verify_ssa(SsaModule::from_data(payload.module_data)).ok()?;
+        let warnings = env.diagnostics;
+        if let Ok(mut map) = self.ssa_v3_units.lock() {
+            map.insert(
+                key.to_owned(),
+                SsaUnitMemEntry {
+                    module: verified.clone(),
+                    interface_digest: payload.interface_digest.clone(),
+                    included_file_hashes: payload.included_file_hashes,
+                    warnings: warnings.clone(),
+                },
+            );
+        }
+        Some((verified, payload.interface_digest, warnings, "disk_hit"))
+    }
+
+    pub(crate) fn store_ssa_v3_unit(
+        &self,
+        key: &str,
+        module: &SsaModule<Verified>,
+        interface_digest: &str,
+        included_files: &BTreeSet<String>,
+        warnings: &[Diagnostic],
+    ) {
+        let mut included_file_hashes = BTreeMap::new();
+        for path in included_files {
+            if let Ok(bytes) = fs::read(path) {
+                included_file_hashes.insert(path.clone(), utiny_base::hash::blake3_digest(&bytes));
+            }
+        }
+        if let Ok(mut map) = self.ssa_v3_units.lock() {
+            map.insert(
+                key.to_owned(),
+                SsaUnitMemEntry {
+                    module: module.clone(),
+                    interface_digest: interface_digest.to_owned(),
+                    included_file_hashes: included_file_hashes.clone(),
+                    warnings: warnings.to_vec(),
+                },
+            );
+        }
+        let Some(dir) = &self.directory else {
+            return;
+        };
+        let iface = utiny_base::hash::blake3_digest(interface_digest.as_bytes());
+        let payload = SsaUnitDiskPayload {
+            module_data: module.data().clone(),
+            interface_digest: interface_digest.to_owned(),
+            included_file_hashes,
+        };
+        let env = utiny_db::TrackedOutput {
+            value: Some(payload),
+            diagnostics: warnings.to_vec(),
+            interface_digest: iface,
+        };
+        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), self.max_bytes);
+        let _ = disk.store("unit", key, &env);
+    }
+
     fn v3_iface_key(profile: &str, module_id: &str) -> String {
         let bytes = serde_json::to_vec(&(
             "utiny.iface.v3",
@@ -829,4 +956,12 @@ fn trim_v3_disk(v3_root: &Path, max_bytes: u64) {
             total = total.saturating_sub(size);
         }
     }
+}
+
+fn included_files_fresh(hashes: &BTreeMap<String, [u8; 32]>) -> bool {
+    hashes.iter().all(|(path, expected)| {
+        fs::read(path)
+            .ok()
+            .is_some_and(|bytes| utiny_base::hash::blake3_digest(&bytes) == *expected)
+    })
 }

@@ -715,7 +715,7 @@ impl<'a> Preprocessor<'a> {
             ));
         };
 
-        if is_angle && utiny_stdlib::is_unsupported_host_c_header(target) {
+        if is_angle && is_unsupported_host_c_header(target) {
             return Err(utiny_frontend_spi::unsupported_feature(
                 current_file,
                 span.clone(),
@@ -1060,4 +1060,17 @@ pub(crate) fn skip_pragma_operator(work: &str, cursor: usize) -> Option<usize> {
         return None;
     }
     parse_macro_args(work, j + 1).map(|(_, end)| end)
+}
+
+fn is_unsupported_host_c_header(name: &str) -> bool {
+    matches!(
+        name,
+        "time.h"
+            | "pthread.h"
+            | "signal.h"
+            | "sys/stat.h"
+            | "sys/socket.h"
+            | "netinet/in.h"
+            | "arpa/inet.h"
+    )
 }

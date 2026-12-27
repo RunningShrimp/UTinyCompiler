@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 
 use crate::workspace::ProjectInput;
 use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits};
+use utiny_ir::ssa::{SsaModule, Verified, link_ssa_modules};
 use utiny_ir::v2::{VerifiedModuleIrV2, default_entry_policy, verify_ir_v2_with_policy};
 
 use crate::analyze::analyze_workspace_bag;
 use crate::cache::CacheAccess;
 use crate::outcomes::{AnalyzedProgram, CompileFailure, CompiledProgram};
+use crate::parallel::SsaBuildConfig;
 use crate::session::Session;
 
 pub(crate) type CompiledUnitResult = (CompiledProgram, Vec<Diagnostic>, BTreeMap<String, String>);
@@ -16,7 +18,8 @@ pub(crate) fn compile_any_with_session(
     input: &ProjectInput,
     cache: &mut CacheAccess<'_>,
 ) -> Result<CompiledUnitResult, Box<CompileFailure>> {
-    compile_any_with_session_extern(session, input, cache, session.native_extern)
+    let ssa_cfg = SsaBuildConfig::default();
+    compile_any_with_session_extern(session, input, cache, session.native_extern, &ssa_cfg)
 }
 
 pub(crate) fn compile_any_with_session_extern(
@@ -24,10 +27,12 @@ pub(crate) fn compile_any_with_session_extern(
     input: &ProjectInput,
     cache: &mut CacheAccess<'_>,
     native_extern: bool,
+    ssa_cfg: &SsaBuildConfig,
 ) -> Result<CompiledUnitResult, Box<CompileFailure>> {
-    let (snapshot_id, analyzed, warnings, sources, _modules) =
-        analyze_any_with_session_extern(session, input, true, cache, native_extern)?;
+    let (snapshot_id, analyzed, warnings, sources, _modules, _ssa_modules) =
+        analyze_any_with_session_extern(session, input, true, cache, native_extern, ssa_cfg)?;
     let profile = &input.manifest.language_profile;
+    let target = input.manifest.target.clone();
     let verified = match analyzed {
         AnalyzedProgram::V2(program) => {
             let program = program.expect("executable v2 frontend mode produces IR on success");
@@ -47,8 +52,58 @@ pub(crate) fn compile_any_with_session_extern(
                     })
                 })?
         }
+        AnalyzedProgram::V3(mods) => {
+            let linked = link_ssa_units(profile, mods, &snapshot_id, &sources)?;
+            CompiledProgram::V3 {
+                snapshot_id,
+                target,
+                module: linked,
+            }
+        }
+        AnalyzedProgram::Mixed { v2, v3 } => {
+            let program = v2.expect("mixed workspace v2 group produces IR on success");
+            let policy = session
+                .registry()
+                .lookup_descriptor(profile)
+                .map_or_else(|| default_entry_policy(profile), |d| d.entry_policy);
+            let verified_v2 =
+                verify_ir_v2_with_policy(program, profile, policy).map_err(|diagnostic| {
+                    Box::new(CompileFailure {
+                        snapshot_id: Some(snapshot_id.clone()),
+                        diagnostics: vec![*diagnostic],
+                        sources: sources.clone(),
+                        suppressed_cascade_count: 0,
+                        truncation: None,
+                    })
+                })?;
+            let linked_v3 = link_ssa_units(profile, v3, &snapshot_id, &sources)?;
+            CompiledProgram::Mixed {
+                v2: verified_v2,
+                v3: linked_v3,
+            }
+        }
     };
     Ok((verified, warnings, sources))
+}
+
+fn link_ssa_units(
+    profile: &str,
+    mods: Vec<SsaModule<Verified>>,
+    snapshot_id: &str,
+    sources: &BTreeMap<String, String>,
+) -> Result<SsaModule<Verified>, Box<CompileFailure>> {
+    if mods.len() == 1 {
+        return Ok(mods.into_iter().next().expect("single module exists"));
+    }
+    link_ssa_modules(profile, &mods).map_err(|bag| {
+        Box::new(CompileFailure {
+            snapshot_id: Some(snapshot_id.to_owned()),
+            diagnostics: bag.items().to_vec(),
+            sources: sources.clone(),
+            suppressed_cascade_count: 0,
+            truncation: None,
+        })
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -64,10 +119,19 @@ pub(crate) fn analyze_any_with_session(
         Vec<Diagnostic>,
         BTreeMap<String, String>,
         Vec<VerifiedModuleIrV2>,
+        Vec<SsaModule<Verified>>,
     ),
     Box<CompileFailure>,
 > {
-    analyze_any_with_session_extern(session, input, require_entry, cache, session.native_extern)
+    let ssa_cfg = SsaBuildConfig::default();
+    analyze_any_with_session_extern(
+        session,
+        input,
+        require_entry,
+        cache,
+        session.native_extern,
+        &ssa_cfg,
+    )
 }
 
 #[allow(clippy::type_complexity)]
@@ -77,6 +141,7 @@ pub(crate) fn analyze_any_with_session_extern(
     require_entry: bool,
     cache: &mut CacheAccess<'_>,
     native_extern: bool,
+    ssa_cfg: &SsaBuildConfig,
 ) -> Result<
     (
         String,
@@ -84,6 +149,7 @@ pub(crate) fn analyze_any_with_session_extern(
         Vec<Diagnostic>,
         BTreeMap<String, String>,
         Vec<VerifiedModuleIrV2>,
+        Vec<SsaModule<Verified>>,
     ),
     Box<CompileFailure>,
 > {
@@ -104,6 +170,7 @@ pub(crate) fn analyze_any_with_session_extern(
         limits,
         session.deny_warnings,
         native_extern,
+        ssa_cfg,
     );
     if outcome.finalized.has_errors() {
         return Err(Box::new(CompileFailure {
@@ -124,5 +191,6 @@ pub(crate) fn analyze_any_with_session_extern(
         outcome.finalized.diagnostics,
         outcome.sources,
         outcome.modules,
+        outcome.ssa_modules,
     ))
 }

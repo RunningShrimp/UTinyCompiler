@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use utiny_base::diagnostic::{Diagnostic, TruncationMeta};
 use utiny_base::diagnostic_bag::FinalizedDiagnostics;
+use utiny_ir::ssa::{SsaModule, Verified};
 use utiny_ir::v2::{ProgramIrV2, VerifiedIrV2, VerifiedModuleIrV2};
 
 use crate::artifact_io::DiagnosticReport;
@@ -47,30 +48,50 @@ impl CompileFailure {
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum AnalyzedProgram {
     V2(Option<ProgramIrV2>),
+    V3(Vec<SsaModule<Verified>>),
+    Mixed {
+        v2: Option<ProgramIrV2>,
+        v3: Vec<SsaModule<Verified>>,
+    },
 }
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum CompiledProgram {
     V2(VerifiedIrV2),
+    V3 {
+        snapshot_id: String,
+        target: String,
+        module: SsaModule<Verified>,
+    },
+    Mixed {
+        v2: VerifiedIrV2,
+        v3: SsaModule<Verified>,
+    },
 }
 
 impl CompiledProgram {
     pub fn snapshot_id(&self) -> &str {
         match self {
             Self::V2(ir) => &ir.program().snapshot_id,
+            Self::V3 { snapshot_id, .. } => snapshot_id,
+            Self::Mixed { v2, .. } => &v2.program().snapshot_id,
         }
     }
 
     pub fn target(&self) -> &str {
         match self {
             Self::V2(ir) => &ir.program().target,
+            Self::V3 { target, .. } => target,
+            Self::Mixed { v2, .. } => &v2.program().target,
         }
     }
 
     pub fn artifact_format(&self) -> &'static str {
         match self {
             Self::V2(_) => "utiny.ir.v2",
+            Self::V3 { .. } => "utiny.ir.v3",
+            Self::Mixed { .. } => "utiny.ir.mixed.v2v3",
         }
     }
 }
@@ -131,4 +152,6 @@ pub(crate) struct AnalysisOutcome {
     pub(crate) sources: BTreeMap<String, String>,
     /// Verified per-file modules of a modular v2 frontend; empty otherwise.
     pub(crate) modules: Vec<VerifiedModuleIrV2>,
+    /// Verified per-unit modules of a modular SSA IR v3 frontend; empty otherwise.
+    pub(crate) ssa_modules: Vec<SsaModule<Verified>>,
 }

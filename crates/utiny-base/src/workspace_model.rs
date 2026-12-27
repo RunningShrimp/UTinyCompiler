@@ -18,6 +18,7 @@ pub const TARGET_NATIVE: &str = "native";
 #[serde(rename_all = "snake_case")]
 pub enum IrVersion {
     V2,
+    V3,
 }
 
 /// Entry-point signature contract for `main`.

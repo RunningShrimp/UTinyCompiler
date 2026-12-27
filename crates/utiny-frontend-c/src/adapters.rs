@@ -1,30 +1,40 @@
 //! Unified C frontend adapter (`c` canonical language with `--std` support
-//! for `c11`, `c23`, and `gnu11`, plus Strategy A aliases `c11/0.2`, `c11/0.3`,
-//! `c23/0.4`, and `c11-native/0.5`).
+//! for `c11`, `c23`, `gnu11`, and `gnu23`, plus Strategy A aliases `c11/0.2`,
+//! `c11/0.3`, `c23/0.4`, and `c11-native/0.5`).
+//!
+//! Cuts C completely over to `preproc` + `c_v2` -> `SsaModule<Verified>`
+//! (`CompilationMode::ModularSsaV3`).
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use utiny_base::diagnostic::{Applicability, Diagnostic, DiagnosticSuggestion, SuggestionBuilder};
 use utiny_base::diagnostic_bag::DiagnosticBag;
-use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_base::source::{Snapshot, digest_bytes};
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_base::hash::{blake3_digest, blake3_hex};
+use utiny_base::source::Snapshot;
 use utiny_base::workspace_model::{
     EntrySignaturePolicy, IrVersion, ModuleSnapshot, ProfileDescriptor, TARGET_NATIVE,
     WorkspaceSnapshot,
 };
-use utiny_frontend_cpreproc::CStandardMode;
-use utiny_frontend_spi::facts::AnalysisFacts;
-use utiny_frontend_spi::profiles::{C11_NATIVE_V5_PROFILE, C11_PROFILE, C23_V4_PROFILE, LANG_C};
+use utiny_frontend_kit::TargetSpec;
+use utiny_frontend_spi::profiles::{C11_NATIVE_V5_PROFILE, C23_V4_PROFILE, LANG_C};
 use utiny_frontend_spi::spi::{
     CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendGraphEdge,
-    FrontendGraphNode, FrontendMetadata, FrontendProgram, FrontendProjectOutput,
-    FrontendUnitOutput, LanguageFrontend, ProjectCompileContext, ProjectCompiler, UnitCacheInput,
-    UnitCompileContext, UnitCompiler, UnitGranularity, WorkspaceDiscoverer,
+    FrontendGraphNode, FrontendMetadata, FrontendSsaUnitOutput, LanguageFrontend,
+    SsaUnitCompileContext, SsaUnitCompiler, UnitCacheInput, UnitGranularity, WorkspaceDiscoverer,
 };
-use utiny_frontend_spi::{BodyCacheV2, LexCache};
-use utiny_ir::v2::VerifiedLibraryArchive;
+use utiny_ir::ssa::{Linkage, SsaModule, Verified, link_ssa_modules};
 
-use crate::c11;
+use crate::c_v2::{
+    CLowerConfig, CSemaConfig, attach_macro_origins, check_parsed, extract_macro_origins,
+    lower_checked_unit, parse_translation_unit_with_pragmas,
+};
+use crate::preproc::{
+    CStandard, CachedHeaderProvider, FsHeaderProvider, HeaderProvider, LexedHeader, PreprocConfig,
+    default_sysroot_include_dirs, lex_header_once, normalize_path, preprocess,
+};
 
 pub struct CFrontend;
 
@@ -33,12 +43,13 @@ pub type C11V3Frontend = CFrontend;
 pub type C23V4Frontend = CFrontend;
 pub type C11NativeFrontend = CFrontend;
 
-fn resolve_c_std(ws: &WorkspaceSnapshot, module: Option<&ModuleSnapshot>) -> CStandardMode {
+fn resolve_c_standard(ws: &WorkspaceSnapshot, module: Option<&ModuleSnapshot>) -> CStandard {
     if let Some(std_flag) = ws.language_standard.as_deref() {
         return match std_flag {
-            "c23" => CStandardMode::C23,
-            "gnu11" | "c11-native" => CStandardMode::C11Native,
-            _ => CStandardMode::C11,
+            "c23" | "iso9899:2024" => CStandard::C23,
+            "gnu23" | "gnu2x" => CStandard::Gnu23,
+            "gnu11" | "c11-native" => CStandard::Gnu11,
+            _ => CStandard::C11,
         };
     }
     let profile = module
@@ -46,192 +57,121 @@ fn resolve_c_std(ws: &WorkspaceSnapshot, module: Option<&ModuleSnapshot>) -> CSt
         .or_else(|| ws.modules.first().map(|m| m.language_profile.as_str()))
         .unwrap_or(LANG_C);
     match profile {
-        C23_V4_PROFILE => CStandardMode::C23,
-        C11_NATIVE_V5_PROFILE => CStandardMode::C11Native,
-        _ => CStandardMode::C11,
+        C23_V4_PROFILE => CStandard::C23,
+        C11_NATIVE_V5_PROFILE => CStandard::Gnu11,
+        _ => CStandard::C11,
     }
 }
 
-fn c_key_prefix(mode: CStandardMode) -> &'static [u8] {
-    match mode {
-        CStandardMode::C11 => b"utiny.c.c11.unit.key.v2\0",
-        CStandardMode::C23 => b"utiny.c.c23.unit.key.v2\0",
-        CStandardMode::C11Native => b"utiny.c.gnu11.unit.key.v2\0",
+fn c_standard_tag(std: CStandard) -> &'static [u8] {
+    match std {
+        CStandard::C11 => b"c11",
+        CStandard::C23 => b"c23",
+        CStandard::Gnu11 => b"gnu11",
+        CStandard::Gnu23 => b"gnu23",
     }
 }
 
-fn is_legacy_c02(ws: &WorkspaceSnapshot) -> bool {
-    ws.language_standard.is_none()
-        && ws.modules.len() == 1
-        && ws.modules[0].language_profile == C11_PROFILE
-}
-
-impl FrontendMetadata for CFrontend {
-    fn descriptor(&self) -> ProfileDescriptor {
-        ProfileDescriptor {
-            profile: LANG_C.to_owned(),
-            language_family: LANG_C.to_owned(),
-            target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
-            supports_workspace_manifest: true,
-            allow_inserted_lex_spans: false,
-            header_extensions: vec![".h".to_owned()],
-            source_extensions: vec![".c".to_owned()],
-            entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: true,
-            supports_parallel_modules: true,
-            supports_multi_error_recovery: true,
-        }
-    }
-
-    fn compilation_mode(&self) -> CompilationMode {
-        CompilationMode::ModularV2
-    }
-
-    fn unit_granularity(&self) -> UnitGranularity {
-        UnitGranularity::PerFile
-    }
-
-    fn supports_modular_workspace(&self, ws: &WorkspaceSnapshot) -> bool {
-        !is_legacy_c02(ws)
-    }
-
-    fn stdlib_archives(&self, ws: &WorkspaceSnapshot) -> Vec<&'static VerifiedLibraryArchive> {
-        if ws.stdlib && !is_legacy_c02(ws) {
-            vec![crate::c11::stdlib_archive::c11_stdlib_archive()]
-        } else {
-            Vec::new()
-        }
-    }
-}
-
-impl WorkspaceDiscoverer for CFrontend {
-    fn extract_dependencies(
-        &self,
-        ws: &WorkspaceSnapshot,
-    ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
-        let mode = resolve_c_std(ws, None);
-        extract_c_dependencies_with_mode(ws, mode)
-    }
-}
-
-impl ProjectCompiler for CFrontend {
-    fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
-        compile_c_whole_project(ctx)
-    }
-}
-
-impl UnitCompiler for CFrontend {
-    fn prepare_unit_key(
-        &self,
-        ws: &WorkspaceSnapshot,
-        module: &ModuleSnapshot,
-        dep_interfaces: &BTreeMap<String, String>,
-    ) -> Result<UnitCacheInput, DiagnosticBag> {
-        let mode = resolve_c_std(ws, Some(module));
-        prepare_c_unit_key(ws, module, dep_interfaces, mode, c_key_prefix(mode))
-    }
-
-    fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
-        let mode = resolve_c_std(ctx.workspace, Some(ctx.module));
-        let profile = if ctx.module.language_profile.is_empty() {
-            LANG_C
-        } else {
-            ctx.module.language_profile.as_str()
-        };
-        compile_c_unit(ctx, mode, profile)
-    }
-}
-
-impl DiagnosticCatalog for CFrontend {
-    fn explain_rules(&self) -> Vec<ExplainRule> {
-        vec![ExplainRule {
-            explain_id: "E-C11-ASM-GOTO".to_owned(),
-            code: "E-C11-ASM-GOTO".to_owned(),
-            category: "user_source".to_owned(),
-            stage: "parse".to_owned(),
-            summary: "`asm goto` is not supported in the legacy IR v2 pipeline".to_owned(),
-            rule: "`asm goto` transfers control out of the asm statement, which the legacy IR v2 frontend cannot model yet".to_owned(),
-            applicable_profiles: vec![LANG_C.to_owned()],
-            examples: vec![ExplainExample {
-                bad: "int main(void) {\n\tasm volatile goto(\"jmp %l0\" : : : : out);\n\treturn 7;\nout:\n\treturn 8;\n}".to_owned(),
-                good: "int main(void) {\n\tasm volatile(\"nop\");\n\treturn 8;\n}".to_owned(),
-                note: None,
-            }],
-        }]
-    }
-
-    fn build_suggestion(
-        &self,
-        diagnostic: &Diagnostic,
-        snapshot: &Snapshot,
-    ) -> Option<DiagnosticSuggestion> {
-        build_c_semicolon_suggestion(diagnostic, snapshot)
-    }
-}
-
-impl LanguageFrontend for CFrontend {
-    fn as_unit_compiler(&self) -> Option<&dyn UnitCompiler> {
-        Some(self)
-    }
-
-    fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
-        Some(self)
-    }
-}
-
-fn compile_c_whole_project(ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
-    let mut facts = AnalysisFacts::default();
-    let (prog, bag) = c11::compile_with_cache_bag(
-        &ctx.workspace.snapshot.files,
-        ctx.target,
-        ctx.snapshot_id,
-        ctx.require_entry,
-        ctx.collect_facts.then_some(&mut facts),
-        ctx.lex_cache
-            .as_mut()
-            .map(|c| &mut **c as &mut dyn LexCache),
-        ctx.body_cache_v2
-            .as_mut()
-            .map(|c| &mut **c as &mut dyn BodyCacheV2),
-        ctx.limits,
-    );
-    FrontendProjectOutput {
-        program: prog.map_or(FrontendProgram::None, FrontendProgram::V2),
-        facts,
-        diagnostics: bag,
-        package_interfaces: BTreeMap::new(),
-    }
-}
-
-fn c11_header_map(ws: &WorkspaceSnapshot) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
-    let virtual_headers = if ws.stdlib {
-        utiny_stdlib::virtual_c11_headers()
+fn host_default_triple() -> &'static str {
+    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "aarch64-apple-darwin"
     } else {
-        BTreeMap::new()
-    };
-    let mut header_map = virtual_headers.clone();
+        "x86_64-unknown-linux-gnu"
+    }
+}
+
+fn resolve_target_spec(triple: &str) -> Result<TargetSpec, DiagnosticBag> {
+    if let Some(spec) = TargetSpec::from_triple(triple) {
+        return Ok(spec);
+    }
+    let mut bag = DiagnosticBag::default();
+    bag.push_boxed(Diagnostic::project_config(
+        "E-ABI-TARGET-UNSUPPORTED",
+        format!("unsupported target triple `{triple}`"),
+        "use one of: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, wasm32-unknown-unknown",
+    ));
+    Err(bag)
+}
+
+struct WorkspaceHeaderProvider<'a> {
+    memory: BTreeMap<String, String>,
+    fs_cache: &'a CachedHeaderProvider<FsHeaderProvider>,
+}
+
+impl HeaderProvider for WorkspaceHeaderProvider<'_> {
+    fn read_header(&self, path: &str) -> Option<String> {
+        let norm = normalize_path(path);
+        if let Some(content) = self.memory.get(&norm) {
+            return Some(content.clone());
+        }
+        self.fs_cache.read_header(&norm)
+    }
+
+    fn read_lexed_header(&self, path: &str) -> Option<Arc<LexedHeader>> {
+        let norm = normalize_path(path);
+        if let Some(content) = self.memory.get(&norm) {
+            return Some(lex_header_once(&norm, content));
+        }
+        self.fs_cache.read_lexed_header(&norm)
+    }
+}
+
+fn workspace_memory_headers(ws: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
     for h in &ws.headers {
         if let Ok(s) = std::str::from_utf8(&h.bytes) {
-            header_map.insert(h.logical_path.clone(), s.to_owned());
+            map.insert(normalize_path(&h.logical_path), s.to_owned());
         }
     }
     // Single-translation-unit idiom: `#include "impl.c"` inlines a sibling
-    // module source as plain text (clang semantics; expat's xmltok.c).
-    for m in &ws.modules {
-        for f in &m.files {
-            let logical = match &m.dir {
-                Some(d) if !d.is_empty() => format!("{d}/{f}"),
-                _ => f.clone(),
-            };
-            if let Some(entry) = ws.snapshot.files.iter().find(|c| c.logical_path == logical) {
-                if let Ok(s) = std::str::from_utf8(&entry.bytes) {
-                    header_map.insert(logical, s.to_owned());
-                }
-            }
+    // module source (clang semantics).
+    for f in &ws.snapshot.files {
+        if let Ok(s) = std::str::from_utf8(&f.bytes) {
+            map.insert(normalize_path(&f.logical_path), s.to_owned());
         }
     }
-    (virtual_headers, header_map)
+    map
+}
+
+fn build_preproc_config(
+    ws: &WorkspaceSnapshot,
+    module: &ModuleSnapshot,
+    target: TargetSpec,
+    standard: CStandard,
+    sysroot: Option<&str>,
+    freestanding: bool,
+    limits: utiny_base::diagnostic::DiagnosticLimits,
+) -> PreprocConfig {
+    let mut cfg = PreprocConfig::new(target, standard);
+    cfg.freestanding = freestanding;
+    cfg.sysroot = sysroot.map(ToOwned::to_owned);
+    cfg.limits = limits;
+
+    let mut seen_inc = BTreeSet::new();
+    for inc in ws.include_dirs.iter().chain(module.include_dirs.iter()) {
+        let norm = normalize_path(inc);
+        if seen_inc.insert(norm.clone()) {
+            cfg.include_dirs.push(norm);
+        }
+    }
+    if ws.headers.iter().any(|h| !h.logical_path.contains('/'))
+        && !cfg.quote_include_dirs.iter().any(|d| d == ".")
+    {
+        cfg.quote_include_dirs.push(".".to_owned());
+    }
+    if !freestanding && ws.stdlib {
+        cfg.system_include_dirs = default_sysroot_include_dirs(&target, sysroot);
+    }
+    cfg.forced_includes = ws.forced_includes.clone();
+
+    let mut defs = ws.defines.clone();
+    defs.extend(module.defines.clone());
+    cfg.defines = defs.into_iter().map(|(k, v)| (k, Some(v))).collect();
+    cfg
 }
 
 fn collect_inlined_units(ws: &WorkspaceSnapshot, profile: &str) -> BTreeSet<String> {
@@ -262,11 +202,10 @@ fn collect_inlined_units(ws: &WorkspaceSnapshot, profile: &str) -> BTreeSet<Stri
                 continue;
             };
             let rest = rest.trim_start();
-            if !rest.starts_with("include") {
+            let Some(after_inc) = rest.strip_prefix("include") else {
                 continue;
-            }
-            if let Some(target) = rest
-                .trim_start_matches("include")
+            };
+            if let Some(target) = after_inc
                 .trim_start()
                 .strip_prefix('"')
                 .and_then(|s| s.split('"').next())
@@ -285,316 +224,435 @@ fn collect_inlined_units(ws: &WorkspaceSnapshot, profile: &str) -> BTreeSet<Stri
     inlined_units
 }
 
-fn extract_c_dependencies_with_mode(
-    ws: &WorkspaceSnapshot,
-    mode: CStandardMode,
-) -> Result<FrontendDependencyGraph, DiagnosticBag> {
-    let mut node_set: BTreeSet<FrontendGraphNode> = BTreeSet::new();
-    let mut edge_set: BTreeSet<FrontendGraphEdge> = BTreeSet::new();
-    let mut module_deps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+fn push_field(buf: &mut Vec<u8>, bytes: &[u8]) {
+    buf.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    buf.extend_from_slice(bytes);
+}
 
-    let (virtual_headers, header_map) = c11_header_map(ws);
-    for h in &ws.headers {
-        node_set.insert(FrontendGraphNode {
-            id: format!("header:{}", h.logical_path),
-            kind: "header",
-            label: h.logical_path.clone(),
-            path: Some(h.logical_path.clone()),
-            module_id: None,
-        });
-    }
-    let file_map: BTreeMap<&str, &str> = ws
-        .snapshot
-        .files
+fn compute_ssa_interface_digest(module: &SsaModule<Verified>) -> String {
+    let mut buf = Vec::new();
+    push_field(&mut buf, b"utiny.c.ssa.iface.v3");
+    let mut funcs: Vec<_> = module
+        .functions()
         .iter()
-        .filter_map(|f| {
-            std::str::from_utf8(&f.bytes)
-                .ok()
-                .map(|s| (f.logical_path.as_str(), s))
-        })
+        .map(|(_, f)| f)
+        .filter(|f| !f.is_declaration && matches!(f.linkage, Linkage::External | Linkage::Weak))
         .collect();
-    for m in &ws.modules {
-        let mut inc_dirs = m.include_dirs.clone();
-        inc_dirs.extend(ws.include_dirs.iter().cloned());
-        let mut defs = ws.defines.clone();
-        defs.extend(m.defines.clone());
-        for f in &m.files {
-            if let Some(&src) = file_map.get(f.as_str()) {
-                if let Ok(unit) = utiny_frontend_cpreproc::preprocess_unit_with_mode(
-                    f,
-                    src,
-                    &header_map,
-                    &inc_dirs,
-                    &defs,
-                    mode,
-                ) {
-                    for (from_f, to_h) in unit.include_edges {
-                        let from_id = if virtual_headers.contains_key(&from_f) {
-                            format!("stdlib:{from_f}")
-                        } else if header_map.contains_key(&from_f) {
-                            format!("header:{from_f}")
-                        } else {
-                            format!("file:{from_f}")
-                        };
-                        let is_virtual = virtual_headers.contains_key(&to_h)
-                            && !ws.headers.iter().any(|h| h.logical_path == to_h);
-                        let to_id = if is_virtual {
-                            format!("stdlib:{to_h}")
-                        } else {
-                            format!("header:{to_h}")
-                        };
+    funcs.sort_by(|a, b| a.name.cmp(&b.name));
+    for f in funcs {
+        push_field(&mut buf, b"fn");
+        push_field(&mut buf, f.name.as_bytes());
+        push_field(&mut buf, format!("{:?}", f.linkage).as_bytes());
+        push_field(&mut buf, format!("{:?}", f.calling_conv).as_bytes());
+        push_field(&mut buf, &[u8::from(f.variadic)]);
+        push_field(
+            &mut buf,
+            format!("{:?}", module.types().get(f.ret_ty)).as_bytes(),
+        );
+        for p in &f.params {
+            push_field(
+                &mut buf,
+                format!("{:?}", module.types().get(p.ty)).as_bytes(),
+            );
+        }
+    }
+    let mut globals: Vec<_> = module
+        .globals()
+        .iter()
+        .map(|(_, g)| g)
+        .filter(|g| matches!(g.linkage, Linkage::External | Linkage::Weak))
+        .collect();
+    globals.sort_by(|a, b| a.name.cmp(&b.name));
+    for g in globals {
+        push_field(&mut buf, b"gl");
+        push_field(&mut buf, g.name.as_bytes());
+        push_field(&mut buf, format!("{:?}", g.linkage).as_bytes());
+        push_field(&mut buf, &[u8::from(g.is_const)]);
+        push_field(&mut buf, &g.align.to_be_bytes());
+        push_field(
+            &mut buf,
+            format!("{:?}", module.types().get(g.ty)).as_bytes(),
+        );
+    }
+    format!("blake3:{}", blake3_hex(&buf))
+}
+
+impl FrontendMetadata for CFrontend {
+    fn descriptor(&self) -> ProfileDescriptor {
+        ProfileDescriptor {
+            profile: LANG_C.to_owned(),
+            language_family: LANG_C.to_owned(),
+            target: TARGET_NATIVE.to_owned(),
+            ir_version: IrVersion::V3,
+            supports_workspace_manifest: true,
+            allow_inserted_lex_spans: false,
+            header_extensions: vec![".h".to_owned()],
+            source_extensions: vec![".c".to_owned()],
+            entry_policy: EntrySignaturePolicy::I32Return,
+            supports_stdlib: true,
+            supports_parallel_modules: true,
+            supports_multi_error_recovery: true,
+        }
+    }
+
+    fn compilation_mode(&self) -> CompilationMode {
+        CompilationMode::ModularSsaV3
+    }
+
+    fn unit_granularity(&self) -> UnitGranularity {
+        UnitGranularity::PerFile
+    }
+
+    fn supports_modular_workspace(&self, _ws: &WorkspaceSnapshot) -> bool {
+        true
+    }
+}
+
+impl WorkspaceDiscoverer for CFrontend {
+    fn extract_dependencies(
+        &self,
+        ws: &WorkspaceSnapshot,
+    ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
+        let mut node_set: BTreeSet<FrontendGraphNode> = BTreeSet::new();
+        let mut edge_set: BTreeSet<FrontendGraphEdge> = BTreeSet::new();
+        let mut module_deps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+        let target = resolve_target_spec(host_default_triple())?;
+        let fs_cache = CachedHeaderProvider::new(FsHeaderProvider);
+        let provider = WorkspaceHeaderProvider {
+            memory: workspace_memory_headers(ws),
+            fs_cache: &fs_cache,
+        };
+
+        for h in &ws.headers {
+            node_set.insert(FrontendGraphNode {
+                id: format!("header:{}", h.logical_path),
+                kind: "header",
+                label: h.logical_path.clone(),
+                path: Some(h.logical_path.clone()),
+                module_id: None,
+            });
+        }
+
+        let file_map: BTreeMap<&str, &str> = ws
+            .snapshot
+            .files
+            .iter()
+            .filter_map(|f| {
+                std::str::from_utf8(&f.bytes)
+                    .ok()
+                    .map(|s| (f.logical_path.as_str(), s))
+            })
+            .collect();
+
+        for m in &ws.modules {
+            let standard = resolve_c_standard(ws, Some(m));
+            let cfg = build_preproc_config(
+                ws,
+                m,
+                target,
+                standard,
+                None,
+                false,
+                utiny_base::diagnostic::DiagnosticLimits::default(),
+            );
+            for f in &m.files {
+                if let Some(&src) = file_map.get(f.as_str()) {
+                    let pp = preprocess(f, src, &cfg, &provider);
+                    let norm_self = normalize_path(f);
+                    for included in pp.included_files {
+                        if included == norm_self {
+                            continue;
+                        }
+                        let to_id = format!("header:{included}");
                         node_set.insert(FrontendGraphNode {
                             id: to_id.clone(),
-                            kind: if is_virtual { "stdlib" } else { "header" },
-                            label: to_h.clone(),
-                            path: if is_virtual { None } else { Some(to_h) },
+                            kind: "header",
+                            label: included.clone(),
+                            path: Some(included),
                             module_id: None,
                         });
                         edge_set.insert(FrontendGraphEdge {
-                            from: from_id,
+                            from: format!("file:{f}"),
                             to: to_id,
-                            kind: if is_virtual {
-                                "links_stdlib"
-                            } else {
-                                "includes"
-                            },
+                            kind: "includes",
                             source: None,
                         });
                     }
                 }
             }
+            module_deps.entry(m.module_id.clone()).or_default();
         }
-        module_deps.entry(m.module_id.clone()).or_default();
-    }
 
-    Ok(FrontendDependencyGraph {
-        extra_nodes: node_set.into_iter().collect(),
-        extra_edges: edge_set.into_iter().collect(),
-        module_deps,
-    })
+        Ok(FrontendDependencyGraph {
+            extra_nodes: node_set.into_iter().collect(),
+            extra_edges: edge_set.into_iter().collect(),
+            module_deps,
+        })
+    }
 }
 
-fn prepare_c_unit_key(
-    ws: &WorkspaceSnapshot,
-    module: &ModuleSnapshot,
-    dep_interfaces: &BTreeMap<String, String>,
-    mode: CStandardMode,
-    key_prefix: &[u8],
-) -> Result<UnitCacheInput, DiagnosticBag> {
-    let (_, header_map) = c11_header_map(ws);
-    let mut inc_dirs = ws.include_dirs.clone();
-    inc_dirs.extend(module.include_dirs.iter().cloned());
-    let mut defs = ws.defines.clone();
-    defs.extend(module.defines.clone());
+impl SsaUnitCompiler for CFrontend {
+    fn prepare_ssa_unit_key(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        target_triple: &str,
+        sysroot: Option<&str>,
+        dep_interfaces: &BTreeMap<String, String>,
+    ) -> Result<UnitCacheInput, DiagnosticBag> {
+        let standard = resolve_c_standard(ws, Some(module));
+        let mut h_buf = Vec::new();
+        push_field(&mut h_buf, b"utiny.c.ssa.unit.key.v3");
+        push_field(&mut h_buf, c_standard_tag(standard));
+        push_field(&mut h_buf, module.module_id.as_bytes());
+        push_field(&mut h_buf, target_triple.as_bytes());
+        push_field(&mut h_buf, sysroot.unwrap_or("").as_bytes());
+        push_field(&mut h_buf, &[u8::from(ws.stdlib)]);
 
-    let mut expanded_digests = Vec::with_capacity(module.files.len());
-    let mut key_buf = Vec::new();
-    key_buf.extend_from_slice(key_prefix);
-    key_buf.extend_from_slice(module.module_id.as_bytes());
-    key_buf.push(0);
-
-    let mut bag = DiagnosticBag::default();
-    for fpath in &module.files {
-        let Some(cf) = ws.snapshot.files.iter().find(|f| f.logical_path == *fpath) else {
-            bag.push_boxed(Diagnostic::project_config(
-                "E-PROJECT-MISSING-FILE",
-                format!("module file missing from workspace snapshot: {fpath}"),
-                "ensure all module files are captured in workspace snapshot",
-            ));
-            continue;
-        };
-        let Ok(src) = std::str::from_utf8(&cf.bytes) else {
-            bag.push_boxed(Diagnostic::project_config(
-                "E-INPUT-UTF8",
-                format!("source file is not valid UTF-8: {fpath}"),
-                "save source files as UTF-8",
-            ));
-            continue;
-        };
-        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode_and_forced(
-            fpath,
-            src,
-            &header_map,
-            &inc_dirs,
-            &defs,
-            mode,
-            &ws.forced_includes,
-            Default::default(),
-        );
-        bag.merge(ubag);
-        if let Some(unit) = unit_opt {
-            let d = digest_bytes(unit.expanded.as_bytes());
-            key_buf.extend_from_slice(fpath.as_bytes());
-            key_buf.push(b':');
-            key_buf.extend_from_slice(d.as_bytes());
-            key_buf.push(b'\n');
-            expanded_digests.push(d);
+        let mut bag = DiagnosticBag::default();
+        let mut src_buf = Vec::new();
+        for fpath in &module.files {
+            let Some(cf) = ws.snapshot.files.iter().find(|f| f.logical_path == *fpath) else {
+                bag.push_boxed(Diagnostic::project_config(
+                    "E-PROJECT-MISSING-FILE",
+                    format!("module file missing from workspace snapshot: {fpath}"),
+                    "ensure all module files are captured in workspace snapshot",
+                ));
+                continue;
+            };
+            push_field(&mut h_buf, b"src");
+            push_field(&mut h_buf, fpath.as_bytes());
+            push_field(&mut h_buf, cf.digest.as_bytes());
+            push_field(&mut src_buf, fpath.as_bytes());
+            push_field(&mut src_buf, cf.digest.as_bytes());
         }
-    }
-    if bag.has_errors() {
-        return Err(bag);
-    }
-    for (k, v) in &defs {
-        key_buf.extend_from_slice(b"D:");
-        key_buf.extend_from_slice(k.as_bytes());
-        key_buf.push(b'=');
-        key_buf.extend_from_slice(v.as_bytes());
-        key_buf.push(b'\n');
-    }
-    for inc in &inc_dirs {
-        key_buf.extend_from_slice(b"I:");
-        key_buf.extend_from_slice(inc.as_bytes());
-        key_buf.push(b'\n');
-    }
-    for fi in &ws.forced_includes {
-        key_buf.extend_from_slice(b"FI:");
-        key_buf.extend_from_slice(fi.as_bytes());
-        key_buf.push(b'\n');
-    }
-    for diag in bag.items() {
-        key_buf.extend_from_slice(b"W:");
-        if let Some(encoded) = diag.to_canonical_json_bytes() {
-            key_buf.extend_from_slice(&encoded);
-        } else {
-            key_buf.extend_from_slice(diag.code.as_bytes());
-            key_buf.push(b':');
-            key_buf.extend_from_slice(diag.severity.as_bytes());
-            key_buf.push(b':');
-            key_buf.extend_from_slice(diag.message.as_bytes());
+        if bag.has_errors() {
+            return Err(bag);
         }
-        key_buf.push(b'\n');
-    }
-    for (dep_id, dep_iface) in dep_interfaces {
-        key_buf.extend_from_slice(b"dep:");
-        key_buf.extend_from_slice(dep_id.as_bytes());
-        key_buf.push(b'=');
-        key_buf.extend_from_slice(dep_iface.as_bytes());
-        key_buf.push(b'\n');
-    }
-    let source_digest = if expanded_digests.len() == 1 {
-        expanded_digests.remove(0)
-    } else {
-        digest_bytes(&key_buf)
-    };
-    Ok(UnitCacheInput {
-        source_digest,
-        cache_key_material: key_buf,
-    })
-}
 
-fn compile_c_unit(
-    ctx: &UnitCompileContext<'_>,
-    mode: CStandardMode,
-    profile: &str,
-) -> FrontendUnitOutput {
-    let (_, header_map) = c11_header_map(ctx.workspace);
-    let mut inc_dirs = ctx.workspace.include_dirs.clone();
-    inc_dirs.extend(ctx.module.include_dirs.iter().cloned());
-    let mut defs = ctx.workspace.defines.clone();
-    defs.extend(ctx.module.defines.clone());
-
-    let mut bag = DiagnosticBag::new(ctx.limits);
-    let inlined_units = collect_inlined_units(ctx.workspace, ctx.module.language_profile.as_str());
-    let mut preprocessed_units = Vec::with_capacity(ctx.module.files.len());
-    let mut expanded_pairs: Vec<(String, String)> = Vec::with_capacity(ctx.module.files.len());
-    let mut digest_material = Vec::new();
-    let mut single_digest: Option<String> = None;
-
-    for fpath in &ctx.module.files {
-        if inlined_units.contains(fpath) {
-            continue;
+        let mut headers: Vec<_> = ws.headers.iter().collect();
+        headers.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
+        for hdr in headers {
+            push_field(&mut h_buf, b"hdr");
+            push_field(&mut h_buf, hdr.logical_path.as_bytes());
+            push_field(&mut h_buf, hdr.digest.as_bytes());
         }
-        let Some(cf) = ctx
-            .workspace
-            .snapshot
-            .files
-            .iter()
-            .find(|f| f.logical_path == *fpath)
-        else {
-            bag.push_boxed(Diagnostic::project_config(
-                "E-PROJECT-MISSING-FILE",
-                format!("module file missing from workspace snapshot: {fpath}"),
-                "ensure all module files are captured in workspace snapshot",
-            ));
-            continue;
+
+        let mut defs = ws.defines.clone();
+        defs.extend(module.defines.clone());
+        for (k, v) in &defs {
+            push_field(&mut h_buf, b"D");
+            push_field(&mut h_buf, k.as_bytes());
+            push_field(&mut h_buf, v.as_bytes());
+        }
+        for inc in ws.include_dirs.iter().chain(module.include_dirs.iter()) {
+            push_field(&mut h_buf, b"I");
+            push_field(&mut h_buf, inc.as_bytes());
+        }
+        for fi in &ws.forced_includes {
+            push_field(&mut h_buf, b"FI");
+            push_field(&mut h_buf, fi.as_bytes());
+        }
+        for (dep_id, dep_iface) in dep_interfaces {
+            push_field(&mut h_buf, b"dep");
+            push_field(&mut h_buf, dep_id.as_bytes());
+            push_field(&mut h_buf, dep_iface.as_bytes());
+        }
+
+        let key_bytes = blake3_digest(&h_buf).to_vec();
+        let source_digest = format!("blake3:{}", blake3_hex(&src_buf));
+        Ok(UnitCacheInput {
+            source_digest,
+            cache_key_material: key_bytes,
+        })
+    }
+
+    fn compile_ssa_unit(&self, ctx: &SsaUnitCompileContext<'_>) -> FrontendSsaUnitOutput {
+        let mut bag = DiagnosticBag::new(ctx.limits);
+        let target = match resolve_target_spec(ctx.target_triple) {
+            Ok(t) => t,
+            Err(err_bag) => {
+                bag.merge(err_bag);
+                return FrontendSsaUnitOutput {
+                    module_id: ctx.module.module_id.clone(),
+                    source_digest: String::new(),
+                    interface_digest: String::new(),
+                    included_files: BTreeSet::new(),
+                    module: None,
+                    diagnostics: bag,
+                };
+            }
         };
-        let Ok(src) = std::str::from_utf8(&cf.bytes) else {
-            bag.push_boxed(Diagnostic::project_config(
-                "E-INPUT-UTF8",
-                format!("source file is not valid UTF-8: {fpath}"),
-                "save source files as UTF-8",
-            ));
-            continue;
+
+        let standard = resolve_c_standard(ctx.workspace, Some(ctx.module));
+        let local_cache;
+        let fs_cache = match ctx
+            .shared_state
+            .and_then(|s| s.downcast_ref::<CachedHeaderProvider<FsHeaderProvider>>())
+        {
+            Some(cached) => cached,
+            None => {
+                local_cache = CachedHeaderProvider::new(FsHeaderProvider);
+                &local_cache
+            }
         };
-        let (unit_opt, ubag) = utiny_frontend_cpreproc::preprocess_unit_bag_with_mode_and_forced(
-            fpath,
-            src,
-            &header_map,
-            &inc_dirs,
-            &defs,
-            mode,
-            &ctx.workspace.forced_includes,
+        let provider = WorkspaceHeaderProvider {
+            memory: workspace_memory_headers(ctx.workspace),
+            fs_cache,
+        };
+        let pp_cfg = build_preproc_config(
+            ctx.workspace,
+            ctx.module,
+            target,
+            standard,
+            ctx.sysroot,
+            ctx.freestanding,
             ctx.limits,
         );
-        bag.merge(ubag);
-        if let Some(unit) = unit_opt {
-            let d = digest_bytes(unit.expanded.as_bytes());
-            digest_material.extend_from_slice(fpath.as_bytes());
-            digest_material.push(b':');
-            digest_material.extend_from_slice(d.as_bytes());
-            digest_material.push(b'\n');
-            if ctx.module.files.len() == 1 {
-                single_digest = Some(d);
-            }
-            expanded_pairs.push((fpath.clone(), unit.expanded.clone()));
-            preprocessed_units.push((fpath.clone(), unit));
-        }
-    }
 
-    let source_digest = single_digest.unwrap_or_else(|| digest_bytes(&digest_material));
-    if bag.has_errors() {
-        return FrontendUnitOutput {
+        let inlined_units =
+            collect_inlined_units(ctx.workspace, ctx.module.language_profile.as_str());
+        let mut included_files = BTreeSet::new();
+        let mut lowered_modules: Vec<SsaModule<Verified>> = Vec::new();
+        let mut src_buf = Vec::new();
+
+        for fpath in &ctx.module.files {
+            if inlined_units.contains(fpath) {
+                continue;
+            }
+            let Some(cf) = ctx
+                .workspace
+                .snapshot
+                .files
+                .iter()
+                .find(|f| f.logical_path == *fpath)
+            else {
+                bag.push_boxed(Diagnostic::project_config(
+                    "E-PROJECT-MISSING-FILE",
+                    format!("module file missing from workspace snapshot: {fpath}"),
+                    "ensure all module files are captured in workspace snapshot",
+                ));
+                continue;
+            };
+            push_field(&mut src_buf, fpath.as_bytes());
+            push_field(&mut src_buf, cf.digest.as_bytes());
+
+            let Ok(src) = std::str::from_utf8(&cf.bytes) else {
+                bag.push_boxed(Diagnostic::project_config(
+                    "E-INPUT-UTF8",
+                    format!("source file is not valid UTF-8: {fpath}"),
+                    "save source files as UTF-8",
+                ));
+                continue;
+            };
+
+            let pp = preprocess(fpath, src, &pp_cfg, &provider);
+            included_files.extend(pp.included_files);
+            let pp_has_errors = pp.diagnostics.has_errors();
+            bag.merge(pp.diagnostics);
+            if pp_has_errors {
+                continue;
+            }
+
+            let mut parsed = parse_translation_unit_with_pragmas(
+                &pp.tokens,
+                &pp.pragma_visibilities,
+                target,
+                standard,
+            );
+            let macro_origins = extract_macro_origins(&pp.tokens);
+            let parse_has_errors = parsed.diagnostics.has_errors();
+            bag.merge(std::mem::take(&mut parsed.diagnostics));
+            if parse_has_errors {
+                continue;
+            }
+
+            let mut sema_cfg = CSemaConfig::new(target, standard);
+            sema_cfg.pragma_packs = pp.pragma_packs;
+            sema_cfg.macro_origins = macro_origins.clone();
+            let mut checked = check_parsed(&parsed, &sema_cfg);
+            let sema_has_errors = checked.diagnostics.has_errors();
+            bag.merge(std::mem::take(&mut checked.diagnostics));
+            if sema_has_errors {
+                continue;
+            }
+
+            let lower_cfg = CLowerConfig {
+                module_id: if ctx.module.files.len() == 1 {
+                    ctx.module.module_id.clone()
+                } else {
+                    fpath.clone()
+                },
+                source_file: Some(fpath.clone()),
+                target,
+                standard,
+                freestanding: ctx.freestanding,
+            };
+            let mut lower_bag = DiagnosticBag::new(ctx.limits);
+            let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut lower_bag);
+            attach_macro_origins(&mut lower_bag, &macro_origins);
+            let lower_has_errors = lower_bag.has_errors();
+            bag.merge(lower_bag);
+            if !lower_has_errors {
+                if let Some(m) = lowered {
+                    lowered_modules.push(m);
+                }
+            }
+        }
+
+        let source_digest = format!("blake3:{}", blake3_hex(&src_buf));
+        let linked = if bag.has_errors() || lowered_modules.is_empty() {
+            None
+        } else if lowered_modules.len() == 1 {
+            lowered_modules.into_iter().next()
+        } else {
+            match link_ssa_modules(&ctx.module.module_id, &lowered_modules) {
+                Ok(m) => Some(m),
+                Err(link_bag) => {
+                    bag.merge(link_bag);
+                    None
+                }
+            }
+        };
+
+        let interface_digest = linked
+            .as_ref()
+            .map(compute_ssa_interface_digest)
+            .unwrap_or_default();
+
+        FrontendSsaUnitOutput {
             module_id: ctx.module.module_id.clone(),
             source_digest,
-            interface_digest: String::new(),
-            module_ir: None,
-            facts: AnalysisFacts::default(),
+            interface_digest,
+            included_files,
+            module: linked,
             diagnostics: bag,
-        };
+        }
+    }
+}
+
+impl DiagnosticCatalog for CFrontend {
+    fn explain_rules(&self) -> Vec<ExplainRule> {
+        Vec::new()
     }
 
-    let mut facts = AnalysisFacts::default();
-    let (mod_opt, mut compile_bag) = c11::compile_tu_module_with_mode_bag(
-        &ctx.module.module_id,
-        &expanded_pairs,
-        ctx.target,
-        ctx.snapshot_id,
-        ctx.collect_facts.then_some(&mut facts),
-        ctx.limits,
-        mode,
-        profile,
-    );
-    compile_bag.map_diagnostics(|d| {
-        if let Some(ref primary) = d.primary {
-            if let Some((_, unit)) = preprocessed_units.iter().find(|(p, _)| p == &primary.file) {
-                utiny_frontend_cpreproc::attach_preproc_provenance(d, unit);
-            }
-        }
-    });
-    bag.merge(compile_bag);
+    fn build_suggestion(
+        &self,
+        diagnostic: &Diagnostic,
+        snapshot: &Snapshot,
+    ) -> Option<DiagnosticSuggestion> {
+        build_c_semicolon_suggestion(diagnostic, snapshot)
+    }
+}
 
-    let interface_digest = mod_opt
-        .as_ref()
-        .map(|m| m.interface_digest.clone())
-        .unwrap_or_default();
+impl LanguageFrontend for CFrontend {
+    fn as_ssa_unit_compiler(&self) -> Option<&dyn SsaUnitCompiler> {
+        Some(self)
+    }
 
-    FrontendUnitOutput {
-        module_id: ctx.module.module_id.clone(),
-        source_digest,
-        interface_digest,
-        module_ir: mod_opt,
-        facts,
-        diagnostics: bag,
+    fn create_shared_state(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::new(CachedHeaderProvider::new(FsHeaderProvider)))
     }
 }
 

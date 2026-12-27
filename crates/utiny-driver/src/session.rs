@@ -156,6 +156,7 @@ impl Session {
             self.max_diagnostics,
             DiagnosticLimits::default().max_recovery_steps,
         );
+        let ssa_cfg = parallel::SsaBuildConfig::default();
         let outcome = analyze_workspace_bag(
             self.registry(),
             &input.manifest.language_profile,
@@ -166,6 +167,7 @@ impl Session {
             limits,
             self.deny_warnings,
             self.native_extern,
+            &ssa_cfg,
         );
         let ok = !outcome.finalized.has_errors();
         let truncation = outcome

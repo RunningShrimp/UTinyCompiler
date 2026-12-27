@@ -23,5 +23,5 @@ pub use utiny_frontends;
 pub use utiny_frontends::profiles as project;
 pub use utiny_frontends::registry::FrontendRegistry;
 pub use utiny_frontends::spi::LanguageFrontend;
-pub use utiny_frontends::{c11, go1};
+pub use utiny_frontends::{c_v2, go1, preproc};
 pub use utiny_ir as ir;

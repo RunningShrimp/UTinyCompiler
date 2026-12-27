@@ -405,6 +405,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "serde_json",
             "utiny-abi",
             "utiny-backend",
+            "utiny-backend-llvm",
             "utiny-base",
             "utiny-db",
             "utiny-frontends",
@@ -415,11 +416,9 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         "utiny-frontend-c",
         &[
             "utiny-base",
-            "utiny-frontend-cpreproc",
             "utiny-frontend-kit",
             "utiny-frontend-spi",
             "utiny-ir",
-            "utiny-stdlib",
         ],
     ),
     (
@@ -435,7 +434,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     ),
     (
         "utiny-frontend-cpreproc",
-        &["utiny-base", "utiny-frontend-spi", "utiny-stdlib"],
+        &["utiny-base", "utiny-frontend-spi"],
     ),
     (
         "utiny-frontend-go",

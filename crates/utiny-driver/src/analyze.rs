@@ -192,7 +192,7 @@ pub(crate) fn analyze_workspace_bag(
                 };
                 (prog, bag, outcome.v2_modules, outcome.ssa_modules)
             } else {
-                let Some(ssa_compiler) = frontend.as_ssa_unit_compiler() else {
+                if frontend.as_ssa_unit_compiler().is_none() {
                     let mut bag = DiagnosticBag::new(limits);
                     bag.push_boxed(Diagnostic::project_config(
                         "E-SPI-MODE",
@@ -209,10 +209,9 @@ pub(crate) fn analyze_workspace_bag(
                         modules: Vec::new(),
                         ssa_modules: Vec::new(),
                     };
-                };
+                }
                 let mut outcome = parallel::compile_modular_ssa_v3_parallel(
-                    frontend.as_ref(),
-                    ssa_compiler,
+                    std::sync::Arc::clone(frontend),
                     ws,
                     &ws.snapshot,
                     profile,
@@ -544,6 +543,25 @@ fn check_c_stdlib_decl_signatures(ssa_modules: &[SsaModule<Verified>], bag: &mut
         I64,
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SigSlot {
+        Void,
+        Ptr,
+        I32,
+        SizeT,
+    }
+
+    impl SigSlot {
+        fn resolve(self, size_ty: SigTy) -> SigTy {
+            match self {
+                Self::Void => SigTy::Void,
+                Self::Ptr => SigTy::Ptr,
+                Self::I32 => SigTy::I32,
+                Self::SizeT => size_ty,
+            }
+        }
+    }
+
     fn classify_ssa(ty: &SsaType) -> Option<SigTy> {
         match ty {
             SsaType::Void => Some(SigTy::Void),
@@ -554,42 +572,46 @@ fn check_c_stdlib_decl_signatures(ssa_modules: &[SsaModule<Verified>], bag: &mut
         }
     }
 
-    fn expected_libc_sig(name: &str) -> Option<(&'static [SigTy], SigTy, &'static str)> {
+    fn expected_libc_sig(name: &str) -> Option<(&'static [SigSlot], SigSlot, &'static str)> {
         match name {
             "malloc" => Some((
-                &[SigTy::I64],
-                SigTy::Ptr,
+                &[SigSlot::SizeT],
+                SigSlot::Ptr,
                 "<stdlib.h>: void *malloc(size_t)",
             )),
-            "free" => Some((&[SigTy::Ptr], SigTy::Void, "<stdlib.h>: void free(void *)")),
+            "free" => Some((
+                &[SigSlot::Ptr],
+                SigSlot::Void,
+                "<stdlib.h>: void free(void *)",
+            )),
             "calloc" => Some((
-                &[SigTy::I64, SigTy::I64],
-                SigTy::Ptr,
+                &[SigSlot::SizeT, SigSlot::SizeT],
+                SigSlot::Ptr,
                 "<stdlib.h>: void *calloc(size_t, size_t)",
             )),
             "realloc" => Some((
-                &[SigTy::Ptr, SigTy::I64],
-                SigTy::Ptr,
+                &[SigSlot::Ptr, SigSlot::SizeT],
+                SigSlot::Ptr,
                 "<stdlib.h>: void *realloc(void *, size_t)",
             )),
             "memcpy" | "memmove" => Some((
-                &[SigTy::Ptr, SigTy::Ptr, SigTy::I64],
-                SigTy::Ptr,
+                &[SigSlot::Ptr, SigSlot::Ptr, SigSlot::SizeT],
+                SigSlot::Ptr,
                 "<string.h>: void *(void *, const void *, size_t)",
             )),
             "memset" => Some((
-                &[SigTy::Ptr, SigTy::I32, SigTy::I64],
-                SigTy::Ptr,
+                &[SigSlot::Ptr, SigSlot::I32, SigSlot::SizeT],
+                SigSlot::Ptr,
                 "<string.h>: void *memset(void *, int, size_t)",
             )),
             "memcmp" => Some((
-                &[SigTy::Ptr, SigTy::Ptr, SigTy::I64],
-                SigTy::I32,
+                &[SigSlot::Ptr, SigSlot::Ptr, SigSlot::SizeT],
+                SigSlot::I32,
                 "<string.h>: int memcmp(const void *, const void *, size_t)",
             )),
             "strlen" => Some((
-                &[SigTy::Ptr],
-                SigTy::I64,
+                &[SigSlot::Ptr],
+                SigSlot::SizeT,
                 "<string.h>: size_t strlen(const char *)",
             )),
             _ => None,
@@ -606,6 +628,11 @@ fn check_c_stdlib_decl_signatures(ssa_modules: &[SsaModule<Verified>], bag: &mut
     }
 
     for sm in ssa_modules {
+        let size_ty =
+            match utiny_abi::TargetSpec::from_triple(sm.target_triple()).map(|t| t.pointer_width) {
+                Some(4) => SigTy::I32,
+                _ => SigTy::I64,
+            };
         let data = sm.data();
         for (_, func) in data.functions.iter() {
             if !func.is_declaration || defined.contains(func.name.as_str()) {
@@ -614,13 +641,12 @@ fn check_c_stdlib_decl_signatures(ssa_modules: &[SsaModule<Verified>], bag: &mut
             let Some((exp_params, exp_ret, header_desc)) = expected_libc_sig(&func.name) else {
                 continue;
             };
-            let ret_ok = data.types.get(func.ret_ty).and_then(classify_ssa) == Some(exp_ret);
+            let ret_ok = data.types.get(func.ret_ty).and_then(classify_ssa)
+                == Some(exp_ret.resolve(size_ty));
             let params_ok = func.params.len() == exp_params.len()
-                && func
-                    .params
-                    .iter()
-                    .zip(exp_params.iter())
-                    .all(|(p, &et)| data.types.get(p.ty).and_then(classify_ssa) == Some(et));
+                && func.params.iter().zip(exp_params.iter()).all(|(p, &et)| {
+                    data.types.get(p.ty).and_then(classify_ssa) == Some(et.resolve(size_ty))
+                });
             if !ret_ok || !params_ok {
                 let primary = func.span.clone().unwrap_or_else(|| SourceSpan {
                     file: data

@@ -464,3 +464,64 @@ fn test_native_p51c_06_wasm32_aggregates_cross_byval_sret_or_scalar() {
         "wasm32 must not pass a scalarized single-field aggregate byval:\n{ll}"
     );
 }
+
+// TEST-V2-M4-P1-01: check_c_stdlib_decl_signatures derives size_t width from target pointer_width.
+#[test]
+fn test_v2_m4_p1_01_target_derived_size_t_libc_signatures() {
+    let cases: [(&str, &str, &str, bool); 4] = [
+        (
+            "wasm-ok",
+            WASM32,
+            "void *malloc(unsigned int);\nunsigned int strlen(const char *);\nint main(void) { void *p = malloc(4); return (int)strlen((const char *)p); }\n",
+            true,
+        ),
+        (
+            "wasm-bad-u64",
+            WASM32,
+            "void *malloc(unsigned long long);\nint main(void) { return malloc(4) != 0; }\n",
+            false,
+        ),
+        (
+            "x64-bad-u32",
+            "x86_64-unknown-linux-gnu",
+            "void *malloc(unsigned int);\nint main(void) { return malloc(4) != 0; }\n",
+            false,
+        ),
+        (
+            "x64-ok-ulong",
+            "x86_64-unknown-linux-gnu",
+            "void *malloc(unsigned long);\nint main(void) { return malloc(4) != 0; }\n",
+            true,
+        ),
+    ];
+
+    for (tag, triple, src, expect_ok) in cases {
+        let p = TempProject::new(tag);
+        p.write("main.c", src);
+        p.write(
+            "project.json",
+            "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}\n",
+        );
+        let out = run_build(&p, triple, "llvm-ir", "app.ll");
+        let err = stderr_of(&out);
+        if expect_ok {
+            assert!(
+                out.status.success(),
+                "{tag} ({triple}) must succeed without E-LINK-SIGNATURE-MISMATCH: {err}"
+            );
+            assert!(
+                !err.contains("E-LINK-SIGNATURE-MISMATCH"),
+                "{tag} ({triple}) unexpectedly reported E-LINK-SIGNATURE-MISMATCH: {err}"
+            );
+        } else {
+            assert!(
+                !out.status.success(),
+                "{tag} ({triple}) must fail with E-LINK-SIGNATURE-MISMATCH"
+            );
+            assert!(
+                err.contains("E-LINK-SIGNATURE-MISMATCH"),
+                "{tag} ({triple}) must report E-LINK-SIGNATURE-MISMATCH: {err}"
+            );
+        }
+    }
+}

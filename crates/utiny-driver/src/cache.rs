@@ -385,12 +385,14 @@ pub enum CacheMode {
 }
 
 #[derive(Debug, Clone)]
-struct SsaUnitMemEntry {
-    module: SsaModule<Verified>,
-    interface_digest: String,
-    included_file_hashes: BTreeMap<String, [u8; 32]>,
-    warnings: Vec<Diagnostic>,
+pub(crate) struct SsaUnitMemEntry {
+    pub(crate) module: SsaModule<Verified>,
+    pub(crate) interface_digest: String,
+    pub(crate) included_file_hashes: BTreeMap<String, [u8; 32]>,
+    pub(crate) warnings: Vec<Diagnostic>,
 }
+
+pub(crate) type SsaMemUnits = Arc<Mutex<BTreeMap<String, SsaUnitMemEntry>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SsaUnitDiskPayload {
@@ -399,15 +401,28 @@ struct SsaUnitDiskPayload {
     included_file_hashes: BTreeMap<String, [u8; 32]>,
 }
 
-#[derive(Debug)]
 pub(crate) struct Cache {
     entries: Mutex<BTreeMap<String, MemoryEntry>>,
     bodies_v2: Mutex<Vec<BodyBaselineV2>>,
     modules_v3: Mutex<BTreeMap<String, (VerifiedModuleIrV2, Vec<Diagnostic>)>>,
-    ssa_v3_units: Mutex<BTreeMap<String, SsaUnitMemEntry>>,
+    ssa_v3_units: SsaMemUnits,
+    pub(crate) salsa_slot: Mutex<Option<crate::parallel::SalsaSessionState>>,
     ifaces_v3: Mutex<BTreeMap<String, InterfaceRecord>>,
     pub(crate) directory: Option<PathBuf>,
     pub(crate) max_bytes: u64,
+}
+
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cache")
+            .field("directory", &self.directory)
+            .field("max_bytes", &self.max_bytes)
+            .field(
+                "salsa_warm",
+                &self.salsa_slot.lock().ok().is_some_and(|g| g.is_some()),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Cache {
@@ -416,7 +431,8 @@ impl Default for Cache {
             entries: Mutex::new(BTreeMap::new()),
             bodies_v2: Mutex::new(Vec::new()),
             modules_v3: Mutex::new(BTreeMap::new()),
-            ssa_v3_units: Mutex::new(BTreeMap::new()),
+            ssa_v3_units: Arc::new(Mutex::new(BTreeMap::new())),
+            salsa_slot: Mutex::new(None),
             ifaces_v3: Mutex::new(BTreeMap::new()),
             directory: None,
             max_bytes: DEFAULT_MAX_CACHE_BYTES,
@@ -651,8 +667,11 @@ impl Cache {
         let _ = disk.store("mod", key, &env);
     }
 
+    pub(crate) fn ssa_mem_units(&self) -> SsaMemUnits {
+        Arc::clone(&self.ssa_v3_units)
+    }
+
     pub(crate) fn ssa_v3_unit_key(
-        &self,
         profile: &str,
         target_triple: &str,
         unit_id: &str,
@@ -677,11 +696,12 @@ impl Cache {
         utiny_base::hash::blake3_hex(&bytes)
     }
 
-    pub(crate) fn load_ssa_v3_unit(
-        &self,
+    pub(crate) fn load_ssa_v3_unit_from(
+        mem_units: &SsaMemUnits,
+        disk: Option<(&Path, u64)>,
         key: &str,
     ) -> Option<(SsaModule<Verified>, String, Vec<Diagnostic>, &'static str)> {
-        if let Ok(map) = self.ssa_v3_units.lock() {
+        if let Ok(map) = mem_units.lock() {
             if let Some(entry) = map.get(key) {
                 if included_files_fresh(&entry.included_file_hashes) {
                     return Some((
@@ -693,8 +713,8 @@ impl Cache {
                 }
             }
         }
-        let dir = self.directory.as_ref()?;
-        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), self.max_bytes);
+        let (dir, max_bytes) = disk?;
+        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), max_bytes);
         let env: utiny_db::TrackedOutput<SsaUnitDiskPayload> = disk.load("unit", key)?;
         let payload = env.value?;
         if !included_files_fresh(&payload.included_file_hashes) {
@@ -703,7 +723,7 @@ impl Cache {
         // R4: never trust cached IR bytes without re-running verify_ssa.
         let verified = verify_ssa(SsaModule::from_data(payload.module_data)).ok()?;
         let warnings = env.diagnostics;
-        if let Ok(mut map) = self.ssa_v3_units.lock() {
+        if let Ok(mut map) = mem_units.lock() {
             map.insert(
                 key.to_owned(),
                 SsaUnitMemEntry {
@@ -717,8 +737,9 @@ impl Cache {
         Some((verified, payload.interface_digest, warnings, "disk_hit"))
     }
 
-    pub(crate) fn store_ssa_v3_unit(
-        &self,
+    pub(crate) fn store_ssa_v3_unit_to(
+        mem_units: &SsaMemUnits,
+        disk: Option<(&Path, u64)>,
         key: &str,
         module: &SsaModule<Verified>,
         interface_digest: &str,
@@ -731,7 +752,7 @@ impl Cache {
                 included_file_hashes.insert(path.clone(), utiny_base::hash::blake3_digest(&bytes));
             }
         }
-        if let Ok(mut map) = self.ssa_v3_units.lock() {
+        if let Ok(mut map) = mem_units.lock() {
             map.insert(
                 key.to_owned(),
                 SsaUnitMemEntry {
@@ -742,7 +763,7 @@ impl Cache {
                 },
             );
         }
-        let Some(dir) = &self.directory else {
+        let Some((dir, max_bytes)) = disk else {
             return;
         };
         let iface = utiny_base::hash::blake3_digest(interface_digest.as_bytes());
@@ -756,7 +777,7 @@ impl Cache {
             diagnostics: warnings.to_vec(),
             interface_digest: iface,
         };
-        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), self.max_bytes);
+        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), max_bytes);
         let _ = disk.store("unit", key, &env);
     }
 
@@ -958,7 +979,7 @@ fn trim_v3_disk(v3_root: &Path, max_bytes: u64) {
     }
 }
 
-fn included_files_fresh(hashes: &BTreeMap<String, [u8; 32]>) -> bool {
+pub(crate) fn included_files_fresh(hashes: &BTreeMap<String, [u8; 32]>) -> bool {
     hashes.iter().all(|(path, expected)| {
         fs::read(path)
             .ok()

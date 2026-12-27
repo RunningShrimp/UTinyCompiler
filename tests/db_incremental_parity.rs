@@ -382,3 +382,126 @@ fn test_v2_spi_01_parallel_sessions_with_distinct_registries_isolated() {
     assert_eq!(h1.join().expect("thread 1"), 0);
     assert_eq!(h2.join().expect("thread 2"), 5);
 }
+
+// TEST-V2-M4-P1-04: real SsaDbHooks drives Salsa queries with session green hits,
+// early cutoffs, flag/header invalidation, corrupt .utenv recovery, and warning replay.
+#[test]
+fn test_v2_m4_p1_04_session_salsa_green_hits_and_invalidation() {
+    let proj = TempDir::new("p1-04-salsa");
+    let cache = TempDir::new("p1-04-cache");
+    proj.write("api.h", "#pragma once\nint fa(int x);\nint fb(int x);\n");
+    proj.write(
+        "a.c",
+        "#include \"api.h\"\nint fa(int x) { int unused = x; return x + 1; }\n",
+    );
+    proj.write(
+        "b.c",
+        "#include \"api.h\"\nint fb(int x) { return x + 2; }\n",
+    );
+    proj.write(
+        "main.c",
+        "#include \"api.h\"\nint main(void) { return fa(1) + fb(1); }\n",
+    );
+    proj.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","files":["a.c","b.c","main.c"],"stdlib":true}"#,
+    );
+    let manifest = proj.0.join("project.json");
+    let sess = Session::with_cache_dir(cache.0.clone()).with_jobs(2);
+
+    // 1. Cold check: 0 hits, 3 misses.
+    let c1 = sess.check(&ProjectInput::from_manifest_file(&manifest).expect("load 1"));
+    assert!(c1.ok, "cold check failed: {:?}", c1.diagnostics);
+    assert_eq!(c1.reuse.modules.hits, 0);
+    assert_eq!(c1.reuse.modules.misses, 3);
+    let warn_count_cold = c1.warning_count;
+    assert!(warn_count_cold > 0, "a.c should emit W-UNUSED-LOCAL");
+
+    // 2. Edit only b.c body (signature identical): a.c & main.c are Salsa session hits,
+    //    b.c triggers early_cutoffs == 1, and warning from a.c is preserved!
+    proj.write(
+        "b.c",
+        "#include \"api.h\"\nint fb(int x) { return x + 20; }\n",
+    );
+    let inp2 = ProjectInput::from_manifest_file(&manifest).expect("load 2");
+    let c2 = sess.check(&inp2);
+    assert!(c2.ok, "inc check failed: {:?}", c2.diagnostics);
+    assert_eq!(c2.reuse.modules.hits, 2);
+    assert_eq!(c2.reuse.modules.misses, 1);
+    assert_eq!(c2.reuse.modules.early_cutoffs, 1);
+    assert_eq!(c2.warning_count, warn_count_cold);
+    for entry in &c2.reuse.modules.entries {
+        if entry.module_id == "a.c" || entry.module_id == "main.c" {
+            assert_eq!(entry.reason, "session_hit", "entry={entry:?}");
+        } else {
+            assert_eq!(entry.reason, "early_cutoff_recompiled", "entry={entry:?}");
+        }
+    }
+
+    // 3. Parity with --full --jobs 1 and --jobs 4.
+    let full1 = Session::new()
+        .with_cache_mode(CacheMode::Full)
+        .with_jobs(1)
+        .build(&inp2)
+        .expect("full1");
+    let par4 = Session::with_cache_dir(cache.0.clone())
+        .with_jobs(4)
+        .build(&inp2)
+        .expect("par4");
+    match (&full1.program, &par4.program) {
+        (
+            utiny_compiler::CompiledProgram::V3 { module: m1, .. },
+            utiny_compiler::CompiledProgram::V3 { module: m4, .. },
+        ) => {
+            assert_eq!(
+                serde_json::to_vec(m1.data()).unwrap(),
+                serde_json::to_vec(m4.data()).unwrap()
+            );
+        }
+        _ => panic!("expected V3 programs"),
+    }
+
+    // 4. Toggling stdlib invalidates Salsa cleanly (no stale green hit).
+    proj.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","files":["a.c","b.c","main.c"],"stdlib":false}"#,
+    );
+    let c_nostdlib = sess.check(&ProjectInput::from_manifest_file(&manifest).expect("load 3"));
+    assert!(
+        c_nostdlib.ok,
+        "nostdlib failed: {:?}",
+        c_nostdlib.diagnostics
+    );
+    assert_eq!(c_nostdlib.reuse.modules.hits, 0);
+    assert_eq!(c_nostdlib.reuse.modules.misses, 3);
+
+    // 5. Editing header invalidates Salsa cleanly.
+    proj.write(
+        "api.h",
+        "#pragma once\nint fa(int x);\nint fb(int x);\n/* touch */\n",
+    );
+    let c_hdr = sess.check(&ProjectInput::from_manifest_file(&manifest).expect("load 4"));
+    assert!(c_hdr.ok, "hdr edit failed: {:?}", c_hdr.diagnostics);
+    assert_eq!(c_hdr.reuse.modules.hits, 0);
+    assert_eq!(c_hdr.reuse.modules.misses, 3);
+
+    // 6. Corrupt a cached .utenv file and verify fresh Session recovers + replays warnings under --deny-warnings.
+    let unit_dir = cache.0.join("ssa-v3").join("unit");
+    let first = fs::read_dir(&unit_dir)
+        .expect("read unit dir")
+        .flatten()
+        .next()
+        .expect("at least one .utenv")
+        .path();
+    fs::write(&first, b"{corrupt").expect("corrupt .utenv");
+    let inp_hdr = ProjectInput::from_manifest_file(&manifest).expect("load 5");
+    let recovered = Session::with_cache_dir(cache.0.clone()).check(&inp_hdr);
+    assert!(recovered.ok);
+    assert_eq!(recovered.warning_count, warn_count_cold);
+
+    let denied = Session::with_cache_dir(cache.0.clone())
+        .with_deny_warnings(true)
+        .check(&inp_hdr);
+    assert!(!denied.ok, "warm disk hit must fail under --deny-warnings");
+    assert_eq!(denied.error_count, warn_count_cold);
+}

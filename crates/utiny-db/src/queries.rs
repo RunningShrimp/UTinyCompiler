@@ -29,6 +29,14 @@ impl<T: Eq> Eq for TrackedOutput<T> {}
 /// Pluggable compiler stage hooks invoked by Salsa tracked queries on cache miss.
 pub trait CompilerHooks: Send + Sync {
     fn parse_unit(&self, source: &[u8], closure_digest: [u8; 32]) -> TrackedOutput<Vec<u8>>;
+    fn parse_unit_with_path(
+        &self,
+        _logical_path: &str,
+        source: &[u8],
+        closure_digest: [u8; 32],
+    ) -> TrackedOutput<Vec<u8>> {
+        self.parse_unit(source, closure_digest)
+    }
     fn compile_unit_ir(
         &self,
         parsed: &[u8],
@@ -161,7 +169,8 @@ pub fn unit_cache_key(
 #[salsa::tracked(returns(clone))]
 pub fn parse_unit(db: &dyn Db, src: SourceInput, ws: WorkspaceInput) -> TrackedOutput<Vec<u8>> {
     let closure = header_closure_digest(db, ws);
-    db.hooks().parse_unit(src.bytes(db), closure)
+    db.hooks()
+        .parse_unit_with_path(src.logical_path(db), src.bytes(db), closure)
 }
 
 #[salsa::tracked(returns(copy))]

@@ -368,3 +368,90 @@ func main() {
     assert_eq!(pres.status, Status::Failed);
     assert_eq!(pres.diagnostics[0].category, "runtime_fault");
 }
+
+// TEST-V2-M4-P1-02: collect_inlined_units must follow active preprocessor includes,
+// preserve duplicate basenames in other directories, and invalidate sibling cache keys on toggle.
+#[test]
+fn test_v2_m4_p1_02_preprocessor_exact_inlined_units() {
+    // 1. #if 0 and block-commented #include "b.c" must NOT skip compiling b.c.
+    let p1 = TempProject::new("p1-02-inactive");
+    p1.write(
+        "a.c",
+        "#if 0\n#include \"b.c\"\n#endif\n/* #include \"b.c\" */\nint helper(void);\nint main(void) { return helper(); }\n",
+    );
+    p1.write("b.c", "int helper(void) { return 42; }\n");
+    p1.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","files":["a.c","b.c"],"stdlib":false}"#,
+    );
+    let inp1 = ProjectInput::from_manifest_file(p1.0.join("project.json")).expect("load p1");
+    let resp1 = build_resp(&Session::new(), &inp1);
+    assert_eq!(
+        resp1.status,
+        Status::Ok,
+        "inactive #include must still compile b.c: {:#?}",
+        resp1
+    );
+    assert_eq!(resp1.result["language_result"]["value"], 42);
+
+    // 2. Duplicate basenames in distinct dirs: only dir2/util.c is inlined into dir2/main.c;
+    //    dir1/util.c MUST still be compiled and callable.
+    let p2 = TempProject::new("p1-02-dup-base");
+    p2.write(
+        "dir2/main.c",
+        "#include \"util.c\"\nint from_dir1(void);\nint main(void) { return from_dir1() + from_dir2(); }\n",
+    );
+    p2.write("dir1/util.c", "int from_dir1(void) { return 32; }\n");
+    p2.write("dir2/util.c", "int from_dir2(void) { return 10; }\n");
+    p2.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","files":["dir1/util.c","dir2/main.c","dir2/util.c"],"stdlib":false}"#,
+    );
+    let inp2 = ProjectInput::from_manifest_file(p2.0.join("project.json")).expect("load p2");
+    let resp2 = build_resp(&Session::new(), &inp2);
+    assert_eq!(
+        resp2.status,
+        Status::Ok,
+        "only dir2/util.c should be skipped as inlined: {:#?}",
+        resp2
+    );
+    assert_eq!(resp2.result["language_result"]["value"], 42);
+
+    // 3. Incremental toggle on the same Session: editing a.c from #if 0 to #if 1
+    //    without touching b.c must invalidate b.c and avoid duplicate definitions.
+    let p3 = TempProject::new("p1-02-inc-toggle");
+    let cache3 = TempProject::new("p1-02-inc-cache");
+    p3.write(
+        "a.c",
+        "#if 0\n#include \"b.c\"\n#endif\nint helper(void);\nint main(void) { return helper(); }\n",
+    );
+    p3.write("b.c", "int helper(void) { return 7; }\n");
+    p3.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","files":["a.c","b.c"],"stdlib":false}"#,
+    );
+    let manifest3 = p3.0.join("project.json");
+    let sess3 = Session::with_cache_dir(cache3.0.clone());
+    let r_off = build_resp(
+        &sess3,
+        &ProjectInput::from_manifest_file(&manifest3).unwrap(),
+    );
+    assert_eq!(r_off.status, Status::Ok, "{:#?}", r_off);
+    assert_eq!(r_off.result["language_result"]["value"], 7);
+
+    p3.write(
+        "a.c",
+        "#if 1\n#include \"b.c\"\n#endif\nint main(void) { return helper(); }\n",
+    );
+    let r_on = build_resp(
+        &sess3,
+        &ProjectInput::from_manifest_file(&manifest3).unwrap(),
+    );
+    assert_eq!(
+        r_on.status,
+        Status::Ok,
+        "toggling #if 0 -> #if 1 must invalidate b.c cleanly: {:#?}",
+        r_on
+    );
+    assert_eq!(r_on.result["language_result"]["value"], 7);
+}

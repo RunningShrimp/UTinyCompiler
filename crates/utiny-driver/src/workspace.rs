@@ -712,24 +712,29 @@ pub(crate) fn workspace_include_dirs(cfg: &WorkspaceConfig) -> Vec<String> {
     dirs
 }
 
-/// Mirror of the C preprocessor's `normalize_rel_path`
-/// (utiny-frontend-cpreproc `pp_text_utils.rs:218`): CurDir components are
-/// dropped, ParentDir pops the previous component, the rest join with `/`.
-fn normalize_rel(path: &Path) -> String {
+/// Strict workspace-contained normalization: drops `.`, pops on `..` (rejecting
+/// any escape past root), and rejects absolute/prefixed or empty paths.
+fn normalize_rel_contained(path: &Path) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for comp in path.components() {
         match comp {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                parts.pop();
+                parts.pop()?;
             }
             std::path::Component::Normal(s) => {
                 parts.push(s.to_string_lossy().into_owned());
             }
-            _ => {}
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return None;
+            }
         }
     }
-    parts.join("/")
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
 }
 
 /// Headers that sit directly inside a configured include directory are part
@@ -776,7 +781,9 @@ pub(crate) fn include_dir_surface(
             } else {
                 format!("{trimmed}/{name}")
             };
-            surface.insert(normalize_rel(Path::new(&rel)));
+            if let Some(norm) = normalize_rel_contained(Path::new(&rel)) {
+                surface.insert(norm);
+            }
         }
     }
     surface
@@ -861,9 +868,10 @@ fn resolve_operand(
 ) -> Option<String> {
     if !is_angle {
         if let Some(parent) = Path::new(current).parent() {
-            let p = normalize_rel(&parent.join(target));
-            if universe.contains(&p) {
-                return Some(p);
+            if let Some(p) = normalize_rel_contained(&parent.join(target)) {
+                if universe.contains(&p) {
+                    return Some(p);
+                }
             }
         }
     }
@@ -873,9 +881,10 @@ fn resolve_operand(
         } else {
             Path::new(dir).join(target)
         };
-        let norm = normalize_rel(&joined);
-        if universe.contains(&norm) {
-            return Some(norm);
+        if let Some(norm) = normalize_rel_contained(&joined) {
+            if universe.contains(&norm) {
+                return Some(norm);
+            }
         }
     }
     None
@@ -896,10 +905,7 @@ fn resolve_operand_on_disk(
         return None;
     }
     let check_candidate = |rel: PathBuf| -> Option<String> {
-        let norm = normalize_rel(&rel);
-        if norm.is_empty() || norm.starts_with("..") || norm.starts_with('/') {
-            return None;
-        }
+        let norm = normalize_rel_contained(&rel)?;
         let full = canon_root.join(&norm);
         let meta = fs::symlink_metadata(&full).ok()?;
         if meta.file_type().is_symlink() || !meta.is_file() {
@@ -1001,20 +1007,23 @@ pub(crate) fn extend_seeds_with_forced_includes(
     for inc in forced {
         let trimmed = inc.trim();
         let mut resolved = None;
-        let rel = normalize_rel(Path::new(trimmed));
-        if universe.contains(&rel) {
-            resolved = Some(rel);
-        } else {
+        if let Some(rel) = normalize_rel_contained(Path::new(trimmed)) {
+            if universe.contains(&rel) {
+                resolved = Some(rel);
+            }
+        }
+        if resolved.is_none() {
             for dir in dirs {
                 let joined = if dir == "." || dir.is_empty() {
                     Path::new(trimmed).to_path_buf()
                 } else {
                     Path::new(dir).join(trimmed)
                 };
-                let norm = normalize_rel(&joined);
-                if universe.contains(&norm) {
-                    resolved = Some(norm);
-                    break;
+                if let Some(norm) = normalize_rel_contained(&joined) {
+                    if universe.contains(&norm) {
+                        resolved = Some(norm);
+                        break;
+                    }
                 }
             }
         }
@@ -2879,4 +2888,23 @@ pub(crate) fn load_v2_discovered(
     cfg.target_triple = workspace_triple;
     cfg.std = raw.std;
     Ok(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::workspace::normalize_rel_contained;
+    use std::path::Path;
+
+    #[test]
+    fn test_v2_m4_p1_03_normalize_rel_contained_rejects_escapes() {
+        assert_eq!(normalize_rel_contained(Path::new("../root.h")), None);
+        assert_eq!(normalize_rel_contained(Path::new("a/../../root.h")), None);
+        assert_eq!(normalize_rel_contained(Path::new("/root.h")), None);
+        assert_eq!(normalize_rel_contained(Path::new(".")), None);
+        assert_eq!(normalize_rel_contained(Path::new("")), None);
+        assert_eq!(
+            normalize_rel_contained(Path::new("src/sub/../inc/a.h")),
+            Some("src/inc/a.h".to_owned())
+        );
+    }
 }

@@ -133,3 +133,57 @@ fn test_v2_m3d_capture_included_sibling_c_files() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+// TEST-V2-M4-P1-03: parent-dir and absolute #include escapes must not resolve back inside root.
+#[test]
+fn test_v2_m4_p1_03_capture_blocks_parent_and_absolute_escape() {
+    let root = std::env::temp_dir().join(format!("utiny-closure-escape-{}", id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("sub")).expect("mkdir sub");
+    fs::create_dir_all(root.join("inc")).expect("mkdir inc");
+    fs::write(root.join("secret.h"), "#define SECRET 99\n").expect("write secret.h");
+    fs::write(root.join("inc/ok.h"), "#define OK 1\n").expect("write ok.h");
+    fs::write(
+        root.join("main.c"),
+        "#include \"../secret.h\"\n#include \"/secret.h\"\nint main(void) { return 0; }\n",
+    )
+    .expect("write main.c");
+    fs::write(
+        root.join("sub/b.c"),
+        "#include \"../../secret.h\"\n#include \"../inc/ok.h\"\nint b(void) { return OK; }\n",
+    )
+    .expect("write sub/b.c");
+
+    let input = ProjectInput {
+        root: root.clone(),
+        manifest: Manifest {
+            language_profile: "c11/0.3".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["main.c".to_owned(), "sub/b.c".to_owned()],
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::Explicit,
+            module_path: None,
+            modules: Vec::new(),
+            include_dirs: Vec::new(),
+            defines: BTreeSet::new().into_iter().collect(),
+            forced_includes: Vec::new(),
+            stdlib: false,
+            entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
+            std: None,
+        }),
+    };
+
+    let ws = input.capture_workspace().expect("capture_workspace");
+    let headers: BTreeSet<&str> = ws.headers.iter().map(|h| h.logical_path.as_str()).collect();
+    let expected: BTreeSet<&str> = ["inc/ok.h"].into_iter().collect();
+    assert_eq!(
+        headers, expected,
+        "capture must include valid ../inc/ok.h and reject ../secret.h, ../../secret.h, /secret.h"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

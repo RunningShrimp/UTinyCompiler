@@ -1892,8 +1892,9 @@ out:
 
 int cleanup_switch(int x) {
     switch (x) {
-        __attribute__((cleanup(clean))) int sv = 1;
+        __attribute__((cleanup(clean))) int sv;
         case 1:
+            sv = 1;
             return sv;
         default:
             break;
@@ -2067,6 +2068,9 @@ _Bool test_lock_free_const_bad(void) {
 _Bool test_lock_free_runtime(unsigned long n) {
     return __c11_atomic_is_lock_free(n);
 }
+_Bool test_lock_free_u128(unsigned __int128 n) {
+    return __c11_atomic_is_lock_free(n);
+}
 "#;
     let m = lower_src("c11_atomics", "c11_atomics.c", src, CStandard::Gnu11);
     let get_fn = |name: &str| {
@@ -2140,8 +2144,9 @@ _Bool test_lock_free_runtime(unsigned long n) {
         });
     assert!(has_xchg, "atomic_exchange(4) must emit Xchg AcqRel:\n{m}");
 
-    // cas_strong -> 5-arg indexing: args[3]=AcqRel(4), args[4]=Relaxed(0)
-    let has_cas_strong = get_fn("test_cas_strong")
+    // cas_strong -> 5-arg indexing: args[3]=AcqRel(4), args[4]=Relaxed(0) + *exp store strictly in fail_bb
+    let cas_fn = get_fn("test_cas_strong");
+    let has_cas_strong = cas_fn
         .blocks
         .iter()
         .flat_map(|(_, b)| b.insts.iter())
@@ -2158,6 +2163,21 @@ _Bool test_lock_free_runtime(unsigned long n) {
     assert!(
         has_cas_strong,
         "cas_strong must use arg 3 (AcqRel) and arg 4 (Relaxed):\n{m}"
+    );
+    let fail_store_ok = cas_fn.blocks.iter().any(|(_, b)| {
+        b.name.contains("cmpxchg.fail")
+            && b.insts
+                .iter()
+                .any(|n| matches!(n.inst, Inst::Store { atomic: None, .. }))
+    });
+    let non_fail_store = cas_fn.blocks.iter().any(|(_, b)| {
+        b.name != "entry"
+            && !b.name.contains("cmpxchg.fail")
+            && b.insts.iter().any(|n| matches!(n.inst, Inst::Store { .. }))
+    });
+    assert!(
+        fail_store_ok && !non_fail_store,
+        "cas_strong must store *expected strictly in fail_bb:\n{m}"
     );
 
     // cas_weak -> 5-arg indexing: args[3]=SeqCst(5), args[4]=Acquire(2)
@@ -2180,37 +2200,53 @@ _Bool test_lock_free_runtime(unsigned long n) {
         "cas_weak must use arg 3 (SeqCst) and arg 4 (Acquire):\n{m}"
     );
 
-    // rmw ops
-    let rmw_ops: Vec<AtomicRmwOp> = get_fn("test_rmw")
+    // rmw ops + exact orderings
+    let rmw_ops: Vec<(AtomicRmwOp, AtomicOrdering)> = get_fn("test_rmw")
         .blocks
         .iter()
         .flat_map(|(_, b)| b.insts.iter())
         .filter_map(|n| match n.inst {
-            Inst::AtomicRmw { op, .. } => Some(op),
+            Inst::AtomicRmw { op, ordering, .. } => Some((op, ordering)),
             _ => None,
         })
         .collect();
     assert_eq!(
         rmw_ops,
         vec![
-            AtomicRmwOp::Add,
-            AtomicRmwOp::Sub,
-            AtomicRmwOp::And,
-            AtomicRmwOp::Or,
-            AtomicRmwOp::Xor,
+            (AtomicRmwOp::Add, AtomicOrdering::SeqCst),
+            (AtomicRmwOp::Sub, AtomicOrdering::Release),
+            (AtomicRmwOp::And, AtomicOrdering::Acquire),
+            (AtomicRmwOp::Or, AtomicOrdering::Relaxed),
+            (AtomicRmwOp::Xor, AtomicOrdering::AcqRel),
         ],
-        "unexpected RMW ops:\n{m}"
+        "unexpected RMW ops/orderings:\n{m}"
     );
 
-    // ptr scaling on _Atomic(int *) fetch_add/fetch_sub
-    let has_ptr_mul = get_fn("test_ptr_rmw")
+    // ptr scaling on _Atomic(int *) fetch_add/fetch_sub by exact factor 4
+    let ptr_fn = get_fn("test_ptr_rmw");
+    let has_ptr_mul_4 = ptr_fn
         .blocks
         .iter()
         .flat_map(|(_, b)| b.insts.iter())
-        .any(|n| matches!(n.inst, Inst::BinOp { op: BinOp::Mul, .. }));
+        .any(|n| {
+            if let Inst::BinOp {
+                op: BinOp::Mul,
+                rhs,
+                ..
+            } = n.inst
+            {
+                ptr_fn
+                    .blocks
+                    .iter()
+                    .flat_map(|(_, bb)| bb.insts.iter())
+                    .any(|c| c.result == rhs && matches!(c.inst, Inst::ConstInt { value: 4, .. }))
+            } else {
+                false
+            }
+        });
     assert!(
-        has_ptr_mul,
-        "__c11_atomic_fetch_add on _Atomic(int*) must scale by sizeof(int):\n{m}"
+        has_ptr_mul_4,
+        "__c11_atomic_fetch_add on _Atomic(int*) must scale by sizeof(int)=4:\n{m}"
     );
 
     // fences
@@ -2229,11 +2265,25 @@ _Bool test_lock_free_runtime(unsigned long n) {
         "unexpected fence orderings:\n{m}"
     );
 
-    // is_lock_free const and runtime (zero indirect calls)
+    // is_lock_free const return values (1 and 0) and runtime (zero calls)
+    for (fname, want) in [
+        ("test_lock_free_const_ok", 1u128),
+        ("test_lock_free_const_bad", 0u128),
+    ] {
+        let f = get_fn(fname);
+        let ret_ok = f.blocks.iter().any(|(_, b)| match b.term {
+            Term::Ret(Some(v)) => b.insts.iter().any(|n| {
+                n.result == v && matches!(n.inst, Inst::ConstInt { value, .. } if value == want)
+            }),
+            _ => false,
+        });
+        assert!(ret_ok, "{fname} must fold to constant {want}:\n{m}");
+    }
     for fname in [
         "test_lock_free_const_ok",
         "test_lock_free_const_bad",
         "test_lock_free_runtime",
+        "test_lock_free_u128",
     ] {
         let indirect = get_fn(fname)
             .blocks
@@ -2243,6 +2293,27 @@ _Bool test_lock_free_runtime(unsigned long n) {
             .count();
         assert_eq!(indirect, 0, "{fname} must not emit a call:\n{m}");
     }
+    // u128 runtime is_lock_free must NOT truncate to I64 (must inspect I128 width!)
+    let u128_fn = get_fn("test_lock_free_u128");
+    let has_i128_cmp = u128_fn
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| {
+            matches!(
+                n.inst,
+                Inst::ICmp { lhs, .. }
+                    if u128_fn
+                        .values
+                        .get(lhs.0)
+                        .and_then(|v| m.types().get(v.ty))
+                        == Some(&SsaType::Int { bits: 128 })
+            )
+        });
+    assert!(
+        has_i128_cmp,
+        "test_lock_free_u128 must compare in i128 without truncating to i64:\n{m}"
+    );
     let dump = dump_ssa_module(m.data());
     assert!(dump.contains("test_lock_free_const_ok"), "{dump}");
 }

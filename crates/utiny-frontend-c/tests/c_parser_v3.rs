@@ -1573,10 +1573,13 @@ fn test_v2_3a2_05_asm_multi_colon_separators() {
     // TEST-V2-3A2-05: RC5 — GNU extended inline asm `::`, `:::`, `::::` separators.
     let src = r#"
 void test_asm_seps(int x) {
+    int y = 0;
     __asm__ __volatile__("rep; nop" ::: "memory");
     asm("nop" :: "r"(x));
     asm volatile("" ::: "memory");
     asm goto("jmp %l0" :::: target);
+    asm("nop" : "=r"(y) :: "memory");
+    asm goto("jmp %l0" ::: "memory" : target);
 target:
     return;
 }
@@ -1588,7 +1591,7 @@ target:
     let Stmt::Compound(items, _) = &fdef.body else {
         panic!("expected Compound");
     };
-    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a0)) = &items[0] else {
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a0)) = &items[1] else {
         panic!("expected asm 0");
     };
     assert!(a0.is_volatile);
@@ -1596,20 +1599,20 @@ target:
     assert!(a0.inputs.is_empty());
     assert_eq!(a0.clobbers, vec!["memory".to_owned()]);
 
-    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a1)) = &items[1] else {
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a1)) = &items[2] else {
         panic!("expected asm 1");
     };
     assert!(a1.outputs.is_empty());
     assert_eq!(a1.inputs.len(), 1);
     assert_eq!(a1.inputs[0].constraint, "r");
 
-    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a2)) = &items[2] else {
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a2)) = &items[3] else {
         panic!("expected asm 2");
     };
     assert!(a2.is_volatile);
     assert_eq!(a2.clobbers, vec!["memory".to_owned()]);
 
-    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a3)) = &items[3] else {
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a3)) = &items[4] else {
         panic!("expected asm 3");
     };
     assert!(a3.is_goto);
@@ -1617,4 +1620,21 @@ target:
     assert!(a3.inputs.is_empty());
     assert!(a3.clobbers.is_empty());
     assert_eq!(a3.goto_labels, vec!["target".to_owned()]);
+
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a4)) = &items[5] else {
+        panic!("expected asm 4");
+    };
+    assert_eq!(a4.outputs.len(), 1);
+    assert_eq!(a4.outputs[0].constraint, "=r");
+    assert!(a4.inputs.is_empty());
+    assert_eq!(a4.clobbers, vec!["memory".to_owned()]);
+
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a5)) = &items[6] else {
+        panic!("expected asm 5");
+    };
+    assert!(a5.is_goto);
+    assert!(a5.outputs.is_empty());
+    assert!(a5.inputs.is_empty());
+    assert_eq!(a5.clobbers, vec!["memory".to_owned()]);
+    assert_eq!(a5.goto_labels, vec!["target".to_owned()]);
 }

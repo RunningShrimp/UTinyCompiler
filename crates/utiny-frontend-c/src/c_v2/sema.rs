@@ -277,6 +277,7 @@ type EdgeState = (BTreeSet<SymbolId>, BTreeMap<SymbolId, u128>);
 enum BreakTarget {
     Loop {
         breaks: Option<BTreeSet<SymbolId>>,
+        continues: Option<BTreeSet<SymbolId>>,
     },
     Switch {
         entry: BTreeSet<SymbolId>,
@@ -322,6 +323,7 @@ struct Sema<'a> {
     null_ptr_locals: BTreeSet<SymbolId>,
     break_stack: Vec<BreakTarget>,
     const_locals: BTreeMap<SymbolId, u128>,
+    addr_taken_locals: BTreeSet<SymbolId>,
     label_goto_edges: BTreeMap<String, Vec<EdgeState>>,
     active_label_edges: Option<Vec<EdgeState>>,
     entering_after_terminated: bool,
@@ -486,6 +488,7 @@ impl<'a> Sema<'a> {
             null_ptr_locals: BTreeSet::new(),
             break_stack: Vec::new(),
             const_locals: BTreeMap::new(),
+            addr_taken_locals: BTreeSet::new(),
             label_goto_edges: BTreeMap::new(),
             active_label_edges: None,
             entering_after_terminated: false,
@@ -968,16 +971,7 @@ impl<'a> Sema<'a> {
                 TypeSpec::Typeof(arg, unqual) => {
                     let raw_ty = match arg.as_ref() {
                         TypeofArg::Type(tn) => self.resolve_type_name(tn),
-                        TypeofArg::Expr(e) => {
-                            let saved_init = self.initialized_locals.clone();
-                            let saved_null = self.null_ptr_locals.clone();
-                            self.unevaluated_depth += 1;
-                            let ty = self.check_expr_raw(e);
-                            self.unevaluated_depth -= 1;
-                            self.initialized_locals = saved_init;
-                            self.null_ptr_locals = saved_null;
-                            ty
-                        }
+                        TypeofArg::Expr(e) => self.with_unevaluated(|s| s.check_expr_raw(e)),
                     };
                     explicit_ty = Some(if *unqual {
                         self.types.unqual(raw_ty)
@@ -1992,11 +1986,7 @@ impl<'a> Sema<'a> {
             if id_decl.init.is_some() {
                 self.written_locals.insert(sym_id);
                 if let Some(Initializer::Expr(init_e)) = &id_decl.init {
-                    if let Some(bits) = self.eval_const_bits(init_e, ty) {
-                        self.const_locals.insert(sym_id, bits);
-                    } else {
-                        self.const_locals.remove(&sym_id);
-                    }
+                    self.record_const_local(sym_id, init_e, ty);
                 } else {
                     self.const_locals.remove(&sym_id);
                 }
@@ -2643,6 +2633,7 @@ impl<'a> Sema<'a> {
         let prev_in_fn = self.in_function;
         let prev_break_stack = std::mem::take(&mut self.break_stack);
         let prev_const_locals = std::mem::take(&mut self.const_locals);
+        let prev_addr_taken = std::mem::take(&mut self.addr_taken_locals);
         let prev_label_goto_edges = std::mem::take(&mut self.label_goto_edges);
         let prev_active_label_edges = std::mem::take(&mut self.active_label_edges);
         let prev_entering_term = self.entering_after_terminated;
@@ -2954,6 +2945,7 @@ impl<'a> Sema<'a> {
         self.in_function = prev_in_fn;
         self.break_stack = prev_break_stack;
         self.const_locals = prev_const_locals;
+        self.addr_taken_locals = prev_addr_taken;
         self.label_goto_edges = prev_label_goto_edges;
         self.active_label_edges = prev_active_label_edges;
         self.entering_after_terminated = prev_entering_term;
@@ -3222,6 +3214,13 @@ impl<'a> Sema<'a> {
                 } else {
                     self.initialized_locals = before;
                     self.const_locals = before_const;
+                    if !then_exits {
+                        for s in &mutated_in_if {
+                            self.const_locals.remove(s);
+                        }
+                        self.const_locals
+                            .retain(|k, v| after_then_const.get(k) == Some(v));
+                    }
                     let mut fallthrough_null = before_null;
                     for s in &else_non_null {
                         fallthrough_null.remove(s);
@@ -3385,10 +3384,13 @@ impl<'a> Sema<'a> {
                 }
                 // `while (1)` / `while (true)` is intentionally exempt from W-CONST-CONDITION.
                 self.loop_depth += 1;
-                self.break_stack.push(BreakTarget::Loop { breaks: None });
+                self.break_stack.push(BreakTarget::Loop {
+                    breaks: None,
+                    continues: None,
+                });
                 self.check_stmt(body, true);
                 let break_inits = match self.break_stack.pop() {
-                    Some(BreakTarget::Loop { breaks }) => breaks,
+                    Some(BreakTarget::Loop { breaks, .. }) => breaks,
                     _ => None,
                 };
                 self.loop_depth -= 1;
@@ -3412,7 +3414,10 @@ impl<'a> Sema<'a> {
                 self.active_label_edges = None;
                 let before_null = self.null_ptr_locals.clone();
                 self.loop_depth += 1;
-                self.break_stack.push(BreakTarget::Loop { breaks: None });
+                self.break_stack.push(BreakTarget::Loop {
+                    breaks: None,
+                    continues: None,
+                });
                 self.check_stmt(body, true);
                 let _ = self.break_stack.pop();
                 self.loop_depth -= 1;
@@ -3464,13 +3469,24 @@ impl<'a> Sema<'a> {
                 }
                 let after_cond_init = self.initialized_locals.clone();
                 self.loop_depth += 1;
-                self.break_stack.push(BreakTarget::Loop { breaks: None });
+                self.break_stack.push(BreakTarget::Loop {
+                    breaks: None,
+                    continues: None,
+                });
                 self.check_stmt(body, true);
-                let break_inits = match self.break_stack.pop() {
-                    Some(BreakTarget::Loop { breaks }) => breaks,
-                    _ => None,
+                let (break_inits, continue_inits) = match self.break_stack.pop() {
+                    Some(BreakTarget::Loop { breaks, continues }) => (breaks, continues),
+                    _ => (None, None),
                 };
                 self.loop_depth -= 1;
+                let body_ended_terminated = stmt_ends_terminated(body);
+                if body_ended_terminated {
+                    self.initialized_locals =
+                        continue_inits.unwrap_or_else(|| after_cond_init.clone());
+                } else if let Some(ci) = continue_inits {
+                    self.initialized_locals =
+                        self.initialized_locals.intersection(&ci).copied().collect();
+                }
                 if let Some(s) = step {
                     let _ = self.check_expr_raw(s);
                 }
@@ -3556,20 +3572,21 @@ impl<'a> Sema<'a> {
                 let after_term = self.entering_after_terminated;
                 if let Some(mut edges) = self.label_goto_edges.get(name).cloned() {
                     if !after_term {
-                        edges.push((self.initialized_locals.clone(), self.const_locals.clone()));
+                        edges.push((self.initialized_locals.clone(), BTreeMap::new()));
+                    }
+                    for (_, consts) in &mut edges {
+                        for s in &self.addr_taken_locals {
+                            consts.remove(s);
+                        }
                     }
                     self.initialized_locals = Self::intersect_edge_inits(&edges);
-                    self.const_locals = Self::intersect_edge_consts(&edges);
                     self.active_label_edges = Some(edges);
                 } else {
                     self.active_label_edges = None;
                 }
-                if !matches!(
-                    inner.as_ref(),
-                    Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..)
-                ) {
-                    self.entering_after_terminated = false;
-                }
+                // Clear single-pass const facts at labels because a later backward goto may mutate locals.
+                self.const_locals.clear();
+                self.entering_after_terminated = false;
                 self.null_ptr_locals.clear();
                 self.check_stmt(inner, true);
             }
@@ -3580,32 +3597,50 @@ impl<'a> Sema<'a> {
                 if let Some(h) = high {
                     let _ = self.eval_const_expr(h);
                 }
-                if self.entering_after_terminated {
-                    if let Some(BreakTarget::Switch { entry, .. }) = self.break_stack.last() {
+                if let Some(BreakTarget::Switch { entry, .. }) = self
+                    .break_stack
+                    .iter()
+                    .rev()
+                    .find(|t| matches!(t, BreakTarget::Switch { .. }))
+                {
+                    if self.entering_after_terminated {
                         self.initialized_locals = entry.clone();
+                    } else {
+                        self.initialized_locals = self
+                            .initialized_locals
+                            .intersection(entry)
+                            .copied()
+                            .collect();
                     }
                 }
+                self.const_locals.clear();
                 self.active_label_edges = None;
-                if !matches!(
-                    stmt.as_ref(),
-                    Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..)
-                ) {
+                if !matches!(stmt.as_ref(), Stmt::Case { .. } | Stmt::Default(..)) {
                     self.entering_after_terminated = false;
                 }
                 self.null_ptr_locals.clear();
                 self.check_stmt(stmt, true);
             }
             Stmt::Default(inner, _) => {
-                if self.entering_after_terminated {
-                    if let Some(BreakTarget::Switch { entry, .. }) = self.break_stack.last() {
+                if let Some(BreakTarget::Switch { entry, .. }) = self
+                    .break_stack
+                    .iter()
+                    .rev()
+                    .find(|t| matches!(t, BreakTarget::Switch { .. }))
+                {
+                    if self.entering_after_terminated {
                         self.initialized_locals = entry.clone();
+                    } else {
+                        self.initialized_locals = self
+                            .initialized_locals
+                            .intersection(entry)
+                            .copied()
+                            .collect();
                     }
                 }
+                self.const_locals.clear();
                 self.active_label_edges = None;
-                if !matches!(
-                    inner.as_ref(),
-                    Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..)
-                ) {
+                if !matches!(inner.as_ref(), Stmt::Case { .. } | Stmt::Default(..)) {
                     self.entering_after_terminated = false;
                 }
                 self.null_ptr_locals.clear();
@@ -3621,7 +3656,9 @@ impl<'a> Sema<'a> {
                     );
                 } else if let Some(target) = self.break_stack.last_mut() {
                     let breaks = match target {
-                        BreakTarget::Loop { breaks } | BreakTarget::Switch { breaks, .. } => breaks,
+                        BreakTarget::Loop { breaks, .. } | BreakTarget::Switch { breaks, .. } => {
+                            breaks
+                        }
                     };
                     match breaks {
                         None => *breaks = Some(self.initialized_locals.clone()),
@@ -3641,6 +3678,21 @@ impl<'a> Sema<'a> {
                         span.clone(),
                         "move `continue` inside a loop statement",
                     );
+                } else if let Some(BreakTarget::Loop { continues, .. }) = self
+                    .break_stack
+                    .iter_mut()
+                    .rev()
+                    .find(|t| matches!(t, BreakTarget::Loop { .. }))
+                {
+                    match continues {
+                        None => *continues = Some(self.initialized_locals.clone()),
+                        Some(existing) => {
+                            *existing = existing
+                                .intersection(&self.initialized_locals)
+                                .copied()
+                                .collect();
+                        }
+                    }
                 }
             }
             Stmt::Goto(name, _) => {
@@ -3656,6 +3708,9 @@ impl<'a> Sema<'a> {
     fn check_asm_stmt(&mut self, asm: &AsmStmt) {
         for op in &asm.outputs {
             let _ = self.check_expr_raw(&op.expr);
+            if self.unevaluated_depth == 0 {
+                self.invalidate_const_expr_target(&op.expr);
+            }
         }
         for op in &asm.inputs {
             let _ = self.check_expr_raw(&op.expr);
@@ -3863,13 +3918,7 @@ impl<'a> Sema<'a> {
                 }
             }
             ExprKind::SizeofExpr(inner) => {
-                let saved_init = self.initialized_locals.clone();
-                let saved_null = self.null_ptr_locals.clone();
-                self.unevaluated_depth += 1;
-                let ty = self.check_expr_raw(inner);
-                self.unevaluated_depth -= 1;
-                self.initialized_locals = saved_init;
-                self.null_ptr_locals = saved_null;
+                let ty = self.with_unevaluated(|s| s.check_expr_raw(inner));
                 if let Some(sz) = self.sizeof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(sz)));
@@ -3894,13 +3943,7 @@ impl<'a> Sema<'a> {
                 self.size_t_type()
             }
             ExprKind::AlignofExpr(inner) => {
-                let saved_init = self.initialized_locals.clone();
-                let saved_null = self.null_ptr_locals.clone();
-                self.unevaluated_depth += 1;
-                let ty = self.check_expr_raw(inner);
-                self.unevaluated_depth -= 1;
-                self.initialized_locals = saved_init;
-                self.null_ptr_locals = saved_null;
+                let ty = self.with_unevaluated(|s| s.check_expr_raw(inner));
                 if let Some(al) = self.alignof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(al)));
@@ -4248,14 +4291,24 @@ impl<'a> Sema<'a> {
                 self.types.unqual(ty)
             }
             UnaryOp::AddrOf => {
-                let ty = if let ExprKind::Ident(name) = &operand.kind {
-                    let t = self.resolve_ident_mode(name, operand, false);
-                    self.set_expr_type(operand, t);
+                let mut parens = Vec::new();
+                let mut target = operand;
+                while let ExprKind::Paren(inner) = &target.kind {
+                    parens.push(target);
+                    target = inner;
+                }
+                let ty = if let ExprKind::Ident(name) = &target.kind {
+                    let t = self.resolve_ident_mode(name, target, false);
+                    self.set_expr_type(target, t);
+                    for p in &parens {
+                        self.set_expr_type(p, t);
+                    }
                     if self.unevaluated_depth == 0 {
                         if let Some(&sym_id) = self.sym_scopes.lookup(name) {
                             self.initialized_locals.insert(sym_id);
                             self.read_locals.insert(sym_id);
                             self.null_ptr_locals.remove(&sym_id);
+                            self.addr_taken_locals.insert(sym_id);
                             self.invalidate_const_local(sym_id);
                         }
                     }
@@ -4549,11 +4602,7 @@ impl<'a> Sema<'a> {
                         }
                     }
                     if op == AssignOp::Assign {
-                        if let Some(bits) = self.eval_const_bits(rhs, lt) {
-                            self.const_locals.insert(sym_id, bits);
-                        } else {
-                            self.const_locals.remove(&sym_id);
-                        }
+                        self.record_const_local(sym_id, rhs, lt);
                     } else {
                         self.const_locals.remove(&sym_id);
                     }
@@ -4830,13 +4879,7 @@ impl<'a> Sema<'a> {
         assocs: &[crate::c_v2::GenericAssoc],
         span: &SourceSpan,
     ) -> TypeId {
-        let saved_init = self.initialized_locals.clone();
-        let saved_null = self.null_ptr_locals.clone();
-        self.unevaluated_depth += 1;
-        let ctrl_raw = self.check_expr_decayed(controlling);
-        self.unevaluated_depth -= 1;
-        self.initialized_locals = saved_init;
-        self.null_ptr_locals = saved_null;
+        let ctrl_raw = self.with_unevaluated(|s| s.check_expr_decayed(controlling));
         let ctrl_ty = self.types.unqual(ctrl_raw);
         let mut matched: Option<usize> = None;
         let mut default_idx: Option<usize> = None;
@@ -4979,15 +5022,93 @@ impl<'a> Sema<'a> {
         }
     }
 
+    fn with_unevaluated<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved_init = self.initialized_locals.clone();
+        let saved_null = self.null_ptr_locals.clone();
+        let saved_written = self.written_locals.clone();
+        let saved_read = self.read_locals.clone();
+        let saved_const = self.const_locals.clone();
+        let saved_edges = self.active_label_edges.clone();
+        let saved_addr = self.addr_taken_locals.clone();
+        self.unevaluated_depth += 1;
+        let out = f(self);
+        self.unevaluated_depth -= 1;
+        self.initialized_locals = saved_init;
+        self.null_ptr_locals = saved_null;
+        self.written_locals = saved_written;
+        self.read_locals = saved_read;
+        self.const_locals = saved_const;
+        self.active_label_edges = saved_edges;
+        self.addr_taken_locals = saved_addr;
+        out
+    }
+
+    fn eval_const_typed_quiet(&mut self, expr: &Expr) -> Option<(ConstVal, TypeId)> {
+        let diag_len = self.diags.len();
+        let out = self.with_unevaluated(|s| s.eval_const_typed(expr));
+        self.diags.truncate(diag_len);
+        out
+    }
+
+    fn value_fits_in_type(&self, cv: ConstVal, ty: TypeId) -> bool {
+        let unq = self.types.get(ty);
+        if matches!(unq.kind, CTypeKind::Bool) {
+            return matches!(cv, ConstVal::Int(0 | 1) | ConstVal::UInt(0 | 1));
+        }
+        if !self.types.is_int(ty) {
+            return false;
+        }
+        let bits = self.types.int_bit_width(ty);
+        if self.types.is_signed_int(ty) {
+            if bits >= 128 {
+                return match cv {
+                    ConstVal::Int(_) => true,
+                    ConstVal::UInt(u) => u <= i128::MAX as u128,
+                    ConstVal::Float(_) => false,
+                };
+            }
+            let min = -(1i128 << (bits - 1));
+            let max = (1i128 << (bits - 1)) - 1;
+            match cv {
+                ConstVal::Int(i) => i >= min && i <= max,
+                ConstVal::UInt(u) => u <= max as u128,
+                ConstVal::Float(_) => false,
+            }
+        } else {
+            let max = if bits >= 128 {
+                u128::MAX
+            } else {
+                (1u128 << bits) - 1
+            };
+            match cv {
+                ConstVal::Int(i) => i >= 0 && (i as u128) <= max,
+                ConstVal::UInt(u) => u <= max,
+                ConstVal::Float(_) => false,
+            }
+        }
+    }
+
     fn eval_const_bits(&mut self, expr: &Expr, ty: TypeId) -> Option<u128> {
         if !(self.types.is_int(ty) || self.types.is_ptr(ty)) {
             return None;
         }
-        let (cv, _) = self.eval_const_typed(expr)?;
+        let (cv, _) = self.eval_const_typed_quiet(expr)?;
         match self.cast_const_val(cv, ty) {
             ConstVal::Int(i) => Some(i as u128),
             ConstVal::UInt(u) => Some(u),
             ConstVal::Float(_) => None,
+        }
+    }
+
+    fn record_const_local(&mut self, sym_id: SymbolId, expr: &Expr, ty: TypeId) {
+        if self.addr_taken_locals.contains(&sym_id) {
+            self.const_locals.remove(&sym_id);
+            return;
+        }
+        if let Some(bits) = self.eval_const_bits(expr, ty) {
+            self.const_locals.insert(sym_id, bits);
+        } else {
+            self.const_locals.remove(&sym_id);
         }
     }
 
@@ -5021,8 +5142,33 @@ impl<'a> Sema<'a> {
             return None;
         };
         let &sym_id = self.sym_scopes.lookup(name)?;
-        let ty = self.symbols[sym_id.0 as usize].ty;
-        let bits = self.eval_const_bits(other, ty)?;
+        if self.addr_taken_locals.contains(&sym_id) {
+            return None;
+        }
+        let sym_ty = self.types.unqual(self.symbols[sym_id.0 as usize].ty);
+        let (cv, other_raw_ty) = self.eval_const_typed_quiet(other)?;
+        let other_ty = self.types.unqual(other_raw_ty);
+        let cast_val = if self.types.is_ptr(sym_ty) {
+            if !(self.types.is_ptr(other_ty)
+                || (self.types.is_int(other_ty)
+                    && matches!(cv, ConstVal::Int(0) | ConstVal::UInt(0))))
+            {
+                return None;
+            }
+            self.cast_const_val(cv, sym_ty)
+        } else if self.types.is_int(sym_ty) {
+            if !self.types.is_int(other_ty) || !self.value_fits_in_type(cv, sym_ty) {
+                return None;
+            }
+            self.cast_const_val(cv, sym_ty)
+        } else {
+            return None;
+        };
+        let bits = match cast_val {
+            ConstVal::Int(i) => i as u128,
+            ConstVal::UInt(u) => u,
+            ConstVal::Float(_) => return None,
+        };
         Some((sym_id, bits))
     }
 
@@ -5081,17 +5227,6 @@ impl<'a> Sema<'a> {
         acc
     }
 
-    fn intersect_edge_consts(edges: &[EdgeState]) -> BTreeMap<SymbolId, u128> {
-        let Some((first, rest)) = edges.split_first() else {
-            return BTreeMap::new();
-        };
-        let mut acc = first.1.clone();
-        for (_, consts) in rest {
-            acc.retain(|k, v| consts.get(k) == Some(v));
-        }
-        acc
-    }
-
     fn collect_assigned_syms_in_stmt(&self, stmt: &Stmt, out: &mut BTreeSet<SymbolId>) {
         match stmt {
             Stmt::Compound(items, _) => {
@@ -5145,6 +5280,23 @@ impl<'a> Sema<'a> {
             | Stmt::Default(inner, _) => {
                 self.collect_assigned_syms_in_stmt(inner, out);
             }
+            Stmt::Asm(asm) => {
+                for op in &asm.outputs {
+                    let mut inner = &op.expr;
+                    while let ExprKind::Paren(e) = &inner.kind {
+                        inner = e;
+                    }
+                    if let ExprKind::Ident(name) = &inner.kind {
+                        if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                            out.insert(sym_id);
+                        }
+                    }
+                    self.collect_assigned_syms_in_expr(&op.expr, out);
+                }
+                for op in &asm.inputs {
+                    self.collect_assigned_syms_in_expr(&op.expr, out);
+                }
+            }
             _ => {}
         }
     }
@@ -5166,7 +5318,11 @@ impl<'a> Sema<'a> {
             }
             ExprKind::Unary(op, sub) => {
                 if matches!(op, UnaryOp::PreInc | UnaryOp::PreDec | UnaryOp::AddrOf) {
-                    if let ExprKind::Ident(name) = &sub.kind {
+                    let mut inner = sub.as_ref();
+                    while let ExprKind::Paren(e) = &inner.kind {
+                        inner = e;
+                    }
+                    if let ExprKind::Ident(name) = &inner.kind {
                         if let Some(&sym_id) = self.sym_scopes.lookup(name) {
                             out.insert(sym_id);
                         }
@@ -5174,10 +5330,19 @@ impl<'a> Sema<'a> {
                 }
                 self.collect_assigned_syms_in_expr(sub, out);
             }
-            ExprKind::PostInc(sub)
-            | ExprKind::PostDec(sub)
-            | ExprKind::Paren(sub)
-            | ExprKind::Cast(_, sub) => {
+            ExprKind::PostInc(sub) | ExprKind::PostDec(sub) => {
+                let mut inner = sub.as_ref();
+                while let ExprKind::Paren(e) = &inner.kind {
+                    inner = e;
+                }
+                if let ExprKind::Ident(name) = &inner.kind {
+                    if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                        out.insert(sym_id);
+                    }
+                }
+                self.collect_assigned_syms_in_expr(sub, out);
+            }
+            ExprKind::Paren(sub) | ExprKind::Cast(_, sub) => {
                 self.collect_assigned_syms_in_expr(sub, out);
             }
             ExprKind::Binary(_, a, b) | ExprKind::Comma(a, b) | ExprKind::Index(a, b) => {
@@ -5339,13 +5504,7 @@ impl<'a> Sema<'a> {
                     .map(|s| (ConstVal::UInt(u128::from(s)), sz_ty))
             }
             ExprKind::SizeofExpr(inner) => {
-                let saved_init = self.initialized_locals.clone();
-                let saved_null = self.null_ptr_locals.clone();
-                self.unevaluated_depth += 1;
-                let ty = self.check_expr_raw(inner);
-                self.unevaluated_depth -= 1;
-                self.initialized_locals = saved_init;
-                self.null_ptr_locals = saved_null;
+                let ty = self.with_unevaluated(|s| s.check_expr_raw(inner));
                 let sz_ty = self.size_t_type();
                 self.sizeof_for_expr(ty)
                     .map(|s| (ConstVal::UInt(u128::from(s)), sz_ty))
@@ -5357,13 +5516,7 @@ impl<'a> Sema<'a> {
                     .map(|a| (ConstVal::UInt(u128::from(a)), sz_ty))
             }
             ExprKind::AlignofExpr(inner) => {
-                let saved_init = self.initialized_locals.clone();
-                let saved_null = self.null_ptr_locals.clone();
-                self.unevaluated_depth += 1;
-                let ty = self.check_expr_raw(inner);
-                self.unevaluated_depth -= 1;
-                self.initialized_locals = saved_init;
-                self.null_ptr_locals = saved_null;
+                let ty = self.with_unevaluated(|s| s.check_expr_raw(inner));
                 let sz_ty = self.size_t_type();
                 self.alignof_for_expr(ty)
                     .map(|a| (ConstVal::UInt(u128::from(a)), sz_ty))
@@ -5395,13 +5548,7 @@ impl<'a> Sema<'a> {
                 controlling,
                 assocs,
             } => {
-                let saved_init = self.initialized_locals.clone();
-                let saved_null = self.null_ptr_locals.clone();
-                self.unevaluated_depth += 1;
-                let ctrl_raw = self.check_expr_decayed(controlling);
-                self.unevaluated_depth -= 1;
-                self.initialized_locals = saved_init;
-                self.null_ptr_locals = saved_null;
+                let ctrl_raw = self.with_unevaluated(|s| s.check_expr_decayed(controlling));
                 let ctrl_ty = self.types.unqual(ctrl_raw);
                 let mut matched: Option<usize> = None;
                 let mut default_idx: Option<usize> = None;
@@ -5999,7 +6146,11 @@ fn stmt_definitely_exits(stmt: &Stmt) -> bool {
         } => stmt_definitely_exits(then_branch) && stmt_definitely_exits(el),
         Stmt::While { cond, body, .. } => is_always_true_expr(cond) && !stmt_has_break(body),
         Stmt::DoWhile { body, cond, .. } => {
-            (stmt_definitely_exits(body) || is_always_true_expr(cond)) && !stmt_has_break(body)
+            !stmt_has_break(body)
+                && (is_always_true_expr(cond)
+                    || (!stmt_has_continue(body)
+                        && !stmt_has_goto(body)
+                        && stmt_definitely_exits(body)))
         }
         Stmt::For {
             cond: None, body, ..
@@ -6038,7 +6189,9 @@ fn stmt_exits_or_jumps(stmt: &Stmt) -> bool {
             else_branch: Some(el),
             ..
         } => stmt_exits_or_jumps(then_branch) && stmt_exits_or_jumps(el),
-        Stmt::DoWhile { body, .. } => stmt_exits_or_jumps(body) && !stmt_has_break(body),
+        Stmt::DoWhile { body, .. } => {
+            !stmt_has_break(body) && !stmt_has_continue(body) && stmt_exits_or_jumps(body)
+        }
         Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
             stmt_exits_or_jumps(inner)
         }
@@ -6115,6 +6268,54 @@ fn stmt_has_break(stmt: &Stmt) -> bool {
         }
         // Inner loops/switches consume their own `break`.
         Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::Switch { .. } => false,
+        _ => false,
+    }
+}
+
+fn stmt_has_continue(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Continue(_) => true,
+        Stmt::Compound(items, _) => items.iter().any(|item| match item {
+            BlockItem::Stmt(s) => stmt_has_continue(s),
+            _ => false,
+        }),
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            stmt_has_continue(then_branch) || else_branch.as_deref().is_some_and(stmt_has_continue)
+        }
+        // `continue` escapes a `switch` to the enclosing loop.
+        Stmt::Switch { body, .. } => stmt_has_continue(body),
+        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+            stmt_has_continue(inner)
+        }
+        // Inner loops consume their own `continue`.
+        Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } => false,
+        _ => false,
+    }
+}
+
+fn stmt_has_goto(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Goto(..) | Stmt::GotoExpr(..) => true,
+        Stmt::Compound(items, _) => items.iter().any(|item| match item {
+            BlockItem::Stmt(s) => stmt_has_goto(s),
+            _ => false,
+        }),
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => stmt_has_goto(then_branch) || else_branch.as_deref().is_some_and(stmt_has_goto),
+        Stmt::Switch { body, .. }
+        | Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::For { body, .. } => stmt_has_goto(body),
+        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+            stmt_has_goto(inner)
+        }
         _ => false,
     }
 }

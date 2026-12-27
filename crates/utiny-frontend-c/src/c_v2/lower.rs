@@ -6868,17 +6868,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     self.emit_const_int(SsaTypeTable::I8, u128::from(ok), Some(span))
                 } else {
                     let rv = self.lower_expr_rvalue(&args[0]);
-                    let sz = self.cast_int(
-                        rv.val,
-                        rv.ssa_ty,
-                        SsaTypeTable::I64,
-                        false,
-                        Some(&args[0].span),
-                    );
-                    let zero = self.emit_const_int(SsaTypeTable::I64, 0, Some(span));
-                    let one = self.emit_const_int(SsaTypeTable::I64, 1, Some(span));
-                    let max_val =
-                        self.emit_const_int(SsaTypeTable::I64, u128::from(max_w), Some(span));
+                    let cmp_ty = match self.ml.type_cache.get(rv.ssa_ty) {
+                        Some(SsaType::Int { bits }) if *bits > 64 => {
+                            self.ml.intern_type(SsaType::Int { bits: *bits })
+                        }
+                        _ => SsaTypeTable::I64,
+                    };
+                    let sz = self.cast_int(rv.val, rv.ssa_ty, cmp_ty, false, Some(&args[0].span));
+                    let zero = self.emit_const_int(cmp_ty, 0, Some(span));
+                    let one = self.emit_const_int(cmp_ty, 1, Some(span));
+                    let max_val = self.emit_const_int(cmp_ty, u128::from(max_w), Some(span));
                     let ge_one = self.emit(
                         SsaTypeTable::I1,
                         Inst::ICmp {
@@ -6898,7 +6897,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         Some(span),
                     );
                     let sz_m1 = self.emit(
-                        SsaTypeTable::I64,
+                        cmp_ty,
                         Inst::BinOp {
                             op: BinOp::Sub,
                             lhs: sz,
@@ -6907,7 +6906,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         Some(span),
                     );
                     let masked = self.emit(
-                        SsaTypeTable::I64,
+                        cmp_ty,
                         Inst::BinOp {
                             op: BinOp::And,
                             lhs: sz,

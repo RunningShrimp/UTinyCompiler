@@ -1665,3 +1665,292 @@ fail:
         r2.diagnostics.items()
     );
 }
+
+#[test]
+fn test_v2_3a2_07_review_p1_soundness_counterexamples() {
+    // TEST-V2-3A2-07: All 8 P1 soundness counterexamples from adversarial review of 7b287db.
+    let uninit_cases: [(&str, &str); 13] = [
+        (
+            "P1#1 if without else stale const_locals",
+            r#"
+int f(int c) {
+    int uninit;
+    int flag = 0;
+    if (c) { flag = 1; }
+    if (c) { goto done; }
+    uninit = 42;
+    flag = 2;
+done:
+    if (flag != 0) { return uninit; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#2 _Bool wrap (b == 2)",
+            r#"
+int f(int c) {
+    int u;
+    _Bool b = 0;
+    if (c) { goto done; }
+    u = 1;
+    b = 1;
+done:
+    if (b == 2) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#2 unsigned int wrap (0x100000000ULL)",
+            r#"
+int f(int c) {
+    int u;
+    unsigned int x = 0;
+    if (c) { goto done; }
+    u = 1;
+    x = 1;
+done:
+    if (x != 0x100000000ULL) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#2 signed char wrap (255)",
+            r#"
+int f(int c) {
+    int u;
+    signed char sc = -1;
+    if (c) { goto done; }
+    u = 1;
+    sc = 0;
+done:
+    if (sc != 255) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#3 postinc in if without else",
+            r#"
+int f(int c) {
+    int u;
+    int flag = 0;
+    if (c) { flag++; }
+    if (c) { goto done; }
+    u = 1;
+    flag = 2;
+done:
+    if (flag != 0) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#3 paren PreInc in if",
+            r#"
+int f(int c) {
+    int u;
+    int flag = 0;
+    if (c) { ++(flag); }
+    if (c) { goto done; }
+    u = 1;
+    flag = 2;
+done:
+    if (flag != 0) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#3 paren AddrOf &(flag)",
+            r#"
+int f(int c) {
+    int u;
+    int flag = 0;
+    int *p = &(flag);
+    *p = 1;
+    if (c) { goto done; }
+    u = 1;
+    flag = 2;
+done:
+    if (flag != 0) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#3 escaped &flag alias",
+            r#"
+int f(int c) {
+    int u;
+    int flag = 0;
+    int *p = &flag;
+    flag = 0;
+    *p = 1;
+    if (c) { goto done; }
+    u = 1;
+    flag = 2;
+done:
+    if (flag != 0) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#3 inline asm output",
+            r#"
+int f(int c) {
+    int u;
+    int flag = 0;
+    __asm__("" : "=r"(flag));
+    if (c) { goto done; }
+    u = 1;
+    flag = 2;
+done:
+    if (flag != 0) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#4 backward goto stale const_locals",
+            r#"
+int f(int c) {
+    int u;
+    int flag = 0;
+    int iter = 0;
+top:
+    if (iter == 1) { goto done; }
+    flag = 1;
+    iter = 1;
+    if (c) { goto top; }
+    u = 1;
+    flag = 2;
+done:
+    if (flag != 0) { return u; }
+    return 0;
+}
+"#,
+        ),
+        (
+            "P1#5 stacked labels a: b:",
+            r#"
+int f(int c) {
+    int u;
+    if (c) { goto a; }
+    u = 1;
+    goto b;
+a:
+b:
+    return u;
+}
+"#,
+        ),
+        (
+            "P1#6 for continue before init",
+            r#"
+int f(int n) {
+    int step_v;
+    int acc = 0;
+    for (int i = 0; i < n; i += step_v) {
+        if (i == 0) { continue; }
+        step_v = 1;
+        acc += step_v;
+    }
+    return acc;
+}
+"#,
+        ),
+        (
+            "P1#7 switch fallthrough into default",
+            r#"
+int f(int k) {
+    int out;
+    switch (k) {
+    case 1:
+        out = 10;
+        /* fallthrough */
+    default:
+        break;
+    }
+    return out;
+}
+"#,
+        ),
+    ];
+
+    let mut missed = Vec::new();
+    for (label, src) in uninit_cases {
+        let res = check_src(src, CStandard::Gnu11);
+        if !error_codes(&res).contains(&"E-CHECK-UNINIT-READ") {
+            missed.push(format!("{label}: got {:?}", error_codes(&res)));
+        }
+    }
+
+    // P1#5 variant: case/default followed by label must not drop fallthrough edge.
+    let case_label_src = r#"
+int f(int k) {
+    int u;
+    switch (k) {
+    case 1:
+        u = 1;
+        goto b;
+    case 2:
+    b:
+        return u;
+    default:
+        return 0;
+    }
+}
+"#;
+    let cl_res = check_src(case_label_src, CStandard::Gnu11);
+    if !error_codes(&cl_res).contains(&"E-CHECK-UNINIT-READ") {
+        missed.push(format!(
+            "P1#5 case followed by label: got {:?}",
+            error_codes(&cl_res)
+        ));
+    }
+
+    // P1#8: do-while with continue and do-while with goto escaping body.
+    let do_continue = r#"
+int f(int c) {
+    do {
+        if (c) { continue; }
+        return 1;
+    } while (0);
+}
+"#;
+    let dc_res = check_src(do_continue, CStandard::Gnu11);
+    if !error_codes(&dc_res).contains(&"E-CHECK-MISSING-RETURN") {
+        missed.push(format!(
+            "P1#8 do-while with continue: got {:?}",
+            error_codes(&dc_res)
+        ));
+    }
+
+    let do_goto = r#"
+int f(int c) {
+    do {
+        if (c) { goto out; }
+        return 1;
+    } while (0);
+out:
+    ;
+}
+"#;
+    let dg_res = check_src(do_goto, CStandard::Gnu11);
+    if !error_codes(&dg_res).contains(&"E-CHECK-MISSING-RETURN") {
+        missed.push(format!(
+            "P1#8 do-while with goto out: got {:?}",
+            error_codes(&dg_res)
+        ));
+    }
+    assert!(
+        missed.is_empty(),
+        "P1 soundness counterexamples missed ({}):\n{}",
+        missed.len(),
+        missed.join("\n")
+    );
+}

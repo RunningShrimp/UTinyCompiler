@@ -1567,3 +1567,54 @@ unsigned long long mul_hi(unsigned long long lhs, unsigned long long rhs) {
 "#;
     let _ = parse_ok(src, CStandard::Gnu11);
 }
+
+#[test]
+fn test_v2_3a2_05_asm_multi_colon_separators() {
+    // TEST-V2-3A2-05: RC5 — GNU extended inline asm `::`, `:::`, `::::` separators.
+    let src = r#"
+void test_asm_seps(int x) {
+    __asm__ __volatile__("rep; nop" ::: "memory");
+    asm("nop" :: "r"(x));
+    asm volatile("" ::: "memory");
+    asm goto("jmp %l0" :::: target);
+target:
+    return;
+}
+"#;
+    let unit = parse_ok(src, CStandard::Gnu11);
+    let ExternalDecl::FuncDef(fdef) = &unit.tu.decls[0] else {
+        panic!("expected FuncDef");
+    };
+    let Stmt::Compound(items, _) = &fdef.body else {
+        panic!("expected Compound");
+    };
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a0)) = &items[0] else {
+        panic!("expected asm 0");
+    };
+    assert!(a0.is_volatile);
+    assert!(a0.outputs.is_empty());
+    assert!(a0.inputs.is_empty());
+    assert_eq!(a0.clobbers, vec!["memory".to_owned()]);
+
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a1)) = &items[1] else {
+        panic!("expected asm 1");
+    };
+    assert!(a1.outputs.is_empty());
+    assert_eq!(a1.inputs.len(), 1);
+    assert_eq!(a1.inputs[0].constraint, "r");
+
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a2)) = &items[2] else {
+        panic!("expected asm 2");
+    };
+    assert!(a2.is_volatile);
+    assert_eq!(a2.clobbers, vec!["memory".to_owned()]);
+
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Asm(a3)) = &items[3] else {
+        panic!("expected asm 3");
+    };
+    assert!(a3.is_goto);
+    assert!(a3.outputs.is_empty());
+    assert!(a3.inputs.is_empty());
+    assert!(a3.clobbers.is_empty());
+    assert_eq!(a3.goto_labels, vec!["target".to_owned()]);
+}

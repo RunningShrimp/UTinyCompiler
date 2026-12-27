@@ -6499,7 +6499,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         };
 
         match name {
-            "__atomic_load_n" if !args.is_empty() => {
+            "__atomic_load_n" | "__c11_atomic_load" if !args.is_empty() => {
                 let ptr_rv = self.lower_expr_rvalue(&args[0]);
                 let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
                 let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
@@ -6561,7 +6561,30 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 );
                 Some(void_rv(self))
             }
-            "__atomic_store_n" if args.len() >= 2 => {
+            "__c11_atomic_init" if args.len() >= 2 => {
+                let ptr_rv = self.lower_expr_rvalue(&args[0]);
+                let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
+                let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
+                    CTypeKind::Ptr(p) => p,
+                    _ => CTypeArena::INT,
+                };
+                let val_ssa = self.ml.lower_value_type(val_c_ty);
+                let v_rv = self.lower_expr_rvalue(&args[1]);
+                let v = self.cast_to_ssa(v_rv, val_c_ty, val_ssa, Some(&args[1].span));
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::Store {
+                        ptr,
+                        val: v,
+                        align: self.ml.c_alignof(val_c_ty),
+                        volatile: false,
+                        atomic: None,
+                    },
+                    Some(span),
+                );
+                Some(void_rv(self))
+            }
+            "__atomic_store_n" | "__c11_atomic_store" if args.len() >= 2 => {
                 let ptr_rv = self.lower_expr_rvalue(&args[0]);
                 let ptr = self.ensure_ptr(ptr_rv, &args[0].span);
                 let val_c_ty = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
@@ -6643,74 +6666,82 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 );
                 Some(void_rv(self))
             }
-            "__atomic_exchange_n" | "__sync_lock_test_and_set" if args.len() >= 2 => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Xchg, args, res_c_ty, false, span))
+            "__atomic_exchange_n" | "__c11_atomic_exchange" | "__sync_lock_test_and_set"
+                if args.len() >= 2 =>
+            {
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Xchg, args, res_c_ty, false, false, span))
             }
             "__atomic_fetch_add" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, false, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, false, false, span))
             }
             "__atomic_fetch_sub" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, false, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, false, false, span))
             }
-            "__atomic_fetch_and" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, false, span))
+            "__c11_atomic_fetch_add" => {
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, false, true, span))
             }
-            "__atomic_fetch_or" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, false, span))
+            "__c11_atomic_fetch_sub" => {
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, false, true, span))
             }
-            "__atomic_fetch_xor" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, false, span))
+            "__atomic_fetch_and" | "__c11_atomic_fetch_and" => {
+                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, false, false, span))
+            }
+            "__atomic_fetch_or" | "__c11_atomic_fetch_or" => {
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, false, false, span))
+            }
+            "__atomic_fetch_xor" | "__c11_atomic_fetch_xor" => {
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, false, false, span))
             }
             "__atomic_fetch_nand" | "__sync_fetch_and_nand" => {
                 Some(self.lower_atomic_nand(args, res_c_ty, false, span))
             }
             "__atomic_add_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, true, false, span))
             }
             "__atomic_sub_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, true, false, span))
             }
             "__atomic_and_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, true, false, span))
             }
             "__atomic_or_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, true, false, span))
             }
             "__atomic_xor_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, true, false, span))
             }
             "__atomic_nand_fetch" | "__sync_nand_and_fetch" => {
                 Some(self.lower_atomic_nand(args, res_c_ty, true, span))
             }
             "__sync_fetch_and_add" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, false, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, false, false, span))
             }
             "__sync_fetch_and_sub" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, false, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, false, false, span))
             }
             "__sync_fetch_and_and" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, false, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, false, false, span))
             }
             "__sync_fetch_and_or" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, false, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, false, false, span))
             }
             "__sync_fetch_and_xor" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, false, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, false, false, span))
             }
             "__sync_add_and_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Add, args, res_c_ty, true, false, span))
             }
             "__sync_sub_and_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Sub, args, res_c_ty, true, false, span))
             }
             "__sync_and_and_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::And, args, res_c_ty, true, false, span))
             }
             "__sync_or_and_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Or, args, res_c_ty, true, false, span))
             }
             "__sync_xor_and_fetch" => {
-                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, true, span))
+                Some(self.lower_atomic_rmw(AtomicRmwOp::Xor, args, res_c_ty, true, false, span))
             }
             "__atomic_compare_exchange_n" if args.len() >= 3 => Some(self.lower_cmpxchg_common(
                 &args[0],
@@ -6721,6 +6752,19 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 args.get(5),
                 span,
             )),
+            "__c11_atomic_compare_exchange_strong" | "__c11_atomic_compare_exchange_weak"
+                if args.len() >= 3 =>
+            {
+                Some(self.lower_cmpxchg_common(
+                    &args[0],
+                    &args[1],
+                    &args[2],
+                    false,
+                    args.get(3),
+                    args.get(4),
+                    span,
+                ))
+            }
             "__atomic_compare_exchange" if args.len() >= 3 => Some(self.lower_cmpxchg_common(
                 &args[0],
                 &args[1],
@@ -6799,7 +6843,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     })
                 }
             }
-            "__atomic_thread_fence" | "__atomic_signal_fence" | "__sync_synchronize" => {
+            "__atomic_thread_fence"
+            | "__atomic_signal_fence"
+            | "__c11_atomic_thread_fence"
+            | "__c11_atomic_signal_fence"
+            | "__sync_synchronize" => {
                 let ord = if name == "__sync_synchronize" {
                     AtomicOrdering::SeqCst
                 } else {
@@ -6811,6 +6859,103 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     Some(span),
                 );
                 Some(void_rv(self))
+            }
+            "__c11_atomic_is_lock_free" if !args.is_empty() => {
+                let max_w = u64::from(self.ml.config.target.pointer_width);
+                let out = if let Some(cv) = self.ml.eval_const_expr(&args[0]) {
+                    let sz = cv.as_u128().unwrap_or(0);
+                    let ok = sz >= 1 && sz <= u128::from(max_w) && sz.is_power_of_two();
+                    self.emit_const_int(SsaTypeTable::I8, u128::from(ok), Some(span))
+                } else {
+                    let rv = self.lower_expr_rvalue(&args[0]);
+                    let sz = self.cast_int(
+                        rv.val,
+                        rv.ssa_ty,
+                        SsaTypeTable::I64,
+                        false,
+                        Some(&args[0].span),
+                    );
+                    let zero = self.emit_const_int(SsaTypeTable::I64, 0, Some(span));
+                    let one = self.emit_const_int(SsaTypeTable::I64, 1, Some(span));
+                    let max_val =
+                        self.emit_const_int(SsaTypeTable::I64, u128::from(max_w), Some(span));
+                    let ge_one = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Uge,
+                            lhs: sz,
+                            rhs: one,
+                        },
+                        Some(span),
+                    );
+                    let le_max = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Ule,
+                            lhs: sz,
+                            rhs: max_val,
+                        },
+                        Some(span),
+                    );
+                    let sz_m1 = self.emit(
+                        SsaTypeTable::I64,
+                        Inst::BinOp {
+                            op: BinOp::Sub,
+                            lhs: sz,
+                            rhs: one,
+                        },
+                        Some(span),
+                    );
+                    let masked = self.emit(
+                        SsaTypeTable::I64,
+                        Inst::BinOp {
+                            op: BinOp::And,
+                            lhs: sz,
+                            rhs: sz_m1,
+                        },
+                        Some(span),
+                    );
+                    let is_pow2 = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Eq,
+                            lhs: masked,
+                            rhs: zero,
+                        },
+                        Some(span),
+                    );
+                    let ok1 = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::And,
+                            lhs: ge_one,
+                            rhs: le_max,
+                        },
+                        Some(span),
+                    );
+                    let ok = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::And,
+                            lhs: ok1,
+                            rhs: is_pow2,
+                        },
+                        Some(span),
+                    );
+                    self.emit(
+                        SsaTypeTable::I8,
+                        Inst::ZExt {
+                            val: ok,
+                            to: SsaTypeTable::I8,
+                        },
+                        Some(span),
+                    )
+                };
+                Some(RValue {
+                    val: out,
+                    c_ty: CTypeArena::BOOL,
+                    ssa_ty: SsaTypeTable::I8,
+                })
             }
             "__builtin_expect" if !args.is_empty() => {
                 let v = self.lower_expr_rvalue(&args[0]);
@@ -7451,6 +7596,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         args: &[Expr],
         res_c_ty: CTypeId,
         return_new: bool,
+        scale_ptr: bool,
         span: &SourceSpan,
     ) -> RValue {
         if args.len() < 2 {
@@ -7475,7 +7621,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             val_ssa
         };
         let rhs_rv = self.lower_expr_rvalue(&args[1]);
-        let rhs = if is_ptr_val {
+        let mut rhs = if is_ptr_val {
             if rhs_rv.ssa_ty == SsaTypeTable::PTR {
                 self.emit(
                     rmw_ssa,
@@ -7497,6 +7643,26 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         } else {
             self.cast_to_ssa(rhs_rv, val_c_ty, rmw_ssa, Some(&args[1].span))
         };
+        if scale_ptr
+            && matches!(op, AtomicRmwOp::Add | AtomicRmwOp::Sub)
+            && rhs_rv.ssa_ty != SsaTypeTable::PTR
+        {
+            if let CTypeKind::Ptr(elem) = self.ml.checked.types.get(val_c_ty).kind {
+                let sz = self.ml.c_sizeof(elem);
+                if sz > 1 {
+                    let sz_val = self.emit_const_int(rmw_ssa, u128::from(sz), Some(span));
+                    rhs = self.emit(
+                        rmw_ssa,
+                        Inst::BinOp {
+                            op: BinOp::Mul,
+                            lhs: rhs,
+                            rhs: sz_val,
+                        },
+                        Some(span),
+                    );
+                }
+            }
+        }
         let ord = self.eval_ordering(args.get(2));
         let old = self.emit(
             rmw_ssa,

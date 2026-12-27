@@ -272,6 +272,18 @@ struct AttrInfo {
     min_align: u64,
 }
 
+type EdgeState = (BTreeSet<SymbolId>, BTreeMap<SymbolId, u128>);
+
+enum BreakTarget {
+    Loop {
+        breaks: Option<BTreeSet<SymbolId>>,
+    },
+    Switch {
+        entry: BTreeSet<SymbolId>,
+        breaks: Option<BTreeSet<SymbolId>>,
+    },
+}
+
 struct TentativeEntry {
     sym_id: SymbolId,
     span: SourceSpan,
@@ -308,6 +320,12 @@ struct Sema<'a> {
     read_locals: BTreeSet<SymbolId>,
     written_locals: BTreeSet<SymbolId>,
     null_ptr_locals: BTreeSet<SymbolId>,
+    break_stack: Vec<BreakTarget>,
+    const_locals: BTreeMap<SymbolId, u128>,
+    label_goto_edges: BTreeMap<String, Vec<EdgeState>>,
+    active_label_edges: Option<Vec<EdgeState>>,
+    entering_after_terminated: bool,
+    unevaluated_depth: usize,
     current_ret_type: Option<TypeId>,
     current_fn_ret_span: Option<SourceSpan>,
     current_fn_is_main: bool,
@@ -466,6 +484,12 @@ impl<'a> Sema<'a> {
             read_locals: BTreeSet::new(),
             written_locals: BTreeSet::new(),
             null_ptr_locals: BTreeSet::new(),
+            break_stack: Vec::new(),
+            const_locals: BTreeMap::new(),
+            label_goto_edges: BTreeMap::new(),
+            active_label_edges: None,
+            entering_after_terminated: false,
+            unevaluated_depth: 0,
             current_ret_type: None,
             current_fn_ret_span: None,
             current_fn_is_main: false,
@@ -944,7 +968,16 @@ impl<'a> Sema<'a> {
                 TypeSpec::Typeof(arg, unqual) => {
                     let raw_ty = match arg.as_ref() {
                         TypeofArg::Type(tn) => self.resolve_type_name(tn),
-                        TypeofArg::Expr(e) => self.check_expr_raw(e),
+                        TypeofArg::Expr(e) => {
+                            let saved_init = self.initialized_locals.clone();
+                            let saved_null = self.null_ptr_locals.clone();
+                            self.unevaluated_depth += 1;
+                            let ty = self.check_expr_raw(e);
+                            self.unevaluated_depth -= 1;
+                            self.initialized_locals = saved_init;
+                            self.null_ptr_locals = saved_null;
+                            ty
+                        }
                     };
                     explicit_ty = Some(if *unqual {
                         self.types.unqual(raw_ty)
@@ -1958,6 +1991,15 @@ impl<'a> Sema<'a> {
             }
             if id_decl.init.is_some() {
                 self.written_locals.insert(sym_id);
+                if let Some(Initializer::Expr(init_e)) = &id_decl.init {
+                    if let Some(bits) = self.eval_const_bits(init_e, ty) {
+                        self.const_locals.insert(sym_id, bits);
+                    } else {
+                        self.const_locals.remove(&sym_id);
+                    }
+                } else {
+                    self.const_locals.remove(&sym_id);
+                }
             }
             if init_is_null_ptr {
                 self.null_ptr_locals.insert(sym_id);
@@ -2599,6 +2641,14 @@ impl<'a> Sema<'a> {
         let prev_params = std::mem::take(&mut self.current_fn_params);
         let prev_locals = std::mem::take(&mut self.current_fn_locals);
         let prev_in_fn = self.in_function;
+        let prev_break_stack = std::mem::take(&mut self.break_stack);
+        let prev_const_locals = std::mem::take(&mut self.const_locals);
+        let prev_label_goto_edges = std::mem::take(&mut self.label_goto_edges);
+        let prev_active_label_edges = std::mem::take(&mut self.active_label_edges);
+        let prev_entering_term = self.entering_after_terminated;
+        let prev_uneval_depth = self.unevaluated_depth;
+        self.entering_after_terminated = false;
+        self.unevaluated_depth = 0;
         self.current_fn_is_main = name == "main";
         self.in_function = true;
 
@@ -2902,6 +2952,12 @@ impl<'a> Sema<'a> {
         self.current_fn_params = prev_params;
         self.current_fn_locals = prev_locals;
         self.in_function = prev_in_fn;
+        self.break_stack = prev_break_stack;
+        self.const_locals = prev_const_locals;
+        self.label_goto_edges = prev_label_goto_edges;
+        self.active_label_edges = prev_active_label_edges;
+        self.entering_after_terminated = prev_entering_term;
+        self.unevaluated_depth = prev_uneval_depth;
     }
 
     fn emit_unused_warnings(&mut self) {
@@ -2993,6 +3049,7 @@ impl<'a> Sema<'a> {
     fn check_stmt_inner(&mut self, stmt: &Stmt, open_scope: bool) {
         match stmt {
             Stmt::Compound(items, _) => {
+                self.entering_after_terminated = false;
                 if open_scope {
                     self.sym_scopes.push();
                     self.tag_scopes.push();
@@ -3000,6 +3057,7 @@ impl<'a> Sema<'a> {
                 let mut terminated = false;
                 let mut warned_unreachable = false;
                 for item in items {
+                    let was_terminated = terminated;
                     let is_label = matches!(
                         item,
                         BlockItem::Stmt(Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..))
@@ -3025,7 +3083,9 @@ impl<'a> Sema<'a> {
                         BlockItem::Decl(d) => self.check_declaration(d, false),
                         BlockItem::StaticAssert(sa) => self.check_static_assert(sa),
                         BlockItem::Stmt(s) => {
+                            self.entering_after_terminated = is_label && was_terminated;
                             self.check_stmt(s, true);
+                            self.entering_after_terminated = false;
                             if stmt_definitely_exits(s)
                                 || matches!(s, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..))
                             {
@@ -3081,23 +3141,56 @@ impl<'a> Sema<'a> {
                 self.non_null_syms_for_branch(cond, true, &mut then_non_null);
                 self.non_null_syms_for_branch(cond, false, &mut else_non_null);
                 let before = self.initialized_locals.clone();
+                let before_const = self.const_locals.clone();
+                let before_edges = self.active_label_edges.clone();
                 let before_null = self.null_ptr_locals.clone();
                 for s in &then_non_null {
                     self.null_ptr_locals.remove(s);
                 }
+                if let (Some((sym, bits, must_eq)), Some(edges)) =
+                    (self.branch_edge_filter(cond, true), &before_edges)
+                {
+                    let feasible = Self::filter_feasible_edges(edges, sym, bits, must_eq);
+                    if !feasible.is_empty() {
+                        self.initialized_locals = Self::intersect_edge_inits(&feasible)
+                            .union(&before)
+                            .copied()
+                            .collect();
+                        self.active_label_edges = Some(feasible);
+                    }
+                }
                 self.check_stmt(then_branch, true);
                 let after_then = self.initialized_locals.clone();
+                let after_then_const = self.const_locals.clone();
                 let after_then_null = self.null_ptr_locals.clone();
                 let then_exits = stmt_definitely_exits(then_branch);
                 let then_jumps = stmt_exits_or_jumps(then_branch);
+                let mut mutated_in_if = BTreeSet::new();
+                self.collect_assigned_syms_in_stmt(then_branch, &mut mutated_in_if);
                 if let Some(el) = else_branch {
-                    self.initialized_locals = before;
+                    self.collect_assigned_syms_in_stmt(el, &mut mutated_in_if);
+                    self.initialized_locals = before.clone();
+                    self.const_locals = before_const;
+                    self.active_label_edges = before_edges.clone();
                     self.null_ptr_locals = before_null;
                     for s in &else_non_null {
                         self.null_ptr_locals.remove(s);
                     }
+                    if let (Some((sym, bits, must_eq)), Some(edges)) =
+                        (self.branch_edge_filter(cond, false), &before_edges)
+                    {
+                        let feasible = Self::filter_feasible_edges(edges, sym, bits, must_eq);
+                        if !feasible.is_empty() {
+                            self.initialized_locals = Self::intersect_edge_inits(&feasible)
+                                .union(&before)
+                                .copied()
+                                .collect();
+                            self.active_label_edges = Some(feasible);
+                        }
+                    }
                     self.check_stmt(el, true);
                     let after_else = self.initialized_locals.clone();
+                    let after_else_const = self.const_locals.clone();
                     let after_else_null = self.null_ptr_locals.clone();
                     let else_exits = stmt_definitely_exits(el);
                     let else_jumps = stmt_exits_or_jumps(el);
@@ -3106,6 +3199,16 @@ impl<'a> Sema<'a> {
                         (false, true) => after_then,
                         (true, true) => after_then,
                         (false, false) => after_then.intersection(&after_else).copied().collect(),
+                    };
+                    self.const_locals = match (then_exits, else_exits) {
+                        (true, false) => after_else_const,
+                        (false, true) => after_then_const,
+                        (true, true) => after_then_const,
+                        (false, false) => {
+                            let mut merged = after_then_const;
+                            merged.retain(|k, v| after_else_const.get(k) == Some(v));
+                            merged
+                        }
                     };
                     self.null_ptr_locals = match (then_jumps, else_jumps) {
                         (true, false) => after_else_null,
@@ -3118,6 +3221,7 @@ impl<'a> Sema<'a> {
                     };
                 } else {
                     self.initialized_locals = before;
+                    self.const_locals = before_const;
                     let mut fallthrough_null = before_null;
                     for s in &else_non_null {
                         fallthrough_null.remove(s);
@@ -3131,6 +3235,14 @@ impl<'a> Sema<'a> {
                             .collect()
                     };
                 }
+                self.active_label_edges = before_edges.map(|mut edges| {
+                    for (_, consts) in &mut edges {
+                        for s in &mutated_in_if {
+                            consts.remove(s);
+                        }
+                    }
+                    edges
+                });
             }
             Stmt::Switch { cond, body, span } => {
                 let _ = self.check_expr_decayed(cond);
@@ -3216,12 +3328,39 @@ impl<'a> Sema<'a> {
                         );
                     }
                 }
+                let has_default_any = has_default || switch_has_default(body);
+                let before_switch = self.initialized_locals.clone();
                 let before_null = self.null_ptr_locals.clone();
                 let mut assigned = BTreeSet::new();
                 self.collect_assigned_syms_in_stmt(body, &mut assigned);
+                for s in &assigned {
+                    self.const_locals.remove(s);
+                }
+                self.active_label_edges = None;
                 self.switch_depth += 1;
+                self.break_stack.push(BreakTarget::Switch {
+                    entry: before_switch.clone(),
+                    breaks: None,
+                });
                 self.check_stmt(body, true);
+                let break_inits = match self.break_stack.pop() {
+                    Some(BreakTarget::Switch { breaks, .. }) => breaks,
+                    _ => None,
+                };
                 self.switch_depth -= 1;
+                let body_ended_terminated = stmt_ends_terminated(body);
+                if !has_default_any {
+                    self.initialized_locals = before_switch;
+                } else if body_ended_terminated {
+                    self.initialized_locals = break_inits.unwrap_or(before_switch);
+                } else if let Some(bi) = break_inits {
+                    self.initialized_locals =
+                        self.initialized_locals.intersection(&bi).copied().collect();
+                }
+                for s in &assigned {
+                    self.const_locals.remove(s);
+                }
+                self.active_label_edges = None;
                 self.null_ptr_locals = before_null;
                 for s in &assigned {
                     self.null_ptr_locals.remove(s);
@@ -3233,8 +3372,11 @@ impl<'a> Sema<'a> {
                 self.collect_assigned_syms_in_expr(cond, &mut loop_assigned);
                 for s in &loop_assigned {
                     self.null_ptr_locals.remove(s);
+                    self.const_locals.remove(s);
                 }
+                self.active_label_edges = None;
                 let _ = self.check_expr_decayed(cond);
+                let before_init = self.initialized_locals.clone();
                 let before_null = self.null_ptr_locals.clone();
                 let mut body_non_null = BTreeSet::new();
                 self.non_null_syms_for_branch(cond, true, &mut body_non_null);
@@ -3243,8 +3385,20 @@ impl<'a> Sema<'a> {
                 }
                 // `while (1)` / `while (true)` is intentionally exempt from W-CONST-CONDITION.
                 self.loop_depth += 1;
+                self.break_stack.push(BreakTarget::Loop { breaks: None });
                 self.check_stmt(body, true);
+                let break_inits = match self.break_stack.pop() {
+                    Some(BreakTarget::Loop { breaks }) => breaks,
+                    _ => None,
+                };
                 self.loop_depth -= 1;
+                if is_always_true_expr(cond) {
+                    self.initialized_locals = break_inits.unwrap_or(before_init);
+                }
+                for s in &loop_assigned {
+                    self.const_locals.remove(s);
+                }
+                self.active_label_edges = None;
                 self.null_ptr_locals = before_null;
             }
             Stmt::DoWhile { body, cond, .. } => {
@@ -3253,12 +3407,20 @@ impl<'a> Sema<'a> {
                 self.collect_assigned_syms_in_expr(cond, &mut loop_assigned);
                 for s in &loop_assigned {
                     self.null_ptr_locals.remove(s);
+                    self.const_locals.remove(s);
                 }
+                self.active_label_edges = None;
                 let before_null = self.null_ptr_locals.clone();
                 self.loop_depth += 1;
+                self.break_stack.push(BreakTarget::Loop { breaks: None });
                 self.check_stmt(body, true);
+                let _ = self.break_stack.pop();
                 self.loop_depth -= 1;
                 let _ = self.check_expr_decayed(cond);
+                for s in &loop_assigned {
+                    self.const_locals.remove(s);
+                }
+                self.active_label_edges = None;
                 self.null_ptr_locals = before_null;
             }
             Stmt::For {
@@ -3288,7 +3450,9 @@ impl<'a> Sema<'a> {
                 self.collect_assigned_syms_in_stmt(body, &mut loop_assigned);
                 for s in &loop_assigned {
                     self.null_ptr_locals.remove(s);
+                    self.const_locals.remove(s);
                 }
+                self.active_label_edges = None;
                 let before_null = self.null_ptr_locals.clone();
                 if let Some(c) = cond {
                     let _ = self.check_expr_decayed(c);
@@ -3298,12 +3462,27 @@ impl<'a> Sema<'a> {
                         self.null_ptr_locals.remove(s);
                     }
                 }
+                let after_cond_init = self.initialized_locals.clone();
+                self.loop_depth += 1;
+                self.break_stack.push(BreakTarget::Loop { breaks: None });
+                self.check_stmt(body, true);
+                let break_inits = match self.break_stack.pop() {
+                    Some(BreakTarget::Loop { breaks }) => breaks,
+                    _ => None,
+                };
+                self.loop_depth -= 1;
                 if let Some(s) = step {
                     let _ = self.check_expr_raw(s);
                 }
-                self.loop_depth += 1;
-                self.check_stmt(body, true);
-                self.loop_depth -= 1;
+                if cond.is_none() || cond.as_ref().is_some_and(is_always_true_expr) {
+                    self.initialized_locals = break_inits.unwrap_or(after_cond_init);
+                } else {
+                    self.initialized_locals = after_cond_init;
+                }
+                for s in &loop_assigned {
+                    self.const_locals.remove(s);
+                }
+                self.active_label_edges = None;
                 self.null_ptr_locals = before_null;
                 self.tag_scopes.pop();
                 self.sym_scopes.pop();
@@ -3373,7 +3552,24 @@ impl<'a> Sema<'a> {
             Stmt::GotoExpr(e, _) => {
                 let _ = self.check_expr_decayed(e);
             }
-            Stmt::Label(_, _, inner, _) => {
+            Stmt::Label(name, _, inner, _) => {
+                let after_term = self.entering_after_terminated;
+                if let Some(mut edges) = self.label_goto_edges.get(name).cloned() {
+                    if !after_term {
+                        edges.push((self.initialized_locals.clone(), self.const_locals.clone()));
+                    }
+                    self.initialized_locals = Self::intersect_edge_inits(&edges);
+                    self.const_locals = Self::intersect_edge_consts(&edges);
+                    self.active_label_edges = Some(edges);
+                } else {
+                    self.active_label_edges = None;
+                }
+                if !matches!(
+                    inner.as_ref(),
+                    Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..)
+                ) {
+                    self.entering_after_terminated = false;
+                }
                 self.null_ptr_locals.clear();
                 self.check_stmt(inner, true);
             }
@@ -3384,10 +3580,34 @@ impl<'a> Sema<'a> {
                 if let Some(h) = high {
                     let _ = self.eval_const_expr(h);
                 }
+                if self.entering_after_terminated {
+                    if let Some(BreakTarget::Switch { entry, .. }) = self.break_stack.last() {
+                        self.initialized_locals = entry.clone();
+                    }
+                }
+                self.active_label_edges = None;
+                if !matches!(
+                    stmt.as_ref(),
+                    Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..)
+                ) {
+                    self.entering_after_terminated = false;
+                }
                 self.null_ptr_locals.clear();
                 self.check_stmt(stmt, true);
             }
             Stmt::Default(inner, _) => {
+                if self.entering_after_terminated {
+                    if let Some(BreakTarget::Switch { entry, .. }) = self.break_stack.last() {
+                        self.initialized_locals = entry.clone();
+                    }
+                }
+                self.active_label_edges = None;
+                if !matches!(
+                    inner.as_ref(),
+                    Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..)
+                ) {
+                    self.entering_after_terminated = false;
+                }
                 self.null_ptr_locals.clear();
                 self.check_stmt(inner, true);
             }
@@ -3399,6 +3619,19 @@ impl<'a> Sema<'a> {
                         span.clone(),
                         "move `break` inside a loop or switch statement",
                     );
+                } else if let Some(target) = self.break_stack.last_mut() {
+                    let breaks = match target {
+                        BreakTarget::Loop { breaks } | BreakTarget::Switch { breaks, .. } => breaks,
+                    };
+                    match breaks {
+                        None => *breaks = Some(self.initialized_locals.clone()),
+                        Some(existing) => {
+                            *existing = existing
+                                .intersection(&self.initialized_locals)
+                                .copied()
+                                .collect();
+                        }
+                    }
                 }
             }
             Stmt::Continue(span) => {
@@ -3410,7 +3643,13 @@ impl<'a> Sema<'a> {
                     );
                 }
             }
-            Stmt::Goto(..) | Stmt::Error(_) => {}
+            Stmt::Goto(name, _) => {
+                self.label_goto_edges
+                    .entry(name.clone())
+                    .or_default()
+                    .push((self.initialized_locals.clone(), self.const_locals.clone()));
+            }
+            Stmt::Error(_) => {}
         }
     }
 
@@ -3507,6 +3746,9 @@ impl<'a> Sema<'a> {
             ExprKind::PostInc(operand) | ExprKind::PostDec(operand) => {
                 let ty = self.check_expr_raw(operand);
                 self.check_modifiable(ty, &operand.span);
+                if self.unevaluated_depth == 0 {
+                    self.invalidate_const_expr_target(operand);
+                }
                 self.types.unqual(ty)
             }
             ExprKind::Binary(op, lhs, rhs) => self.check_binary(*op, lhs, rhs),
@@ -3596,7 +3838,7 @@ impl<'a> Sema<'a> {
             }
             ExprKind::PtrMember(base, field) => {
                 let bt = self.check_expr_decayed(base);
-                if self.is_obvious_null_ptr(base) {
+                if self.unevaluated_depth == 0 && self.is_obvious_null_ptr(base) {
                     self.diags.push_boxed(type_error(
                         "E-CHECK-NULL-DEREF",
                         "dereference of null pointer",
@@ -3621,7 +3863,13 @@ impl<'a> Sema<'a> {
                 }
             }
             ExprKind::SizeofExpr(inner) => {
+                let saved_init = self.initialized_locals.clone();
+                let saved_null = self.null_ptr_locals.clone();
+                self.unevaluated_depth += 1;
                 let ty = self.check_expr_raw(inner);
+                self.unevaluated_depth -= 1;
+                self.initialized_locals = saved_init;
+                self.null_ptr_locals = saved_null;
                 if let Some(sz) = self.sizeof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(sz)));
@@ -3646,7 +3894,13 @@ impl<'a> Sema<'a> {
                 self.size_t_type()
             }
             ExprKind::AlignofExpr(inner) => {
+                let saved_init = self.initialized_locals.clone();
+                let saved_null = self.null_ptr_locals.clone();
+                self.unevaluated_depth += 1;
                 let ty = self.check_expr_raw(inner);
+                self.unevaluated_depth -= 1;
+                self.initialized_locals = saved_init;
+                self.null_ptr_locals = saved_null;
                 if let Some(al) = self.alignof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(al)));
@@ -3887,7 +4141,7 @@ impl<'a> Sema<'a> {
                     "migrate away from the deprecated symbol",
                 );
             }
-            if is_read && self.in_function {
+            if is_read && self.in_function && self.unevaluated_depth == 0 {
                 let sym = &self.symbols[sym_id.0 as usize];
                 if !sym.is_file_scope
                     && sym.kind == SymbolKind::Var
@@ -3988,16 +4242,22 @@ impl<'a> Sema<'a> {
             UnaryOp::PreInc | UnaryOp::PreDec => {
                 let ty = self.check_expr_raw(operand);
                 self.check_modifiable(ty, &operand.span);
+                if self.unevaluated_depth == 0 {
+                    self.invalidate_const_expr_target(operand);
+                }
                 self.types.unqual(ty)
             }
             UnaryOp::AddrOf => {
                 let ty = if let ExprKind::Ident(name) = &operand.kind {
                     let t = self.resolve_ident_mode(name, operand, false);
                     self.set_expr_type(operand, t);
-                    if let Some(&sym_id) = self.sym_scopes.lookup(name) {
-                        self.initialized_locals.insert(sym_id);
-                        self.read_locals.insert(sym_id);
-                        self.null_ptr_locals.remove(&sym_id);
+                    if self.unevaluated_depth == 0 {
+                        if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                            self.initialized_locals.insert(sym_id);
+                            self.read_locals.insert(sym_id);
+                            self.null_ptr_locals.remove(&sym_id);
+                            self.invalidate_const_local(sym_id);
+                        }
                     }
                     t
                 } else {
@@ -4033,7 +4293,7 @@ impl<'a> Sema<'a> {
                             ));
                             CTypeArena::ERROR
                         } else {
-                            if self.is_obvious_null_ptr(operand) {
+                            if self.unevaluated_depth == 0 && self.is_obvious_null_ptr(operand) {
                                 self.diags.push_boxed(type_error(
                                     "E-CHECK-NULL-DEREF",
                                     "dereference of null pointer",
@@ -4250,10 +4510,19 @@ impl<'a> Sema<'a> {
     }
 
     fn check_assign(&mut self, op: AssignOp, lhs: &Expr, rhs: &Expr, span: &SourceSpan) -> TypeId {
+        let mut parens = Vec::new();
+        let mut target = lhs;
+        while let ExprKind::Paren(inner) = &target.kind {
+            parens.push(target);
+            target = inner;
+        }
         let lt = if op == AssignOp::Assign {
-            if let ExprKind::Ident(name) = &lhs.kind {
-                let t = self.resolve_ident_mode(name, lhs, false);
-                self.set_expr_type(lhs, t);
+            if let ExprKind::Ident(name) = &target.kind {
+                let t = self.resolve_ident_mode(name, target, false);
+                self.set_expr_type(target, t);
+                for p in &parens {
+                    self.set_expr_type(p, t);
+                }
                 t
             } else {
                 self.check_expr_raw(lhs)
@@ -4269,10 +4538,26 @@ impl<'a> Sema<'a> {
         if op == AssignOp::Assign {
             let _ = self.check_assignable(lt, rt, rhs, span);
         }
-        if let ExprKind::Ident(name) = &lhs.kind {
+        if let ExprKind::Ident(name) = &target.kind {
             if let Some(&sym_id) = self.sym_scopes.lookup(name) {
                 self.initialized_locals.insert(sym_id);
                 self.written_locals.insert(sym_id);
+                if self.unevaluated_depth == 0 {
+                    if let Some(edges) = &mut self.active_label_edges {
+                        for (_, consts) in edges.iter_mut() {
+                            consts.remove(&sym_id);
+                        }
+                    }
+                    if op == AssignOp::Assign {
+                        if let Some(bits) = self.eval_const_bits(rhs, lt) {
+                            self.const_locals.insert(sym_id, bits);
+                        } else {
+                            self.const_locals.remove(&sym_id);
+                        }
+                    } else {
+                        self.const_locals.remove(&sym_id);
+                    }
+                }
                 if op == AssignOp::Assign && self.types.is_ptr(lt) {
                     if self.is_obvious_null_ptr(rhs) {
                         self.null_ptr_locals.insert(sym_id);
@@ -4393,6 +4678,9 @@ impl<'a> Sema<'a> {
             | "__builtin_mul_overflow_p"
             | "__atomic_compare_exchange_n"
             | "__atomic_compare_exchange"
+            | "__c11_atomic_compare_exchange_strong"
+            | "__c11_atomic_compare_exchange_weak"
+            | "__c11_atomic_is_lock_free"
             | "__sync_bool_compare_and_swap" => {
                 for a in args {
                     let _ = self.check_expr_decayed(a);
@@ -4427,6 +4715,10 @@ impl<'a> Sema<'a> {
             | "__atomic_store"
             | "__atomic_thread_fence"
             | "__atomic_signal_fence"
+            | "__c11_atomic_init"
+            | "__c11_atomic_store"
+            | "__c11_atomic_thread_fence"
+            | "__c11_atomic_signal_fence"
             | "__sync_synchronize"
             | "__sync_lock_release" => {
                 for a in args {
@@ -4466,6 +4758,13 @@ impl<'a> Sema<'a> {
             | "__atomic_or_fetch"
             | "__atomic_xor_fetch"
             | "__atomic_nand_fetch"
+            | "__c11_atomic_load"
+            | "__c11_atomic_exchange"
+            | "__c11_atomic_fetch_add"
+            | "__c11_atomic_fetch_sub"
+            | "__c11_atomic_fetch_and"
+            | "__c11_atomic_fetch_or"
+            | "__c11_atomic_fetch_xor"
             | "__sync_fetch_and_add"
             | "__sync_fetch_and_sub"
             | "__sync_fetch_and_and"
@@ -4531,7 +4830,13 @@ impl<'a> Sema<'a> {
         assocs: &[crate::c_v2::GenericAssoc],
         span: &SourceSpan,
     ) -> TypeId {
+        let saved_init = self.initialized_locals.clone();
+        let saved_null = self.null_ptr_locals.clone();
+        self.unevaluated_depth += 1;
         let ctrl_raw = self.check_expr_decayed(controlling);
+        self.unevaluated_depth -= 1;
+        self.initialized_locals = saved_init;
+        self.null_ptr_locals = saved_null;
         let ctrl_ty = self.types.unqual(ctrl_raw);
         let mut matched: Option<usize> = None;
         let mut default_idx: Option<usize> = None;
@@ -4672,6 +4977,119 @@ impl<'a> Sema<'a> {
                 out.insert(sym_id);
             }
         }
+    }
+
+    fn eval_const_bits(&mut self, expr: &Expr, ty: TypeId) -> Option<u128> {
+        if !(self.types.is_int(ty) || self.types.is_ptr(ty)) {
+            return None;
+        }
+        let (cv, _) = self.eval_const_typed(expr)?;
+        match self.cast_const_val(cv, ty) {
+            ConstVal::Int(i) => Some(i as u128),
+            ConstVal::UInt(u) => Some(u),
+            ConstVal::Float(_) => None,
+        }
+    }
+
+    fn invalidate_const_local(&mut self, sym_id: SymbolId) {
+        self.const_locals.remove(&sym_id);
+        if let Some(edges) = &mut self.active_label_edges {
+            for (_, consts) in edges.iter_mut() {
+                consts.remove(&sym_id);
+            }
+        }
+    }
+
+    fn invalidate_const_expr_target(&mut self, expr: &Expr) {
+        let mut inner = expr;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        if let ExprKind::Ident(name) = &inner.kind {
+            if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                self.invalidate_const_local(sym_id);
+            }
+        }
+    }
+
+    fn extract_eq_const_operand(&mut self, cand: &Expr, other: &Expr) -> Option<(SymbolId, u128)> {
+        let mut inner = cand;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        let ExprKind::Ident(name) = &inner.kind else {
+            return None;
+        };
+        let &sym_id = self.sym_scopes.lookup(name)?;
+        let ty = self.symbols[sym_id.0 as usize].ty;
+        let bits = self.eval_const_bits(other, ty)?;
+        Some((sym_id, bits))
+    }
+
+    fn branch_edge_filter(
+        &mut self,
+        cond: &Expr,
+        branch_true: bool,
+    ) -> Option<(SymbolId, u128, bool)> {
+        let mut inner = cond;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        match &inner.kind {
+            ExprKind::Binary(BinaryOp::Ne, lhs, rhs) => {
+                let (sym, bits) = self
+                    .extract_eq_const_operand(lhs, rhs)
+                    .or_else(|| self.extract_eq_const_operand(rhs, lhs))?;
+                Some((sym, bits, !branch_true))
+            }
+            ExprKind::Binary(BinaryOp::Eq, lhs, rhs) => {
+                let (sym, bits) = self
+                    .extract_eq_const_operand(lhs, rhs)
+                    .or_else(|| self.extract_eq_const_operand(rhs, lhs))?;
+                Some((sym, bits, branch_true))
+            }
+            ExprKind::Unary(UnaryOp::LogNot, sub) => self.branch_edge_filter(sub, !branch_true),
+            _ => None,
+        }
+    }
+
+    fn filter_feasible_edges(
+        edges: &[EdgeState],
+        sym: SymbolId,
+        bits: u128,
+        must_eq: bool,
+    ) -> Vec<EdgeState> {
+        edges
+            .iter()
+            .filter(|(_, consts)| match consts.get(&sym) {
+                Some(&v) if must_eq => v == bits,
+                Some(&v) => v != bits,
+                None => true,
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn intersect_edge_inits(edges: &[EdgeState]) -> BTreeSet<SymbolId> {
+        let Some((first, rest)) = edges.split_first() else {
+            return BTreeSet::new();
+        };
+        let mut acc = first.0.clone();
+        for (inits, _) in rest {
+            acc = acc.intersection(inits).copied().collect();
+        }
+        acc
+    }
+
+    fn intersect_edge_consts(edges: &[EdgeState]) -> BTreeMap<SymbolId, u128> {
+        let Some((first, rest)) = edges.split_first() else {
+            return BTreeMap::new();
+        };
+        let mut acc = first.1.clone();
+        for (_, consts) in rest {
+            acc.retain(|k, v| consts.get(k) == Some(v));
+        }
+        acc
     }
 
     fn collect_assigned_syms_in_stmt(&self, stmt: &Stmt, out: &mut BTreeSet<SymbolId>) {
@@ -4921,7 +5339,13 @@ impl<'a> Sema<'a> {
                     .map(|s| (ConstVal::UInt(u128::from(s)), sz_ty))
             }
             ExprKind::SizeofExpr(inner) => {
+                let saved_init = self.initialized_locals.clone();
+                let saved_null = self.null_ptr_locals.clone();
+                self.unevaluated_depth += 1;
                 let ty = self.check_expr_raw(inner);
+                self.unevaluated_depth -= 1;
+                self.initialized_locals = saved_init;
+                self.null_ptr_locals = saved_null;
                 let sz_ty = self.size_t_type();
                 self.sizeof_for_expr(ty)
                     .map(|s| (ConstVal::UInt(u128::from(s)), sz_ty))
@@ -4933,7 +5357,13 @@ impl<'a> Sema<'a> {
                     .map(|a| (ConstVal::UInt(u128::from(a)), sz_ty))
             }
             ExprKind::AlignofExpr(inner) => {
+                let saved_init = self.initialized_locals.clone();
+                let saved_null = self.null_ptr_locals.clone();
+                self.unevaluated_depth += 1;
                 let ty = self.check_expr_raw(inner);
+                self.unevaluated_depth -= 1;
+                self.initialized_locals = saved_init;
+                self.null_ptr_locals = saved_null;
                 let sz_ty = self.size_t_type();
                 self.alignof_for_expr(ty)
                     .map(|a| (ConstVal::UInt(u128::from(a)), sz_ty))
@@ -4965,7 +5395,13 @@ impl<'a> Sema<'a> {
                 controlling,
                 assocs,
             } => {
+                let saved_init = self.initialized_locals.clone();
+                let saved_null = self.null_ptr_locals.clone();
+                self.unevaluated_depth += 1;
                 let ctrl_raw = self.check_expr_decayed(controlling);
+                self.unevaluated_depth -= 1;
+                self.initialized_locals = saved_init;
+                self.null_ptr_locals = saved_null;
                 let ctrl_ty = self.types.unqual(ctrl_raw);
                 let mut matched: Option<usize> = None;
                 let mut default_idx: Option<usize> = None;
@@ -5562,6 +5998,9 @@ fn stmt_definitely_exits(stmt: &Stmt) -> bool {
             ..
         } => stmt_definitely_exits(then_branch) && stmt_definitely_exits(el),
         Stmt::While { cond, body, .. } => is_always_true_expr(cond) && !stmt_has_break(body),
+        Stmt::DoWhile { body, cond, .. } => {
+            (stmt_definitely_exits(body) || is_always_true_expr(cond)) && !stmt_has_break(body)
+        }
         Stmt::For {
             cond: None, body, ..
         } => !stmt_has_break(body),
@@ -5599,10 +6038,31 @@ fn stmt_exits_or_jumps(stmt: &Stmt) -> bool {
             else_branch: Some(el),
             ..
         } => stmt_exits_or_jumps(then_branch) && stmt_exits_or_jumps(el),
+        Stmt::DoWhile { body, .. } => stmt_exits_or_jumps(body) && !stmt_has_break(body),
         Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
             stmt_exits_or_jumps(inner)
         }
         _ => false,
+    }
+}
+
+fn stmt_ends_terminated(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Compound(items, _) => items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                BlockItem::Stmt(s) => Some(stmt_ends_terminated(s)),
+                _ => None,
+            })
+            .unwrap_or(false),
+        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+            stmt_ends_terminated(inner)
+        }
+        other => {
+            stmt_definitely_exits(other)
+                || matches!(other, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..))
+        }
     }
 }
 

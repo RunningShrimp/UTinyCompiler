@@ -813,6 +813,7 @@ impl Cache {
         write(&mut buf, b"utiny.inlined.v1");
         write(&mut buf, BUILD_ID.as_bytes());
         write(&mut buf, profile.as_bytes());
+        write(&mut buf, mod_snap.language_profile.as_bytes());
         write(&mut buf, target_triple.as_bytes());
         write(&mut buf, sysroot.unwrap_or("").as_bytes());
         buf.extend_from_slice(&[u8::from(freestanding), u8::from(ws.stdlib)]);

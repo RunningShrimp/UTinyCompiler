@@ -99,7 +99,7 @@ fn resolve_target_spec(triple: &str) -> Result<TargetSpec, DiagnosticBag> {
 }
 
 struct WorkspaceHeaderProvider<'a> {
-    memory: BTreeMap<String, String>,
+    memory: Arc<BTreeMap<String, String>>,
     fs_cache: &'a CachedHeaderProvider<FsHeaderProvider>,
 }
 
@@ -133,6 +133,26 @@ fn workspace_memory_headers(ws: &WorkspaceSnapshot) -> BTreeMap<String, String> 
     for f in &ws.snapshot.files {
         if let Ok(s) = std::str::from_utf8(&f.bytes) {
             map.insert(normalize_path(&f.logical_path), s.to_owned());
+        }
+    }
+    map
+}
+
+fn get_memory_headers(
+    ws: &WorkspaceSnapshot,
+    shared: Option<&CSharedState>,
+) -> Arc<BTreeMap<String, String>> {
+    if let Some(s) = shared {
+        if let Ok(guard) = s.memory_headers_cache.lock() {
+            if let Some(hit) = guard.get(&ws.snapshot.id) {
+                return Arc::clone(hit);
+            }
+        }
+    }
+    let map = Arc::new(workspace_memory_headers(ws));
+    if let Some(s) = shared {
+        if let Ok(mut guard) = s.memory_headers_cache.lock() {
+            guard.insert(ws.snapshot.id.clone(), Arc::clone(&map));
         }
     }
     map
@@ -193,6 +213,7 @@ struct CSharedState {
     fs_cache: CachedHeaderProvider<FsHeaderProvider>,
     preproc_cache: std::sync::Mutex<BTreeMap<String, (String, crate::preproc::PreprocOutput)>>,
     inlined_cache: std::sync::Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
+    memory_headers_cache: std::sync::Mutex<BTreeMap<String, Arc<BTreeMap<String, String>>>>,
 }
 
 fn inlined_cache_key(
@@ -366,7 +387,7 @@ impl WorkspaceDiscoverer for CFrontend {
         let target = resolve_target_spec(host_default_triple())?;
         let fs_cache = CachedHeaderProvider::new(FsHeaderProvider);
         let provider = WorkspaceHeaderProvider {
-            memory: workspace_memory_headers(ws),
+            memory: Arc::new(workspace_memory_headers(ws)),
             fs_cache: &fs_cache,
         };
 
@@ -552,7 +573,7 @@ impl SsaUnitCompiler for CFrontend {
             }
         };
         let provider = WorkspaceHeaderProvider {
-            memory: workspace_memory_headers(ws),
+            memory: get_memory_headers(ws, shared),
             fs_cache,
         };
         let standard = resolve_c_standard(ws, Some(module));
@@ -708,7 +729,7 @@ impl SsaUnitCompiler for CFrontend {
             }
         };
         let provider = WorkspaceHeaderProvider {
-            memory: workspace_memory_headers(ctx.workspace),
+            memory: get_memory_headers(ctx.workspace, shared),
             fs_cache,
         };
         let pp_cfg = build_preproc_config(
@@ -1124,6 +1145,7 @@ impl LanguageFrontend for CFrontend {
             fs_cache: CachedHeaderProvider::new(FsHeaderProvider),
             preproc_cache: std::sync::Mutex::new(BTreeMap::new()),
             inlined_cache: std::sync::Mutex::new(BTreeMap::new()),
+            memory_headers_cache: std::sync::Mutex::new(BTreeMap::new()),
         }))
     }
 }

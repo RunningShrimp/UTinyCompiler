@@ -537,6 +537,26 @@ pub fn install_predefined_macros(table: &mut MacroTable, config: &PreprocConfig)
         "__USER_LABEL_PREFIX__",
         if config.target.is_apple() { "_" } else { "" },
     );
+    def_obj(table, "__ATOMIC_RELAXED", "0");
+    def_obj(table, "__ATOMIC_CONSUME", "1");
+    def_obj(table, "__ATOMIC_ACQUIRE", "2");
+    def_obj(table, "__ATOMIC_RELEASE", "3");
+    def_obj(table, "__ATOMIC_ACQ_REL", "4");
+    def_obj(table, "__ATOMIC_SEQ_CST", "5");
+    for macro_name in [
+        "__GCC_ATOMIC_BOOL_LOCK_FREE",
+        "__GCC_ATOMIC_CHAR_LOCK_FREE",
+        "__GCC_ATOMIC_CHAR16_T_LOCK_FREE",
+        "__GCC_ATOMIC_CHAR32_T_LOCK_FREE",
+        "__GCC_ATOMIC_WCHAR_T_LOCK_FREE",
+        "__GCC_ATOMIC_SHORT_LOCK_FREE",
+        "__GCC_ATOMIC_INT_LOCK_FREE",
+        "__GCC_ATOMIC_LONG_LOCK_FREE",
+        "__GCC_ATOMIC_LLONG_LOCK_FREE",
+        "__GCC_ATOMIC_POINTER_LOCK_FREE",
+    ] {
+        def_obj(table, macro_name, "2");
+    }
 
     def_target_arch(table, config.target);
     def_target_os(table, config.target);

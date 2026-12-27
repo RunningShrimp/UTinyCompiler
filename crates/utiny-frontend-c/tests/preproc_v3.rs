@@ -959,3 +959,70 @@ __LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DECIMAL_DIG__ __DECIMAL_DIG__ __LDBL_EPSIL
         );
     }
 }
+
+#[test]
+fn test_v2_3a2_01_atomic_predefined_macros_and_stdatomic() {
+    // TEST-V2-3A2-01: RC1 — __ATOMIC_* memory order macros (0..=5) and
+    // __GCC_ATOMIC_*_LOCK_FREE macros across all 4 targets + <stdatomic.h>.
+    let targets = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "wasm32-unknown-unknown",
+    ];
+    let probe = "\
+__ATOMIC_RELAXED __ATOMIC_CONSUME __ATOMIC_ACQUIRE __ATOMIC_RELEASE __ATOMIC_ACQ_REL __ATOMIC_SEQ_CST \
+__GCC_ATOMIC_BOOL_LOCK_FREE __GCC_ATOMIC_CHAR_LOCK_FREE __GCC_ATOMIC_CHAR16_T_LOCK_FREE \
+__GCC_ATOMIC_CHAR32_T_LOCK_FREE __GCC_ATOMIC_WCHAR_T_LOCK_FREE __GCC_ATOMIC_SHORT_LOCK_FREE \
+__GCC_ATOMIC_INT_LOCK_FREE __GCC_ATOMIC_LONG_LOCK_FREE __GCC_ATOMIC_LLONG_LOCK_FREE \
+__GCC_ATOMIC_POINTER_LOCK_FREE";
+    let expected = "0 1 2 3 4 5 2 2 2 2 2 2 2 2 2 2";
+    for triple in targets {
+        for std in [CStandard::C11, CStandard::Gnu11] {
+            let out = pp_mem(probe, &[], &cfg(triple, std));
+            assert!(
+                !out.diagnostics.has_errors(),
+                "preproc errors on {triple} {std:?}: {:#?}",
+                out.diagnostics.items()
+            );
+            assert_eq!(
+                joined(&out.tokens),
+                expected,
+                "unexpected atomic predefined macros on {triple} {std:?}"
+            );
+        }
+    }
+
+    // Verify real host <stdatomic.h> enum memory_order compiles cleanly through sema.
+    let target = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let mut pp_cfg = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    pp_cfg.system_include_dirs = default_sysroot_include_dirs(&target, None);
+    let src =
+        "#include <stdatomic.h>\nmemory_order mo_check(void) { return memory_order_acq_rel; }\n";
+    let pp = preprocess("stdatomic_check.c", src, &pp_cfg, &FsHeaderProvider);
+    assert!(
+        !pp.diagnostics.has_errors(),
+        "stdatomic.h preproc errors: {:#?}",
+        pp.diagnostics.items()
+    );
+    let parsed = utiny_frontend_c::c_v2::parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        target,
+        CStandard::Gnu11,
+    );
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "stdatomic.h parse errors: {:#?}",
+        parsed.diagnostics.items()
+    );
+    let mut sema_cfg = utiny_frontend_c::c_v2::CSemaConfig::new(target, CStandard::Gnu11);
+    sema_cfg.pragma_packs = pp.pragma_packs;
+    sema_cfg.macro_origins = utiny_frontend_c::c_v2::extract_macro_origins(&pp.tokens);
+    let checked = utiny_frontend_c::c_v2::check_parsed(&parsed, &sema_cfg);
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "stdatomic.h sema errors: {:#?}",
+        checked.diagnostics.items()
+    );
+}

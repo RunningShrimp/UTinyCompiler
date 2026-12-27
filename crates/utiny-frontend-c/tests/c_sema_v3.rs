@@ -1330,3 +1330,338 @@ void bad(void) {
         bad.diagnostics.items()
     );
 }
+
+#[test]
+fn test_v2_3a2_03_do_while_definite_exit() {
+    // TEST-V2-3A2-03: RC3 — Stmt::DoWhile in stmt_definitely_exits & stmt_exits_or_jumps.
+    let ok_src = r#"
+int always_returns(int c) {
+    do {
+        if (c) {
+            return 0;
+        } else {
+            return 1;
+        }
+    } while (0);
+}
+int infinite_do(void) {
+    do {
+    } while (1);
+}
+int null_ptr_guard(void) {
+    int *p = (void *)0;
+    int r = 0;
+    do {
+        if (p) {
+            break;
+        }
+        return 1;
+    } while (0);
+    return r;
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let bad_src = r#"
+int may_break(int c) {
+    do {
+        if (c) {
+            break;
+        }
+        return 1;
+    } while (0);
+}
+"#;
+    let bad = check_src(bad_src, CStandard::Gnu11);
+    assert!(
+        error_codes(&bad).contains(&"E-CHECK-MISSING-RETURN"),
+        "do-while with break must still emit E-CHECK-MISSING-RETURN, got: {:#?}",
+        bad.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_3a2_04_uninit_dataflow_precision() {
+    // TEST-V2-3A2-04: RC4 — unevaluated operands, paren LHS & for body-before-step,
+    // switch break-path join, and goto->label join.
+    let ok_src = r#"
+struct Node {
+    struct Node *next;
+    int val;
+};
+extern int get_step(void);
+extern int fail_code(void);
+extern int use_int(int x);
+
+int ok_unevaluated(int c) {
+    int *uninit_p;
+    unsigned long s1 = sizeof(*uninit_p);
+    unsigned long s2 = _Alignof(*uninit_p);
+    int g = _Generic(*uninit_p, int: 1, default: 2);
+    __typeof__(*uninit_p) v = 3;
+    (void)c;
+    return (int)(s1 + s2) + g + v;
+}
+
+int ok_paren_and_for(struct Node *head, int n) {
+    struct Node *q;
+    struct Node *tmp;
+    int acc = 0;
+    for ((q) = head; q != (void *)0; q = tmp) {
+        tmp = q->next;
+        acc += q->val;
+    }
+    int step_v;
+    for (int i = 0; i < n; i += step_v) {
+        step_v = get_step();
+        acc += step_v;
+    }
+    return acc;
+}
+
+int ok_switch_join(int kind) {
+    int out;
+    switch (kind) {
+    case 0:
+        return -1;
+    case 1:
+        out = 10;
+        break;
+    default:
+        out = 20;
+        break;
+    }
+    return out;
+}
+
+int ok_switch_case_last_returns(int kind) {
+    int out;
+    switch (kind) {
+    case 1:
+        out = 10;
+        break;
+    default:
+        out = 20;
+        break;
+    case 0:
+        return -1;
+    }
+    return out;
+}
+
+int ok_goto_label_join(void) {
+    int err;
+    if ((err = fail_code())) {
+        goto fail;
+    }
+    return 0;
+fail:
+    return err;
+}
+
+int ok_uneval_null_deref(void) {
+    struct Node *p = (void *)0;
+    return (int)sizeof(*p) + (int)sizeof(p->val);
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    // Negative 1: side-effecting expression inside sizeof does NOT initialize x.
+    let bad_sizeof = r#"
+int bad_sizeof_assign(void) {
+    int x;
+    (void)sizeof(x = 1);
+    return x;
+}
+"#;
+    let r1 = check_src(bad_sizeof, CStandard::Gnu11);
+    assert!(
+        error_codes(&r1).contains(&"E-CHECK-UNINIT-READ"),
+        "sizeof(x = 1); return x; must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r1.diagnostics.items()
+    );
+
+    // Negative 2: switch break arm missing initialization.
+    let bad_switch = r#"
+int bad_switch_arm(int k) {
+    int out;
+    switch (k) {
+    case 1:
+        out = 10;
+        break;
+    default:
+        break;
+    }
+    return out;
+}
+"#;
+    let r2 = check_src(bad_switch, CStandard::Gnu11);
+    assert!(
+        error_codes(&r2).contains(&"E-CHECK-UNINIT-READ"),
+        "switch break arm missing init must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r2.diagnostics.items()
+    );
+
+    // Negative 3: goto fail path missing initialization (even though fallthrough inits err).
+    let bad_goto = r#"
+int bad_goto_path(int c) {
+    int err;
+    if (c) {
+        goto fail;
+    }
+    err = 1;
+fail:
+    return err;
+}
+"#;
+    let r3 = check_src(bad_goto, CStandard::Gnu11);
+    assert!(
+        error_codes(&r3).contains(&"E-CHECK-UNINIT-READ"),
+        "goto path missing init must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r3.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_3a2_06_for_forever_and_correlated_goto_edges() {
+    // TEST-V2-3A2-06: Stage-2 libuv core.c (for(;;) break-path join) and
+    // linux.c (correlated sentinel goto->label refinement).
+    let ok_src = r#"
+extern void *my_alloc(unsigned long n);
+extern void my_free(void *p);
+extern int fill_entry(void *buf, void **out);
+extern void unmap_buf(void *p, unsigned long len);
+
+int core_style_loop(void) {
+    void *result;
+    void *buf;
+    unsigned long bufsize;
+    int r;
+    for (bufsize = 2000;; bufsize *= 2) {
+        buf = my_alloc(bufsize);
+        if (buf == (void *)0) {
+            return -1;
+        }
+        do {
+            r = fill_entry(buf, &result);
+        } while (r == 4);
+        if (r != 0 || result == (void *)0) {
+            my_free(buf);
+        }
+        if (r != 34) {
+            break;
+        }
+    }
+    if (r != 0) {
+        return r;
+    }
+    if (result == (void *)0) {
+        return -2;
+    }
+    my_free(buf);
+    return 0;
+}
+
+void linux_style_goto_cleanup(int feat, int epoll_err) {
+    unsigned long maxlen;
+    unsigned long sqelen;
+    char *sq;
+    char *sqe;
+    sq = (void *)-1;
+    sqe = (void *)-1;
+    if (!feat) {
+        goto fail;
+    }
+    if (feat == 1) {
+        goto fail;
+    }
+    maxlen = 64;
+    sqelen = 128;
+    sq = my_alloc(maxlen);
+    sqe = my_alloc(sqelen);
+    if (sq == (void *)-1 || sqe == (void *)-1) {
+        goto fail;
+    }
+    if (epoll_err) {
+        goto fail;
+    }
+    return;
+fail:
+    if (sq != (void *)-1) {
+        unmap_buf(sq, maxlen);
+    }
+    if (sqe != (void *)-1) {
+        unmap_buf(sqe, sqelen);
+    }
+}
+
+struct ErrInfo {
+    const unsigned char *json;
+    unsigned long pos;
+};
+extern void consume_ptr(const char *p);
+
+int cjson_style_post_label_local(const char *value, const char **out_end, int flag) {
+    if (flag) {
+        goto fail;
+    }
+    return 0;
+fail:
+    if (value != (void *)0) {
+        struct ErrInfo local_error;
+        local_error.json = (const unsigned char *)value;
+        local_error.pos = 0;
+        if (out_end != (void *)0) {
+            *out_end = (const char *)local_error.json + local_error.pos;
+        }
+        consume_ptr((const char *)local_error.json);
+    }
+    return -1;
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    // Negative 1: for(;;) where one break path fails to initialize x.
+    let bad_forever = r#"
+int bad_for_forever(int c) {
+    int x;
+    for (;;) {
+        if (c) {
+            break;
+        }
+        x = 1;
+        break;
+    }
+    return x;
+}
+"#;
+    let r1 = check_src(bad_forever, CStandard::Gnu11);
+    assert!(
+        error_codes(&r1).contains(&"E-CHECK-UNINIT-READ"),
+        "for(;;) with uninit break path must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r1.diagnostics.items()
+    );
+
+    // Negative 2: unguarded read at fail: when an incoming goto lacks init.
+    let bad_unguarded = r#"
+extern void *my_alloc(unsigned long n);
+extern void unmap_buf(void *p, unsigned long len);
+void bad_goto_unguarded(int feat) {
+    unsigned long maxlen;
+    char *sq = (void *)-1;
+    if (!feat) {
+        goto fail;
+    }
+    maxlen = 64;
+    sq = my_alloc(maxlen);
+fail:
+    unmap_buf(sq, maxlen);
+}
+"#;
+    let r2 = check_src(bad_unguarded, CStandard::Gnu11);
+    assert!(
+        error_codes(&r2).contains(&"E-CHECK-UNINIT-READ"),
+        "unguarded read after goto fail must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r2.diagnostics.items()
+    );
+}

@@ -2216,14 +2216,15 @@ impl<'a> Parser<'a> {
         let mut goto_labels = Vec::new();
 
         if !file_scope {
-            if self.eat_punct(Punct::Colon).is_some() {
-                outputs = self.parse_asm_operands();
+            let mut pending_colons = 0u8;
+            if self.eat_asm_colon(&mut pending_colons) {
+                outputs = self.parse_asm_operands(pending_colons);
             }
-            if self.eat_punct(Punct::Colon).is_some() {
-                inputs = self.parse_asm_operands();
+            if self.eat_asm_colon(&mut pending_colons) {
+                inputs = self.parse_asm_operands(pending_colons);
             }
-            if self.eat_punct(Punct::Colon).is_some() {
-                while !self.at_punct(Punct::Colon)
+            if self.eat_asm_colon(&mut pending_colons) {
+                while !self.at_asm_colon(pending_colons)
                     && !self.at_punct(Punct::RParen)
                     && !self.is_eof()
                 {
@@ -2235,7 +2236,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            if is_goto && self.eat_punct(Punct::Colon).is_some() {
+            if is_goto && self.eat_asm_colon(&mut pending_colons) {
                 while let Some(CTokenKind::Ident(_)) = self.peek_kind() {
                     let lbl = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
                     goto_labels.push(lbl);
@@ -2262,9 +2263,28 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_asm_operands(&mut self) -> Vec<AsmOperand> {
+    fn at_asm_colon(&self, pending: u8) -> bool {
+        pending > 0 || self.at_punct(Punct::Colon) || self.at_punct(Punct::ColonColon)
+    }
+
+    fn eat_asm_colon(&mut self, pending: &mut u8) -> bool {
+        if *pending > 0 {
+            *pending -= 1;
+            return true;
+        }
+        if self.eat_punct(Punct::Colon).is_some() {
+            return true;
+        }
+        if self.eat_punct(Punct::ColonColon).is_some() {
+            *pending += 1;
+            return true;
+        }
+        false
+    }
+
+    fn parse_asm_operands(&mut self, pending_colons: u8) -> Vec<AsmOperand> {
         let mut ops = Vec::new();
-        if self.at_punct(Punct::Colon) || self.at_punct(Punct::RParen) {
+        if self.at_asm_colon(pending_colons) || self.at_punct(Punct::RParen) {
             return ops;
         }
         while !self.is_eof() {

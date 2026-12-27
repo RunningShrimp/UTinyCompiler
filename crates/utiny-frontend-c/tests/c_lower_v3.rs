@@ -26,8 +26,8 @@ use utiny_frontend_c::preproc::{
 };
 use utiny_frontend_kit::TargetSpec;
 use utiny_ir::ssa::{
-    AtomicRmwOp, BinOp, FpCastOp, GlobalInit, ICmpPred, Inst, Linkage, SsaModule, SsaType, Term,
-    Verified, dump_ssa_module, link_ssa_modules,
+    AtomicOrdering, AtomicRmwOp, BinOp, FpCastOp, GlobalInit, ICmpPred, Inst, Linkage, SsaModule,
+    SsaType, Term, Verified, dump_ssa_module, link_ssa_modules,
 };
 
 fn target() -> TargetSpec {
@@ -2017,4 +2017,232 @@ int fp_classify(double d) {
         indirect_calls, 0,
         "fp classification builtins must lower to inline SSA ops, not null indirect calls:\n{m}"
     );
+}
+
+#[test]
+fn test_v2_3a2_02_c11_atomic_builtins() {
+    // TEST-V2-3A2-02: RC2 — Complete Clang __c11_atomic_* builtin family,
+    // 5-arg compare_exchange indexing, pointer scaling on fetch_add/sub, and is_lock_free.
+    let src = r#"
+void test_init(_Atomic(int) *a, int v) {
+    __c11_atomic_init(a, v);
+}
+int test_load(_Atomic(int) *a) {
+    return __c11_atomic_load(a, 2);
+}
+void test_store(_Atomic(int) *a, int v) {
+    __c11_atomic_store(a, v, 3);
+}
+int test_xchg(_Atomic(int) *a, int v) {
+    return __c11_atomic_exchange(a, v, 4);
+}
+_Bool test_cas_strong(_Atomic(int) *a, int *exp, int des) {
+    return __c11_atomic_compare_exchange_strong(a, exp, des, 4, 0);
+}
+_Bool test_cas_weak(_Atomic(int) *a, int *exp, int des) {
+    return __c11_atomic_compare_exchange_weak(a, exp, des, 5, 2);
+}
+int test_rmw(_Atomic(int) *a, int x) {
+    int r = __c11_atomic_fetch_add(a, x, 5);
+    r += __c11_atomic_fetch_sub(a, x, 3);
+    r += __c11_atomic_fetch_and(a, x, 2);
+    r += __c11_atomic_fetch_or(a, x, 0);
+    r += __c11_atomic_fetch_xor(a, x, 4);
+    return r;
+}
+int *test_ptr_rmw(_Atomic(int *) *p, long n) {
+    int *q = __c11_atomic_fetch_add(p, n, 5);
+    return __c11_atomic_fetch_sub(p, 1, 5) ? q : (void *)0;
+}
+void test_fences(void) {
+    __c11_atomic_thread_fence(5);
+    __c11_atomic_signal_fence(4);
+}
+_Bool test_lock_free_const_ok(void) {
+    return __c11_atomic_is_lock_free(4);
+}
+_Bool test_lock_free_const_bad(void) {
+    return __c11_atomic_is_lock_free(3);
+}
+_Bool test_lock_free_runtime(unsigned long n) {
+    return __c11_atomic_is_lock_free(n);
+}
+"#;
+    let m = lower_src("c11_atomics", "c11_atomics.c", src, CStandard::Gnu11);
+    let get_fn = |name: &str| {
+        m.functions()
+            .iter()
+            .find(|(_, f)| f.name == name)
+            .map(|(_, f)| f)
+            .unwrap_or_else(|| panic!("missing fn {name}"))
+    };
+
+    // init -> non-atomic Store
+    let has_non_atomic_store = get_fn("test_init")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| matches!(n.inst, Inst::Store { atomic: None, .. }));
+    assert!(
+        has_non_atomic_store,
+        "atomic_init must emit non-atomic store:\n{m}"
+    );
+
+    // load -> Acquire
+    let has_acq_load = get_fn("test_load")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| {
+            matches!(
+                n.inst,
+                Inst::Load {
+                    atomic: Some(AtomicOrdering::Acquire),
+                    ..
+                }
+            )
+        });
+    assert!(has_acq_load, "atomic_load(2) must emit Acquire load:\n{m}");
+
+    // store -> Release
+    let has_rel_store = get_fn("test_store")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| {
+            matches!(
+                n.inst,
+                Inst::Store {
+                    atomic: Some(AtomicOrdering::Release),
+                    ..
+                }
+            )
+        });
+    assert!(
+        has_rel_store,
+        "atomic_store(3) must emit Release store:\n{m}"
+    );
+
+    // exchange -> AtomicRmw::Xchg
+    let has_xchg = get_fn("test_xchg")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| {
+            matches!(
+                n.inst,
+                Inst::AtomicRmw {
+                    op: AtomicRmwOp::Xchg,
+                    ordering: AtomicOrdering::AcqRel,
+                    ..
+                }
+            )
+        });
+    assert!(has_xchg, "atomic_exchange(4) must emit Xchg AcqRel:\n{m}");
+
+    // cas_strong -> 5-arg indexing: args[3]=AcqRel(4), args[4]=Relaxed(0)
+    let has_cas_strong = get_fn("test_cas_strong")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| {
+            matches!(
+                n.inst,
+                Inst::CmpXchg {
+                    success: AtomicOrdering::AcqRel,
+                    failure: AtomicOrdering::Relaxed,
+                    ..
+                }
+            )
+        });
+    assert!(
+        has_cas_strong,
+        "cas_strong must use arg 3 (AcqRel) and arg 4 (Relaxed):\n{m}"
+    );
+
+    // cas_weak -> 5-arg indexing: args[3]=SeqCst(5), args[4]=Acquire(2)
+    let has_cas_weak = get_fn("test_cas_weak")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| {
+            matches!(
+                n.inst,
+                Inst::CmpXchg {
+                    success: AtomicOrdering::SeqCst,
+                    failure: AtomicOrdering::Acquire,
+                    ..
+                }
+            )
+        });
+    assert!(
+        has_cas_weak,
+        "cas_weak must use arg 3 (SeqCst) and arg 4 (Acquire):\n{m}"
+    );
+
+    // rmw ops
+    let rmw_ops: Vec<AtomicRmwOp> = get_fn("test_rmw")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter_map(|n| match n.inst {
+            Inst::AtomicRmw { op, .. } => Some(op),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rmw_ops,
+        vec![
+            AtomicRmwOp::Add,
+            AtomicRmwOp::Sub,
+            AtomicRmwOp::And,
+            AtomicRmwOp::Or,
+            AtomicRmwOp::Xor,
+        ],
+        "unexpected RMW ops:\n{m}"
+    );
+
+    // ptr scaling on _Atomic(int *) fetch_add/fetch_sub
+    let has_ptr_mul = get_fn("test_ptr_rmw")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .any(|n| matches!(n.inst, Inst::BinOp { op: BinOp::Mul, .. }));
+    assert!(
+        has_ptr_mul,
+        "__c11_atomic_fetch_add on _Atomic(int*) must scale by sizeof(int):\n{m}"
+    );
+
+    // fences
+    let fence_ords: Vec<AtomicOrdering> = get_fn("test_fences")
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter_map(|n| match n.inst {
+            Inst::Fence { ordering } => Some(ordering),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fence_ords,
+        vec![AtomicOrdering::SeqCst, AtomicOrdering::AcqRel],
+        "unexpected fence orderings:\n{m}"
+    );
+
+    // is_lock_free const and runtime (zero indirect calls)
+    for fname in [
+        "test_lock_free_const_ok",
+        "test_lock_free_const_bad",
+        "test_lock_free_runtime",
+    ] {
+        let indirect = get_fn(fname)
+            .blocks
+            .iter()
+            .flat_map(|(_, b)| b.insts.iter())
+            .filter(|n| matches!(n.inst, Inst::CallIndirect { .. } | Inst::Call { .. }))
+            .count();
+        assert_eq!(indirect, 0, "{fname} must not emit a call:\n{m}");
+    }
+    let dump = dump_ssa_module(m.data());
+    assert!(dump.contains("test_lock_free_const_ok"), "{dump}");
 }

@@ -2015,7 +2015,20 @@ impl<'a> ModuleEmitter<'a> {
             .args
             .iter()
             .zip(asm.arg_types.iter())
-            .map(|(v, ty)| format!("{} {}", self.ty_str(*ty), self.val_str(vals, *v)))
+            .enumerate()
+            .map(|(idx, (v, ty))| {
+                let elem_attr = if *ty == SsaTypeTable::PTR {
+                    asm.arg_elem_types
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .map(|ety| format!(" elementtype({})", self.ty_str(ety)))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                format!("{}{elem_attr} {}", self.ty_str(*ty), self.val_str(vals, *v))
+            })
             .collect();
         format!(
             "asm{flags} \"{}\", \"{}\"({})",

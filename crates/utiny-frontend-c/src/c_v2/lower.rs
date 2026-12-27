@@ -6861,7 +6861,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 Some(void_rv(self))
             }
             "__c11_atomic_is_lock_free" if !args.is_empty() => {
-                let max_w = u64::from(self.ml.config.target.pointer_width);
+                let max_w = if self.ml.config.target.arch == "wasm32" {
+                    8
+                } else {
+                    u64::from(self.ml.config.target.pointer_width)
+                };
                 let out = if let Some(cv) = self.ml.eval_const_expr(&args[0]) {
                     let sz = cv.as_u128().unwrap_or(0);
                     let ok = sz >= 1 && sz <= u128::from(max_w) && sz.is_power_of_two();
@@ -8336,6 +8340,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         let mut tied_rw_inputs: Vec<(usize, LValue, CTypeId, SourceSpan)> = Vec::new();
 
         // Pass 1: register-like return outputs get LLVM indices 0..ret_out_count.
+        let arch = self.ml.config.target.arch;
         let mut is_indirect_out = vec![false; num_out];
         let mut out_llvm_idx = vec![0usize; num_out];
         for (i, out) in asm.outputs.iter().enumerate() {
@@ -8357,7 +8362,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 } else {
                     format!("={trimmed}")
                 };
-                ret_constraints.push(rewritten);
+                ret_constraints.push(translate_asm_constraint(&rewritten, arch));
                 let lv = self.try_lower_lvalue(&out.expr);
                 let c_ty = self.ml.checked.expr_type(out.expr.expr_id);
                 let ty = self.ml.lower_value_type(c_ty);
@@ -8375,6 +8380,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         let mut arg_constraints: Vec<String> = Vec::new();
         let mut args: Vec<ValueId> = Vec::new();
         let mut arg_types: Vec<SsaTypeId> = Vec::new();
+        let mut arg_elem_types: Vec<Option<SsaTypeId>> = Vec::new();
 
         // Pass 2: indirect memory outputs become leading pointer args (`=*m`).
         for (i, out) in asm.outputs.iter().enumerate() {
@@ -8387,16 +8393,26 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             if let Some(n) = &out.name {
                 name_to_llvm.insert(n.clone(), llvm_idx);
             }
-            let ptr = if let Some(lv) = self.try_lower_lvalue(&out.expr) {
-                lv.ptr
+            let (ptr, elem_c_ty) = if let Some(lv) = self.try_lower_lvalue(&out.expr) {
+                (lv.ptr, lv.c_ty)
             } else {
                 let c_ty = self.ml.checked.expr_type(out.expr.expr_id);
                 let ssa_ty = self.ml.lower_value_type(c_ty);
-                self.emit_entry_alloca(ssa_ty, self.ml.c_alignof(c_ty))
+                (
+                    self.emit_entry_alloca(ssa_ty, self.ml.c_alignof(c_ty)),
+                    c_ty,
+                )
             };
+            let elem_ssa_ty = self.ml.lower_value_type(elem_c_ty);
+            let elem_opt = self
+                .ml
+                .type_cache
+                .is_sized(elem_ssa_ty)
+                .then_some(elem_ssa_ty);
             arg_constraints.push("=*m".to_owned());
             args.push(ptr);
             arg_types.push(SsaTypeTable::PTR);
+            arg_elem_types.push(elem_opt);
         }
 
         // Pass 3: explicit inputs.
@@ -8409,8 +8425,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
             let trimmed = inp.constraint.trim();
             if is_pure_mem_constraint(trimmed) {
-                let ptr = if let Some(lv) = self.try_lower_lvalue(&inp.expr) {
-                    lv.ptr
+                let (ptr, elem_c_ty) = if let Some(lv) = self.try_lower_lvalue(&inp.expr) {
+                    (lv.ptr, lv.c_ty)
                 } else {
                     let rv = self.lower_expr_rvalue(&inp.expr);
                     let slot = self.emit_entry_alloca(rv.ssa_ty, self.ml.c_alignof(rv.c_ty));
@@ -8425,11 +8441,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         },
                         Some(&inp.span),
                     );
-                    slot
+                    (slot, rv.c_ty)
                 };
+                let elem_ssa_ty = self.ml.lower_value_type(elem_c_ty);
+                let elem_opt = self
+                    .ml
+                    .type_cache
+                    .is_sized(elem_ssa_ty)
+                    .then_some(elem_ssa_ty);
                 arg_constraints.push("*m".to_owned());
                 args.push(ptr);
                 arg_types.push(SsaTypeTable::PTR);
+                arg_elem_types.push(elem_opt);
             } else if let Some(tied) = parse_tied_constraint_ref(trimmed) {
                 let target_llvm = match tied {
                     TiedRef::Index(gi) => out_llvm_idx
@@ -8454,11 +8477,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 arg_constraints.push(target_llvm.to_string());
                 args.push(val);
                 arg_types.push(val_ty);
+                arg_elem_types.push(None);
             } else {
                 let rv = self.lower_expr_rvalue(&inp.expr);
-                arg_constraints.push(trimmed.to_owned());
+                arg_constraints.push(translate_asm_constraint(trimmed, arch));
                 args.push(rv.val);
                 arg_types.push(rv.ssa_ty);
+                arg_elem_types.push(None);
             }
         }
 
@@ -8469,6 +8494,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             arg_constraints.push(target_llvm.to_string());
             args.push(rv.val);
             arg_types.push(rv.ssa_ty);
+            arg_elem_types.push(None);
         }
 
         // Pass 5: `asm goto` labels get indices right after outputs and all args.
@@ -8492,6 +8518,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             constraints: constraints.join(","),
             args,
             arg_types,
+            arg_elem_types,
             side_effects: asm.is_volatile || asm.outputs.is_empty() || asm.is_goto,
             align_stack: false,
             dialect: AsmDialect::Att,
@@ -9377,6 +9404,40 @@ fn is_pure_mem_constraint(constraint: &str) -> bool {
         }
     }
     saw_mem && !saw_other
+}
+
+/// Translates GCC x86_64 single-letter fixed register constraints to LLVM `{reg}` syntax
+/// while preserving prefix modifiers (`=`, `+`, `&`, `%`, `*`, `#`, `?`, `!`).
+fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
+    if arch != "x86_64" {
+        return constraint.to_owned();
+    }
+    let mut parts = Vec::new();
+    for alt in constraint.split(',') {
+        let trimmed = alt.trim();
+        let prefix_len = trimmed
+            .bytes()
+            .take_while(|b| matches!(b, b'=' | b'+' | b'&' | b'%' | b'*' | b'#' | b'?' | b'!'))
+            .count();
+        let (prefix, body) = trimmed.split_at(prefix_len);
+        let mapped = match body {
+            "a" => "{ax}",
+            "b" => "{bx}",
+            "c" => "{cx}",
+            "d" => "{dx}",
+            "S" => "{si}",
+            "D" => "{di}",
+            "t" => "{st}",
+            "u" => "{st(1)}",
+            _ => body,
+        };
+        if mapped == body {
+            parts.push(trimmed.to_owned());
+        } else {
+            parts.push(format!("{prefix}{mapped}"));
+        }
+    }
+    parts.join(",")
 }
 
 /// Parses a pure numeric or `[name]` tied-operand constraint reference.

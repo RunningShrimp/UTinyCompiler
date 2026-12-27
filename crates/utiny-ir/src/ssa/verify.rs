@@ -874,6 +874,37 @@ fn verify_inline_asm(
             );
         }
     }
+    if !asm.arg_elem_types.is_empty() {
+        if asm.arg_elem_types.len() != asm.args.len() {
+            err(
+                bag,
+                "E-SSA-ASM-TYPE",
+                format!(
+                    "func `{}` {ctx}: asm args/arg_elem_types length mismatch",
+                    func.name
+                ),
+                "match arg_elem_types length to args or leave empty",
+            );
+        } else {
+            for (i, (&declared, &elem_opt)) in
+                asm.arg_types.iter().zip(&asm.arg_elem_types).enumerate()
+            {
+                if let Some(elem_ty) = elem_opt {
+                    if declared != SsaTypeTable::PTR || !tt.is_sized(elem_ty) {
+                        err(
+                            bag,
+                            "E-SSA-ASM-TYPE",
+                            format!(
+                                "func `{}` {ctx}: asm arg {i} elementtype requires ptr and sized type",
+                                func.name
+                            ),
+                            "set elementtype only on sized indirect ptr operands",
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn verify_inst_types(

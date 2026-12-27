@@ -2317,3 +2317,115 @@ _Bool test_lock_free_u128(unsigned __int128 n) {
     let dump = dump_ssa_module(m.data());
     assert!(dump.contains("test_lock_free_const_ok"), "{dump}");
 }
+
+#[test]
+fn test_v2_3a3_06_inline_asm_elem_types_and_wasm32_lock_free() {
+    let src = r#"
+int a_cas(volatile int *p, int t, int s) {
+    __asm__ __volatile__(
+        "lock ; cmpxchg %3, %1"
+        : "=a"(t), "=m"(*p)
+        : "a"(t), "r"(s)
+        : "memory"
+    );
+    return t;
+}
+"#;
+    let m = lower_src("test-3a3-06", "cas.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "a_cas");
+    let asm = f
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match &n.inst {
+            Inst::InlineAsm(payload) => Some(payload),
+            _ => None,
+        })
+        .expect("expected InlineAsm in a_cas");
+    assert!(
+        asm.constraints.contains("={ax}"),
+        "expected ={{ax}} constraint, got {}",
+        asm.constraints
+    );
+    assert!(
+        asm.constraints.contains("=*m"),
+        "expected =*m constraint, got {}",
+        asm.constraints
+    );
+    assert!(
+        asm.constraints.contains("{ax}"),
+        "expected {{ax}} input constraint, got {}",
+        asm.constraints
+    );
+    assert_eq!(
+        asm.arg_elem_types,
+        vec![Some(utiny_ir::ssa::SsaTypeTable::I32), None, None],
+        "expected elementtype(i32) only on indirect memory operand"
+    );
+    let dump = dump_ssa_module(m.data());
+    assert!(
+        dump.contains("cmpxchg"),
+        "expected cmpxchg template in dump:\n{dump}"
+    );
+
+    // Also test wasm32 __c11_atomic_is_lock_free(8) == 1.
+    let wasm = TargetSpec::from_triple("wasm32-unknown-unknown").expect("wasm32 target");
+    let wsrc = "int lf8(void) { return __c11_atomic_is_lock_free(8); }\n";
+    let pp_cfg = PreprocConfig::new(wasm, CStandard::Gnu11);
+    let pp = preprocess("lf8.c", wsrc, &pp_cfg, &MemoryHeaderProvider::default());
+    assert!(
+        !pp.diagnostics.has_errors(),
+        "{:#?}",
+        pp.diagnostics.items()
+    );
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        wasm,
+        CStandard::Gnu11,
+    );
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "{:#?}",
+        parsed.diagnostics.items()
+    );
+    let sema_cfg = CSemaConfig::new(wasm, CStandard::Gnu11);
+    let checked = check_parsed(&parsed, &sema_cfg);
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "{:#?}",
+        checked.diagnostics.items()
+    );
+    let lower_cfg = CLowerConfig {
+        module_id: "wasm-lf8".to_owned(),
+        source_file: Some("lf8.c".to_owned()),
+        target: wasm,
+        standard: CStandard::Gnu11,
+        freestanding: false,
+    };
+    let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
+    let wm = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut diags)
+        .expect("verified wasm32 module");
+    let lf = find_func(&wm, "lf8");
+    let ret_one = lf.blocks.iter().any(|(_, b)| match b.term {
+        Term::Ret(Some(mut v)) => {
+            for _ in 0..2 {
+                if let Some(n) = b.insts.iter().find(|n| n.result == v) {
+                    match n.inst {
+                        Inst::ZExt { val, .. } => v = val,
+                        Inst::ConstInt { value: 1, .. } => return true,
+                        _ => return false,
+                    }
+                } else {
+                    return false;
+                }
+            }
+            false
+        }
+        _ => false,
+    });
+    assert!(
+        ret_one,
+        "wasm32 __c11_atomic_is_lock_free(8) must fold to 1:\n{wm}"
+    );
+}

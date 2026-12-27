@@ -503,7 +503,7 @@ pub(crate) fn capture_workspace_with_registry(
             let mut mfiles = m.files.clone();
             mfiles.sort();
             let mut mincs = m.include_dirs.clone();
-            mincs.sort();
+            dedup_preserve_order(&mut mincs);
             Ok(ModuleSnapshot {
                 module_id: m.id.clone(),
                 language_profile: profile,
@@ -517,8 +517,7 @@ pub(crate) fn capture_workspace_with_registry(
     modules.sort_by(|a, b| a.module_id.cmp(&b.module_id));
 
     let mut inc_dirs = cfg.include_dirs.clone();
-    inc_dirs.sort();
-    inc_dirs.dedup();
+    dedup_preserve_order(&mut inc_dirs);
 
     // Compute canonical workspace SnapshotId covering sources + headers + modules + defines + includes
     let mut hasher = Sha256Builder::new();
@@ -710,6 +709,12 @@ pub(crate) fn workspace_include_dirs(cfg: &WorkspaceConfig) -> Vec<String> {
         dirs.extend(m.include_dirs.iter().cloned());
     }
     dirs
+}
+
+/// Deduplicates `dirs` in place while preserving first-occurrence left-to-right precedence.
+fn dedup_preserve_order(dirs: &mut Vec<String>) {
+    let mut seen = BTreeSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
 }
 
 /// Strict workspace-contained normalization: drops `.`, pops on `..` (rejecting
@@ -1392,7 +1397,8 @@ pub(crate) fn discover_compile_commands(
 
     let mut modules = Vec::new();
     let mut all_files = Vec::new();
-    let mut all_includes = BTreeSet::new();
+    let mut all_includes = Vec::new();
+    let mut seen_all_includes = BTreeSet::new();
     let mut all_defines = BTreeMap::new();
     let mut seen_mods = BTreeSet::new();
     let mut is_cpp = false;
@@ -1442,7 +1448,9 @@ pub(crate) fn discover_compile_commands(
             if arg == "-I" {
                 if let Some(inc) = argv.get(i + 1) {
                     if let Some(rel) = resolve_include_dir(&canon_root, &base_dir, inc)? {
-                        all_includes.insert(rel.clone());
+                        if seen_all_includes.insert(rel.clone()) {
+                            all_includes.push(rel.clone());
+                        }
                         mod_includes.push(rel);
                     }
                     i += 2;
@@ -1451,7 +1459,9 @@ pub(crate) fn discover_compile_commands(
             } else if let Some(rest) = arg.strip_prefix("-I") {
                 if !rest.is_empty() {
                     if let Some(rel) = resolve_include_dir(&canon_root, &base_dir, rest)? {
-                        all_includes.insert(rel.clone());
+                        if seen_all_includes.insert(rel.clone()) {
+                            all_includes.push(rel.clone());
+                        }
                         mod_includes.push(rel);
                     }
                 }
@@ -1480,8 +1490,7 @@ pub(crate) fn discover_compile_commands(
             }
             i += 1;
         }
-        mod_includes.sort();
-        mod_includes.dedup();
+        dedup_preserve_order(&mut mod_includes);
         all_files.push(logical.clone());
         modules.push(ModuleSpec {
             id: logical.clone(),
@@ -1503,7 +1512,7 @@ pub(crate) fn discover_compile_commands(
 
     modules.sort_by(|a, b| a.id.cmp(&b.id));
     all_files.sort();
-    let include_dirs: Vec<String> = all_includes.into_iter().collect();
+    let include_dirs: Vec<String> = all_includes;
 
     Ok(ProjectInput {
         root: canon_root,
@@ -1655,7 +1664,8 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
         )
     })?;
 
-    let mut include_dirs_set: BTreeSet<String> = BTreeSet::new();
+    let mut include_dirs: Vec<String> = Vec::new();
+    let mut seen_include_dirs: BTreeSet<String> = BTreeSet::new();
     let mut defines: BTreeMap<String, String> = BTreeMap::new();
     let mut discovered_sources: BTreeSet<String> = BTreeSet::new();
 
@@ -1669,7 +1679,9 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
                     }
                     let cleaned = clean_cmake_path_arg(&a);
                     if let Some(rel) = resolve_include_dir(&canon_root, &canon_root, &cleaned)? {
-                        include_dirs_set.insert(rel);
+                        if seen_include_dirs.insert(rel.clone()) {
+                            include_dirs.push(rel);
+                        }
                     }
                 }
             }
@@ -1680,7 +1692,9 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
                     }
                     let cleaned = clean_cmake_path_arg(&a);
                     if let Some(rel) = resolve_include_dir(&canon_root, &canon_root, &cleaned)? {
-                        include_dirs_set.insert(rel);
+                        if seen_include_dirs.insert(rel.clone()) {
+                            include_dirs.push(rel);
+                        }
                     }
                 }
             }
@@ -1745,7 +1759,6 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
         ));
     }
 
-    let include_dirs: Vec<String> = include_dirs_set.into_iter().collect();
     let all_files: Vec<String> = discovered_sources.into_iter().collect();
     let modules: Vec<ModuleSpec> = all_files
         .iter()

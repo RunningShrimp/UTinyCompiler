@@ -334,6 +334,7 @@ fn test_v2_asm_goto_01_inline_asm_and_callbr_jump_executes_native() {
             constraints: "=r,r,0".to_owned(),
             args: vec![ten, thirty_two],
             arg_types: vec![SsaTypeTable::I32, SsaTypeTable::I32],
+            arg_elem_types: Vec::new(),
             side_effects: true,
             align_stack: false,
             dialect: AsmDialect::Att,
@@ -348,6 +349,7 @@ fn test_v2_asm_goto_01_inline_asm_and_callbr_jump_executes_native() {
                 constraints: "=r,r,!i".to_owned(),
                 args: vec![sum],
                 arg_types: vec![SsaTypeTable::I32],
+                arg_elem_types: Vec::new(),
                 side_effects: true,
                 align_stack: false,
                 dialect: AsmDialect::Att,
@@ -397,6 +399,7 @@ fn test_v2_asm_goto_01_inline_asm_and_callbr_jump_executes_native() {
                 constraints: "!i".to_owned(),
                 args: vec![],
                 arg_types: vec![],
+                arg_elem_types: Vec::new(),
                 side_effects: true,
                 align_stack: false,
                 dialect: AsmDialect::Att,
@@ -1553,6 +1556,7 @@ fn test_v2_backend_02_edge_cases_odd_aggregates_variadic_sret_empty_ret_dwarf_in
             constraints: "".to_owned(),
             args: vec![],
             arg_types: vec![],
+            arg_elem_types: Vec::new(),
             side_effects: true,
             align_stack: false,
             dialect: AsmDialect::Att,
@@ -2507,4 +2511,58 @@ fn test_v2_backend_global_symbol_offset_gep() {
         emitted.llvm_ir
     );
     assert_clang_compiles_ll(&tmp, "sym_off", &emitted.llvm_ir, X86_64, false);
+}
+
+#[test]
+fn test_v2_3a3_06_inline_asm_elementtype_and_clang_obj() {
+    let tmp = TempDir::new("3a3-06-asm");
+    let mut b = SsaModuleBuilder::new("cas-mod", X86_64);
+    let mut f = b.begin_function(
+        "a_cas",
+        Linkage::External,
+        CallingConv::C,
+        vec![
+            ("p", SsaTypeTable::PTR),
+            ("t", SsaTypeTable::I32),
+            ("s", SsaTypeTable::I32),
+        ],
+        SsaTypeTable::I32,
+        false,
+    );
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    let p = f.param_value(0);
+    let t = f.param_value(1);
+    let s = f.param_value(2);
+    let out = f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::InlineAsm(InlineAsmPayload {
+            template: "lock ; cmpxchg $3, $1".to_owned(),
+            constraints: "={ax},=*m,{ax},r,~{memory}".to_owned(),
+            args: vec![p, t, s],
+            arg_types: vec![SsaTypeTable::PTR, SsaTypeTable::I32, SsaTypeTable::I32],
+            arg_elem_types: vec![Some(SsaTypeTable::I32), None, None],
+            side_effects: true,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    f.terminate(entry, Term::Ret(Some(out)));
+    b.finish_function(f);
+    let verified = verify_ssa(b.finish()).expect("a_cas module verifies");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit a_cas LLVM IR");
+    assert!(
+        emitted.llvm_ir.contains("ptr elementtype(i32)"),
+        "expected ptr elementtype(i32) in LLVM IR:\n{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted.llvm_ir.contains("={ax},=*m,{ax},r,~{memory}"),
+        "expected x86_64 register constraints in LLVM IR:\n{}",
+        emitted.llvm_ir
+    );
+    assert_clang_compiles_ll(&tmp, "a_cas", &emitted.llvm_ir, X86_64, false);
 }

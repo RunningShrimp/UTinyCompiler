@@ -19,8 +19,8 @@ use crate::c_v2::{
     AlignSpec, AsmStmt, AssignOp, AttrArg, BinaryOp, BlockItem, CAttr, DeclSpecs, Declaration,
     Declarator, DerivedDecl, EnumDef, Expr, ExprKind, ExternalDecl, FieldDecl, ForInit, FuncDef,
     InitDeclarator, Initializer, MacroOriginEntry, OffsetofStep, ParamList, ParsedUnit, RecordDef,
-    RecordItem, StaticAssert, Stmt, StorageClass, TranslationUnit, TypeName, TypeQualifiers,
-    TypeSpec, TypeofArg, UnaryOp, attach_macro_origins,
+    RecordItem, RecordKind, StaticAssert, Stmt, StorageClass, TranslationUnit, TypeName,
+    TypeQualifiers, TypeSpec, TypeofArg, UnaryOp, attach_macro_origins,
 };
 use crate::preproc::{CStandard, PackAction, PragmaPackEvent, VisibilityKind};
 
@@ -1401,6 +1401,7 @@ impl<'a> Sema<'a> {
                         ty: base_ty,
                         bit_width: None,
                         min_align: spec_attrs.min_align,
+                        packed: spec_attrs.packed,
                     });
                 }
             }
@@ -1435,6 +1436,7 @@ impl<'a> Sema<'a> {
                 ty: fty,
                 bit_width,
                 min_align: fattrs.min_align,
+                packed: fattrs.packed,
             });
         }
     }
@@ -1832,6 +1834,83 @@ impl<'a> Sema<'a> {
         }
 
         let is_constexpr = decl.specs.storage.contains(&StorageClass::Constexpr);
+        let is_tentative = is_file_scope
+            && kind == SymbolKind::Var
+            && id_decl.init.is_none()
+            && storage != SymbolStorage::Extern
+            && !is_func
+            && matches!(
+                self.types.get(ty).kind,
+                CTypeKind::Record(_) | CTypeKind::Array { len: None, .. }
+            );
+        let is_defined = (kind == SymbolKind::Typedef)
+            || (kind == SymbolKind::Var && id_decl.init.is_some())
+            || (kind == SymbolKind::Var
+                && is_file_scope
+                && storage != SymbolStorage::Extern
+                && !is_tentative)
+            || (kind == SymbolKind::Var && !is_file_scope && storage != SymbolStorage::Extern);
+
+        let visibility = attrs
+            .visibility
+            .unwrap_or_else(|| self.current_visibility());
+        let asm_label = id_decl
+            .asm_label
+            .as_ref()
+            .map(|s| String::from_utf8_lossy(&s.bytes).into_owned());
+
+        // C11 §6.2.1p7: a variable declarator is in scope before its initializer.
+        let is_gnu_self_init = self.config.standard.is_gnu()
+            && !is_file_scope
+            && !is_constexpr
+            && kind == SymbolKind::Var
+            && storage != SymbolStorage::Static
+            && storage != SymbolStorage::Extern
+            && matches!(&id_decl.init, Some(Initializer::Expr(e)) if {
+                let mut cur = e;
+                while let ExprKind::Paren(inner) = &cur.kind {
+                    cur = inner;
+                }
+                matches!(&cur.kind, ExprKind::Ident(rhs_name) if rhs_name == &name)
+            });
+
+        let pre_sym_id = if !is_auto_type && kind == SymbolKind::Var {
+            let id = self.define_or_merge_symbol(SymbolInfo {
+                id: SymbolId(0),
+                name: name.clone(),
+                kind,
+                ty,
+                storage,
+                is_file_scope,
+                is_defined,
+                is_tentative,
+                is_inline: decl.specs.func_specs.is_inline,
+                is_gnu_inline: attrs.gnu_inline,
+                is_noreturn: decl.specs.func_specs.is_noreturn || attrs.noreturn,
+                is_thread_local: is_tls,
+                is_weak: attrs.weak,
+                is_used: attrs.used,
+                is_unused: attrs.unused,
+                is_constructor: attrs.constructor,
+                is_destructor: attrs.destructor,
+                visibility,
+                section: attrs.section.clone(),
+                alias_target: attrs.alias_target.clone(),
+                cleanup_fn: cleanup_name.clone(),
+                asm_label: asm_label.clone(),
+                min_align: attrs.min_align,
+                const_val: None,
+                referenced: false,
+                span: id_decl.declarator.span.clone(),
+            });
+            if is_gnu_self_init && self.in_function {
+                self.initialized_locals.insert(id);
+            }
+            Some(id)
+        } else {
+            None
+        };
+
         let mut constexpr_val: Option<i128> = None;
         let mut init_is_null_ptr = false;
         // Handle initializer checking and array size completion.
@@ -1850,8 +1929,13 @@ impl<'a> Sema<'a> {
                 }
             }
             if !is_auto_type && !init_failed {
+                let init_target_ty = if let Some(id) = pre_sym_id {
+                    self.symbols[id.0 as usize].ty
+                } else {
+                    ty
+                };
                 let (completed, ok) =
-                    self.check_initializer(ty, init, &id_decl.declarator.span, &name);
+                    self.check_initializer(init_target_ty, init, &id_decl.declarator.span, &name);
                 ty = completed;
                 if !ok {
                     init_failed = true;
@@ -1892,59 +1976,48 @@ impl<'a> Sema<'a> {
             }
         }
 
-        let is_tentative = is_file_scope
-            && kind == SymbolKind::Var
-            && id_decl.init.is_none()
-            && storage != SymbolStorage::Extern
-            && !is_func
-            && matches!(
-                self.types.get(ty).kind,
-                CTypeKind::Record(_) | CTypeKind::Array { len: None, .. }
-            );
-        let is_defined = (kind == SymbolKind::Typedef)
-            || (kind == SymbolKind::Var && id_decl.init.is_some())
-            || (kind == SymbolKind::Var
-                && is_file_scope
-                && storage != SymbolStorage::Extern
-                && !is_tentative)
-            || (kind == SymbolKind::Var && !is_file_scope && storage != SymbolStorage::Extern);
-
-        let visibility = attrs
-            .visibility
-            .unwrap_or_else(|| self.current_visibility());
-        let asm_label = id_decl
-            .asm_label
-            .as_ref()
-            .map(|s| String::from_utf8_lossy(&s.bytes).into_owned());
-
-        let sym_id = self.define_or_merge_symbol(SymbolInfo {
-            id: SymbolId(0),
-            name: name.clone(),
-            kind,
-            ty,
-            storage,
-            is_file_scope,
-            is_defined,
-            is_tentative,
-            is_inline: decl.specs.func_specs.is_inline,
-            is_gnu_inline: attrs.gnu_inline,
-            is_noreturn: decl.specs.func_specs.is_noreturn || attrs.noreturn,
-            is_thread_local: is_tls,
-            is_weak: attrs.weak,
-            is_used: attrs.used,
-            is_unused: attrs.unused,
-            is_constructor: attrs.constructor,
-            is_destructor: attrs.destructor,
-            visibility,
-            section: attrs.section,
-            alias_target: attrs.alias_target,
-            cleanup_fn: cleanup_name,
-            asm_label,
-            min_align: attrs.min_align,
-            const_val: constexpr_val,
-            referenced: false,
-            span: id_decl.declarator.span.clone(),
-        });
+        let sym_id = if let Some(id) = pre_sym_id {
+            if matches!(
+                self.types.get(self.symbols[id.0 as usize].ty).kind,
+                CTypeKind::Array { len: None, .. }
+            ) && self.symbols[id.0 as usize].ty != ty
+            {
+                self.symbols[id.0 as usize].ty = ty;
+            }
+            if constexpr_val.is_some() {
+                self.symbols[id.0 as usize].const_val = constexpr_val;
+            }
+            id
+        } else {
+            self.define_or_merge_symbol(SymbolInfo {
+                id: SymbolId(0),
+                name: name.clone(),
+                kind,
+                ty,
+                storage,
+                is_file_scope,
+                is_defined,
+                is_tentative,
+                is_inline: decl.specs.func_specs.is_inline,
+                is_gnu_inline: attrs.gnu_inline,
+                is_noreturn: decl.specs.func_specs.is_noreturn || attrs.noreturn,
+                is_thread_local: is_tls,
+                is_weak: attrs.weak,
+                is_used: attrs.used,
+                is_unused: attrs.unused,
+                is_constructor: attrs.constructor,
+                is_destructor: attrs.destructor,
+                visibility,
+                section: attrs.section,
+                alias_target: attrs.alias_target,
+                cleanup_fn: cleanup_name,
+                asm_label,
+                min_align: attrs.min_align,
+                const_val: constexpr_val,
+                referenced: false,
+                span: id_decl.declarator.span.clone(),
+            })
+        };
 
         if is_constexpr {
             self.constexpr_syms.insert(sym_id);
@@ -2911,7 +2984,7 @@ impl<'a> Sema<'a> {
                 self.types.get(ret_ty).kind,
                 CTypeKind::Void | CTypeKind::Error
             )
-            && !stmt_definitely_exits(&fdef.body)
+            && !self.stmt_definitely_exits(&fdef.body)
         {
             let fn_name = self.symbols[sym_id.0 as usize].name.clone();
             let mut diag = Diagnostic::user_source_with_span(
@@ -3078,7 +3151,7 @@ impl<'a> Sema<'a> {
                             self.entering_after_terminated = is_label && was_terminated;
                             self.check_stmt(s, true);
                             self.entering_after_terminated = false;
-                            if stmt_definitely_exits(s)
+                            if self.stmt_definitely_exits(s)
                                 || matches!(s, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..))
                             {
                                 terminated = true;
@@ -3155,8 +3228,8 @@ impl<'a> Sema<'a> {
                 let after_then = self.initialized_locals.clone();
                 let after_then_const = self.const_locals.clone();
                 let after_then_null = self.null_ptr_locals.clone();
-                let then_exits = stmt_definitely_exits(then_branch);
-                let then_jumps = stmt_exits_or_jumps(then_branch);
+                let then_exits = self.stmt_definitely_exits(then_branch);
+                let then_jumps = self.stmt_exits_or_jumps(then_branch);
                 let mut mutated_in_if = BTreeSet::new();
                 self.collect_assigned_syms_in_stmt(then_branch, &mut mutated_in_if);
                 if let Some(el) = else_branch {
@@ -3184,8 +3257,8 @@ impl<'a> Sema<'a> {
                     let after_else = self.initialized_locals.clone();
                     let after_else_const = self.const_locals.clone();
                     let after_else_null = self.null_ptr_locals.clone();
-                    let else_exits = stmt_definitely_exits(el);
-                    let else_jumps = stmt_exits_or_jumps(el);
+                    let else_exits = self.stmt_definitely_exits(el);
+                    let else_jumps = self.stmt_exits_or_jumps(el);
                     self.initialized_locals = match (then_exits, else_exits) {
                         (true, false) => after_else,
                         (false, true) => after_then,
@@ -3300,7 +3373,7 @@ impl<'a> Sema<'a> {
                                 }
                             }
                             let ends_transfer = arm_stmts.iter().any(|s| {
-                                stmt_definitely_exits(s)
+                                self.stmt_definitely_exits(s)
                                     || matches!(
                                         s,
                                         Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..)
@@ -3347,7 +3420,7 @@ impl<'a> Sema<'a> {
                     _ => None,
                 };
                 self.switch_depth -= 1;
-                let body_ended_terminated = stmt_ends_terminated(body);
+                let body_ended_terminated = self.stmt_ends_terminated(body);
                 if !has_default_any {
                     self.initialized_locals = before_switch;
                 } else if body_ended_terminated {
@@ -3479,7 +3552,7 @@ impl<'a> Sema<'a> {
                     _ => (None, None),
                 };
                 self.loop_depth -= 1;
-                let body_ended_terminated = stmt_ends_terminated(body);
+                let body_ended_terminated = self.stmt_ends_terminated(body);
                 if body_ended_terminated {
                     self.initialized_locals =
                         continue_inits.unwrap_or_else(|| after_cond_init.clone());
@@ -3706,14 +3779,54 @@ impl<'a> Sema<'a> {
     }
 
     fn check_asm_stmt(&mut self, asm: &AsmStmt) {
+        for op in &asm.inputs {
+            let _ = self.check_expr_raw(&op.expr);
+        }
         for op in &asm.outputs {
+            let trimmed = op.constraint.trim_start();
+            let is_write_only_reg = trimmed.starts_with('=') && !trimmed.contains('m');
+            if is_write_only_reg {
+                let mut target = &op.expr;
+                while let ExprKind::Paren(inner) = &target.kind {
+                    target = inner;
+                }
+                if let ExprKind::Ident(name) = &target.kind {
+                    let ty = self.resolve_ident_mode(name, target, false);
+                    let mut cur = &op.expr;
+                    loop {
+                        self.set_expr_type(cur, ty);
+                        if let ExprKind::Paren(inner) = &cur.kind {
+                            cur = inner;
+                        } else {
+                            break;
+                        }
+                    }
+                    if self.unevaluated_depth == 0 {
+                        if let Some(sym_id) =
+                            self.expr_symbols.get(target.expr_id).copied().flatten()
+                        {
+                            self.initialized_locals.insert(sym_id);
+                            self.written_locals.insert(sym_id);
+                            self.null_ptr_locals.remove(&sym_id);
+                            self.invalidate_const_local(sym_id);
+                        }
+                    }
+                    continue;
+                }
+            }
             let _ = self.check_expr_raw(&op.expr);
             if self.unevaluated_depth == 0 {
                 self.invalidate_const_expr_target(&op.expr);
+                let mut inner = &op.expr;
+                while let ExprKind::Paren(e) = &inner.kind {
+                    inner = e;
+                }
+                if let ExprKind::Ident(name) = &inner.kind {
+                    if let Some(&sym_id) = self.sym_scopes.lookup(name) {
+                        self.null_ptr_locals.remove(&sym_id);
+                    }
+                }
             }
-        }
-        for op in &asm.inputs {
-            let _ = self.check_expr_raw(&op.expr);
         }
     }
 
@@ -3867,14 +3980,59 @@ impl<'a> Sema<'a> {
                     if let Some(cv) = self.eval_const_expr_quiet(idx) {
                         if let Some(iv) = cv.as_i128() {
                             if iv < 0 || (iv as u128) >= u128::from(arr_len) {
-                                self.diags.push_boxed(type_error(
-                                    "E-CHECK-ARRAY-BOUNDS",
-                                    format!(
-                                        "array index {iv} is out of bounds for array of length {arr_len}"
-                                    ),
-                                    idx.span.clone(),
-                                    format!("use an index in range `0..{}`", arr_len.saturating_sub(1)),
-                                ));
+                                let mut exempt = false;
+                                if self.config.standard.is_gnu() && iv >= 0 {
+                                    let mut b = base.as_ref();
+                                    while let ExprKind::Paren(inner) = &b.kind {
+                                        b = inner;
+                                    }
+                                    let member_info = match &b.kind {
+                                        ExprKind::Member(rec_expr, field) => self
+                                            .expr_types
+                                            .get(rec_expr.expr_id)
+                                            .copied()
+                                            .map(|t| (self.types.unqual(t), field.as_str())),
+                                        ExprKind::PtrMember(rec_expr, field) => {
+                                            self.expr_types.get(rec_expr.expr_id).copied().and_then(
+                                                |t| {
+                                                    let pty = self.types.decay(t);
+                                                    match self.types.get(pty).kind {
+                                                        CTypeKind::Ptr(pointee) => Some((
+                                                            self.types.unqual(pointee),
+                                                            field.as_str(),
+                                                        )),
+                                                        _ => None,
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some((rty, field)) = member_info {
+                                        if let CTypeKind::Record(rid) = self.types.get(rty).kind {
+                                            let rec = self.types.record(rid);
+                                            exempt = match rec.kind {
+                                                RecordKind::Union => true,
+                                                RecordKind::Struct => {
+                                                    arr_len <= 1
+                                                        && rec.fields.last().is_some_and(|lf| {
+                                                            lf.name.as_deref() == Some(field)
+                                                        })
+                                                }
+                                            };
+                                        }
+                                    }
+                                }
+                                if !exempt {
+                                    self.diags.push_boxed(type_error(
+                                        "E-CHECK-ARRAY-BOUNDS",
+                                        format!(
+                                            "array index {iv} is out of bounds for array of length {arr_len}"
+                                        ),
+                                        idx.span.clone(),
+                                        format!("use an index in range `0..{}`", arr_len.saturating_sub(1)),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -6161,106 +6319,136 @@ fn ts_bit_int(specs: &[TypeSpec]) -> Option<bool> {
         .then_some(true)
 }
 
-fn stmt_definitely_exits(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Return(..) => true,
-        Stmt::Expr(Some(e), _) => {
-            matches!(
-                &e.kind,
-                ExprKind::Call(callee, _)
-                    if matches!(
-                        &callee.kind,
-                        ExprKind::Ident(n)
-                            if matches!(
-                                n.as_str(),
-                                "__builtin_unreachable" | "__builtin_trap" | "__builtin_abort" | "abort" | "exit"
-                            )
-                    )
-            )
+impl<'a> Sema<'a> {
+    fn call_is_noreturn(&self, expr: &Expr) -> bool {
+        let mut e = expr;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
         }
-        Stmt::Compound(items, _) => items.iter().any(|item| match item {
-            BlockItem::Stmt(s) => stmt_definitely_exits(s),
-            _ => false,
-        }),
-        Stmt::If {
-            then_branch,
-            else_branch: Some(el),
-            ..
-        } => stmt_definitely_exits(then_branch) && stmt_definitely_exits(el),
-        Stmt::While { cond, body, .. } => is_always_true_expr(cond) && !stmt_has_break(body),
-        Stmt::DoWhile { body, cond, .. } => {
-            !stmt_has_break(body)
-                && (is_always_true_expr(cond)
-                    || (!stmt_has_continue(body)
-                        && !stmt_has_goto(body)
-                        && stmt_definitely_exits(body)))
+        let ExprKind::Call(callee, _) = &e.kind else {
+            return false;
+        };
+        let mut c = callee.as_ref();
+        while let ExprKind::Paren(inner) = &c.kind {
+            c = inner;
         }
-        Stmt::For {
-            cond: None, body, ..
-        } => !stmt_has_break(body),
-        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
-            stmt_definitely_exits(inner)
+        let is_builtin_noreturn = matches!(
+            &c.kind,
+            ExprKind::Ident(n)
+                if matches!(
+                    n.as_str(),
+                    "__builtin_unreachable"
+                        | "__builtin_trap"
+                        | "__builtin_abort"
+                        | "abort"
+                        | "exit"
+                        | "_Exit"
+                )
+        );
+        if is_builtin_noreturn {
+            return true;
         }
-        Stmt::Switch { body, .. } => {
-            switch_has_default(body)
-                && !stmt_has_break(body)
-                && match body.as_ref() {
-                    Stmt::Compound(items, _) => items.iter().rev().find_map(|item| match item {
-                        BlockItem::Stmt(s) => Some(stmt_definitely_exits(s)),
-                        _ => None,
-                    }),
-                    other => Some(stmt_definitely_exits(other)),
-                }
-                .unwrap_or(false)
+        if let Some(sym_id) = self.expr_symbols.get(c.expr_id).copied().flatten() {
+            return self.symbols[sym_id.0 as usize].is_noreturn;
         }
-        _ => false,
+        if let ExprKind::Ident(n) = &c.kind {
+            if let Some(&sym_id) = self.sym_scopes.lookup(n) {
+                return self.symbols[sym_id.0 as usize].is_noreturn;
+            }
+        }
+        false
     }
-}
 
-fn stmt_exits_or_jumps(stmt: &Stmt) -> bool {
-    if stmt_definitely_exits(stmt) {
-        return true;
-    }
-    match stmt {
-        Stmt::Goto(..) | Stmt::GotoExpr(..) | Stmt::Break(_) | Stmt::Continue(_) => true,
-        Stmt::Compound(items, _) => items.iter().any(|item| match item {
-            BlockItem::Stmt(s) => stmt_exits_or_jumps(s),
+    fn stmt_definitely_exits(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Return(..) => true,
+            Stmt::Expr(Some(e), _) => self.call_is_noreturn(e),
+            Stmt::Compound(items, _) => items.iter().any(|item| match item {
+                BlockItem::Stmt(s) => self.stmt_definitely_exits(s),
+                _ => false,
+            }),
+            Stmt::If {
+                then_branch,
+                else_branch: Some(el),
+                ..
+            } => self.stmt_definitely_exits(then_branch) && self.stmt_definitely_exits(el),
+            Stmt::While { cond, body, .. } => is_always_true_expr(cond) && !stmt_has_break(body),
+            Stmt::DoWhile { body, cond, .. } => {
+                !stmt_has_break(body)
+                    && (is_always_true_expr(cond)
+                        || (!stmt_has_continue(body)
+                            && !stmt_has_goto(body)
+                            && self.stmt_definitely_exits(body)))
+            }
+            Stmt::For {
+                cond: None, body, ..
+            } => !stmt_has_break(body),
+            Stmt::Label(_, _, inner, _)
+            | Stmt::Case { stmt: inner, .. }
+            | Stmt::Default(inner, _) => self.stmt_definitely_exits(inner),
+            Stmt::Switch { body, .. } => {
+                switch_has_default(body)
+                    && !stmt_has_break(body)
+                    && match body.as_ref() {
+                        Stmt::Compound(items, _) => {
+                            items.iter().rev().find_map(|item| match item {
+                                BlockItem::Stmt(s) => Some(self.stmt_definitely_exits(s)),
+                                _ => None,
+                            })
+                        }
+                        other => Some(self.stmt_definitely_exits(other)),
+                    }
+                    .unwrap_or(false)
+            }
             _ => false,
-        }),
-        Stmt::If {
-            then_branch,
-            else_branch: Some(el),
-            ..
-        } => stmt_exits_or_jumps(then_branch) && stmt_exits_or_jumps(el),
-        Stmt::DoWhile { body, .. } => {
-            !stmt_has_break(body)
-                && !stmt_has_continue(body)
-                && !stmt_has_goto(body)
-                && stmt_exits_or_jumps(body)
         }
-        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
-            stmt_exits_or_jumps(inner)
-        }
-        _ => false,
     }
-}
 
-fn stmt_ends_terminated(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Compound(items, _) => items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                BlockItem::Stmt(s) => Some(stmt_ends_terminated(s)),
-                _ => None,
-            })
-            .unwrap_or(false),
-        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
-            stmt_ends_terminated(inner)
+    fn stmt_exits_or_jumps(&self, stmt: &Stmt) -> bool {
+        if self.stmt_definitely_exits(stmt) {
+            return true;
         }
-        other => {
-            stmt_definitely_exits(other)
-                || matches!(other, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..))
+        match stmt {
+            Stmt::Goto(..) | Stmt::GotoExpr(..) | Stmt::Break(_) | Stmt::Continue(_) => true,
+            Stmt::Compound(items, _) => items.iter().any(|item| match item {
+                BlockItem::Stmt(s) => self.stmt_exits_or_jumps(s),
+                _ => false,
+            }),
+            Stmt::If {
+                then_branch,
+                else_branch: Some(el),
+                ..
+            } => self.stmt_exits_or_jumps(then_branch) && self.stmt_exits_or_jumps(el),
+            Stmt::DoWhile { body, .. } => {
+                !stmt_has_break(body)
+                    && !stmt_has_continue(body)
+                    && !stmt_has_goto(body)
+                    && self.stmt_exits_or_jumps(body)
+            }
+            Stmt::Label(_, _, inner, _)
+            | Stmt::Case { stmt: inner, .. }
+            | Stmt::Default(inner, _) => self.stmt_exits_or_jumps(inner),
+            _ => false,
+        }
+    }
+
+    fn stmt_ends_terminated(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Compound(items, _) => items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    BlockItem::Stmt(s) => Some(self.stmt_ends_terminated(s)),
+                    _ => None,
+                })
+                .unwrap_or(false),
+            Stmt::Label(_, _, inner, _)
+            | Stmt::Case { stmt: inner, .. }
+            | Stmt::Default(inner, _) => self.stmt_ends_terminated(inner),
+            other => {
+                self.stmt_definitely_exits(other)
+                    || matches!(other, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..))
+            }
         }
     }
 }

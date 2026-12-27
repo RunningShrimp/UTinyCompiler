@@ -164,6 +164,8 @@ pub struct InlineAsmPayload {
     pub constraints: String,
     pub args: Vec<ValueId>,
     pub arg_types: Vec<TypeId>,
+    #[serde(default)]
+    pub arg_elem_types: Vec<Option<TypeId>>,
     pub side_effects: bool,
     pub align_stack: bool,
     pub dialect: AsmDialect,

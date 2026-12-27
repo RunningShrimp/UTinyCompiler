@@ -1127,6 +1127,7 @@ fn test_v2_c_type_06_p0_va_list_bitfields_and_complex_usual_arith() {
                 ty: CTypeArena::INT,
                 bit_width: Some(5),
                 min_align: 8,
+                packed: false,
             },
         ],
         false,

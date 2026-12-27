@@ -240,3 +240,97 @@ fn test_v2_m4_p1_03_include_dirs_and_forced_includes_reject_escapes() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+// TEST-V2-3A3-01: preserve -I / include_dirs left-to-right search order during capture and compile.
+#[test]
+fn test_v2_3a3_01_include_dirs_preserve_search_order() {
+    let base = std::env::temp_dir().join(format!("utiny-3a3-01-inc-order-{}", id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("z_override")).expect("mkdir z_override");
+    fs::create_dir_all(base.join("a_base")).expect("mkdir a_base");
+    fs::write(base.join("z_override/hdr.h"), "#define VAL 42\n").expect("write z_override/hdr.h");
+    fs::write(base.join("a_base/hdr.h"), "#define VAL 1\n").expect("write a_base/hdr.h");
+    fs::write(
+        base.join("main.c"),
+        "#include <hdr.h>\n_Static_assert(VAL == 42, \"z_override must win\");\nint main(void) { return VAL; }\n",
+    )
+    .expect("write main.c");
+
+    let input = ProjectInput {
+        root: base.clone(),
+        manifest: Manifest {
+            language_profile: "c11/0.3".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["main.c".to_owned()],
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::Explicit,
+            module_path: None,
+            modules: Vec::new(),
+            include_dirs: vec![
+                "z_override".to_owned(),
+                "a_base".to_owned(),
+                "z_override".to_owned(),
+            ],
+            defines: BTreeSet::new().into_iter().collect(),
+            forced_includes: Vec::new(),
+            stdlib: false,
+            entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
+            std: None,
+        }),
+    };
+
+    let ws = input.capture_workspace().expect("capture_workspace");
+    assert_eq!(
+        ws.include_dirs,
+        vec!["z_override".to_owned(), "a_base".to_owned()],
+        "workspace include_dirs must preserve left-to-right order while deduplicating"
+    );
+    let outcome = utiny_driver::Session::new().check(&input);
+    assert!(
+        outcome.ok,
+        "main.c must see VAL == 42 from z_override/hdr.h, got: {:?}",
+        outcome.diagnostics
+    );
+
+    // Also verify compile_commands.json preserves -I order for both workspace and module include_dirs.
+    let cc_dir = base.join("cc");
+    fs::create_dir_all(cc_dir.join("z_override")).expect("mkdir cc/z_override");
+    fs::create_dir_all(cc_dir.join("a_base")).expect("mkdir cc/a_base");
+    fs::write(cc_dir.join("z_override/hdr.h"), "#define VAL 42\n").expect("write cc override");
+    fs::write(cc_dir.join("a_base/hdr.h"), "#define VAL 1\n").expect("write cc base");
+    fs::write(
+        cc_dir.join("main.c"),
+        "#include <hdr.h>\n_Static_assert(VAL == 42, \"z_override must win\");\nint main(void) { return VAL; }\n",
+    )
+    .expect("write cc main.c");
+    fs::write(
+        cc_dir.join("compile_commands.json"),
+        serde_json::json!([{
+            "directory": cc_dir.to_string_lossy(),
+            "arguments": ["cc", "-Iz_override", "-Ia_base", "-Iz_override", "-c", "main.c"],
+            "file": "main.c"
+        }])
+        .to_string(),
+    )
+    .expect("write compile_commands.json");
+    let cc_input =
+        ProjectInput::from_compile_commands(cc_dir.clone(), cc_dir.join("compile_commands.json"))
+            .expect("load compile_commands project");
+    let cc_ws = cc_input.capture_workspace().expect("capture cc workspace");
+    assert_eq!(
+        cc_ws.include_dirs,
+        vec!["z_override".to_owned(), "a_base".to_owned()],
+        "compile_commands workspace include_dirs must preserve -I order"
+    );
+    assert_eq!(
+        cc_ws.modules[0].include_dirs,
+        vec!["z_override".to_owned(), "a_base".to_owned()],
+        "compile_commands module include_dirs must preserve -I order"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

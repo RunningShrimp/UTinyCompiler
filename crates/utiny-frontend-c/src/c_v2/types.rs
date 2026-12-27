@@ -104,6 +104,7 @@ pub struct FieldLayoutInput {
     pub ty: TypeId,
     pub bit_width: Option<u32>,
     pub min_align: u64,
+    pub packed: bool,
 }
 
 impl FieldLayoutInput {
@@ -113,6 +114,7 @@ impl FieldLayoutInput {
             ty,
             bit_width: None,
             min_align: 0,
+            packed: false,
         }
     }
 
@@ -122,6 +124,7 @@ impl FieldLayoutInput {
             ty,
             bit_width: None,
             min_align: 0,
+            packed: false,
         }
     }
 
@@ -131,6 +134,7 @@ impl FieldLayoutInput {
             ty,
             bit_width: Some(width),
             min_align: 0,
+            packed: false,
         }
     }
 }
@@ -493,7 +497,11 @@ impl CTypeArena {
                 .iter()
                 .map(|f| {
                     let raw_align = self.alignof(f.ty).unwrap_or(1);
-                    let f_align = if packed { 1 } else { cap_align(raw_align) };
+                    let f_align = if packed || f.packed {
+                        1
+                    } else {
+                        cap_align(raw_align)
+                    };
                     if matches!(self.get(f.ty).kind, CTypeKind::Array { len: None, .. }) {
                         FieldSpec {
                             size: 0,
@@ -533,7 +541,8 @@ impl CTypeArena {
             let unit_size = self.sizeof(inp.ty).unwrap_or(0);
             let bf_type_align = cap_align(self.alignof(inp.ty).unwrap_or(1).max(1));
             let natural_align = bf_type_align.max(inp.min_align);
-            let eff_align = if packed {
+            let is_packed = packed || inp.packed;
+            let eff_align = if is_packed {
                 inp.min_align.max(1)
             } else {
                 natural_align.max(1)
@@ -557,7 +566,7 @@ impl CTypeArena {
                     continue;
                 }
                 let w = u64::from(width);
-                if packed {
+                if is_packed {
                     if inp.min_align > 0 {
                         let explicit_align_bits = inp.min_align * 8;
                         bit_pos = align_up(bit_pos, explicit_align_bits).unwrap_or(bit_pos);
@@ -657,6 +666,7 @@ impl CTypeArena {
             .iter()
             .map(|f| {
                 let is_unnamed = f.name.is_none();
+                let is_packed = packed || f.packed;
                 let nat_al = cap_align(self.alignof(f.ty).unwrap_or(1)).max(f.min_align);
                 let (sz, al) = if let Some(w) = f.bit_width {
                     if w == 0 {
@@ -666,7 +676,7 @@ impl CTypeArena {
                             f.min_align.max(1)
                         };
                         (0, a)
-                    } else if packed || (is_unnamed && !unnamed_bf_affects_align) {
+                    } else if is_packed || (is_unnamed && !unnamed_bf_affects_align) {
                         (u64::from(w).div_ceil(8), f.min_align.max(1))
                     } else {
                         (self.sizeof(f.ty).unwrap_or(0), nat_al)
@@ -674,7 +684,11 @@ impl CTypeArena {
                 } else {
                     (
                         self.sizeof(f.ty).unwrap_or(0),
-                        if packed { f.min_align.max(1) } else { nat_al },
+                        if is_packed {
+                            f.min_align.max(1)
+                        } else {
+                            nat_al
+                        },
                     )
                 };
                 FieldSpec {

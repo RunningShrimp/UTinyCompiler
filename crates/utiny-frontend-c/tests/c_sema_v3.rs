@@ -2171,3 +2171,157 @@ int f(int x, int c) {
         missed.join("\n")
     );
 }
+
+#[test]
+fn test_v2_3a3_02_declarator_scope_before_init_and_gnu_self_init() {
+    let ok_src = r#"
+struct S { int a; int b; };
+void *alloc(unsigned long n);
+int f(void) {
+    struct S *p = alloc(sizeof(*p));
+    char **t = alloc(sizeof *t * 2);
+    int a[] = {1, 2, 3};
+    char s[] = "hi";
+    _Static_assert(sizeof(a) == 3 * sizeof(int), "unsized int array must complete to 3");
+    _Static_assert(sizeof(s) == 3, "unsized char array must complete to 3");
+    int x = x;
+    return (p != 0) + (t != 0) + a[2] + s[0] + x;
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let real_uninit = check_src(
+        "int f(void) { int a; int b = a; return b; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&real_uninit).contains(&"E-CHECK-UNINIT-READ"),
+        "expected E-CHECK-UNINIT-READ on `int b = a;`, got {:?}",
+        error_codes(&real_uninit)
+    );
+
+    let strict_c11_self = check_src("int f(void) { int x = x; return x; }", CStandard::C11);
+    assert!(
+        error_codes(&strict_c11_self).contains(&"E-CHECK-UNINIT-READ"),
+        "expected E-CHECK-UNINIT-READ on strict C11 `int x = x;`, got {:?}",
+        error_codes(&strict_c11_self)
+    );
+
+    let gnu_non_bare_self = check_src("int f(void) { int x = x + 1; return x; }", CStandard::Gnu11);
+    assert!(
+        error_codes(&gnu_non_bare_self).contains(&"E-CHECK-UNINIT-READ"),
+        "expected E-CHECK-UNINIT-READ on GNU `int x = x + 1;`, got {:?}",
+        error_codes(&gnu_non_bare_self)
+    );
+}
+
+#[test]
+fn test_v2_3a3_03_inline_asm_write_only_output_inits_local() {
+    let ok_src = r#"
+double f(void) {
+    double t;
+    __asm__("pcmpeqd %0, %0" : "=x"(t));
+    return t;
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let rw_uninit = check_src(
+        "int g(void) { int x; __asm__(\"inc %0\" : \"+r\"(x)); return x; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&rw_uninit).contains(&"E-CHECK-UNINIT-READ"),
+        "expected E-CHECK-UNINIT-READ on `\"+r\"(x)` with uninit x, got {:?}",
+        error_codes(&rw_uninit)
+    );
+
+    let input_read_uninit = check_src(
+        "int h(void) { int x; __asm__(\"mov %1, %0\" : \"=r\"(x) : \"r\"(x)); return x; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&input_read_uninit).contains(&"E-CHECK-UNINIT-READ"),
+        "expected E-CHECK-UNINIT-READ when uninit x is read as asm input, got {:?}",
+        error_codes(&input_read_uninit)
+    );
+}
+
+#[test]
+fn test_v2_3a3_04_noreturn_symbol_exits_control_flow() {
+    let ok_src = r#"
+__attribute__((noreturn)) void die(void);
+int f(int c) {
+    if (c) {
+        return 1;
+    }
+    die();
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let missing_ret = check_src(
+        "void log_err(void); int g(int c) { if (c) { return 1; } log_err(); }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&missing_ret).contains(&"E-CHECK-MISSING-RETURN"),
+        "expected E-CHECK-MISSING-RETURN after non-noreturn call, got {:?}",
+        error_codes(&missing_ret)
+    );
+}
+
+#[test]
+fn test_v2_3a3_05_field_packed_and_gnu_flex_array_bounds() {
+    let ok_src = r#"
+typedef unsigned long long uint64_t;
+typedef unsigned int uint32_t;
+typedef unsigned char uint8_t;
+#define PACKED __attribute__((packed))
+typedef struct svstatus_t {
+    uint64_t a PACKED;
+    uint32_t b PACKED;
+    uint32_t c PACKED;
+    uint8_t d[4];
+} svstatus_t;
+_Static_assert(sizeof(svstatus_t) == 20, "field-level packed must yield sizeof == 20");
+_Static_assert(_Alignof(svstatus_t) == 1, "field-level packed must yield alignof == 1");
+
+struct Buf { int n; char data[1]; };
+union U { char b[1]; int x; };
+int f(struct Buf *d, union U *u) {
+    return d->data[4] + u->b[3];
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let local_oob = check_src(
+        "int f(void) { int a[4] = {0}; return a[4]; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&local_oob).contains(&"E-CHECK-ARRAY-BOUNDS"),
+        "expected E-CHECK-ARRAY-BOUNDS on local a[4], got {:?}",
+        error_codes(&local_oob)
+    );
+
+    let neg_idx = check_src(
+        "struct Buf { int n; char data[1]; }; int g(struct Buf *d) { return d->data[-1]; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&neg_idx).contains(&"E-CHECK-ARRAY-BOUNDS"),
+        "expected E-CHECK-ARRAY-BOUNDS on d->data[-1], got {:?}",
+        error_codes(&neg_idx)
+    );
+
+    let non_trailing = check_src(
+        "struct Mid { char data[1]; int x; }; int h(struct Mid *m) { return m->data[2]; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&non_trailing).contains(&"E-CHECK-ARRAY-BOUNDS"),
+        "expected E-CHECK-ARRAY-BOUNDS on non-trailing m->data[2], got {:?}",
+        error_codes(&non_trailing)
+    );
+}

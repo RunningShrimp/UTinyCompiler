@@ -149,6 +149,14 @@ pub trait WorkspaceDiscoverer: Send + Sync {
         &self,
         ws: &WorkspaceSnapshot,
     ) -> Result<FrontendDependencyGraph, DiagnosticBag>;
+
+    /// Fast module-level scheduling dependencies without full header graph expansion.
+    fn extract_module_dependencies(
+        &self,
+        ws: &WorkspaceSnapshot,
+    ) -> Result<BTreeMap<String, Vec<String>>, DiagnosticBag> {
+        Ok(self.extract_dependencies(ws)?.module_deps)
+    }
 }
 
 /// Modular per-unit compilation capability (`CompilationMode::ModularV2`).
@@ -185,6 +193,12 @@ pub struct FrontendSsaUnitOutput {
     pub diagnostics: DiagnosticBag,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct UnitInlinedDiscovery {
+    pub includer_to_siblings: BTreeMap<String, BTreeSet<String>>,
+    pub included_files: BTreeSet<String>,
+}
+
 /// Modular per-unit compilation capability (`CompilationMode::ModularSsaV3`).
 pub trait SsaUnitCompiler: Send + Sync {
     fn prepare_ssa_unit_key(
@@ -198,18 +212,33 @@ pub trait SsaUnitCompiler: Send + Sync {
 
     fn compile_ssa_unit(&self, ctx: &SsaUnitCompileContext<'_>) -> FrontendSsaUnitOutput;
 
-    /// Discovers source files that are actively included/inlined into another
-    /// translation unit under the real frontend preprocessor semantics.
-    fn discover_inlined_sources(
+    /// Discovers sibling source files actively included/inlined by `module`
+    /// under the real frontend preprocessor semantics.
+    #[allow(clippy::too_many_arguments)]
+    fn discover_unit_inlined_deps(
         &self,
         _ws: &WorkspaceSnapshot,
+        _module: &ModuleSnapshot,
         _target_triple: &str,
         _sysroot: Option<&str>,
         _freestanding: bool,
         _limits: DiagnosticLimits,
         _shared_state: Option<&(dyn Any + Send + Sync)>,
-    ) -> BTreeSet<String> {
-        BTreeSet::new()
+    ) -> UnitInlinedDiscovery {
+        UnitInlinedDiscovery::default()
+    }
+
+    /// Seeds the resolved workspace-wide set of inlined sibling source files into
+    /// `shared_state` before wave compilation begins.
+    fn seed_inlined_sources(
+        &self,
+        _ws: &WorkspaceSnapshot,
+        _target_triple: &str,
+        _sysroot: Option<&str>,
+        _freestanding: bool,
+        _inlined: &BTreeSet<String>,
+        _shared_state: Option<&(dyn Any + Send + Sync)>,
+    ) {
     }
 }
 

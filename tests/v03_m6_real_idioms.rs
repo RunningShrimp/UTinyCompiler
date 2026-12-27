@@ -584,3 +584,120 @@ fn test_v2_m4_p1_02_no_workspace_wide_invalidation_on_comment_or_macro_header() 
         }
     }
 }
+
+// TEST-V2-M4-P1-02 (re-audit P1 #1): editing an inlined .c file's body (when included via
+// macro or spliced directive, absent from lexical include_closure) must invalidate the
+// includer on both the same Session (Salsa) and a fresh Session (disk .utenv, CWD != root),
+// while unrelated d.c stays a cache hit.
+#[test]
+fn test_v2_m4_p1_02_editing_inlined_c_body_invalidates_includer_only() {
+    let cases: [(&str, &str, &str); 2] = [
+        (
+            "macro-inc",
+            "#include INC_FILE\nint from_d(void);\nint main(void) { return helper() + from_d(); }\n",
+            r#"{
+  "language_profile": "c11/0.3",
+  "target": "native",
+  "stdlib": false,
+  "modules": [
+    {"id": "m1", "files": ["a.c"], "defines": {"INC_FILE": "\"b.c\""}},
+    {"id": "m2", "files": ["b.c"]},
+    {"id": "m3", "files": ["d.c"]}
+  ]
+}"#,
+        ),
+        (
+            "spliced-inc",
+            "# /* c */ inc\\\nlude \"b.\\\nc\"\nint from_d(void);\nint main(void) { return helper() + from_d(); }\n",
+            r#"{
+  "language_profile": "c11/0.3",
+  "target": "native",
+  "stdlib": false,
+  "modules": [
+    {"id": "m1", "files": ["a.c"]},
+    {"id": "m2", "files": ["b.c"]},
+    {"id": "m3", "files": ["d.c"]}
+  ]
+}"#,
+        ),
+    ];
+
+    for (tag, a_src, manifest_json) in cases {
+        let p = TempProject::new(&format!("p1-02-inlined-body-{tag}"));
+        let cache = TempProject::new(&format!("p1-02-inlined-body-cache-{tag}"));
+        p.write("a.c", a_src);
+        p.write("b.c", "int helper(void) { return 1; }\n");
+        p.write("d.c", "int from_d(void) { return 0; }\n");
+        p.write("project.json", manifest_json);
+        let manifest = p.0.join("project.json");
+
+        // Same-Session Salsa path
+        let sess = Session::with_cache_dir(cache.0.clone());
+        let r1 = build_resp(&sess, &ProjectInput::from_manifest_file(&manifest).unwrap());
+        assert_eq!(r1.status, Status::Ok, "{tag} run 1 failed: {:#?}", r1);
+        assert_eq!(r1.result["language_result"]["value"], 1, "{tag} run 1");
+
+        // Confirm test CWD != project root so disk invalidation cannot rely on fs::read("b.c").
+        assert_ne!(
+            std::env::current_dir().unwrap(),
+            p.0,
+            "test CWD must differ from project root"
+        );
+
+        p.write("b.c", "int helper(void) { return 42; }\n");
+        let r2_same = build_resp(&sess, &ProjectInput::from_manifest_file(&manifest).unwrap());
+        assert_eq!(
+            r2_same.status,
+            Status::Ok,
+            "{tag} same-session run 2 failed: {:#?}",
+            r2_same
+        );
+        assert_eq!(
+            r2_same.result["language_result"]["value"], 42,
+            "{tag} same-session must observe edited b.c body (expected 42, not stale 1)"
+        );
+        let same_entries = r2_same.result["reuse"]["modules"]["entries"]
+            .as_array()
+            .expect("entries");
+        let d_same = same_entries
+            .iter()
+            .find(|e| e["module_id"] == "d.c")
+            .expect("d.c entry");
+        assert_eq!(
+            d_same["reason"], "session_hit",
+            "{tag} unrelated d.c must remain session_hit: {same_entries:#?}"
+        );
+
+        // Fresh-Session disk cache path (reset b.c -> 1 under a fresh cache dir)
+        let cache_disk = TempProject::new(&format!("p1-02-inlined-body-disk-{tag}"));
+        p.write("b.c", "int helper(void) { return 1; }\n");
+        let d1 = build_resp(
+            &Session::with_cache_dir(cache_disk.0.clone()),
+            &ProjectInput::from_manifest_file(&manifest).unwrap(),
+        );
+        assert_eq!(d1.status, Status::Ok, "{tag} disk run 1 failed: {:#?}", d1);
+        assert_eq!(d1.result["language_result"]["value"], 1, "{tag} disk run 1");
+
+        p.write("b.c", "int helper(void) { return 42; }\n");
+        let d2 = build_resp(
+            &Session::with_cache_dir(cache_disk.0.clone()),
+            &ProjectInput::from_manifest_file(&manifest).unwrap(),
+        );
+        assert_eq!(d2.status, Status::Ok, "{tag} disk run 2 failed: {:#?}", d2);
+        assert_eq!(
+            d2.result["language_result"]["value"], 42,
+            "{tag} fresh-session disk cache must observe edited b.c body (expected 42, not stale 1)"
+        );
+        let disk_entries = d2.result["reuse"]["modules"]["entries"]
+            .as_array()
+            .expect("entries");
+        let d_disk = disk_entries
+            .iter()
+            .find(|e| e["module_id"] == "d.c")
+            .expect("d.c entry");
+        assert_eq!(
+            d_disk["reason"], "disk_hit",
+            "{tag} unrelated d.c must remain disk_hit: {disk_entries:#?}"
+        );
+    }
+}

@@ -401,11 +401,19 @@ struct SsaUnitDiskPayload {
     included_file_hashes: BTreeMap<String, [u8; 32]>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct InlinedDepsRecord {
+    pub(crate) deps: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) sibling_digests: BTreeMap<String, String>,
+    pub(crate) external_file_hashes: BTreeMap<String, [u8; 32]>,
+}
+
 pub(crate) struct Cache {
     entries: Mutex<BTreeMap<String, MemoryEntry>>,
     bodies_v2: Mutex<Vec<BodyBaselineV2>>,
     modules_v3: Mutex<BTreeMap<String, (VerifiedModuleIrV2, Vec<Diagnostic>)>>,
     ssa_v3_units: SsaMemUnits,
+    inlined_deps: Mutex<BTreeMap<String, InlinedDepsRecord>>,
     pub(crate) salsa_slot: Mutex<Option<crate::parallel::SalsaSessionState>>,
     ifaces_v3: Mutex<BTreeMap<String, InterfaceRecord>>,
     pub(crate) directory: Option<PathBuf>,
@@ -432,6 +440,7 @@ impl Default for Cache {
             bodies_v2: Mutex::new(Vec::new()),
             modules_v3: Mutex::new(BTreeMap::new()),
             ssa_v3_units: Arc::new(Mutex::new(BTreeMap::new())),
+            inlined_deps: Mutex::new(BTreeMap::new()),
             salsa_slot: Mutex::new(None),
             ifaces_v3: Mutex::new(BTreeMap::new()),
             directory: None,
@@ -785,6 +794,138 @@ impl Cache {
         };
         let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), max_bytes);
         let _ = disk.store("unit", key, &env);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn inlined_deps_key(
+        profile: &str,
+        target_triple: &str,
+        sysroot: Option<&str>,
+        freestanding: bool,
+        ws: &utiny_base::workspace_model::WorkspaceSnapshot,
+        mod_snap: &utiny_base::workspace_model::ModuleSnapshot,
+    ) -> String {
+        let mut buf = Vec::new();
+        let write = |buf: &mut Vec<u8>, b: &[u8]| {
+            buf.extend_from_slice(&(b.len() as u64).to_be_bytes());
+            buf.extend_from_slice(b);
+        };
+        write(&mut buf, b"utiny.inlined.v1");
+        write(&mut buf, BUILD_ID.as_bytes());
+        write(&mut buf, profile.as_bytes());
+        write(&mut buf, target_triple.as_bytes());
+        write(&mut buf, sysroot.unwrap_or("").as_bytes());
+        buf.extend_from_slice(&[u8::from(freestanding), u8::from(ws.stdlib)]);
+        write(
+            &mut buf,
+            ws.language_standard.as_deref().unwrap_or("").as_bytes(),
+        );
+        let ws_digests: BTreeMap<&str, &str> = ws
+            .snapshot
+            .files
+            .iter()
+            .map(|f| (f.logical_path.as_str(), f.digest.as_str()))
+            .collect();
+        for fpath in &mod_snap.files {
+            write(&mut buf, b"f");
+            write(&mut buf, fpath.as_bytes());
+            write(
+                &mut buf,
+                ws_digests
+                    .get(fpath.as_str())
+                    .copied()
+                    .unwrap_or("")
+                    .as_bytes(),
+            );
+        }
+        let mut defs = ws.defines.clone();
+        defs.extend(mod_snap.defines.clone());
+        for (k, v) in &defs {
+            write(&mut buf, b"D");
+            write(&mut buf, k.as_bytes());
+            write(&mut buf, v.as_bytes());
+        }
+        for inc in ws.include_dirs.iter().chain(mod_snap.include_dirs.iter()) {
+            write(&mut buf, b"I");
+            write(&mut buf, inc.as_bytes());
+        }
+        for fi in &ws.forced_includes {
+            write(&mut buf, b"FI");
+            write(&mut buf, fi.as_bytes());
+        }
+        let mut headers: Vec<(&str, &str)> = ws
+            .headers
+            .iter()
+            .map(|hdr| (hdr.logical_path.as_str(), hdr.digest.as_str()))
+            .collect();
+        headers.sort_by(|a, b| a.0.cmp(b.0));
+        for (p, d) in headers {
+            write(&mut buf, b"hdr");
+            write(&mut buf, p.as_bytes());
+            write(&mut buf, d.as_bytes());
+        }
+        // Track workspace source logical paths (names only, not bytes) so unrelated
+        // file edits never invalidate this unit's cached inlined_deps record.
+        let mut all_paths: Vec<&str> = ws
+            .snapshot
+            .files
+            .iter()
+            .map(|f| f.logical_path.as_str())
+            .collect();
+        all_paths.sort_unstable();
+        for p in all_paths {
+            write(&mut buf, b"p");
+            write(&mut buf, p.as_bytes());
+        }
+        utiny_base::hash::blake3_hex(&buf)
+    }
+
+    pub(crate) fn load_inlined_deps(
+        &self,
+        key: &str,
+        ws_file_digests: &BTreeMap<&str, &str>,
+    ) -> Option<BTreeMap<String, BTreeSet<String>>> {
+        let is_fresh = |rec: &InlinedDepsRecord| -> bool {
+            rec.sibling_digests
+                .iter()
+                .all(|(p, expected)| ws_file_digests.get(p.as_str()) == Some(&expected.as_str()))
+                && included_files_fresh(&rec.external_file_hashes)
+        };
+        if let Ok(map) = self.inlined_deps.lock() {
+            if let Some(rec) = map.get(key) {
+                if is_fresh(rec) {
+                    return Some(rec.deps.clone());
+                }
+            }
+        }
+        let dir = self.directory.as_ref()?;
+        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), self.max_bytes);
+        let env: utiny_db::TrackedOutput<InlinedDepsRecord> = disk.load("inlined", key)?;
+        let rec = env.value?;
+        if !is_fresh(&rec) {
+            return None;
+        }
+        let deps = rec.deps.clone();
+        if let Ok(mut map) = self.inlined_deps.lock() {
+            map.insert(key.to_owned(), rec);
+        }
+        Some(deps)
+    }
+
+    pub(crate) fn store_inlined_deps(&self, key: &str, record: InlinedDepsRecord) {
+        if let Ok(mut map) = self.inlined_deps.lock() {
+            map.insert(key.to_owned(), record.clone());
+        }
+        let Some(dir) = &self.directory else {
+            return;
+        };
+        let env = utiny_db::TrackedOutput {
+            value: Some(record),
+            diagnostics: Vec::new(),
+            interface_digest: [0; 32],
+        };
+        let disk = utiny_db::DiskCache::new(dir.join("ssa-v3"), self.max_bytes);
+        let _ = disk.store("inlined", key, &env);
     }
 
     fn v3_iface_key(profile: &str, module_id: &str) -> String {

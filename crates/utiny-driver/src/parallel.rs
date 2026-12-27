@@ -18,7 +18,6 @@ use utiny_frontends::graph::find_cycles;
 use utiny_frontends::graph::topo_layers_deps_first;
 use utiny_frontends::registry::FrontendRegistry;
 use utiny_frontends::spi::CompilationMode;
-use utiny_frontends::spi::FrontendDependencyGraph;
 use utiny_frontends::spi::FrontendSsaUnitOutput;
 use utiny_frontends::spi::FrontendUnitOutput;
 use utiny_frontends::spi::LanguageFrontend;
@@ -84,7 +83,7 @@ pub(crate) fn compile_modular_v2_parallel(
     };
 
     let Some((units_by_id, waves, module_deps)) =
-        build_unit_schedule(frontend, ws, dep_graph, &mut total_bag)
+        build_unit_schedule(frontend, ws, dep_graph.module_deps, &mut total_bag)
     else {
         return ModularCompileOutcome {
             modules: Vec::new(),
@@ -209,6 +208,7 @@ struct PreparedSsaUnit {
     cache_key_material: Vec<u8>,
     dep_interfaces: BTreeMap<String, String>,
     unit_inlined_files: Vec<String>,
+    unit_inlined_deps: Vec<(String, String)>,
 }
 
 fn unit_inlined_subset(
@@ -223,6 +223,24 @@ fn unit_inlined_subset(
         .collect();
     out.sort();
     out
+}
+
+fn unit_inlined_deps_subset(
+    mod_snap: &ModuleSnapshot,
+    inlined_by_includer: &BTreeMap<String, BTreeSet<String>>,
+    ws_file_digests: &BTreeMap<&str, &str>,
+) -> Vec<(String, String)> {
+    let mut out = BTreeMap::new();
+    for f in &mod_snap.files {
+        if let Some(deps) = inlined_by_includer.get(f) {
+            for dep_path in deps {
+                if let Some(&digest) = ws_file_digests.get(dep_path.as_str()) {
+                    out.insert(dep_path.clone(), digest.to_owned());
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 struct SsaUnitRunMeta {
@@ -242,6 +260,7 @@ struct SsaWaveRunCtx {
     module_deps: Arc<BTreeMap<String, Vec<String>>>,
     dep_interfaces: BTreeMap<String, String>,
     inlined_sources: Arc<BTreeSet<String>>,
+    inlined_by_includer: Arc<BTreeMap<String, BTreeSet<String>>>,
     profile: String,
     ssa_cfg: SsaBuildConfig,
     mode: CacheMode,
@@ -355,7 +374,16 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
                 };
             }
         };
+        let ws_file_digests: BTreeMap<&str, &str> = ctx
+            .ws
+            .snapshot
+            .files
+            .iter()
+            .map(|f| (f.logical_path.as_str(), f.digest.as_str()))
+            .collect();
         let unit_inlined_files = unit_inlined_subset(mod_snap, &ctx.inlined_sources);
+        let unit_inlined_deps =
+            unit_inlined_deps_subset(mod_snap, &ctx.inlined_by_includer, &ws_file_digests);
         let prepared = PreparedSsaUnit {
             module_id: logical_path.to_owned(),
             source_digest: key_input.source_digest,
@@ -363,6 +391,7 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
             cache_key_material: key_input.cache_key_material,
             dep_interfaces: my_dep_ifaces,
             unit_inlined_files,
+            unit_inlined_deps,
         };
         let Ok(bytes) = serde_json::to_vec(&prepared) else {
             return ssa_diag_output(
@@ -402,7 +431,9 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
                 interface_digest,
             );
         };
-        let inlined_bytes = serde_json::to_vec(&prepared.unit_inlined_files).unwrap_or_default();
+        let inlined_bytes =
+            serde_json::to_vec(&(&prepared.unit_inlined_files, &prepared.unit_inlined_deps))
+                .unwrap_or_default();
         let salsa_key = format!(
             "{}:{}:{}",
             utiny_base::hash::blake3_hex(&prepared.closure_digest),
@@ -696,6 +727,7 @@ fn pack_ssa_unit_bytes(
     mod_snap: &ModuleSnapshot,
     dep_interfaces: &BTreeMap<String, String>,
     unit_inlined_files: &[String],
+    unit_inlined_deps: &[(String, String)],
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     let push = |b: &mut Vec<u8>, bytes: &[u8]| {
@@ -728,6 +760,11 @@ fn pack_ssa_unit_bytes(
     for inlined in unit_inlined_files {
         push(&mut buf, b"inl");
         push(&mut buf, inlined.as_bytes());
+    }
+    for (dep_path, dep_digest) in unit_inlined_deps {
+        push(&mut buf, b"ind");
+        push(&mut buf, dep_path.as_bytes());
+        push(&mut buf, dep_digest.as_bytes());
     }
     buf
 }
@@ -895,8 +932,8 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     let mode = cache.mode();
 
     let mut total_bag = DiagnosticBag::new(limits);
-    let dep_graph = match frontend.extract_dependencies(ws) {
-        Ok(g) => g,
+    let module_deps = match frontend.extract_module_dependencies(ws) {
+        Ok(deps) => deps,
         Err(bag) => {
             total_bag.merge(bag);
             return SsaModularCompileOutcome {
@@ -907,7 +944,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     };
 
     let Some((units_by_id, waves, module_deps)) =
-        build_unit_schedule(frontend.as_ref(), ws, dep_graph, &mut total_bag)
+        build_unit_schedule(frontend.as_ref(), ws, module_deps, &mut total_bag)
     else {
         return SsaModularCompileOutcome {
             modules: Vec::new(),
@@ -959,23 +996,118 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     let units_arc = Arc::new(units_by_id);
     let deps_arc = Arc::new(module_deps);
     let shared_state = frontend.create_shared_state();
-    let inlined_sources = Arc::new(
-        frontend
-            .as_ssa_unit_compiler()
-            .map(|c| {
-                c.discover_inlined_sources(
-                    ws,
-                    &ssa_cfg.target_triple,
-                    ssa_cfg.sysroot.as_deref(),
-                    ssa_cfg.freestanding,
-                    limits,
-                    shared_state.as_deref(),
-                )
-            })
-            .unwrap_or_default(),
-    );
+    let ws_file_digests: BTreeMap<&str, &str> = ws
+        .snapshot
+        .files
+        .iter()
+        .map(|f| (f.logical_path.as_str(), f.digest.as_str()))
+        .collect();
+    let mut inlined_by_includer: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut inlined_targets: BTreeSet<String> = BTreeSet::new();
+    if let Some(ssa_compiler) = frontend.as_ssa_unit_compiler() {
+        let mut misses: Vec<(String, ModuleSnapshot)> = Vec::new();
+        for mod_snap in units_arc.values() {
+            let key = Cache::inlined_deps_key(
+                profile,
+                &ssa_cfg.target_triple,
+                ssa_cfg.sysroot.as_deref(),
+                ssa_cfg.freestanding,
+                ws,
+                mod_snap,
+            );
+            if mode == CacheMode::Default {
+                if let Some(deps) = shared_cache.load_inlined_deps(&key, &ws_file_digests) {
+                    for (inc, targets) in deps {
+                        inlined_targets.extend(targets.iter().cloned());
+                        inlined_by_includer.entry(inc).or_default().extend(targets);
+                    }
+                    continue;
+                }
+            }
+            misses.push((key, mod_snap.clone()));
+        }
+        if !misses.is_empty() {
+            let target_triple = ssa_cfg.target_triple.clone();
+            let sysroot = ssa_cfg.sysroot.clone();
+            let freestanding = ssa_cfg.freestanding;
+            let discovered: Vec<(String, utiny_frontends::spi::UnitInlinedDiscovery)> =
+                if workers <= 1 || misses.len() <= 1 {
+                    misses
+                        .into_iter()
+                        .map(|(key, mod_snap)| {
+                            let disc = ssa_compiler.discover_unit_inlined_deps(
+                                &ws_arc,
+                                &mod_snap,
+                                &target_triple,
+                                sysroot.as_deref(),
+                                freestanding,
+                                limits,
+                                shared_state.as_deref(),
+                            );
+                            (key, disc)
+                        })
+                        .collect()
+                } else {
+                    let frontend_par = Arc::clone(&frontend);
+                    let ws_par = Arc::clone(&ws_arc);
+                    let shared_par = shared_state.clone();
+                    run_in_pool(workers, move || {
+                        misses
+                            .into_par_iter()
+                            .filter_map(|(key, mod_snap)| {
+                                let sc = frontend_par.as_ssa_unit_compiler()?;
+                                let disc = sc.discover_unit_inlined_deps(
+                                    &ws_par,
+                                    &mod_snap,
+                                    &target_triple,
+                                    sysroot.as_deref(),
+                                    freestanding,
+                                    limits,
+                                    shared_par.as_deref(),
+                                );
+                                Some((key, disc))
+                            })
+                            .collect()
+                    })
+                };
+            for (key, disc) in discovered {
+                if mode == CacheMode::Default {
+                    let mut sibling_digests = BTreeMap::new();
+                    for sib_path in disc.includer_to_siblings.values().flatten() {
+                        if let Some(&digest) = ws_file_digests.get(sib_path.as_str()) {
+                            sibling_digests.insert(sib_path.clone(), digest.to_owned());
+                        }
+                    }
+                    let external_file_hashes = Cache::hash_included_files(&disc.included_files);
+                    shared_cache.store_inlined_deps(
+                        &key,
+                        crate::cache::InlinedDepsRecord {
+                            deps: disc.includer_to_siblings.clone(),
+                            sibling_digests,
+                            external_file_hashes,
+                        },
+                    );
+                }
+                for (inc, targets) in disc.includer_to_siblings {
+                    inlined_targets.extend(targets.iter().cloned());
+                    inlined_by_includer.entry(inc).or_default().extend(targets);
+                }
+            }
+        }
+        ssa_compiler.seed_inlined_sources(
+            ws,
+            &ssa_cfg.target_triple,
+            ssa_cfg.sysroot.as_deref(),
+            ssa_cfg.freestanding,
+            &inlined_targets,
+            shared_state.as_deref(),
+        );
+    }
+    let inlined_sources = Arc::new(inlined_targets);
+    let inlined_by_includer_arc = Arc::new(inlined_by_includer);
     let mut dep_interfaces: BTreeMap<String, String> = BTreeMap::new();
     let mut verified_mods: Vec<SsaModule<Verified>> = Vec::new();
+    let mut salsa_stale_recompiled = false;
 
     struct SsaUnitJob {
         module_id: String,
@@ -1032,7 +1164,15 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             let src_input = state.sources_by_id[&mid];
             if let Some(mod_snap) = units_arc.get(&mid) {
                 let unit_inlined_files = unit_inlined_subset(mod_snap, &inlined_sources);
-                let packed = pack_ssa_unit_bytes(ws, mod_snap, &my_dep_ifaces, &unit_inlined_files);
+                let unit_inlined_deps =
+                    unit_inlined_deps_subset(mod_snap, &inlined_by_includer_arc, &ws_file_digests);
+                let packed = pack_ssa_unit_bytes(
+                    ws,
+                    mod_snap,
+                    &my_dep_ifaces,
+                    &unit_inlined_files,
+                    &unit_inlined_deps,
+                );
                 if src_input.bytes(&state.db) != &packed {
                     use utiny_db::Setter;
                     src_input.set_bytes(&mut state.db).to(packed);
@@ -1050,6 +1190,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             module_deps: Arc::clone(&deps_arc),
             dep_interfaces: dep_interfaces.clone(),
             inlined_sources: Arc::clone(&inlined_sources),
+            inlined_by_includer: Arc::clone(&inlined_by_includer_arc),
             profile: profile.to_owned(),
             ssa_cfg: ssa_cfg.clone(),
             mode,
@@ -1121,6 +1262,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                     .get(&mid)
                     .is_none_or(|rec| crate::cache::included_files_fresh(&rec.included_hashes));
                 if !last_fresh {
+                    salsa_stale_recompiled = true;
                     if let (Some(ssa_compiler), Some(mod_snap)) =
                         (frontend.as_ssa_unit_compiler(), units_arc.get(&mid))
                     {
@@ -1271,7 +1413,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     }
 
     state.hooks.set_ctx(None);
-    if mode == CacheMode::Default && !total_bag.has_errors() {
+    if mode == CacheMode::Default && !total_bag.has_errors() && !salsa_stale_recompiled {
         if let Ok(mut slot) = shared_cache.salsa_slot.lock() {
             *slot = Some(state);
         }
@@ -1576,13 +1718,13 @@ type UnitSchedule = (
 fn build_unit_schedule(
     frontend: &dyn LanguageFrontend,
     ws: &WorkspaceSnapshot,
-    dep_graph: FrontendDependencyGraph,
+    module_deps: BTreeMap<String, Vec<String>>,
     total_bag: &mut DiagnosticBag,
 ) -> Option<UnitSchedule> {
     // Build canonical compilation units according to frontend granularity (`PerModule` vs `PerFile`)
     match frontend.unit_granularity() {
         UnitGranularity::PerFile => Some(per_file_schedule(ws)),
-        UnitGranularity::PerModule => per_module_schedule(ws, dep_graph, total_bag),
+        UnitGranularity::PerModule => per_module_schedule(ws, module_deps, total_bag),
     }
 }
 
@@ -1626,7 +1768,7 @@ fn per_file_schedule(ws: &WorkspaceSnapshot) -> UnitSchedule {
 
 fn per_module_schedule(
     ws: &WorkspaceSnapshot,
-    dep_graph: FrontendDependencyGraph,
+    module_deps: BTreeMap<String, Vec<String>>,
     total_bag: &mut DiagnosticBag,
 ) -> Option<UnitSchedule> {
     let mut map = BTreeMap::new();
@@ -1635,7 +1777,7 @@ fn per_module_schedule(
         mod_nodes.insert(m.module_id.clone());
         map.insert(m.module_id.clone(), m.clone());
     }
-    let cycles = find_cycles(&mod_nodes, &dep_graph.module_deps);
+    let cycles = find_cycles(&mod_nodes, &module_deps);
     if !cycles.is_empty() {
         for cyc in &cycles {
             let mut diag = Diagnostic::project_config(
@@ -1649,8 +1791,8 @@ fn per_module_schedule(
         }
         return None;
     }
-    let layers = topo_layers_deps_first(&mod_nodes, &dep_graph.module_deps);
-    Some((map, layers, dep_graph.module_deps))
+    let layers = topo_layers_deps_first(&mod_nodes, &module_deps);
+    Some((map, layers, module_deps))
 }
 
 // --- unit ---
@@ -2072,6 +2214,7 @@ mod tests {
             module_deps: Arc::new(BTreeMap::new()),
             dep_interfaces: BTreeMap::new(),
             inlined_sources: Arc::new(BTreeSet::new()),
+            inlined_by_includer: Arc::new(BTreeMap::new()),
             profile: "c11/0.3".to_owned(),
             ssa_cfg: SsaBuildConfig {
                 target_triple: triple.clone(),

@@ -4,4 +4,5 @@
 
 pub mod adapters;
 pub mod c11;
+pub mod c_v2;
 pub mod preproc;

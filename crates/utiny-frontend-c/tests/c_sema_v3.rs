@@ -254,8 +254,14 @@ int f(void) {
 "#;
     let unit = check_src(src, CStandard::C11);
     let codes = error_codes(&unit);
-    assert_eq!(codes.len(), 3, "got: {:#?}", unit.diagnostics.items());
-    assert!(codes.iter().all(|&c| c == "E-C-TYPE"));
+    assert_eq!(
+        codes,
+        vec![
+            "E-TYPE-CONST-WRITE",
+            "E-TYPE-ATOMIC-INVALID",
+            "E-TYPE-RESTRICT-NON-PTR",
+        ]
+    );
 }
 
 #[test]
@@ -402,10 +408,10 @@ fn test_v2_c_sema_08_tentative_definitions() {
 fn test_v2_c_sema_09_empty_structs_std_vs_gnu() {
     let src = "struct Empty {}; _Static_assert(sizeof(struct Empty) == 0, \"zero size\");";
     let strict_c11 = check_src("struct Empty {};", CStandard::C11);
-    assert_eq!(error_codes(&strict_c11), vec!["E-C-TYPE"]);
+    assert_eq!(error_codes(&strict_c11), vec!["E-TYPE-EMPTY-STRUCT"]);
 
     let strict_c23 = check_src("struct Empty {};", CStandard::C23);
-    assert_eq!(error_codes(&strict_c23), vec!["E-C-TYPE"]);
+    assert_eq!(error_codes(&strict_c23), vec!["E-TYPE-EMPTY-STRUCT"]);
 
     let gnu11 = check_ok(src, CStandard::Gnu11);
     let rid = gnu11.record_id(0).expect("Empty record");
@@ -1098,7 +1104,7 @@ void f(void) {
         CStandard::Gnu11,
     );
     assert!(
-        error_codes(&bad_choose).contains(&"E-C-TYPE"),
+        error_codes(&bad_choose).contains(&"E-TYPE-CONST-WRITE"),
         "assign to const via __builtin_choose_expr must error"
     );
 
@@ -1107,7 +1113,7 @@ void f(void) {
         CStandard::Gnu11,
     );
     assert!(
-        error_codes(&bad_generic).contains(&"E-C-TYPE"),
+        error_codes(&bad_generic).contains(&"E-TYPE-CONST-WRITE"),
         "assign to const via _Generic must error"
     );
 

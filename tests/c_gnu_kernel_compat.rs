@@ -172,7 +172,7 @@ fn empty_struct_still_rejected_in_c11() {
     ]
     .join("\n");
     let err = build(&p, "c11/0.3", &src).expect_err("must fail");
-    assert!(err.contains("E-C-TYPE"), "unexpected: {err}");
+    assert!(err.contains("E-TYPE-EMPTY-STRUCT"), "unexpected: {err}");
 }
 
 /// `char _f[20 - 2*sizeof(long) - sizeof(int)];` — expression array

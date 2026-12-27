@@ -57,7 +57,7 @@ fn struct_group_invocation_spans_conditional_group() {
     let p = TempProject::new("ifdef");
     let src = [
         "#include <stdio.h>",
-        "#define GROUP(TAG, MEMBERS...) struct TAG { MEMBERS }",
+        "#define GROUP(TAG, MEMBERS...) struct { MEMBERS }",
         "struct packet {",
         "\tGROUP(headers,",
         "#ifdef CONFIG_WIDE",
@@ -87,7 +87,7 @@ fn struct_group_invocation_spans_if_elif_chain() {
     let src = [
         "#include <stdio.h>",
         "#define LEVEL 2",
-        "#define PICK(MEMBERS...) struct chosen { MEMBERS }",
+        "#define PICK(MEMBERS...) struct { MEMBERS }",
         "struct s {",
         "\tPICK(",
         "#if LEVEL == 1",
@@ -119,7 +119,7 @@ fn struct_group_invocation_spans_over_hundred_lines() {
     let p = TempProject::new("wide");
     let mut src: Vec<String> = vec![
         "#include <stdio.h>".into(),
-        "#define GROUP(TAG, MEMBERS...) struct TAG { MEMBERS }".into(),
+        "#define GROUP(TAG, MEMBERS...) struct { MEMBERS }".into(),
         "struct wide {".into(),
         "\tGROUP(headers,".into(),
     ];
@@ -153,7 +153,7 @@ fn struct_group_invocation_spans_nested_conditionals() {
     let p = TempProject::new("nested");
     let src = [
         "#include <stdio.h>",
-        "#define GROUP(TAG, MEMBERS...) struct TAG { MEMBERS }",
+        "#define GROUP(TAG, MEMBERS...) struct { MEMBERS }",
         "#define OUTER_ON 1",
         "struct r {",
         "\tGROUP(inner,",

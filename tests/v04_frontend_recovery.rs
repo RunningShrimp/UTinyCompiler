@@ -15,9 +15,10 @@ use utiny_driver::workspace::ProjectInput;
 use utiny_frontends::go1;
 use utiny_frontends::registry::{CFrontend, FrontendRegistry, ensure_builtin_registered};
 use utiny_frontends::spi::{
-    CompilationMode, FrontendProgram, ProjectCompileContext, UnitCompileContext,
+    CompilationMode, FrontendProgram, ProjectCompileContext, SsaUnitCompileContext,
 };
-use utiny_ir::v2::{link_modules_v2, verify_ir_v2, verify_module_ir_v2};
+use utiny_ir::ssa::link_ssa_modules;
+use utiny_ir::v2::verify_ir_v2;
 
 struct TempProject(PathBuf);
 
@@ -251,7 +252,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         );
     }
 
-    // 5. c11/0.3 (ModularV2: prepare_unit_key + compile_unit + verify_module_ir_v2 + link_modules_v2)
+    // 5. c11/0.3 (ModularSsaV3: prepare_ssa_unit_key + compile_ssa_unit + link_ssa_modules)
     {
         let p = TempProject::new("mig-c11v3");
         p.write("inc/api.h", "#pragma once\nint double_val(int x);\n");
@@ -281,50 +282,44 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             .capture_workspace()
             .unwrap();
         let fe = reg.get("c11/0.3").unwrap();
+        let ssa_compiler = fe
+            .as_ssa_unit_compiler()
+            .expect("c11/0.3 must implement SsaUnitCompiler");
+        let target_triple = "x86_64-unknown-linux-gnu";
         let dep_ifaces = BTreeMap::new();
-        let dep_exports = BTreeMap::new();
         let mut verified_mods = Vec::new();
         for m in &ws.modules {
-            let key = fe
-                .as_unit_compiler()
-                .unwrap()
-                .prepare_unit_key(&ws, m, &dep_ifaces)
-                .expect("prepare unit key");
-            assert!(key.source_digest.starts_with("sha256:"));
-            let unit_out = fe
-                .as_unit_compiler()
-                .unwrap()
-                .compile_unit(&UnitCompileContext {
-                    workspace: &ws,
-                    module: m,
-                    target: "native",
-                    snapshot_id: &ws.snapshot.id,
-                    dep_interfaces: &dep_ifaces,
-                    dep_exports: &dep_exports,
-                    collect_facts: true,
-                    limits: DiagnosticLimits::default(),
-                });
+            let key = ssa_compiler
+                .prepare_ssa_unit_key(&ws, m, target_triple, None, &dep_ifaces)
+                .expect("prepare ssa unit key");
+            assert!(key.source_digest.starts_with("blake3:"));
+            let unit_out = ssa_compiler.compile_ssa_unit(&SsaUnitCompileContext {
+                workspace: &ws,
+                module: m,
+                target_triple,
+                sysroot: None,
+                freestanding: false,
+                snapshot_id: &ws.snapshot.id,
+                dep_interfaces: &dep_ifaces,
+                shared_state: None,
+                limits: DiagnosticLimits::default(),
+            });
             assert!(
                 unit_out.diagnostics.is_empty(),
                 "{:?}",
                 unit_out.diagnostics.items()
             );
-            let mod_ir = unit_out.module_ir.expect("module ir");
-            let vmod = verify_module_ir_v2(mod_ir).expect("verify module");
+            let vmod = unit_out.module.expect("verified ssa module");
             verified_mods.push(vmod);
         }
-        let stdlib_libs = fe.stdlib_archives(&ws);
-        let linked = link_modules_v2(
-            "c11/0.3",
-            "native",
-            &ws.snapshot.id,
-            fe.entry_symbol(),
-            &verified_mods,
-            &stdlib_libs,
-        )
-        .expect("link c11/0.3");
+        let linked = link_ssa_modules("c11-v3-mig", &verified_mods).expect("link c11/0.3 ssa");
+        let program = utiny_compiler::CompiledProgram::V3 {
+            module: linked,
+            snapshot_id: ws.snapshot.id.clone(),
+            target: "native".to_owned(),
+        };
         assert_eq!(
-            native_oracle::run_verified_ir_native(&linked, None, &[], true)
+            native_oracle::run_compiled_program_native(&program, None, &[], true)
                 .unwrap()
                 .values,
             vec![native_oracle::ScalarVal::Int {
@@ -764,7 +759,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
         assert_eq!(sug.replacement, ";");
     }
 
-    // 2. C11V3Frontend::compile_unit attaches macro_definition related span on expanded error
+    // 2. c11/0.3 SsaUnitCompiler::compile_ssa_unit attaches macro_definition related span on expanded error
     {
         let p = TempProject::new("c11-mac-unit");
         p.write(
@@ -781,21 +776,21 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
             .unwrap();
         let fe = reg.get("c11/0.3").unwrap();
         let dep_ifaces = BTreeMap::new();
-        let dep_exports = BTreeMap::new();
         let unit_out = fe
-            .as_unit_compiler()
-            .unwrap()
-            .compile_unit(&UnitCompileContext {
+            .as_ssa_unit_compiler()
+            .expect("c11/0.3 must implement SsaUnitCompiler")
+            .compile_ssa_unit(&SsaUnitCompileContext {
                 workspace: &ws,
                 module: &ws.modules[0],
-                target: "native",
+                target_triple: "x86_64-unknown-linux-gnu",
+                sysroot: None,
+                freestanding: false,
                 snapshot_id: &ws.snapshot.id,
                 dep_interfaces: &dep_ifaces,
-                dep_exports: &dep_exports,
-                collect_facts: false,
+                shared_state: None,
                 limits: DiagnosticLimits::default(),
             });
-        assert!(unit_out.module_ir.is_none());
+        assert!(unit_out.module.is_none());
         assert!(!unit_out.diagnostics.is_empty());
         assert!(
             unit_out.diagnostics.items()[0]

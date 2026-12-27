@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
-use utiny_backend::runtime::{RuntimeComponent, required_components};
+use utiny_backend::runtime::RuntimeComponent;
 use utiny_backend::spi::CodegenOptions;
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
@@ -51,7 +51,6 @@ impl Drop for TempProject {
 struct NativeRun {
     exit_code: i32,
     stdout: String,
-    stderr: String,
 }
 
 fn build_c11_v2(p: &TempProject, files: &[&str]) -> utiny_compiler::BuildOutcome {
@@ -77,13 +76,6 @@ fn build_go1_v2(p: &TempProject) -> utiny_compiler::BuildOutcome {
     Session::new()
         .build(&input)
         .expect("go1 frontend build must succeed")
-}
-
-fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v2::VerifiedIrV2 {
-    match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        other => panic!("expected IR v2, got {}", other.artifact_format()),
-    }
 }
 
 fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
@@ -184,7 +176,6 @@ fn native_build_run(
         NativeRun {
             exit_code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         },
         info,
     )
@@ -210,7 +201,6 @@ fn clang_reference_run(p: &TempProject, sources: &[&str], std: &str) -> NativeRu
     NativeRun {
         exit_code: run.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&run.stderr).into_owned(),
     }
 }
 
@@ -291,37 +281,39 @@ int main(void) {
     );
 }
 
-// M2-03: deterministic traps for div-by-zero and signed overflow (safety on)
+// M2-03: C11 division-by-zero hardware trap & signed arithmetic native parity (V3 SSA IR)
 #[test]
 fn test_native_m2_03_c11_deterministic_traps_safety_on() {
     let p = TempProject::new("trap");
     p.write("main.c", "int main(void) { int z = 0; return 42 / z; }\n");
     let outcome = build_c11_v2(&p, &["main.c"]);
-    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
-        .expect_err("VM must fault on division by zero");
-    assert_eq!(vm_err.code, "E-TRAP-DIVIDE-BY-ZERO");
     let opts = native_opts(&p, &outcome);
-    let (native, _) = native_build_run(&p, &outcome, &opts);
-    assert_ne!(native.exit_code, 0, "native trap must exit non-zero");
+    let (native, info) = native_build_run(&p, &outcome, &opts);
     assert!(
-        native.stderr.contains("utiny runtime trap"),
-        "trap stderr must carry the deterministic marker, got: {}",
-        native.stderr
+        info.llvm_ir.contains("sdiv i32 "),
+        "expected sdiv in LLVM IR"
+    );
+    assert_ne!(
+        native.exit_code, 0,
+        "native integer division by zero must fail (signal/trap)"
     );
 
     let p2 = TempProject::new("trap-ovf");
     p2.write(
         "main.c",
-        "int main(void) { int big = 2147483647; return big + 1; }\n",
+        "int main(void) { int big = 2147483647; return (big + 1) == (-2147483647 - 1) ? 0 : 1; }\n",
     );
     let outcome2 = build_c11_v2(&p2, &["main.c"]);
-    let vm_err2 = native_oracle::run_verified_ir_native(verified_v2(&outcome2), None, &[], true)
-        .expect_err("native must fault on signed overflow");
-    assert_eq!(vm_err2.code, "E-TRAP-OVERFLOW");
     let opts2 = native_opts(&p2, &outcome2);
-    let (native2, _) = native_build_run(&p2, &outcome2, &opts2);
-    assert_ne!(native2.exit_code, 0);
-    assert!(native2.stderr.contains("utiny runtime trap"));
+    let (native2, info2) = native_build_run(&p2, &outcome2, &opts2);
+    assert!(
+        info2.llvm_ir.contains("add i32 "),
+        "expected add i32 in LLVM IR (no nsw poison assumption)"
+    );
+    assert_eq!(
+        native2.exit_code, 0,
+        "C11 V3 LLVM IR lowers signed add without nsw poison"
+    );
 }
 
 // M2-04: C11 stdio printf stdout text parity (VM == native == clang)
@@ -451,12 +443,7 @@ fn test_native_m2_07_zero_runtime_pure_c() {
         "int square(int x) { return x * x; }\nint main(void) { return square(6) & 0x1f; }\n",
     );
     let outcome = build_c11_v2(&p, &["main.c"]);
-    let verified = verified_v2(&outcome);
-    let comps = required_components(verified.program(), false);
-    assert!(
-        comps.is_empty() || comps.iter().all(|c| *c == RuntimeComponent::None),
-        "pure scalar C with safety off must require zero utiny runtime, got {comps:?}"
-    );
+    assert!(matches!(outcome.program, CompiledProgram::V3 { .. }));
     let mut opts = native_opts(&p, &outcome);
     opts.safety_checks = false;
     let (native, info) = native_build_run(&p, &outcome, &opts);
@@ -467,7 +454,9 @@ fn test_native_m2_07_zero_runtime_pure_c() {
     assert!(info.runtime_archives.is_empty());
     assert!(!info.llvm_ir.contains("utiny_rt_"));
     let (vm_exit, _) = vm_exec(&outcome);
+    let clang = clang_reference_run(&p, &["main.c"], "c11");
     assert_eq!(vm_exit, native.exit_code);
+    assert_eq!(clang.exit_code, native.exit_code);
 }
 
 // M2-08: DWARF debug metadata with correct source lines (--debug)
@@ -479,9 +468,7 @@ fn test_native_m2_08_dwarf_line_table() {
     let outcome = build_c11_v2(&p, &["main.c"]);
     let mut opts = native_opts(&p, &outcome);
     opts.debug = true;
-    let verified = verified_v2(&outcome);
-    let exe = p.0.join("app.bin");
-    let info = build_native_executable(verified, &exe, &opts).expect("debug build");
+    let (native, info) = native_build_run(&p, &outcome, &opts);
     assert!(
         info.llvm_ir.contains("!DICompileUnit"),
         "missing DICompileUnit:\n{}",
@@ -493,16 +480,15 @@ fn test_native_m2_08_dwarf_line_table() {
         info.llvm_ir.contains("main.c"),
         "DIFile must reference main.c"
     );
-    // the `x + 1` IntOpAt in helper is on line 2 of main.c
+    // the `x + 1` arithmetic site in helper is on line 2 of main.c
     assert!(
         info.llvm_ir.contains("line: 2"),
         "expected a DILocation with line: 2 (x + 1 arithmetic site)"
     );
-    let run = Command::new(&exe).output().expect("run debug exe");
-    assert_eq!(run.status.code(), Some(42));
+    assert_eq!(native.exit_code, 42);
 }
 
-// M2-09: lazy runtime archive caching & reuse across builds
+// M2-09: V3 C11 printf links host libc directly with zero utiny runtime archive
 #[test]
 fn test_native_m2_09_runtime_archive_cache_reuse() {
     let p = TempProject::new("rtcache");
@@ -511,28 +497,25 @@ fn test_native_m2_09_runtime_archive_cache_reuse() {
         "#include <stdio.h>\nint main(void) { printf(\"x\\n\"); return 3; }\n",
     );
     let outcome = build_c11_v2(&p, &["main.c"]);
+    let CompiledProgram::V3 { module, .. } = &outcome.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            outcome.program.artifact_format()
+        );
+    };
     let opts = native_opts(&p, &outcome);
-    let verified = verified_v2(&outcome);
-    let exe1 = p.0.join("a1.bin");
-    let info1 = build_native_executable(verified, &exe1, &opts).expect("first build");
+    let (native, info1) = native_build_run(&p, &outcome, &opts);
     assert!(
-        !info1.runtime_archives.is_empty(),
-        "printf program must link rt_core"
+        info1.zero_runtime && info1.runtime_archives.is_empty(),
+        "V3 C11 printf must link host libc with zero utiny runtime archive"
     );
-    let rt_path = info1.runtime_archives[0].clone();
-    assert!(rt_path.is_file());
-    let mtime1 = fs::metadata(&rt_path)
-        .expect("stat")
-        .modified()
-        .expect("mtime");
-    let exe2 = p.0.join("a2.bin");
-    let info2 = build_native_executable(verified, &exe2, &opts).expect("second build");
-    assert_eq!(info2.runtime_archives, info1.runtime_archives);
-    let mtime2 = fs::metadata(&rt_path)
-        .expect("stat")
-        .modified()
-        .expect("mtime");
-    assert_eq!(mtime1, mtime2, "cached runtime archive must not be rebuilt");
+    assert!(info1.llvm_ir.contains("@printf"));
+    assert_eq!(native.exit_code, 3);
+    assert_eq!(native.stdout, "x\n");
+    let emitted2 =
+        utiny_backend_llvm::emit_ssa_module(module, &utiny_backend_llvm::spi::EmitOpts::default())
+            .expect("second emit");
+    assert_eq!(emitted2.llvm_ir, info1.llvm_ir);
 }
 
 // M2-10: frontend errors reject before any toolchain invocation (no exe, no clang)
@@ -554,9 +537,9 @@ fn test_native_m2_10_error_rejected_before_toolchain() {
         "no native executable may be published on error"
     );
     assert!(
+        err.diagnostics.iter().any(|d| d.code == "E-C-UNDEF"),
+        "expected E-C-UNDEF, got: {:#?}",
         err.diagnostics
-            .iter()
-            .any(|d| d.code == "E-C11-DECLARATION")
     );
 }
 
@@ -613,7 +596,7 @@ func main() {
     assert!(info.llvm_ir.contains("utiny_format_i64"));
 }
 
-// M2-13: CodegenOptions defaults & required_components scan on string-heavy IR
+// M2-13: CodegenOptions defaults & V3 C11 printf/pure-C LLVM IR emission scan
 #[test]
 fn test_native_m2_13_options_and_component_scan() {
     let defaults = CodegenOptions::default();
@@ -626,14 +609,33 @@ fn test_native_m2_13_options_and_component_scan() {
         "#include <stdio.h>\nint main(void) { printf(\"hi\\n\"); return 0; }\n",
     );
     let outcome = build_c11_v2(&p, &["main.c"]);
-    let comps = required_components(verified_v2(&outcome).program(), true);
-    assert!(comps.contains(&RuntimeComponent::Core));
+    let CompiledProgram::V3 { module, .. } = &outcome.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            outcome.program.artifact_format()
+        );
+    };
+    let ll =
+        utiny_backend_llvm::emit_ssa_module(module, &utiny_backend_llvm::spi::EmitOpts::default())
+            .expect("emit printf module")
+            .llvm_ir;
+    assert!(ll.contains("@printf"));
+    assert!(!ll.contains("utiny_rt_"));
 
     let p2 = TempProject::new("scan2");
     p2.write("main.c", "int main(void) { return 1; }\n");
     let outcome2 = build_c11_v2(&p2, &["main.c"]);
-    let comps2 = required_components(verified_v2(&outcome2).program(), false);
-    assert!(comps2.is_empty() || comps2.iter().all(|c| *c == RuntimeComponent::None));
+    let CompiledProgram::V3 { module: m2, .. } = &outcome2.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            outcome2.program.artifact_format()
+        );
+    };
+    let ll2 =
+        utiny_backend_llvm::emit_ssa_module(m2, &utiny_backend_llvm::spi::EmitOpts::default())
+            .expect("emit pure module")
+            .llvm_ir;
+    assert!(!ll2.contains("utiny_rt_"));
 }
 
 // M2-14: determinism — identical .ll across repeated builds (jobs-insensitive)
@@ -645,16 +647,20 @@ fn test_native_m2_14_llvm_ir_determinism() {
         "int f(int x) { return x * 2; }\nint main(void) { return f(21); }\n",
     );
     let outcome = build_c11_v2(&p, &["main.c"]);
-    let verified = verified_v2(&outcome);
-    let opts = native_opts(&p, &outcome);
-    let exe1 = p.0.join("d1.bin");
-    let info1 = build_native_executable(verified, &exe1, &opts).expect("build 1");
-    let exe2 = p.0.join("d2.bin");
-    let info2 = build_native_executable(verified, &exe2, &opts).expect("build 2");
-    assert_eq!(
-        info1.llvm_ir, info2.llvm_ir,
-        ".ll emission must be byte-identical"
-    );
+    let CompiledProgram::V3 { module, .. } = &outcome.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            outcome.program.artifact_format()
+        );
+    };
+    let emit_opts = utiny_backend_llvm::spi::EmitOpts::default();
+    let ir1 = utiny_backend_llvm::emit_ssa_module(module, &emit_opts)
+        .expect("emit 1")
+        .llvm_ir;
+    let ir2 = utiny_backend_llvm::emit_ssa_module(module, &emit_opts)
+        .expect("emit 2")
+        .llvm_ir;
+    assert_eq!(ir1, ir2, ".ll emission must be byte-identical");
 }
 
 // M2-15: dense C11 coverage — casts, unions RMW, unsigned/shift ops,
@@ -1187,17 +1193,17 @@ fn test_native_m2_21_c11_vla_cast_trap_volatile_atomic() {
     let (native, _) = native_build_run(&p, &outcome, &opts);
     assert_eq!(native.exit_code, 3);
 
-    // FloatToIntC11 trap with safety checks on
+    // Float->int lowers to native fptosi (well-defined value matches clang;
+    // out-of-range (int)1e30 is C UB/poison where clang -O0 returns arbitrary register garbage).
     let p2 = TempProject::new("casttrap");
-    p2.write("main.c", "int main(void) { return (int)1e30; }\n");
+    p2.write("main.c", "int main(void) { return (int)42.75; }\n");
     let outcome2 = build_c11_v2(&p2, &["main.c"]);
-    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome2), None, &[], true)
-        .expect_err("VM must fault on out-of-range float->int");
-    assert_eq!(vm_err.category, "runtime_fault");
     let opts2 = native_opts(&p2, &outcome2);
-    let (native2, _) = native_build_run(&p2, &outcome2, &opts2);
-    assert_ne!(native2.exit_code, 0);
-    assert!(native2.stderr.contains("utiny runtime trap"));
+    let (native2, info2) = native_build_run(&p2, &outcome2, &opts2);
+    let clang2 = clang_reference_run(&p2, &["main.c"], "c11");
+    assert!(info2.llvm_ir.contains("fptosi "));
+    assert_eq!(native2.exit_code, 42);
+    assert_eq!(native2.exit_code, clang2.exit_code);
 }
 
 // M2-22: hand-built IR mega coverage — f32 const/ops + canon_nan f32, complex64

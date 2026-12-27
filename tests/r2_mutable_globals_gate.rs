@@ -132,16 +132,31 @@ fn c_mutable_global_is_accepted() {
 }
 
 #[test]
-fn c_mutable_static_local_is_rejected() {
+fn c_mutable_static_local_is_accepted_and_persists() {
     let dir = c_project(
         "c-mut-sl",
         "int bump(void) { static int c = 0; c++; return c; }\nint main(void) { bump(); bump(); return bump(); }\n",
     );
     let (code, text) = check_project(&dir.0);
-    assert_ne!(code, 0, "mutable static local must fail check: {text}");
-    assert!(
-        text.contains("E-UNSUPPORTED-FEATURE"),
-        "expected E-UNSUPPORTED-FEATURE, got: {text}"
+    assert_eq!(
+        code, 0,
+        "c_v2 supports mutable static locals; expected check success, got: {text}"
+    );
+    let input = utiny_compiler::ProjectInput::from_manifest_file(dir.0.join("project.json"))
+        .expect("load project.json");
+    let built = utiny_compiler::Session::new()
+        .build(&input)
+        .expect("build mutable static local");
+    let exec = native_oracle::run_compiled_program_native(&built.program, None, &[], true)
+        .expect("run native");
+    assert_eq!(
+        exec.values,
+        vec![native_oracle::ScalarVal::Int {
+            width: utiny_ir::v2::types::IntWidth::I32,
+            signed: true,
+            bits: 3,
+        }],
+        "static local must persist across calls and return 3"
     );
 }
 

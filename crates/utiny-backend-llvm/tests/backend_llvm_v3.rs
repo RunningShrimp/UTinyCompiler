@@ -2345,15 +2345,15 @@ fn test_v2_backend_v3_alloca_dyn_memmove_va_module_asm_path_and_header_dedup() {
         "missing memmove call:\n{ir}"
     );
     assert!(
-        ir.contains("declare void @llvm.va_start.p0(ptr)"),
+        ir.contains("declare void @llvm.va_start(ptr)"),
         "missing va_start decl:\n{ir}"
     );
     assert!(
-        ir.contains("declare void @llvm.va_end.p0(ptr)"),
+        ir.contains("declare void @llvm.va_end(ptr)"),
         "missing va_end decl:\n{ir}"
     );
     assert!(
-        ir.contains("declare void @llvm.va_copy.p0(ptr, ptr)"),
+        ir.contains("declare void @llvm.va_copy(ptr, ptr)"),
         "missing va_copy decl:\n{ir}"
     );
     assert!(

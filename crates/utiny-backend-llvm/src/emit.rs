@@ -1454,13 +1454,13 @@ impl<'a> ModuleEmitter<'a> {
                 match op {
                     VaOp::Start => {
                         self.intrinsics
-                            .insert("declare void @llvm.va_start.p0(ptr)".to_owned());
-                        let _ = writeln!(out, "  call void @llvm.va_start.p0(ptr {ap_v}){dbg}");
+                            .insert("declare void @llvm.va_start(ptr)".to_owned());
+                        let _ = writeln!(out, "  call void @llvm.va_start(ptr {ap_v}){dbg}");
                     }
                     VaOp::End => {
                         self.intrinsics
-                            .insert("declare void @llvm.va_end.p0(ptr)".to_owned());
-                        let _ = writeln!(out, "  call void @llvm.va_end.p0(ptr {ap_v}){dbg}");
+                            .insert("declare void @llvm.va_end(ptr)".to_owned());
+                        let _ = writeln!(out, "  call void @llvm.va_end(ptr {ap_v}){dbg}");
                     }
                     VaOp::Copy => {
                         let Some(src_id) = src else {
@@ -1472,10 +1472,10 @@ impl<'a> ModuleEmitter<'a> {
                         };
                         let src_v = self.val_str(vals, *src_id);
                         self.intrinsics
-                            .insert("declare void @llvm.va_copy.p0(ptr, ptr)".to_owned());
+                            .insert("declare void @llvm.va_copy(ptr, ptr)".to_owned());
                         let _ = writeln!(
                             out,
-                            "  call void @llvm.va_copy.p0(ptr {ap_v}, ptr {src_v}){dbg}"
+                            "  call void @llvm.va_copy(ptr {ap_v}, ptr {src_v}){dbg}"
                         );
                     }
                 }

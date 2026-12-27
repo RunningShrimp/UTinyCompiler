@@ -803,11 +803,12 @@ impl<'a> Sema<'a> {
         let mut ty = base;
         if q.is_restrict {
             if !self.types.is_ptr(ty) && !matches!(self.types.get(ty).kind, CTypeKind::Error) {
-                self.emit_type_error(
+                self.diags.push_boxed(type_error(
+                    "E-TYPE-RESTRICT-NON-PTR",
                     "`restrict` requires a pointer type",
                     span.clone(),
                     "remove `restrict` or declare a pointer type",
-                );
+                ));
             } else {
                 ty = self.types.qualify(ty, false, false, true);
             }
@@ -818,11 +819,12 @@ impl<'a> Sema<'a> {
         if q.is_atomic {
             let kind = self.types.get(ty).kind.clone();
             if matches!(kind, CTypeKind::Array { .. } | CTypeKind::Func { .. }) {
-                self.emit_type_error(
+                self.diags.push_boxed(type_error(
+                    "E-TYPE-ATOMIC-INVALID",
                     "`_Atomic` cannot qualify an array or function type",
                     span.clone(),
                     "apply `_Atomic` to a scalar, struct, union, or pointer type",
-                );
+                ));
             } else if !matches!(kind, CTypeKind::Error) {
                 let mut ct = self.types.get(ty).clone();
                 ct.is_atomic = true;
@@ -1220,11 +1222,71 @@ impl<'a> Sema<'a> {
             }
 
             if !has_any_field_decl && !self.config.standard.is_gnu() {
-                self.emit_type_error(
+                self.diags.push_boxed(type_error(
+                    "E-TYPE-EMPTY-STRUCT",
                     "empty struct/union is not permitted in strict ISO C",
                     rec.span.clone(),
                     "add at least one member or compile in GNU mode",
-                );
+                ));
+            } else {
+                let is_struct = self.types.record(rid).kind == crate::c_v2::RecordKind::Struct;
+                let mut seen_names: BTreeSet<String> = BTreeSet::new();
+                let mut named_count = 0usize;
+                let total_fields = field_inputs.len();
+                for (idx, fi) in field_inputs.iter().enumerate() {
+                    if let Some(ref fname) = fi.name {
+                        if !seen_names.insert(fname.clone()) {
+                            self.diags.push_boxed(type_error(
+                                "E-TYPE-STRUCT-FIELD",
+                                format!("duplicate member `{fname}` in struct/union"),
+                                rec.span.clone(),
+                                "rename or remove the duplicate member",
+                            ));
+                        }
+                        named_count += 1;
+                    }
+                    let unqual_ty = self.types.unqual(fi.ty);
+                    if let Some(bw) = fi.bit_width {
+                        let max_bits = match self.types.get(unqual_ty).kind {
+                            CTypeKind::Bool => 1u64,
+                            _ => self.types.sizeof(fi.ty).unwrap_or(0).saturating_mul(8),
+                        };
+                        if max_bits == 0 || u64::from(bw) > max_bits {
+                            self.diags.push_boxed(type_error(
+                                "E-TYPE-BITFIELD",
+                                format!(
+                                    "bit-field width {bw} exceeds backing type width {max_bits}"
+                                ),
+                                rec.span.clone(),
+                                format!("use a bit-field width <= {max_bits}"),
+                            ));
+                        }
+                    }
+                    let is_fam = matches!(
+                        self.types.get(unqual_ty).kind,
+                        CTypeKind::Array { len: None, .. }
+                    );
+                    if is_fam {
+                        let valid_fam = is_struct && idx + 1 == total_fields && named_count >= 2;
+                        if !valid_fam && !self.config.standard.is_gnu() {
+                            self.diags.push_boxed(type_error(
+                                "E-TYPE-FLEX-ARRAY",
+                                "flexible array member must be the last member of a struct with at least one named member",
+                                rec.span.clone(),
+                                "place the flexible array member last after at least one named member",
+                            ));
+                        }
+                    } else if !matches!(self.types.get(fi.ty).kind, CTypeKind::Error)
+                        && !self.types.is_complete(fi.ty)
+                    {
+                        self.diags.push_boxed(type_error(
+                            "E-TYPE-STRUCT-FIELD",
+                            "struct/union member has incomplete type",
+                            rec.span.clone(),
+                            "use a complete member type or a pointer to an incomplete type",
+                        ));
+                    }
+                }
             }
 
             self.types.set_record_body_with_pack(
@@ -1263,15 +1325,16 @@ impl<'a> Sema<'a> {
         spec_attrs.min_align = spec_attrs.min_align.max(spec_align);
 
         if field.declarators.is_empty() {
-            // Promote memberless nested struct/union definitions (C11 §6.7.2.1p13 + GNU struct_group).
+            // Only untagged struct/union specifiers declare anonymous members (C11 §6.7.2.1p13).
             if let CTypeKind::Record(rid) = self.types.get(base_ty).kind {
-                let _ = rid;
-                out.push(FieldLayoutInput {
-                    name: None,
-                    ty: base_ty,
-                    bit_width: None,
-                    min_align: spec_attrs.min_align,
-                });
+                if self.types.record(rid).tag.is_none() {
+                    out.push(FieldLayoutInput {
+                        name: None,
+                        ty: base_ty,
+                        bit_width: None,
+                        min_align: spec_attrs.min_align,
+                    });
+                }
             }
             return;
         }
@@ -2256,6 +2319,31 @@ impl<'a> Sema<'a> {
                     }
 
                     if is_array {
+                        if let CTypeKind::Array {
+                            elem,
+                            len: Some(arr_len),
+                        } = self.types.get(target_ty).kind
+                        {
+                            let elem_u = self.types.unqual(elem);
+                            let is_braced = matches!(item.init, Initializer::List(..));
+                            let elem_is_agg = matches!(
+                                self.types.get(elem_u).kind,
+                                CTypeKind::Array { .. } | CTypeKind::Record(_)
+                            );
+                            if cur_idx >= arr_len && (is_braced || !elem_is_agg) {
+                                self.diags.push_boxed(type_error(
+                                    "E-TYPE-ARRAY-INIT",
+                                    format!(
+                                        "excess elements in array initializer (array length is {arr_len})"
+                                    ),
+                                    item.span.clone(),
+                                    format!(
+                                        "provide at most {arr_len} element(s) or omit the array bound"
+                                    ),
+                                ));
+                                all_ok = false;
+                            }
+                        }
                         match cur_idx.checked_add(1) {
                             Some(next) => {
                                 cur_idx = next;
@@ -3371,6 +3459,16 @@ impl<'a> Sema<'a> {
                 if let CTypeKind::Ptr(pointee) = self.types.get(bt).kind {
                     self.check_member_access(pointee, field, &expr.span)
                 } else {
+                    if !matches!(self.types.get(bt).kind, CTypeKind::Error) {
+                        self.diags.push_boxed(type_error(
+                            "E-TYPE-UNKNOWN-FIELD",
+                            format!(
+                                "member access `->{field}` requires a pointer to struct or union"
+                            ),
+                            expr.span.clone(),
+                            "use `->` only on a pointer to a struct or union",
+                        ));
+                    }
                     CTypeArena::ERROR
                 }
             }
@@ -3755,6 +3853,17 @@ impl<'a> Sema<'a> {
                     }
                     t
                 } else {
+                    if matches!(
+                        operand.kind,
+                        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_)
+                    ) {
+                        self.diags.push_boxed(type_error(
+                            "E-C11-LVALUE",
+                            "cannot take the address of an rvalue",
+                            operand.span.clone(),
+                            "take the address of an addressable lvalue",
+                        ));
+                    }
                     self.check_expr_raw(operand)
                 };
                 if matches!(self.types.get(ty).kind, CTypeKind::Error) {
@@ -3765,23 +3874,36 @@ impl<'a> Sema<'a> {
             }
             UnaryOp::Deref => {
                 let ty = self.check_expr_decayed(operand);
-                if self.is_obvious_null_ptr(operand) {
-                    self.diags.push_boxed(type_error(
-                        "E-CHECK-NULL-DEREF",
-                        "dereference of null pointer",
-                        operand.span.clone(),
-                        "check that the pointer is non-null before dereferencing",
-                    ));
-                }
                 match self.types.get(ty).kind {
-                    CTypeKind::Ptr(pointee) => pointee,
+                    CTypeKind::Ptr(pointee) => {
+                        if matches!(self.types.get(pointee).kind, CTypeKind::Void) {
+                            self.diags.push_boxed(type_error(
+                                "E-TYPE-INCOMPLETE",
+                                "dereferencing pointer to incomplete type `void`",
+                                span.clone(),
+                                "cast the `void*` to a pointer to a complete object type before dereferencing",
+                            ));
+                            CTypeArena::ERROR
+                        } else {
+                            if self.is_obvious_null_ptr(operand) {
+                                self.diags.push_boxed(type_error(
+                                    "E-CHECK-NULL-DEREF",
+                                    "dereference of null pointer",
+                                    operand.span.clone(),
+                                    "check that the pointer is non-null before dereferencing",
+                                ));
+                            }
+                            pointee
+                        }
+                    }
                     CTypeKind::Error => CTypeArena::ERROR,
                     _ => {
-                        self.emit_type_error(
+                        self.diags.push_boxed(type_error(
+                            "E-TYPE-OPERATOR",
                             "indirection requires pointer operand",
                             span.clone(),
                             "dereference a pointer expression",
-                        );
+                        ));
                         CTypeArena::ERROR
                     }
                 }
@@ -3932,7 +4054,15 @@ impl<'a> Sema<'a> {
             | BinaryOp::LogOr => CTypeArena::INT,
             BinaryOp::Shl | BinaryOp::Shr => self.types.int_promote(lt),
             BinaryOp::Add => {
-                if self.types.is_ptr(lt) {
+                if self.types.is_ptr(lt) && self.types.is_ptr(rt) {
+                    self.diags.push_boxed(type_error(
+                        "E-TYPE-PTR-ARITH",
+                        "invalid operands to binary `+` (cannot add two pointers)",
+                        lhs.span.clone(),
+                        "pointer addition requires one pointer and one integer operand",
+                    ));
+                    CTypeArena::ERROR
+                } else if self.types.is_ptr(lt) {
                     lt
                 } else if self.types.is_ptr(rt) {
                     rt
@@ -4102,14 +4232,29 @@ impl<'a> Sema<'a> {
                 }
                 Some(CTypeArena::BOOL)
             }
+            "__builtin_va_start" | "__builtin_va_copy" => {
+                for (idx, a) in args.iter().enumerate() {
+                    if idx == 0 {
+                        if let ExprKind::Ident(vname) = &a.kind {
+                            let t = self.resolve_ident_mode(vname, a, false);
+                            self.set_expr_type(a, t);
+                            if let Some(&sym_id) = self.sym_scopes.lookup(vname) {
+                                self.initialized_locals.insert(sym_id);
+                                self.written_locals.insert(sym_id);
+                            }
+                            continue;
+                        }
+                    }
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::VOID)
+            }
             "__builtin_unreachable"
             | "__builtin_trap"
             | "__builtin_abort"
             | "__builtin_prefetch"
             | "__builtin_assume"
-            | "__builtin_va_start"
             | "__builtin_va_end"
-            | "__builtin_va_copy"
             | "__atomic_load"
             | "__atomic_store_n"
             | "__atomic_store"
@@ -4194,19 +4339,21 @@ impl<'a> Sema<'a> {
                 return self.types.qualify(found.ty, base_const, base_vol, false);
             }
             if self.types.record(rid).complete {
-                self.emit_type_error(
+                self.diags.push_boxed(type_error(
+                    "E-TYPE-UNKNOWN-FIELD",
                     format!("record has no member named `{field}`"),
                     span.clone(),
                     "check the field name on the struct/union definition",
-                );
+                ));
             }
             return CTypeArena::ERROR;
         }
-        self.emit_type_error(
+        self.diags.push_boxed(type_error(
+            "E-TYPE-UNKNOWN-FIELD",
             format!("member access `.{field}` requires a struct or union"),
             span.clone(),
             "use a record expression or `->` on a pointer to record",
-        );
+        ));
         CTypeArena::ERROR
     }
 
@@ -5067,7 +5214,41 @@ fn stmt_definitely_exits(stmt: &Stmt) -> bool {
         Stmt::For {
             cond: None, body, ..
         } => !stmt_has_break(body),
-        Stmt::Label(_, _, inner, _) => stmt_definitely_exits(inner),
+        Stmt::Label(_, _, inner, _) | Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+            stmt_definitely_exits(inner)
+        }
+        Stmt::Switch { body, .. } => {
+            switch_has_default(body)
+                && !stmt_has_break(body)
+                && match body.as_ref() {
+                    Stmt::Compound(items, _) => items.iter().rev().find_map(|item| match item {
+                        BlockItem::Stmt(s) => Some(stmt_definitely_exits(s)),
+                        _ => None,
+                    }),
+                    other => Some(stmt_definitely_exits(other)),
+                }
+                .unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+fn switch_has_default(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Default(..) => true,
+        Stmt::Case { stmt: inner, .. } | Stmt::Label(_, _, inner, _) => switch_has_default(inner),
+        Stmt::Compound(items, _) => items.iter().any(|item| match item {
+            BlockItem::Stmt(s) => switch_has_default(s),
+            _ => false,
+        }),
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            switch_has_default(then_branch)
+                || else_branch.as_deref().is_some_and(switch_has_default)
+        }
         _ => false,
     }
 }

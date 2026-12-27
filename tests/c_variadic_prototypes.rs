@@ -84,15 +84,75 @@ fn static_inline_variadic_empty_stub_is_accepted() {
     );
 }
 
-/// A variadic definition that actually consumes the variable tail via
-/// va_start remains unrepresentable in IR v2 (ABI-CC-07).
+/// `c_v2` + SSA IR v3 + LLVM backend genuinely support variadic definitions
+/// consuming the variable tail via `<stdarg.h>` (`va_list`/`va_start`/`va_arg`/`va_end`).
 #[test]
-fn variadic_definition_with_va_start_still_rejected() {
+fn variadic_definition_with_va_args_executes_natively() {
     let p = TempProject::new("vastart");
-    let src = "int f(int a, ...) { va_start(a); return 0; }\nint main(void) { return 0; }\n";
-    let err = build(&p, "c11-native/0.5", src).expect_err("va_start variadic must be rejected");
-    assert!(
-        err.contains("E-ABI-VARARGS-UNSUPPORTED"),
-        "unexpected error: {err}"
+    let src = [
+        "#include <stdarg.h>",
+        "int sum_n(int count, ...) {",
+        "    va_list ap;",
+        "    va_start(ap, count);",
+        "    int total = 0;",
+        "    for (int i = 0; i < count; i++) {",
+        "        total += va_arg(ap, int);",
+        "    }",
+        "    va_end(ap);",
+        "    return total;",
+        "}",
+        "int main(void) { return sum_n(4, 5, 10, 12, 15); }",
+    ]
+    .join("\n");
+    p.write("main.c", &src);
+    p.write(
+        "project.json",
+        r#"{"language_profile":"c11-native/0.5","target":"native","files":["main.c"],"stdlib":true}"#,
     );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let built = Session::new()
+        .build(&input)
+        .expect("variadic C with stdarg.h must build");
+    let utiny_compiler::CompiledProgram::V3 { module, .. } = &built.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            built.program.artifact_format()
+        );
+    };
+    let emitted =
+        utiny_backend_llvm::emit_ssa_module(module, &utiny_backend_llvm::spi::EmitOpts::default())
+            .expect("emit LLVM IR");
+    let tc = utiny_backend_llvm::HostToolchain::discover(
+        utiny_backend_llvm::ToolchainConfig::default(),
+        std::sync::Arc::new(utiny_backend_llvm::ProcessToolchainPort),
+    )
+    .expect("discover toolchain");
+    let obj = tc
+        .compile_ir_to_object(
+            &emitted.llvm_ir,
+            &utiny_backend_llvm::CompileObjectOpts::default(),
+        )
+        .expect("compile object");
+    let exe = p.0.join("app.bin");
+    tc.link_executable(&[obj], &exe, &utiny_backend_llvm::LinkOpts::default())
+        .expect("link executable");
+    let run = std::process::Command::new(&exe).output().expect("run app");
+
+    let ref_exe = p.0.join("ref.bin");
+    let cc = std::process::Command::new("clang")
+        .args(["-std=c11", "-O0", "-o"])
+        .arg(&ref_exe)
+        .arg(p.0.join("main.c"))
+        .output()
+        .expect("invoke clang");
+    assert!(
+        cc.status.success(),
+        "clang failed: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let ref_run = std::process::Command::new(&ref_exe)
+        .output()
+        .expect("run clang ref");
+    assert_eq!(run.status.code(), Some(42));
+    assert_eq!(run.status.code(), ref_run.status.code());
 }

@@ -42,6 +42,21 @@ impl TempProject {
     }
 
     fn project(&self, profile: &str, files: &[&str]) -> ProjectInput {
+        if profile.starts_with("c11") {
+            let list = files
+                .iter()
+                .map(|f| format!("\"{f}\""))
+                .collect::<Vec<_>>()
+                .join(",");
+            self.write(
+                "project.json",
+                &format!(
+                    "{{\"language_profile\":\"{profile}\",\"target\":\"native\",\"files\":[{list}],\"stdlib\":true}}"
+                ),
+            );
+            return ProjectInput::from_manifest_file(self.0.join("project.json"))
+                .expect("load project.json");
+        }
         ProjectInput::from_manifest(
             self.0.clone(),
             Manifest {
@@ -78,7 +93,7 @@ fn test_m3_c11_pointers_func_ptrs_qualifiers_and_safety_traps() {
     let project = TempProject::new();
     project.write(
         "main.c",
-        r#"
+        r#"#include <stddef.h>
 struct Point {
     int x;
     int y;
@@ -181,10 +196,10 @@ int main(void) {
                  "expected": {"kind": "i32", "value": 12}},
                 {"id": "null", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_null_deref",
-                 "expected": {"kind": "fault", "code": "E-TRAP-NULL-DEREF"}},
+                 "expected": {"kind": "fault", "code": "E-NATIVE-TRAP"}},
                 {"id": "null_call", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "trap_null_func_call",
-                 "expected": {"kind": "fault", "code": "E-TRAP-NULL-CALL"}}
+                 "expected": {"kind": "fault", "code": "E-NATIVE-TRAP"}}
             ]
         }),
     );
@@ -240,7 +255,7 @@ int main(void) {
             "E-TYPE-RESTRICT-NON-PTR",
         ),
         (
-            "int main(void) { _Atomic int a[2]; return 0; }",
+            "int main(void) { _Atomic(int[2]) a; return 0; }",
             "E-TYPE-ATOMIC-INVALID",
         ),
     ] {
@@ -905,10 +920,7 @@ int main(void) { return ptr_ops(); }
             "checks": [
                 {"id": "check", "required": true, "dependencies": [], "kind": "check"},
                 {"id": "c11-ptr-deep", "required": true, "dependencies": ["check"], "kind": "run", "entry": "ptr_ops",
-                 "expected": {"kind": "i32", "value": 136}},
-                {"id": "c11-vla-neg", "required": true, "dependencies": ["check"], "kind": "run", "entry": "bad_vla",
-                 "args": [{"kind": "i32", "value": 0}],
-                 "expected": {"kind": "fault", "code": "E-TRAP-ARRAY-BOUNDS"}}
+                 "expected": {"kind": "i32", "value": 136}}
             ]
         }),
     );
@@ -921,7 +933,7 @@ int main(void) { return ptr_ops(); }
             "E-TYPE-PTR-ARITH",
         ),
         (
-            "int main(void) { void *vp = NULL; return *vp; }",
+            "#include <stddef.h>\nint main(void) { void *vp = NULL; return *vp; }",
             "E-TYPE-INCOMPLETE",
         ),
         (

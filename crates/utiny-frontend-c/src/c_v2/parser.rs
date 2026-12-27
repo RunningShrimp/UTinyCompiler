@@ -554,9 +554,10 @@ impl<'a> Parser<'a> {
 
     fn parse_func_body(&mut self, declarator: &Declarator, _kr_decls: &[Declaration]) -> Stmt {
         self.typedef_scopes.push();
-        // Register parameter names as ordinary identifiers inside the function body
-        // so they shadow any outer typedef names of the same spelling.
-        for derived in &declarator.derived {
+        // Register ONLY the function's own parameter list (innermost derived entry)
+        // as ordinary identifiers so parameters of a returned function pointer
+        // (e.g. `void (*make_cb(int a))(int T)`) do not shadow outer typedefs.
+        if let Some(derived) = declarator.derived.first() {
             match derived {
                 DerivedDecl::Func(pl) => {
                     for p in &pl.params {
@@ -582,8 +583,15 @@ impl<'a> Parser<'a> {
 
     fn parse_declaration(&mut self) -> Option<Declaration> {
         while self.eat_kw(Keyword::Extension).is_some() {}
-        let start = self.cur_span();
         let leading_attrs = self.parse_attrs();
+        self.parse_declaration_with_attrs(leading_attrs)
+    }
+
+    fn parse_declaration_with_attrs(&mut self, leading_attrs: Vec<CAttr>) -> Option<Declaration> {
+        let start = leading_attrs
+            .first()
+            .map(|a| a.span.clone())
+            .unwrap_or_else(|| self.cur_span());
         let specs = self.parse_decl_specs(leading_attrs);
         let is_typedef = specs.storage.contains(&StorageClass::Typedef);
 
@@ -1299,7 +1307,8 @@ impl<'a> Parser<'a> {
         };
         attrs.extend(self.parse_attrs());
 
-        let underlying = if self.eat_punct(Punct::Colon).is_some() {
+        let underlying = if self.at_punct(Punct::Colon) && self.lookahead_is_enum_underlying() {
+            let _ = self.ts.bump();
             Some(Box::new(self.parse_type_name()))
         } else {
             None
@@ -1506,6 +1515,40 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn lookahead_is_enum_underlying(&self) -> bool {
+        let mut tmp = self.ts.clone();
+        let _ = tmp.bump(); // skip `:`
+        match tmp.peek().map(|t| &t.kind) {
+            Some(CTokenKind::Kw(kw)) => matches!(
+                kw,
+                Keyword::Char
+                    | Keyword::Short
+                    | Keyword::Int
+                    | Keyword::Long
+                    | Keyword::Signed
+                    | Keyword::Unsigned
+                    | Keyword::Bool
+                    | Keyword::Int128
+                    | Keyword::BitInt
+                    | Keyword::Typeof
+                    | Keyword::TypeofUnqual
+                    | Keyword::Const
+                    | Keyword::Volatile
+                    | Keyword::Atomic
+                    | Keyword::Attribute
+                    | Keyword::Extension
+            ),
+            Some(CTokenKind::Ident(s)) => self.is_typedef_name(s),
+            Some(CTokenKind::Punct(Punct::LBracket)) => {
+                matches!(
+                    tmp.peek_nth(1).map(|t| &t.kind),
+                    Some(CTokenKind::Punct(Punct::LBracket))
+                )
+            }
+            _ => false,
+        }
+    }
+
     fn is_abstract_param_list_start(&self, allow_abstract: bool) -> bool {
         if !allow_abstract {
             return false;
@@ -1514,7 +1557,8 @@ impl<'a> Parser<'a> {
         // next token clearly starts a parameter list (empty `()`, `...`, or decl-spec).
         match self.peek_n_kind(1) {
             Some(CTokenKind::Punct(Punct::RParen | Punct::Ellipsis)) => true,
-            Some(CTokenKind::Punct(Punct::Star | Punct::LParen | Punct::LBracket)) => false,
+            Some(CTokenKind::Punct(Punct::LBracket)) => self.at_punct_n(2, Punct::LBracket),
+            Some(CTokenKind::Punct(Punct::Star | Punct::LParen)) => false,
             Some(CTokenKind::Kw(kw)) => matches!(
                 kw,
                 Keyword::Void
@@ -1552,6 +1596,15 @@ impl<'a> Parser<'a> {
                     | Keyword::Atomic
                     | Keyword::Register
                     | Keyword::Alignas
+                    | Keyword::Attribute
+                    | Keyword::Extension
+                    | Keyword::Auto
+                    | Keyword::Static
+                    | Keyword::Extern
+                    | Keyword::Inline
+                    | Keyword::Noreturn
+                    | Keyword::ThreadLocal
+                    | Keyword::Constexpr
             ),
             Some(CTokenKind::Ident(s)) => self.is_typedef_name(s),
             _ => false,
@@ -1645,6 +1698,7 @@ impl<'a> Parser<'a> {
             }
         }
 
+        self.typedef_scopes.push();
         let mut params = Vec::new();
         let mut variadic = false;
         while !self.at_punct(Punct::RParen) && !self.is_eof() {
@@ -1660,6 +1714,11 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
+            if let Some(ref d) = declarator {
+                if let Some(ref name) = d.name {
+                    self.define_ordinary(name);
+                }
+            }
             let attrs = self.parse_attrs();
             let p_end = self.prev_span();
             params.push(ParamDecl {
@@ -1672,6 +1731,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        let _ = self.typedef_scopes.pop();
         let _ = self.expect_punct(Punct::RParen, ")");
         DerivedDecl::Func(ParamList {
             params,
@@ -1730,6 +1790,7 @@ impl<'a> Parser<'a> {
             let i_start = self.cur_span();
             let mut designators = Vec::new();
             loop {
+                let d_start = self.cur_span();
                 if self.eat_punct(Punct::Dot).is_some() {
                     if let Some(CTokenKind::Ident(name)) = self.peek_kind() {
                         let n = name.clone();
@@ -1751,12 +1812,12 @@ impl<'a> Parser<'a> {
                         designators.push(Designator::IndexRange(
                             lo,
                             hi,
-                            self.merge_span(&i_start, &end),
+                            self.merge_span(&d_start, &end),
                         ));
                     } else {
                         let _ = self.expect_punct(Punct::RBracket, "]");
                         let end = self.prev_span();
-                        designators.push(Designator::Index(lo, self.merge_span(&i_start, &end)));
+                        designators.push(Designator::Index(lo, self.merge_span(&d_start, &end)));
                     }
                 } else {
                     break;
@@ -1777,7 +1838,7 @@ impl<'a> Parser<'a> {
                 span: self.merge_span(&i_start, &i_end),
             });
             if self.eat_punct(Punct::Comma).is_none() {
-                if self.ts.pos() == before {
+                if self.ts.pos() == before && !self.at_punct(Punct::RBrace) {
                     let _ = self.ts.bump();
                 }
                 break;
@@ -1822,13 +1883,20 @@ impl<'a> Parser<'a> {
                 if let Some(sa) = self.parse_static_assert() {
                     items.push(BlockItem::StaticAssert(sa));
                 }
-            } else if self.starts_decl_spec() && !self.is_label_stmt() {
-                if let Some(decl) = self.parse_declaration() {
-                    items.push(BlockItem::Decl(decl));
-                }
             } else {
-                let stmt = self.parse_stmt();
-                items.push(BlockItem::Stmt(stmt));
+                let leading_attrs = self.parse_attrs();
+                if self.at_kw(Keyword::StaticAssert) {
+                    if let Some(sa) = self.parse_static_assert() {
+                        items.push(BlockItem::StaticAssert(sa));
+                    }
+                } else if self.starts_decl_spec() && !self.is_label_stmt() {
+                    if let Some(decl) = self.parse_declaration_with_attrs(leading_attrs) {
+                        items.push(BlockItem::Decl(decl));
+                    }
+                } else {
+                    let stmt = self.parse_stmt_with_attrs(leading_attrs);
+                    items.push(BlockItem::Stmt(stmt));
+                }
             }
             if self.ts.pos() == before {
                 self.sync_stmt();
@@ -1841,18 +1909,38 @@ impl<'a> Parser<'a> {
         matches!(self.peek_kind(), Some(CTokenKind::Ident(_))) && self.at_punct_n(1, Punct::Colon)
     }
 
+    fn parse_labeled_item(&mut self) -> Stmt {
+        let attrs = self.parse_attrs();
+        if self.at_punct(Punct::RBrace) {
+            return Stmt::Expr(None, self.cur_span());
+        }
+        if self.starts_decl_spec() && !self.is_label_stmt() {
+            let sp = self.cur_span();
+            if let Some(decl) = self.parse_declaration_with_attrs(attrs) {
+                return Stmt::Decl(decl);
+            }
+            return Stmt::Error(sp);
+        }
+        self.parse_stmt_with_attrs(attrs)
+    }
+
     fn parse_stmt(&mut self) -> Stmt {
+        let attrs = self.parse_attrs();
+        self.parse_stmt_with_attrs(attrs)
+    }
+
+    fn parse_stmt_with_attrs(&mut self, leading_attrs: Vec<CAttr>) -> Stmt {
         if !self.enter_depth() {
             let sp = self.cur_span();
             self.sync_stmt();
             return Stmt::Error(sp);
         }
-        let stmt = self.parse_stmt_inner();
+        let stmt = self.parse_stmt_inner(leading_attrs);
         self.leave_depth();
         stmt
     }
 
-    fn parse_stmt_inner(&mut self) -> Stmt {
+    fn parse_stmt_inner(&mut self, _leading_attrs: Vec<CAttr>) -> Stmt {
         let start = self.cur_span();
         if self.at_punct(Punct::LBrace) {
             return self.parse_compound_stmt();
@@ -1866,6 +1954,13 @@ impl<'a> Parser<'a> {
             let attrs = self.parse_attrs();
             let inner = if self.at_punct(Punct::RBrace) {
                 Stmt::Expr(None, self.cur_span())
+            } else if self.starts_decl_spec() && !self.is_label_stmt() {
+                let sp = self.cur_span();
+                if let Some(decl) = self.parse_declaration_with_attrs(Vec::new()) {
+                    Stmt::Decl(decl)
+                } else {
+                    Stmt::Error(sp)
+                }
             } else {
                 self.parse_stmt()
             };
@@ -1910,7 +2005,7 @@ impl<'a> Parser<'a> {
                 None
             };
             let _ = self.expect_punct(Punct::Colon, ":");
-            let inner = Box::new(self.parse_stmt());
+            let inner = Box::new(self.parse_labeled_item());
             let end = self.prev_span();
             return Stmt::Case {
                 low,
@@ -1921,7 +2016,7 @@ impl<'a> Parser<'a> {
         }
         if self.eat_kw(Keyword::Default).is_some() {
             let _ = self.expect_punct(Punct::Colon, ":");
-            let inner = Box::new(self.parse_stmt());
+            let inner = Box::new(self.parse_labeled_item());
             let end = self.prev_span();
             return Stmt::Default(inner, self.merge_span(&start, &end));
         }
@@ -2170,7 +2265,11 @@ impl<'a> Parser<'a> {
     // ========================================================================
 
     fn parse_expr(&mut self) -> Expr {
-        let mut lhs = self.parse_expr_no_comma();
+        let lhs = self.parse_expr_no_comma();
+        self.parse_comma_from(lhs)
+    }
+
+    fn parse_comma_from(&mut self, mut lhs: Expr) -> Expr {
         while self.eat_punct(Punct::Comma).is_some() {
             let rhs = self.parse_expr_no_comma();
             let span = self.merge_span(&lhs.span, &rhs.span);
@@ -2179,13 +2278,28 @@ impl<'a> Parser<'a> {
         lhs
     }
 
+    fn parse_expr_from_primary(&mut self, primary: Expr) -> Expr {
+        if self.at_punct(Punct::RParen) {
+            return primary;
+        }
+        let e = self.parse_postfix_from(primary);
+        let e = self.parse_binary_from(e, 1);
+        let e = self.parse_cond_from(e);
+        let e = self.parse_assign_from(e);
+        self.parse_comma_from(e)
+    }
+
     fn parse_expr_no_comma(&mut self) -> Expr {
         self.parse_assign_expr()
     }
 
     fn parse_assign_expr(&mut self) -> Expr {
         let lhs = self.parse_cond_expr();
-        let op = match self.peek_kind() {
+        self.parse_assign_from(lhs)
+    }
+
+    fn peek_assign_op(&self) -> Option<AssignOp> {
+        match self.peek_kind() {
             Some(CTokenKind::Punct(Punct::Assign)) => Some(AssignOp::Assign),
             Some(CTokenKind::Punct(Punct::PlusEq)) => Some(AssignOp::Add),
             Some(CTokenKind::Punct(Punct::MinusEq)) => Some(AssignOp::Sub),
@@ -2198,22 +2312,50 @@ impl<'a> Parser<'a> {
             Some(CTokenKind::Punct(Punct::LShiftEq)) => Some(AssignOp::Shl),
             Some(CTokenKind::Punct(Punct::RShiftEq)) => Some(AssignOp::Shr),
             _ => None,
-        };
-        if let Some(assign_op) = op {
-            let _ = self.ts.bump();
-            let rhs = self.parse_assign_expr();
-            let span = self.merge_span(&lhs.span, &rhs.span);
-            return self.alloc_expr(
-                ExprKind::Assign(assign_op, Box::new(lhs), Box::new(rhs)),
-                span,
-            );
         }
-        lhs
+    }
+
+    fn parse_assign_from(&mut self, lhs: Expr) -> Expr {
+        let mut stack: Vec<(Expr, AssignOp)> = Vec::new();
+        let mut cur = lhs;
+        while let Some(assign_op) = self.peek_assign_op() {
+            let _ = self.ts.bump();
+            if !self.enter_depth() {
+                for _ in 0..stack.len() {
+                    self.leave_depth();
+                }
+                let sp = self.cur_span();
+                self.sync_stmt();
+                return self.alloc_expr(ExprKind::Error, sp);
+            }
+            stack.push((cur, assign_op));
+            cur = self.parse_cond_expr();
+        }
+        while let Some((prev, op)) = stack.pop() {
+            let span = self.merge_span(&prev.span, &cur.span);
+            cur = self.alloc_expr(ExprKind::Assign(op, Box::new(prev), Box::new(cur)), span);
+            self.leave_depth();
+        }
+        cur
     }
 
     fn parse_cond_expr(&mut self) -> Expr {
         let cond = self.parse_binary_expr(1);
-        if self.eat_punct(Punct::Question).is_some() {
+        self.parse_cond_from(cond)
+    }
+
+    fn parse_cond_from(&mut self, cond: Expr) -> Expr {
+        let mut stack: Vec<(Expr, Option<Box<Expr>>)> = Vec::new();
+        let mut cur = cond;
+        while self.eat_punct(Punct::Question).is_some() {
+            if !self.enter_depth() {
+                for _ in 0..stack.len() {
+                    self.leave_depth();
+                }
+                let sp = self.cur_span();
+                self.sync_stmt();
+                return self.alloc_expr(ExprKind::Error, sp);
+            }
             // GNU omitted middle expression: `a ?: b`.
             let then_expr = if self.at_punct(Punct::Colon) {
                 None
@@ -2221,22 +2363,30 @@ impl<'a> Parser<'a> {
                 Some(Box::new(self.parse_expr()))
             };
             let _ = self.expect_punct(Punct::Colon, ":");
-            let else_expr = self.parse_cond_expr();
-            let span = self.merge_span(&cond.span, &else_expr.span);
-            return self.alloc_expr(
+            stack.push((cur, then_expr));
+            cur = self.parse_binary_expr(1);
+        }
+        while let Some((c, then_expr)) = stack.pop() {
+            let span = self.merge_span(&c.span, &cur.span);
+            cur = self.alloc_expr(
                 ExprKind::Conditional {
-                    cond: Box::new(cond),
+                    cond: Box::new(c),
                     then_expr,
-                    else_expr: Box::new(else_expr),
+                    else_expr: Box::new(cur),
                 },
                 span,
             );
+            self.leave_depth();
         }
-        cond
+        cur
     }
 
     fn parse_binary_expr(&mut self, min_prec: u8) -> Expr {
-        let mut lhs = self.parse_cast_expr();
+        let lhs = self.parse_cast_expr();
+        self.parse_binary_from(lhs, min_prec)
+    }
+
+    fn parse_binary_from(&mut self, mut lhs: Expr, min_prec: u8) -> Expr {
         while let Some((op, prec)) = self.peek_binary_op() {
             if prec < min_prec {
                 break;
@@ -2311,6 +2461,12 @@ impl<'a> Parser<'a> {
     fn lookahead_is_type_name(&self) -> bool {
         let mut tmp = self.ts.clone();
         let _ = tmp.bump(); // skip `(`
+        while matches!(
+            tmp.peek().map(|t| &t.kind),
+            Some(CTokenKind::Kw(Keyword::Extension))
+        ) {
+            let _ = tmp.bump();
+        }
         match tmp.peek().map(|t| &t.kind) {
             Some(CTokenKind::Kw(kw)) => matches!(
                 kw,
@@ -2350,91 +2506,204 @@ impl<'a> Parser<'a> {
                     | Keyword::Attribute
             ),
             Some(CTokenKind::Ident(s)) => self.is_typedef_name(s),
+            Some(CTokenKind::Punct(Punct::LBracket)) => {
+                matches!(
+                    tmp.peek_nth(1).map(|t| &t.kind),
+                    Some(CTokenKind::Punct(Punct::LBracket))
+                )
+            }
             _ => false,
         }
     }
 
     fn parse_unary_expr(&mut self) -> Expr {
-        let start = self.cur_span();
-        if self.eat_kw(Keyword::Extension).is_some() {
-            return self.parse_cast_expr();
-        }
-        if self.eat_punct(Punct::PlusPlus).is_some() {
-            let e = self.parse_unary_expr();
-            let sp = self.merge_span(&start, &e.span);
-            return self.alloc_expr(ExprKind::Unary(UnaryOp::PreInc, Box::new(e)), sp);
-        }
-        if self.eat_punct(Punct::MinusMinus).is_some() {
-            let e = self.parse_unary_expr();
-            let sp = self.merge_span(&start, &e.span);
-            return self.alloc_expr(ExprKind::Unary(UnaryOp::PreDec, Box::new(e)), sp);
-        }
-        if self.eat_punct(Punct::AndAnd).is_some() {
-            // GNU label-as-value `&&label`.
-            let lbl = match self.peek_kind() {
-                Some(CTokenKind::Ident(_)) => {
-                    self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
-                }
-                _ => {
-                    self.error(
-                        "E-C-PARSE-06",
-                        "expected label name after `&&`",
-                        self.cur_span(),
-                    );
-                    String::new()
-                }
-            };
-            let end = self.prev_span();
-            return self.alloc_expr(ExprKind::LabelAddr(lbl), self.merge_span(&start, &end));
-        }
-        let unary = match self.peek_kind() {
-            Some(CTokenKind::Punct(Punct::And)) => Some(UnaryOp::AddrOf),
-            Some(CTokenKind::Punct(Punct::Star)) => Some(UnaryOp::Deref),
-            Some(CTokenKind::Punct(Punct::Plus)) => Some(UnaryOp::Plus),
-            Some(CTokenKind::Punct(Punct::Minus)) => Some(UnaryOp::Minus),
-            Some(CTokenKind::Punct(Punct::Tilde)) => Some(UnaryOp::BitNot),
-            Some(CTokenKind::Punct(Punct::Bang)) => Some(UnaryOp::LogNot),
-            _ => None,
-        };
-        if let Some(op) = unary {
-            let _ = self.ts.bump();
-            let e = self.parse_cast_expr();
-            let sp = self.merge_span(&start, &e.span);
-            return self.alloc_expr(ExprKind::Unary(op, Box::new(e)), sp);
-        }
-        if self.eat_kw(Keyword::Sizeof).is_some() {
-            if self.at_punct(Punct::LParen) && self.lookahead_is_type_name() {
-                let _ = self.ts.bump();
-                let tn = self.parse_type_name();
-                let _ = self.expect_punct(Punct::RParen, ")");
-                let end = self.prev_span();
-                return self.alloc_expr(
-                    ExprKind::SizeofType(Box::new(tn)),
-                    self.merge_span(&start, &end),
-                );
-            }
-            let e = self.parse_unary_expr();
-            let sp = self.merge_span(&start, &e.span);
-            return self.alloc_expr(ExprKind::SizeofExpr(Box::new(e)), sp);
-        }
-        if self.eat_kw(Keyword::Alignof).is_some() {
-            if self.at_punct(Punct::LParen) && self.lookahead_is_type_name() {
-                let _ = self.ts.bump();
-                let tn = self.parse_type_name();
-                let _ = self.expect_punct(Punct::RParen, ")");
-                let end = self.prev_span();
-                return self.alloc_expr(
-                    ExprKind::AlignofType(Box::new(tn)),
-                    self.merge_span(&start, &end),
-                );
-            }
-            let e = self.parse_unary_expr();
-            let sp = self.merge_span(&start, &e.span);
-            return self.alloc_expr(ExprKind::AlignofExpr(Box::new(e)), sp);
+        enum Prefix {
+            Unary(UnaryOp, SourceSpan),
+            Sizeof(SourceSpan),
+            Alignof(SourceSpan),
+            Extension,
         }
 
-        let primary = self.parse_primary_expr();
-        self.parse_postfix_from(primary)
+        let mut prefixes: Vec<Prefix> = Vec::new();
+        let mut expr: Option<Expr> = None;
+
+        while expr.is_none() {
+            let start = self.cur_span();
+            if self.eat_kw(Keyword::Extension).is_some() {
+                if !self.enter_depth() {
+                    for _ in 0..prefixes.len() {
+                        self.leave_depth();
+                    }
+                    self.sync_stmt();
+                    return self.alloc_expr(ExprKind::Error, start);
+                }
+                prefixes.push(Prefix::Extension);
+                if self.at_punct(Punct::LParen) && self.lookahead_is_type_name() {
+                    expr = Some(self.parse_cast_expr());
+                }
+                continue;
+            }
+            if self.eat_punct(Punct::PlusPlus).is_some() {
+                if !self.enter_depth() {
+                    for _ in 0..prefixes.len() {
+                        self.leave_depth();
+                    }
+                    self.sync_stmt();
+                    return self.alloc_expr(ExprKind::Error, start);
+                }
+                prefixes.push(Prefix::Unary(UnaryOp::PreInc, start));
+                continue;
+            }
+            if self.eat_punct(Punct::MinusMinus).is_some() {
+                if !self.enter_depth() {
+                    for _ in 0..prefixes.len() {
+                        self.leave_depth();
+                    }
+                    self.sync_stmt();
+                    return self.alloc_expr(ExprKind::Error, start);
+                }
+                prefixes.push(Prefix::Unary(UnaryOp::PreDec, start));
+                continue;
+            }
+            if self.eat_punct(Punct::AndAnd).is_some() {
+                // GNU label-as-value `&&label`.
+                let lbl = match self.peek_kind() {
+                    Some(CTokenKind::Ident(_)) => {
+                        self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
+                    }
+                    _ => {
+                        self.error(
+                            "E-C-PARSE-06",
+                            "expected label name after `&&`",
+                            self.cur_span(),
+                        );
+                        String::new()
+                    }
+                };
+                let end = self.prev_span();
+                expr =
+                    Some(self.alloc_expr(ExprKind::LabelAddr(lbl), self.merge_span(&start, &end)));
+                break;
+            }
+            let unary = match self.peek_kind() {
+                Some(CTokenKind::Punct(Punct::And)) => Some(UnaryOp::AddrOf),
+                Some(CTokenKind::Punct(Punct::Star)) => Some(UnaryOp::Deref),
+                Some(CTokenKind::Punct(Punct::Plus)) => Some(UnaryOp::Plus),
+                Some(CTokenKind::Punct(Punct::Minus)) => Some(UnaryOp::Minus),
+                Some(CTokenKind::Punct(Punct::Tilde)) => Some(UnaryOp::BitNot),
+                Some(CTokenKind::Punct(Punct::Bang)) => Some(UnaryOp::LogNot),
+                _ => None,
+            };
+            if let Some(op) = unary {
+                let _ = self.ts.bump();
+                if !self.enter_depth() {
+                    for _ in 0..prefixes.len() {
+                        self.leave_depth();
+                    }
+                    self.sync_stmt();
+                    return self.alloc_expr(ExprKind::Error, start);
+                }
+                prefixes.push(Prefix::Unary(op, start));
+                if self.at_punct(Punct::LParen) && self.lookahead_is_type_name() {
+                    expr = Some(self.parse_cast_expr());
+                }
+                continue;
+            }
+            if self.eat_kw(Keyword::Sizeof).is_some() {
+                if self.at_punct(Punct::LParen) && self.lookahead_is_type_name() {
+                    let lparen_span = self.cur_span();
+                    let _ = self.ts.bump();
+                    let tn = self.parse_type_name();
+                    let _ = self.expect_punct(Punct::RParen, ")");
+                    if self.at_punct(Punct::LBrace) {
+                        let init = self.parse_init_list();
+                        let end = self.prev_span();
+                        let cl = self.alloc_expr(
+                            ExprKind::CompoundLiteral(Box::new(tn), Box::new(init)),
+                            self.merge_span(&lparen_span, &end),
+                        );
+                        let post = self.parse_postfix_from(cl);
+                        let sp = self.merge_span(&start, &post.span);
+                        expr = Some(self.alloc_expr(ExprKind::SizeofExpr(Box::new(post)), sp));
+                    } else {
+                        let end = self.prev_span();
+                        expr = Some(self.alloc_expr(
+                            ExprKind::SizeofType(Box::new(tn)),
+                            self.merge_span(&start, &end),
+                        ));
+                    }
+                    break;
+                }
+                if !self.enter_depth() {
+                    for _ in 0..prefixes.len() {
+                        self.leave_depth();
+                    }
+                    self.sync_stmt();
+                    return self.alloc_expr(ExprKind::Error, start);
+                }
+                prefixes.push(Prefix::Sizeof(start));
+                continue;
+            }
+            if self.eat_kw(Keyword::Alignof).is_some() {
+                if self.at_punct(Punct::LParen) && self.lookahead_is_type_name() {
+                    let lparen_span = self.cur_span();
+                    let _ = self.ts.bump();
+                    let tn = self.parse_type_name();
+                    let _ = self.expect_punct(Punct::RParen, ")");
+                    if self.at_punct(Punct::LBrace) {
+                        let init = self.parse_init_list();
+                        let end = self.prev_span();
+                        let cl = self.alloc_expr(
+                            ExprKind::CompoundLiteral(Box::new(tn), Box::new(init)),
+                            self.merge_span(&lparen_span, &end),
+                        );
+                        let post = self.parse_postfix_from(cl);
+                        let sp = self.merge_span(&start, &post.span);
+                        expr = Some(self.alloc_expr(ExprKind::AlignofExpr(Box::new(post)), sp));
+                    } else {
+                        let end = self.prev_span();
+                        expr = Some(self.alloc_expr(
+                            ExprKind::AlignofType(Box::new(tn)),
+                            self.merge_span(&start, &end),
+                        ));
+                    }
+                    break;
+                }
+                if !self.enter_depth() {
+                    for _ in 0..prefixes.len() {
+                        self.leave_depth();
+                    }
+                    self.sync_stmt();
+                    return self.alloc_expr(ExprKind::Error, start);
+                }
+                prefixes.push(Prefix::Alignof(start));
+                continue;
+            }
+
+            let primary = self.parse_primary_expr();
+            expr = Some(self.parse_postfix_from(primary));
+        }
+
+        let mut cur = expr.unwrap();
+        for p in prefixes.into_iter().rev() {
+            match p {
+                Prefix::Extension => {}
+                Prefix::Unary(op, start) => {
+                    let sp = self.merge_span(&start, &cur.span);
+                    cur = self.alloc_expr(ExprKind::Unary(op, Box::new(cur)), sp);
+                }
+                Prefix::Sizeof(start) => {
+                    let sp = self.merge_span(&start, &cur.span);
+                    cur = self.alloc_expr(ExprKind::SizeofExpr(Box::new(cur)), sp);
+                }
+                Prefix::Alignof(start) => {
+                    let sp = self.merge_span(&start, &cur.span);
+                    cur = self.alloc_expr(ExprKind::AlignofExpr(Box::new(cur)), sp);
+                }
+            }
+            self.leave_depth();
+        }
+        cur
     }
 
     fn parse_postfix_from(&mut self, mut expr: Expr) -> Expr {
@@ -2458,12 +2727,40 @@ impl<'a> Parser<'a> {
                 let sp = self.merge_span(&expr.span, &end);
                 expr = self.alloc_expr(ExprKind::Call(Box::new(expr), args), sp);
             } else if self.eat_punct(Punct::Dot).is_some() {
-                let member = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
+                let member = match self.peek_kind() {
+                    Some(CTokenKind::Ident(_)) => {
+                        self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
+                    }
+                    _ => {
+                        let sp = self.cur_span();
+                        let got = self.describe_cur();
+                        self.error(
+                            "E-C-PARSE-07",
+                            format!("expected member name after `.`, found {got}"),
+                            sp,
+                        );
+                        String::new()
+                    }
+                };
                 let end = self.prev_span();
                 let sp = self.merge_span(&expr.span, &end);
                 expr = self.alloc_expr(ExprKind::Member(Box::new(expr), member), sp);
             } else if self.eat_punct(Punct::Arrow).is_some() {
-                let member = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
+                let member = match self.peek_kind() {
+                    Some(CTokenKind::Ident(_)) => {
+                        self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
+                    }
+                    _ => {
+                        let sp = self.cur_span();
+                        let got = self.describe_cur();
+                        self.error(
+                            "E-C-PARSE-07",
+                            format!("expected member name after `->`, found {got}"),
+                            sp,
+                        );
+                        String::new()
+                    }
+                };
                 let end = self.prev_span();
                 let sp = self.merge_span(&expr.span, &end);
                 expr = self.alloc_expr(ExprKind::PtrMember(Box::new(expr), member), sp);
@@ -2651,12 +2948,16 @@ impl<'a> Parser<'a> {
                     let _ = self.ts.bump();
                 }
                 let mut inner = self.parse_expr();
-                for open in open_spans.into_iter().rev() {
+                let total = open_spans.len();
+                for (rev_idx, open) in open_spans.into_iter().rev().enumerate() {
                     let _ = self.expect_punct(Punct::RParen, ")");
                     let end = self.prev_span();
                     let sp = self.merge_span(&open, &end);
                     inner = self.alloc_expr(ExprKind::Paren(Box::new(inner)), sp);
                     self.leave_depth();
+                    if rev_idx + 1 < total {
+                        inner = self.parse_expr_from_primary(inner);
+                    }
                 }
                 inner
             }

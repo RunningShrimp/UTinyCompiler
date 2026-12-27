@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use utiny_frontend_kit::TargetSpec;
 use utiny_frontend_kit::layout::{
-    FieldSpec, align_up, compute_struct_layout, compute_union_layout, ptr_layout, scalar_int_layout,
+    FieldSpec, align_up, compute_struct_layout, compute_union_layout, ptr_layout,
 };
 
 use crate::c_v2::RecordKind;
@@ -27,7 +27,7 @@ pub struct RecordId(pub u32);
 pub struct EnumId(pub u32);
 
 /// Interned C type descriptor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CType {
     pub kind: CTypeKind,
     pub is_const: bool,
@@ -53,7 +53,7 @@ impl CType {
 }
 
 /// Canonical kind of a C type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CTypeKind {
     Void,
     Bool,
@@ -190,6 +190,7 @@ pub struct CTypeArena {
     pub char_unsigned: bool,
     pub short_wchar: bool,
     types: Vec<CType>,
+    index: BTreeMap<CType, TypeId>,
     records: Vec<RecordInfo>,
     enums: Vec<EnumInfo>,
 }
@@ -227,6 +228,7 @@ impl CTypeArena {
 
     pub fn new(target: TargetSpec, char_unsigned: bool, short_wchar: bool) -> Self {
         let mut types = Vec::with_capacity(64);
+        let mut index = BTreeMap::new();
         let fixed = [
             CType::unqualified(CTypeKind::Void),                  // 0
             CType::unqualified(CTypeKind::Bool),                  // 1
@@ -263,12 +265,16 @@ impl CTypeArena {
                 is_atomic: false,
             }, // 27
         ];
-        types.extend(fixed);
+        for (idx, ty) in fixed.into_iter().enumerate() {
+            index.insert(ty.clone(), TypeId(idx as u32));
+            types.push(ty);
+        }
         Self {
             target,
             char_unsigned,
             short_wchar,
             types,
+            index,
             records: Vec::new(),
             enums: Vec::new(),
         }
@@ -281,10 +287,11 @@ impl CTypeArena {
     }
 
     pub fn intern(&mut self, ty: CType) -> TypeId {
-        if let Some(pos) = self.types.iter().position(|t| *t == ty) {
-            return TypeId(pos as u32);
+        if let Some(&id) = self.index.get(&ty) {
+            return id;
         }
         let id = TypeId(self.types.len() as u32);
+        self.index.insert(ty.clone(), id);
         self.types.push(ty);
         id
     }
@@ -316,6 +323,11 @@ impl CTypeArena {
         is_volatile: bool,
         is_restrict: bool,
     ) -> TypeId {
+        // ISO C11 §6.7.3p9: qualifiers on an array type qualify its element type.
+        if let CTypeKind::Array { elem, len } = self.get(id).kind.clone() {
+            let q_elem = self.qualify(elem, is_const, is_volatile, is_restrict);
+            return self.array_of(q_elem, len);
+        }
         let mut ty = self.get(id).clone();
         ty.is_const |= is_const;
         ty.is_volatile |= is_volatile;
@@ -330,6 +342,15 @@ impl CTypeArena {
         }
         let kind = ty.kind.clone();
         self.intern(CType::unqualified(kind))
+    }
+
+    fn unqual_lookup(&self, id: TypeId) -> TypeId {
+        let ty = self.get(id);
+        if !ty.has_quals() {
+            return id;
+        }
+        let unq = CType::unqualified(ty.kind.clone());
+        self.index.get(&unq).copied().unwrap_or(id)
     }
 
     pub fn decay(&mut self, id: TypeId) -> TypeId {
@@ -477,10 +498,12 @@ impl CTypeArena {
         let mut fields = Vec::with_capacity(inputs.len());
         let mut bit_pos: u64 = 0;
         let mut max_align: u64 = min_align.max(1);
+        let unnamed_bf_affects_align = self.target.is_linux() && self.target.arch == "aarch64";
 
         for inp in inputs {
             let unit_size = self.sizeof(inp.ty).unwrap_or(0);
-            let natural_align = self.alignof(inp.ty).unwrap_or(1).max(inp.min_align);
+            let bf_type_align = self.alignof(inp.ty).unwrap_or(1).max(1);
+            let natural_align = bf_type_align.max(inp.min_align);
             let eff_align = if packed {
                 inp.min_align.max(1)
             } else {
@@ -489,46 +512,68 @@ impl CTypeArena {
 
             if let Some(width) = inp.bit_width {
                 let unit_bits = unit_size.max(1) * 8;
-                let align_bits = eff_align * 8;
+                let is_unnamed = inp.name.is_none();
                 if width == 0 {
-                    // Zero-width bitfield forces alignment to the storage unit boundary.
+                    // Zero-width bitfield aligns to the storage unit boundary using
+                    // its natural alignment even in packed structs.
+                    let zero_align = bf_type_align.max(inp.min_align);
                     let byte_off = bit_pos.div_ceil(8);
-                    let aligned_byte = align_up(byte_off, eff_align).unwrap_or(byte_off);
+                    let aligned_byte = align_up(byte_off, zero_align).unwrap_or(byte_off);
                     bit_pos = aligned_byte * 8;
+                    if unnamed_bf_affects_align {
+                        max_align = max_align.max(zero_align);
+                    } else if inp.min_align > 0 {
+                        max_align = max_align.max(inp.min_align);
+                    }
                     continue;
                 }
                 let w = u64::from(width);
                 if packed {
+                    if inp.min_align > 0 {
+                        let explicit_align_bits = inp.min_align * 8;
+                        bit_pos = align_up(bit_pos, explicit_align_bits).unwrap_or(bit_pos);
+                        max_align = max_align.max(inp.min_align);
+                    }
                     let byte_offset = bit_pos / 8;
                     let bit_offset = (bit_pos % 8) as u32;
                     bit_pos = bit_pos.saturating_add(w);
-                    if inp.min_align > 0 {
-                        max_align = max_align.max(inp.min_align);
-                    }
+                    let span_bytes = (u64::from(bit_offset) + w).div_ceil(8);
+                    let storage_unit_bytes = unit_size.max(1).max(span_bytes);
                     fields.push(FieldInfo {
                         name: inp.name.clone(),
                         ty: inp.ty,
                         byte_offset,
                         bit_offset: Some(bit_offset),
                         bit_width: Some(width),
-                        storage_unit_bytes: Some(unit_size.max(1)),
+                        storage_unit_bytes: Some(storage_unit_bytes),
                     });
                 } else {
-                    max_align = max_align.max(eff_align);
-                    let unit_start_bits = (bit_pos / align_bits) * align_bits;
-                    if bit_pos + w > unit_start_bits + unit_bits {
-                        bit_pos = align_up(bit_pos, align_bits).unwrap_or(bit_pos);
+                    if !is_unnamed || unnamed_bf_affects_align {
+                        max_align = max_align.max(eff_align);
+                    } else if inp.min_align > 0 {
+                        max_align = max_align.max(inp.min_align);
                     }
-                    let storage_byte = (bit_pos / align_bits) * eff_align;
+                    if inp.min_align > 0 {
+                        let explicit_align_bits = inp.min_align * 8;
+                        bit_pos = align_up(bit_pos, explicit_align_bits).unwrap_or(bit_pos);
+                    }
+                    let unit_align_bits = bf_type_align * 8;
+                    let unit_start_bits = (bit_pos / unit_align_bits) * unit_align_bits;
+                    if bit_pos + w > unit_start_bits + unit_bits {
+                        bit_pos = align_up(bit_pos, unit_align_bits).unwrap_or(bit_pos);
+                    }
+                    let storage_byte = (bit_pos / unit_align_bits) * bf_type_align;
                     let bit_offset = (bit_pos - storage_byte * 8) as u32;
                     bit_pos = bit_pos.saturating_add(w);
+                    let span_bytes = (u64::from(bit_offset) + w).div_ceil(8);
+                    let storage_unit_bytes = unit_size.max(1).max(span_bytes);
                     fields.push(FieldInfo {
                         name: inp.name.clone(),
                         ty: inp.ty,
                         byte_offset: storage_byte,
                         bit_offset: Some(bit_offset),
                         bit_width: Some(width),
-                        storage_unit_bytes: Some(unit_size.max(1)),
+                        storage_unit_bytes: Some(storage_unit_bytes),
                     });
                 }
             } else {
@@ -560,22 +605,34 @@ impl CTypeArena {
         packed: bool,
         min_align: u64,
     ) -> (Vec<FieldInfo>, u64, u64, bool) {
+        let unnamed_bf_affects_align = self.target.is_linux() && self.target.arch == "aarch64";
         let specs: Vec<FieldSpec> = inputs
             .iter()
             .map(|f| {
-                let sz = if let Some(w) = f.bit_width {
+                let is_unnamed = f.name.is_none();
+                let nat_al = self.alignof(f.ty).unwrap_or(1).max(f.min_align);
+                let (sz, al) = if let Some(w) = f.bit_width {
                     if w == 0 {
-                        0
+                        let a = if unnamed_bf_affects_align {
+                            nat_al
+                        } else {
+                            f.min_align.max(1)
+                        };
+                        (0, a)
+                    } else if packed || (is_unnamed && !unnamed_bf_affects_align) {
+                        (u64::from(w).div_ceil(8), f.min_align.max(1))
                     } else {
-                        self.sizeof(f.ty).unwrap_or(0)
+                        (self.sizeof(f.ty).unwrap_or(0), nat_al)
                     }
                 } else {
-                    self.sizeof(f.ty).unwrap_or(0)
+                    (
+                        self.sizeof(f.ty).unwrap_or(0),
+                        if packed { f.min_align.max(1) } else { nat_al },
+                    )
                 };
-                let al = self.alignof(f.ty).unwrap_or(1).max(f.min_align);
                 FieldSpec {
                     size: sz,
-                    align: if packed { f.min_align.max(1) } else { al },
+                    align: al,
                 }
             })
             .collect();
@@ -591,9 +648,10 @@ impl CTypeArena {
                 byte_offset: 0,
                 bit_offset: inp.bit_width.map(|_| 0),
                 bit_width: inp.bit_width,
-                storage_unit_bytes: inp
-                    .bit_width
-                    .map(|_| self.sizeof(inp.ty).unwrap_or(1).max(1)),
+                storage_unit_bytes: inp.bit_width.map(|w| {
+                    let span = u64::from(w).div_ceil(8);
+                    self.sizeof(inp.ty).unwrap_or(1).max(span).max(1)
+                }),
             })
             .collect();
         (fields, size, align, false)
@@ -680,12 +738,19 @@ impl CTypeArena {
             CTypeKind::Ptr(_) => Some(ptr_layout(&self.target).size),
             CTypeKind::VaList => Some(if self.target.is_linux() && self.target.arch == "x86_64" {
                 24
+            } else if self.target.is_linux() && self.target.arch == "aarch64" {
+                32
             } else {
                 ptr_layout(&self.target).size
             }),
-            CTypeKind::BitInt { bits, .. } => scalar_int_layout(&self.target, *bits)
-                .map(|s| s.size)
-                .or_else(|| Some(u64::from(*bits).div_ceil(8).next_power_of_two())),
+            CTypeKind::BitInt { bits, .. } => {
+                let bytes = u64::from(*bits).div_ceil(8).max(1);
+                if *bits <= 64 {
+                    Some(bytes.next_power_of_two())
+                } else {
+                    align_up(bytes, 8)
+                }
+            }
             CTypeKind::Array { elem, len } => {
                 let n = (*len)?;
                 self.sizeof(*elem)?.checked_mul(n)
@@ -719,9 +784,14 @@ impl CTypeArena {
             CTypeKind::LongDouble | CTypeKind::ComplexLongDouble => Some(long_double_align),
             CTypeKind::Ptr(_) => Some(ptr_layout(&self.target).align),
             CTypeKind::VaList => Some(8.min(ptr_layout(&self.target).align.max(4))),
-            CTypeKind::BitInt { bits, .. } => scalar_int_layout(&self.target, *bits)
-                .map(|s| s.align)
-                .or(Some(8)),
+            CTypeKind::BitInt { bits, .. } => {
+                let bytes = u64::from(*bits).div_ceil(8).max(1);
+                if *bits <= 64 {
+                    Some(bytes.next_power_of_two())
+                } else {
+                    Some(8)
+                }
+            }
             CTypeKind::Array { elem, .. } => self.alignof(*elem),
             CTypeKind::Record(rid) => {
                 let r = self.records.get(rid.0 as usize)?;
@@ -829,12 +899,16 @@ impl CTypeArena {
         }
     }
 
-    /// ISO C11 §6.3.1.1 integer promotions.
+    /// ISO C11 §6.3.1.1 integer promotions (strips top-level qualifiers; `_BitInt` does not promote).
     pub fn int_promote(&self, id: TypeId) -> TypeId {
+        let id = self.unqual_lookup(id);
         if let CTypeKind::Enum(eid) = self.get(id).kind {
             if let Some(e) = self.enums.get(eid.0 as usize) {
                 return self.int_promote(e.underlying);
             }
+        }
+        if matches!(self.get(id).kind, CTypeKind::BitInt { .. }) {
+            return id;
         }
         if !self.is_int(id) {
             return id;
@@ -856,26 +930,32 @@ impl CTypeArena {
     pub fn usual_arith(&self, a: TypeId, b: TypeId) -> TypeId {
         let ka = &self.get(a).kind;
         let kb = &self.get(b).kind;
-        if *ka == CTypeKind::ComplexLongDouble || *kb == CTypeKind::ComplexLongDouble {
-            return Self::COMPLEX_LONG_DOUBLE;
-        }
-        if *ka == CTypeKind::ComplexDouble || *kb == CTypeKind::ComplexDouble {
-            return Self::COMPLEX_DOUBLE;
-        }
-        if *ka == CTypeKind::ComplexFloat || *kb == CTypeKind::ComplexFloat {
-            return Self::COMPLEX_FLOAT;
-        }
-        if *ka == CTypeKind::Float128 || *kb == CTypeKind::Float128 {
-            return Self::FLOAT128;
-        }
-        if *ka == CTypeKind::LongDouble || *kb == CTypeKind::LongDouble {
-            return Self::LONG_DOUBLE;
-        }
-        if *ka == CTypeKind::Double || *kb == CTypeKind::Double {
-            return Self::DOUBLE;
-        }
-        if *ka == CTypeKind::Float || *kb == CTypeKind::Float {
-            return Self::FLOAT;
+        let float_domain = |k: &CTypeKind| -> (u8, bool) {
+            match k {
+                CTypeKind::Float => (1, false),
+                CTypeKind::ComplexFloat => (1, true),
+                CTypeKind::Double => (2, false),
+                CTypeKind::ComplexDouble => (2, true),
+                CTypeKind::LongDouble => (3, false),
+                CTypeKind::ComplexLongDouble => (3, true),
+                CTypeKind::Float128 => (4, false),
+                _ => (0, false),
+            }
+        };
+        let (fa, ca) = float_domain(ka);
+        let (fb, cb) = float_domain(kb);
+        let max_f = fa.max(fb);
+        if max_f > 0 {
+            let is_complex = ca || cb;
+            return match (max_f, is_complex) {
+                (4, false) => Self::FLOAT128,
+                (3 | 4, true) => Self::COMPLEX_LONG_DOUBLE,
+                (3, false) => Self::LONG_DOUBLE,
+                (2, true) => Self::COMPLEX_DOUBLE,
+                (2, false) => Self::DOUBLE,
+                (1, true) => Self::COMPLEX_FLOAT,
+                _ => Self::FLOAT,
+            };
         }
         let pa = self.int_promote(a);
         let pb = self.int_promote(b);
@@ -917,15 +997,20 @@ impl CTypeArena {
 
     /// ISO C11 §6.2.7 type compatibility check.
     pub fn types_compatible(&self, a: TypeId, b: TypeId) -> bool {
+        self.types_compatible_inner(a, b, true)
+    }
+
+    fn types_compatible_inner(&self, a: TypeId, b: TypeId, check_top_quals: bool) -> bool {
         if a == b {
             return true;
         }
         let ta = self.get(a);
         let tb = self.get(b);
-        if ta.is_const != tb.is_const
-            || ta.is_volatile != tb.is_volatile
-            || ta.is_restrict != tb.is_restrict
-            || ta.is_atomic != tb.is_atomic
+        if check_top_quals
+            && (ta.is_const != tb.is_const
+                || ta.is_volatile != tb.is_volatile
+                || ta.is_restrict != tb.is_restrict
+                || ta.is_atomic != tb.is_atomic)
         {
             return false;
         }
@@ -949,14 +1034,15 @@ impl CTypeArena {
                 va == vb
                     && pa.len() == pb.len()
                     && self.types_compatible(*ra, *rb)
+                    // ISO C11 §6.7.6.3p15: top-level qualifiers on function parameters are ignored.
                     && pa
                         .iter()
                         .zip(pb.iter())
-                        .all(|(x, y)| self.types_compatible(*x, *y))
+                        .all(|(x, y)| self.types_compatible_inner(*x, *y, false))
             }
             (CTypeKind::Record(ra), CTypeKind::Record(rb)) => ra == rb,
             (CTypeKind::Enum(ea), CTypeKind::Enum(eb)) => ea == eb,
-            _ => false,
+            _ => !check_top_quals && ta.kind == tb.kind,
         }
     }
 
@@ -1011,7 +1097,8 @@ impl CTypeArena {
             }
             "SF" => Self::FLOAT,
             "DF" => Self::DOUBLE,
-            "TF" | "XF" => Self::LONG_DOUBLE,
+            "TF" => Self::FLOAT128,
+            "XF" => Self::LONG_DOUBLE,
             _ => return None,
         };
         Some(ty)
@@ -1020,6 +1107,8 @@ impl CTypeArena {
     pub fn wchar_type(&self) -> TypeId {
         if self.short_wchar {
             Self::USHORT
+        } else if self.target.is_linux() && self.target.arch == "aarch64" {
+            Self::UINT
         } else {
             Self::INT
         }

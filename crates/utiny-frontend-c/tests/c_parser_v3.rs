@@ -975,3 +975,579 @@ fn test_v2_c_parse_11_adversarial_error_recovery() {
     assert!(unit2.diagnostics.has_errors(), "expected parse errors");
     let _: Option<ExprKind> = None;
 }
+
+#[test]
+fn test_v2_c_parse_12_p0_paren_peeling_and_depth_guard() {
+    let cases = [
+        "int f(int a, int b) { return ((a) + b); }",
+        "int foo(void); int g(void) { int ret; if ((ret = foo()) < 0) return -1; return ret; }",
+        "struct P { int x; }; int h(struct P *p, int *a) { return ((p)->x) + ((a)[0]); }",
+        "int k(int x, int y, int z) { return ((x) ? (y) : (z)); }",
+        "int m(int a, int b, int c) { return (((a) + (b)) * c); }",
+        "int n(int x) { return ((int)x + 1); }",
+    ];
+    for src in cases {
+        let _ = parse_ok(src, CStandard::C11);
+    }
+
+    // 300-level deep parens must still fail cleanly with E-C-DEPTH-01.
+    let deep = "(".repeat(300) + "1" + &")".repeat(300);
+    let src = format!("int f(void) {{ return {deep}; }}\n");
+    let unit = parse_c_source(
+        "deep_paren.c",
+        &src,
+        target("x86_64-unknown-linux-gnu"),
+        CStandard::C11,
+    );
+    assert!(
+        unit.diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-C-DEPTH-01"),
+        "expected E-C-DEPTH-01, got: {:?}",
+        unit.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_c_parse_13_p0_enum_bitfield_and_ret_fn_ptr_param_scope() {
+    // P0 #2: `enum E : 3;` inside a struct is an anonymous bitfield in all standards.
+    let enum_bf = "enum E { A, B }; struct S { enum E : 3; };";
+    for std_mode in [
+        CStandard::C11,
+        CStandard::Gnu11,
+        CStandard::C23,
+        CStandard::Gnu23,
+    ] {
+        let unit = parse_ok(enum_bf, std_mode);
+        let ExternalDecl::Decl(s_decl) = &unit.tu.decls[1] else {
+            panic!("expected struct decl in {std_mode:?}");
+        };
+        let TypeSpec::Record(rec) = &s_decl.specs.type_specs[0] else {
+            panic!("expected record spec in {std_mode:?}");
+        };
+        let items = rec.items.as_ref().expect("struct body");
+        assert_eq!(items.len(), 1);
+        let utiny_frontend_c::c_v2::RecordItem::Field(field) = &items[0] else {
+            panic!("expected field item");
+        };
+        assert_eq!(field.declarators.len(), 1);
+        assert!(field.declarators[0].declarator.is_none());
+        assert!(field.declarators[0].bit_width.is_some());
+    }
+
+    // P0 #3: return-type function-pointer parameter `T` must NOT shadow typedef `T` in body.
+    let ret_fp = "typedef int T; void (*make_cb(int a))(int T) { T local = a; return 0; }";
+    let _ = parse_ok(ret_fp, CStandard::C11);
+}
+
+#[test]
+fn test_v2_c_type_06_p0_va_list_bitfields_and_complex_usual_arith() {
+    // P0 #4: __builtin_va_list ABI across targets.
+    let x64 = CTypeArena::new(target("x86_64-unknown-linux-gnu"), false, false);
+    let a64_linux = CTypeArena::new(target("aarch64-unknown-linux-gnu"), true, false);
+    let a64_darwin = CTypeArena::new(target("aarch64-apple-darwin"), false, false);
+    assert_eq!(x64.sizeof(CTypeArena::VA_LIST), Some(24));
+    assert_eq!(x64.alignof(CTypeArena::VA_LIST), Some(8));
+    assert_eq!(a64_linux.sizeof(CTypeArena::VA_LIST), Some(32));
+    assert_eq!(a64_linux.alignof(CTypeArena::VA_LIST), Some(8));
+    assert_eq!(a64_darwin.sizeof(CTypeArena::VA_LIST), Some(8));
+    assert_eq!(a64_darwin.alignof(CTypeArena::VA_LIST), Some(8));
+
+    // P0 #5: bitfield ABI cases across targets.
+    for (triple, char_u, exp_bf1, exp_u1, exp_bf3) in [
+        ("x86_64-unknown-linux-gnu", false, (2, 1), (1, 1), (5, 1)),
+        ("aarch64-unknown-linux-gnu", true, (4, 4), (4, 4), (8, 4)),
+        ("aarch64-apple-darwin", false, (2, 1), (1, 1), (5, 1)),
+        ("wasm32-unknown-unknown", false, (2, 1), (1, 1), (5, 1)),
+    ] {
+        let mut a = CTypeArena::new(target(triple), char_u, false);
+        let bf1 = a.define_record(Some("BF1".to_owned()), RecordKind::Struct);
+        a.set_record_body(
+            bf1,
+            vec![
+                FieldLayoutInput::named("a", CTypeArena::CHAR),
+                FieldLayoutInput::bitfield(None, CTypeArena::UINT, 1),
+            ],
+            false,
+            0,
+            false,
+        );
+        let bf1_ty = a.record_type(bf1);
+        assert_eq!(
+            (a.sizeof(bf1_ty).unwrap(), a.alignof(bf1_ty).unwrap()),
+            exp_bf1,
+            "BF1 mismatch on {triple}"
+        );
+
+        let u1 = a.define_record(Some("U1".to_owned()), RecordKind::Union);
+        a.set_record_body(
+            u1,
+            vec![FieldLayoutInput::bitfield(None, CTypeArena::UINT, 1)],
+            false,
+            0,
+            false,
+        );
+        let u1_ty = a.record_type(u1);
+        assert_eq!(
+            (a.sizeof(u1_ty).unwrap(), a.alignof(u1_ty).unwrap()),
+            exp_u1,
+            "U1 mismatch on {triple}"
+        );
+
+        let bf3 = a.define_record(Some("BF3".to_owned()), RecordKind::Struct);
+        a.set_record_body(
+            bf3,
+            vec![
+                FieldLayoutInput::bitfield(Some("a"), CTypeArena::UINT, 3),
+                FieldLayoutInput::bitfield(None, CTypeArena::UINT, 0),
+                FieldLayoutInput::bitfield(Some("b"), CTypeArena::UINT, 3),
+            ],
+            true,
+            0,
+            false,
+        );
+        let bf3_ty = a.record_type(bf3);
+        assert_eq!(
+            (a.sizeof(bf3_ty).unwrap(), a.alignof(bf3_ty).unwrap()),
+            exp_bf3,
+            "BF3 mismatch on {triple}"
+        );
+    }
+
+    // Aligned bitfield: struct { int a : 3; int b : 5 __attribute__((aligned(8))); } -> (16, 8)
+    let mut x64_mut = x64.clone();
+    let bf4 = x64_mut.define_record(Some("BF4".to_owned()), RecordKind::Struct);
+    x64_mut.set_record_body(
+        bf4,
+        vec![
+            FieldLayoutInput::bitfield(Some("a"), CTypeArena::INT, 3),
+            FieldLayoutInput {
+                name: Some("b".to_owned()),
+                ty: CTypeArena::INT,
+                bit_width: Some(5),
+                min_align: 8,
+            },
+        ],
+        false,
+        0,
+        false,
+    );
+    let bf4_ty = x64_mut.record_type(bf4);
+    assert_eq!(x64_mut.sizeof(bf4_ty), Some(16));
+    assert_eq!(x64_mut.alignof(bf4_ty), Some(8));
+    assert_eq!(
+        x64_mut.lookup_field(bf4, "b").map(|f| f.byte_offset),
+        Some(8)
+    );
+
+    // Packed straddling bitfield: struct __attribute__((packed)) { unsigned a : 3; unsigned b : 32; }
+    let bf5 = x64_mut.define_record(Some("BF5".to_owned()), RecordKind::Struct);
+    x64_mut.set_record_body(
+        bf5,
+        vec![
+            FieldLayoutInput::bitfield(Some("a"), CTypeArena::UINT, 3),
+            FieldLayoutInput::bitfield(Some("b"), CTypeArena::UINT, 32),
+        ],
+        true,
+        0,
+        false,
+    );
+    let fb = x64_mut.lookup_field(bf5, "b").unwrap();
+    assert!(
+        fb.storage_unit_bytes.unwrap_or(0) >= 5,
+        "expected storage_unit_bytes >= 5 for packed 32-bit field at bit offset 3, got {:?}",
+        fb.storage_unit_bytes
+    );
+
+    // P0 #6: _Complex usual arithmetic conversions.
+    assert_eq!(
+        x64.usual_arith(CTypeArena::COMPLEX_FLOAT, CTypeArena::DOUBLE),
+        CTypeArena::COMPLEX_DOUBLE
+    );
+    assert_eq!(
+        x64.usual_arith(CTypeArena::COMPLEX_DOUBLE, CTypeArena::LONG_DOUBLE),
+        CTypeArena::COMPLEX_LONG_DOUBLE
+    );
+    assert_eq!(
+        x64.usual_arith(CTypeArena::FLOAT, CTypeArena::COMPLEX_DOUBLE),
+        CTypeArena::COMPLEX_DOUBLE
+    );
+}
+
+#[test]
+fn test_v2_c_parse_14_p1_unguarded_expr_depth() {
+    let cases = [
+        format!("int f(int a) {{ return {}a; }}", "a = ".repeat(300)),
+        format!(
+            "int f(int a, int b) {{ return {}b; }}",
+            "a ? b : ".repeat(300)
+        ),
+        format!("int f(int x) {{ return {}x; }}", "++ ".repeat(300)),
+        format!(
+            "unsigned long f(int x) {{ return {}x; }}",
+            "sizeof ".repeat(300)
+        ),
+    ];
+    for src in cases {
+        let unit = parse_c_source(
+            "deep_expr.c",
+            &src,
+            target("x86_64-unknown-linux-gnu"),
+            CStandard::C11,
+        );
+        assert!(
+            unit.diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-C-DEPTH-01"),
+            "expected E-C-DEPTH-01 for {src:.40}..., got: {:?}",
+            unit.diagnostics.items()
+        );
+    }
+}
+
+#[test]
+fn test_v2_c_parse_15_p1_sizeof_compound_literal_and_labeled_decl_and_attrs() {
+    // P1 #8: sizeof compound literal parses as SizeofExpr(CompoundLiteral(...)).
+    let cl_src = "struct S { int a; }; unsigned long f(void) { return sizeof (int[]){ 1, 2, 3 } + sizeof (struct S){0}; }";
+    let unit = parse_ok(cl_src, CStandard::C11);
+    let ExternalDecl::FuncDef(f) = &unit.tu.decls[1] else {
+        panic!("expected FuncDef");
+    };
+    let Stmt::Compound(items, _) = &f.body else {
+        panic!("expected Compound");
+    };
+    let utiny_frontend_c::c_v2::BlockItem::Stmt(Stmt::Return(Some(ret), _)) = &items[0] else {
+        panic!("expected Return");
+    };
+    let ExprKind::Binary(_, lhs, rhs) = &ret.kind else {
+        panic!("expected Binary, got {:?}", ret.kind);
+    };
+    assert!(
+        matches!(&lhs.kind, ExprKind::SizeofExpr(inner) if matches!(inner.kind, ExprKind::CompoundLiteral(_, _))),
+        "expected SizeofExpr(CompoundLiteral) on lhs, got {:?}",
+        lhs.kind
+    );
+    assert!(
+        matches!(&rhs.kind, ExprKind::SizeofExpr(inner) if matches!(inner.kind, ExprKind::CompoundLiteral(_, _))),
+        "expected SizeofExpr(CompoundLiteral) on rhs, got {:?}",
+        rhs.kind
+    );
+
+    // P1 #9: labeled declaration (including after case / default).
+    let lbl_decl = r#"
+void f(int k) {
+    goto L;
+L:
+    int x = 1;
+    switch (k) {
+    case 0:
+        int y = x;
+        break;
+    default:
+        int z = 2;
+        break;
+    }
+    return;
+}
+"#;
+    let _ = parse_ok(lbl_decl, CStandard::C23);
+
+    // P1 #10: C23 statement attribute [[likely]].
+    let c23_stmt_attr = "int f(int x) { [[likely]] if (x > 0) return 1; return 0; }";
+    let _ = parse_ok(c23_stmt_attr, CStandard::C23);
+
+    // P1 #11: abstract param attributes & __extension__ in casts / sizeof.
+    let p11_src = r#"
+void f(void (*)(__attribute__((unused)) int));
+void g(void (*)([[maybe_unused]] int));
+long long h(int x) { return (__extension__ long long)x + sizeof(__extension__ int); }
+"#;
+    let _ = parse_ok(p11_src, CStandard::Gnu23);
+
+    // P1 #12: typedef shadowed by earlier param inside prototype.
+    let p12_src = "typedef int T; int f(int T, char a[(T) * 2]);";
+    let unit12 = parse_ok(p12_src, CStandard::C11);
+    let ExternalDecl::Decl(decl12) = &unit12.tu.decls[1] else {
+        panic!("expected Decl");
+    };
+    let utiny_frontend_c::c_v2::DerivedDecl::Func(pl) =
+        &decl12.declarators[0].declarator.derived[0]
+    else {
+        panic!("expected Func");
+    };
+    let arr_d = pl.params[1].declarator.as_ref().expect("param a");
+    let utiny_frontend_c::c_v2::DerivedDecl::Array(arr) = &arr_d.derived[0] else {
+        panic!("expected Array");
+    };
+    let sz_expr = arr.size.as_ref().expect("array size expr");
+    assert!(
+        matches!(
+            sz_expr.kind,
+            ExprKind::Binary(utiny_frontend_c::c_v2::BinaryOp::Mul, _, _)
+        ),
+        "expected (T) * 2 to parse as Binary(Mul), got {:?}",
+        sz_expr.kind
+    );
+
+    // P1 #13: `s.;` and `s->;` must emit parse errors instead of eating `;`.
+    for bad in [
+        "struct S { int x; }; int f(struct S s) { return s.; }",
+        "struct S { int x; }; int f(struct S *s) { return s->; }",
+    ] {
+        let u = parse_c_source(
+            "bad_member.c",
+            bad,
+            target("x86_64-unknown-linux-gnu"),
+            CStandard::C11,
+        );
+        assert!(
+            u.diagnostics.has_errors(),
+            "expected parse error for `{bad}`"
+        );
+    }
+}
+
+#[test]
+fn test_v2_c_lex_05_p1_literals_and_hex_float_and_p2_imag_suffix() {
+    // Rejected malformed literals.
+    for (bad, std_mode) in [
+        ("0x1.8f", CStandard::C11),
+        ("1uu", CStandard::C11),
+        ("1lll", CStandard::C11),
+        ("1lul", CStandard::C11),
+        ("1''0", CStandard::C23),
+        ("1'u", CStandard::C23),
+        ("1e'2", CStandard::C23),
+        ("1'000", CStandard::C11),
+    ] {
+        let (_, diags) = lex_c_source("bad_num.c", bad, std_mode);
+        assert!(
+            diags.has_errors(),
+            "expected error for `{bad}` under {std_mode:?}"
+        );
+    }
+
+    // Subnormal & near-overflow hex floats (no premature powi overflow/underflow).
+    let (toks, diags) = lex_c_source(
+        "hex.c",
+        "0x10p-1075 0x0.0000000000001p+1070 1.0if 1.0jl",
+        CStandard::Gnu11,
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.items());
+
+    match &toks[0].kind {
+        CTokenKind::Float(f) => {
+            assert_eq!(
+                f.value.to_bits(),
+                8u64,
+                "0x10p-1075 expected subnormal 2^-1071 (bits=8), got {} (bits={})",
+                f.value,
+                f.value.to_bits()
+            );
+        }
+        other => panic!("expected Float, got {other:?}"),
+    }
+    match &toks[1].kind {
+        CTokenKind::Float(f) => {
+            let expected = 2.0f64.powi(1018);
+            assert!(
+                f.value.is_finite() && f.value == expected,
+                "0x0.0000000000001p+1070 expected {expected}, got {}",
+                f.value
+            );
+        }
+        other => panic!("expected Float, got {other:?}"),
+    }
+    // P2 #21: 1.0if and 1.0jl imaginary suffix stripping.
+    match &toks[2].kind {
+        CTokenKind::Float(f) => assert_eq!(f.suffix, FloatSuffix::Float),
+        other => panic!("expected Float for 1.0if, got {other:?}"),
+    }
+    match &toks[3].kind {
+        CTokenKind::Float(f) => assert_eq!(f.suffix, FloatSuffix::LongDouble),
+        other => panic!("expected Float for 1.0jl, got {other:?}"),
+    }
+
+    // Narrow multi-char literal masks escape to 0xff per byte.
+    let (ctoks, cdiags) = lex_c_source("ch.c", r#"'a\x201'"#, CStandard::C11);
+    assert!(!cdiags.has_errors(), "{:?}", cdiags.items());
+    match &ctoks[0].kind {
+        CTokenKind::Char(c) => assert_eq!(c.value, 0x6101),
+        other => panic!("expected Char, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_v2_c_type_07_p1_wchar_mode_bitint_qualify_compat_and_p2_intern() {
+    let mut a64 = CTypeArena::new(target("aarch64-unknown-linux-gnu"), true, false);
+    assert_eq!(a64.wchar_type(), CTypeArena::UINT);
+
+    let mut x64 = CTypeArena::new(target("x86_64-unknown-linux-gnu"), false, false);
+    assert_eq!(
+        x64.apply_mode_attr(CTypeArena::DOUBLE, "TF"),
+        Some(CTypeArena::FLOAT128)
+    );
+
+    let bi129 = x64.bit_int(129, true);
+    assert_eq!(x64.sizeof(bi129), Some(24));
+    assert_eq!(x64.alignof(bi129), Some(8));
+
+    let bi72 = x64.bit_int(72, true);
+    assert_eq!(x64.sizeof(bi72), Some(16));
+    assert_eq!(x64.alignof(bi72), Some(8));
+
+    let bi8 = x64.bit_int(8, true);
+    assert_eq!(x64.int_promote(bi8), bi8);
+
+    // int_promote strips top-level qualifiers.
+    let const_char = x64.qualify(CTypeArena::CHAR, true, false, false);
+    assert_eq!(x64.int_promote(const_char), CTypeArena::INT);
+    let const_bi8 = x64.qualify(bi8, true, false, false);
+    assert_eq!(x64.int_promote(const_bi8), bi8);
+
+    // qualify(array, quals) pushes qualifiers onto element type (ISO C11 §6.7.3p9).
+    let arr = x64.array_of(CTypeArena::INT, Some(4));
+    let const_arr = x64.qualify(arr, true, false, false);
+    let const_int = x64.qualify(CTypeArena::INT, true, false, false);
+    let const_int_ptr = x64.ptr_to(const_int);
+    assert_eq!(x64.decay(const_arr), const_int_ptr);
+
+    // types_compatible ignores top-level function parameter qualifiers (ISO C11 §6.7.6.3p15).
+    let fn1 = x64.func_type(CTypeArena::VOID, vec![CTypeArena::INT], false);
+    let fn2 = x64.func_type(CTypeArena::VOID, vec![const_int], false);
+    assert!(x64.types_compatible(fn1, fn2));
+
+    // Sanity check P2 #18 interning identity.
+    let arr_again = a64.array_of(CTypeArena::INT, Some(4));
+    assert_eq!(a64.array_of(CTypeArena::INT, Some(4)), arr_again);
+}
+
+#[test]
+fn test_v2_c_lex_06_p1_adjacent_spans_and_p2_macro_origins() {
+    // P1 #16: adjacent half-open spans [0, 3) and [3, 4) do NOT overlap.
+    let mut bag = DiagnosticBag::default();
+    bag.push_boxed(Diagnostic::user_source_with_span(
+        "E-ADJ",
+        "parse",
+        "adjacent",
+        SourceSpan {
+            file: "a.c".to_owned(),
+            start: 0,
+            end: 3,
+        },
+        "fix",
+    ));
+    let origins = vec![MacroOriginEntry {
+        call_file: "a.c".to_owned(),
+        call_start: 3,
+        call_end: 4,
+        def_file: "m.h".to_owned(),
+        def_start: 0,
+        def_end: 1,
+        def_line: Some(1),
+        def_col: Some(1),
+        macro_name: "M".to_owned(),
+    }];
+    attach_macro_origins(&mut bag, &origins);
+    assert!(
+        bag.items()[0].related.is_empty(),
+        "adjacent half-open spans [0,3) and [3,4) must not overlap"
+    );
+
+    // P2 #20: non-macro_definition related span on same (file, line) must NOT suppress macro_definition.
+    let mut bag2 = DiagnosticBag::default();
+    bag2.push_boxed(Diagnostic::user_source_with_span(
+        "E-KIND",
+        "parse",
+        "kind check",
+        SourceSpan {
+            file: "a.c".to_owned(),
+            start: 0,
+            end: 5,
+        },
+        "fix",
+    ));
+    bag2.map_diagnostics(|d| {
+        let mut r = utiny_base::diagnostic::RelatedSpan::new("m.h", 0, 4, "note");
+        r.location = Some(DiagnosticLocation {
+            line: 1,
+            column: 1,
+            end_line: 1,
+            end_column: 5,
+        });
+        r.kind = Some("note".to_owned());
+        d.related.push(r);
+    });
+    attach_macro_origins(
+        &mut bag2,
+        &[MacroOriginEntry {
+            call_file: "a.c".to_owned(),
+            call_start: 0,
+            call_end: 5,
+            def_file: "m.h".to_owned(),
+            def_start: 0,
+            def_end: 4,
+            def_line: Some(1),
+            def_col: Some(1),
+            macro_name: "M".to_owned(),
+        }],
+    );
+    assert_eq!(bag2.items()[0].related.len(), 2);
+
+    // P2 #20: extract_macro_origins records macro_name from hide_set.
+    let cfg = pp_cfg("x86_64-unknown-linux-gnu", CStandard::C11);
+    let pp = preprocess(
+        "m.c",
+        "#define BOOM 123\nint x = BOOM;\n",
+        &cfg,
+        &MemoryHeaderProvider::default(),
+    );
+    let extracted = utiny_frontend_c::c_v2::extract_macro_origins(&pp.tokens);
+    assert!(
+        extracted.iter().any(|e| e.macro_name == "BOOM"),
+        "expected macro_name == BOOM in {extracted:#?}"
+    );
+}
+
+#[test]
+fn test_v2_c_parse_16_p2_init_list_recovery_and_designator_span() {
+    // Malformed `{ .b = };` should not eat `}` before expect_punct(RBrace).
+    let bad = "struct S { int b; }; struct S s = { .b = };";
+    let u = parse_c_source(
+        "init_bad.c",
+        bad,
+        target("x86_64-unknown-linux-gnu"),
+        CStandard::C11,
+    );
+    assert!(u.diagnostics.has_errors());
+    assert!(
+        !u.diagnostics
+            .items()
+            .iter()
+            .any(|d| d.message.contains("expected `}`")),
+        "unexpected spurious missing `}}` error: {:?}",
+        u.diagnostics.items()
+    );
+
+    // Designator::Index start span starts at `[`, not at `.a`.
+    let src = "struct Inner { int b; }; struct Outer { struct Inner a[4]; }; struct Outer o = { .a[2].b = 7 };";
+    let unit = parse_ok(src, CStandard::Gnu11);
+    let ExternalDecl::Decl(d) = &unit.tu.decls[2] else {
+        panic!("expected Decl");
+    };
+    let utiny_frontend_c::c_v2::Initializer::List(items, _) =
+        d.declarators[0].init.as_ref().expect("init")
+    else {
+        panic!("expected init list");
+    };
+    let utiny_frontend_c::c_v2::Designator::Index(_, sp) = &items[0].designators[1] else {
+        panic!("expected Index designator");
+    };
+    let bracket_pos = src.find("[2]").unwrap();
+    assert_eq!(
+        sp.start, bracket_pos,
+        "Index designator should start at `[`"
+    );
+}

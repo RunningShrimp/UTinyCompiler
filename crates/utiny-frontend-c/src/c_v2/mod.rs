@@ -429,6 +429,9 @@ pub fn attach_macro_origins(bag: &mut DiagnosticBag, origins: &[MacroOriginEntry
         };
         let mut seen: BTreeSet<(&str, bool, usize, usize)> = BTreeSet::new();
         for existing in diag.related.iter() {
+            if existing.kind.as_deref() != Some("macro_definition") {
+                continue;
+            }
             let key = match &existing.location {
                 Some(loc) => (existing.file.as_str(), true, loc.line, 0),
                 None => (existing.file.as_str(), false, existing.start, existing.end),
@@ -484,7 +487,15 @@ pub fn attach_macro_origins(bag: &mut DiagnosticBag, origins: &[MacroOriginEntry
 }
 
 fn spans_overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> bool {
-    a_start <= b_end && b_start <= a_end
+    if a_start == a_end && b_start == b_end {
+        a_start == b_start
+    } else if a_start == a_end {
+        b_start <= a_start && a_start < b_end
+    } else if b_start == b_end {
+        a_start <= b_start && b_start < a_end
+    } else {
+        a_start < b_end && b_start < a_end
+    }
 }
 
 /// Extracts [`MacroOriginEntry`] records from `PpToken` provenance chains.
@@ -493,6 +504,7 @@ pub fn extract_macro_origins(pp_tokens: &[PpToken]) -> Vec<MacroOriginEntry> {
     let mut seen = BTreeSet::new();
     for tok in pp_tokens {
         let mut cur = tok.loc.expansion_from.as_deref();
+        let mut depth = 0usize;
         while let Some(origin) = cur {
             let key = (
                 tok.loc.file.as_ref(),
@@ -504,6 +516,14 @@ pub fn extract_macro_origins(pp_tokens: &[PpToken]) -> Vec<MacroOriginEntry> {
                 origin.byte_end,
             );
             if seen.insert(key) {
+                let macro_name = tok
+                    .hide_set
+                    .iter()
+                    .rev()
+                    .nth(depth)
+                    .or_else(|| tok.hide_set.last())
+                    .map(|s| s.as_ref().to_owned())
+                    .unwrap_or_default();
                 out.push(MacroOriginEntry {
                     call_file: tok.loc.file.as_ref().to_owned(),
                     call_start: tok.loc.byte_start,
@@ -513,9 +533,10 @@ pub fn extract_macro_origins(pp_tokens: &[PpToken]) -> Vec<MacroOriginEntry> {
                     def_end: origin.byte_end,
                     def_line: (origin.line > 0).then_some(origin.line),
                     def_col: (origin.col > 0).then_some(origin.col),
-                    macro_name: String::new(),
+                    macro_name,
                 });
             }
+            depth += 1;
             cur = origin.expansion_from.as_deref();
         }
     }
@@ -541,7 +562,7 @@ pub fn convert_pp_tokens(
                 Some(kw) => CTokenKind::Kw(kw),
                 None => CTokenKind::Ident(tok.text.clone()),
             },
-            PpTokenKind::Number => match decode_pp_number(&tok.text) {
+            PpTokenKind::Number => match decode_pp_number(&tok.text, standard) {
                 Ok(num) => num,
                 Err(msg) => {
                     diags.push_boxed(syntax_error(
@@ -651,7 +672,56 @@ pub fn convert_pp_tokens(
     (out, pp_indices)
 }
 
-fn decode_pp_number(raw: &str) -> Result<CTokenKind, String> {
+fn validate_digit_separators(
+    raw: &str,
+    is_hex: bool,
+    is_bin: bool,
+    is_oct: bool,
+) -> Result<(), String> {
+    let bytes = raw.as_bytes();
+    let mut in_exp = false;
+    let body_start = if is_hex || is_bin { 2 } else { 0 };
+    for (i, &b) in bytes.iter().enumerate() {
+        if !in_exp
+            && i >= body_start
+            && ((is_hex && (b == b'p' || b == b'P'))
+                || (!is_hex && !is_bin && (b == b'e' || b == b'E')))
+        {
+            in_exp = true;
+            continue;
+        }
+        if b == b'\'' {
+            if i == 0 || i <= body_start && (is_hex || is_bin) || i + 1 >= bytes.len() {
+                return Err(format!("invalid digit separator in `{raw}`"));
+            }
+            let prev = bytes[i - 1];
+            let next = bytes[i + 1];
+            let valid_digit = |ch: u8| {
+                if in_exp {
+                    ch.is_ascii_digit()
+                } else if is_hex {
+                    ch.is_ascii_hexdigit()
+                } else if is_bin {
+                    ch == b'0' || ch == b'1'
+                } else if is_oct {
+                    (b'0'..=b'7').contains(&ch)
+                } else {
+                    ch.is_ascii_digit()
+                }
+            };
+            if !valid_digit(prev) || !valid_digit(next) {
+                return Err(format!("invalid digit separator in `{raw}`"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_pp_number(raw: &str, standard: CStandard) -> Result<CTokenKind, String> {
+    let has_sep = raw.contains('\'');
+    if has_sep && !standard.is_c23() {
+        return Err(format!("digit separators require C23: `{raw}`"));
+    }
     let cleaned: String = raw.chars().filter(|&c| c != '\'').collect();
     if cleaned.is_empty() {
         return Err("empty numeric literal".to_owned());
@@ -668,6 +738,16 @@ fn decode_pp_number(raw: &str) -> Result<CTokenKind, String> {
         cleaned.contains('.') || cleaned.contains('e') || cleaned.contains('E')
     };
 
+    let is_oct = !is_hex
+        && !is_bin
+        && !is_float
+        && bytes[0] == b'0'
+        && bytes.len() > 1
+        && bytes[1].is_ascii_digit();
+    if has_sep {
+        validate_digit_separators(raw, is_hex, is_bin, is_oct)?;
+    }
+
     if is_float {
         return decode_float_lit(&cleaned, is_hex, raw);
     }
@@ -676,7 +756,7 @@ fn decode_pp_number(raw: &str) -> Result<CTokenKind, String> {
         (16u32, 2usize)
     } else if is_bin {
         (2u32, 2usize)
-    } else if bytes[0] == b'0' && bytes.len() > 1 && bytes[1].is_ascii_digit() {
+    } else if is_oct {
         (8u32, 1usize)
     } else {
         (10u32, 0usize)
@@ -710,39 +790,24 @@ fn decode_pp_number(raw: &str) -> Result<CTokenKind, String> {
     };
 
     let suffix = cleaned[end..].to_ascii_lowercase();
-    let mut unsigned = false;
-    let mut long_count = 0u8;
-    let mut bit_int = false;
-    let mut si = 0usize;
-    let sb = suffix.as_bytes();
-    while si < sb.len() {
-        match sb[si] {
-            b'u' => {
-                unsigned = true;
-                si += 1;
-            }
-            b'l' => {
-                if si + 1 < sb.len() && sb[si + 1] == b'l' {
-                    long_count = 2;
-                    si += 2;
-                } else {
-                    long_count = long_count.max(1);
-                    si += 1;
-                }
-            }
-            b'w' if si + 1 < sb.len() && sb[si + 1] == b'b' => {
-                bit_int = true;
-                si += 2;
-            }
-            // GNU imaginary suffixes (`i`, `j`) tolerated cleanly.
-            b'i' | b'j' => {
-                si += 1;
-            }
-            _ => {
-                return Err(format!("invalid integer suffix in `{raw}`"));
-            }
-        }
-    }
+    let base_suffix = if let Some(s) = suffix.strip_suffix(['i', 'j']) {
+        s
+    } else if let Some(s) = suffix.strip_prefix(['i', 'j']) {
+        s
+    } else {
+        suffix.as_str()
+    };
+    let (unsigned, long_count, bit_int) = match base_suffix {
+        "" => (false, 0u8, false),
+        "u" => (true, 0u8, false),
+        "l" => (false, 1u8, false),
+        "ll" => (false, 2u8, false),
+        "ul" | "lu" => (true, 1u8, false),
+        "ull" | "llu" => (true, 2u8, false),
+        "wb" => (false, 0u8, true),
+        "uwb" | "wbu" => (true, 0u8, true),
+        _ => return Err(format!("invalid integer suffix in `{raw}`")),
+    };
 
     Ok(CTokenKind::Int(IntLit {
         value,
@@ -769,21 +834,35 @@ fn decode_float_lit(cleaned: &str, is_hex: bool, raw: &str) -> Result<CTokenKind
             break;
         }
     }
-    if end < bytes.len()
+    let has_exp = end < bytes.len()
         && ((is_hex && (bytes[end] == b'p' || bytes[end] == b'P'))
-            || (!is_hex && (bytes[end] == b'e' || bytes[end] == b'E')))
-    {
+            || (!is_hex && (bytes[end] == b'e' || bytes[end] == b'E')));
+    if has_exp {
         end += 1;
         if end < bytes.len() && (bytes[end] == b'+' || bytes[end] == b'-') {
             end += 1;
         }
+        let exp_digits_start = end;
         while end < bytes.len() && bytes[end].is_ascii_digit() {
             end += 1;
         }
+        if end == exp_digits_start {
+            return Err(format!("exponent has no digits in `{raw}`"));
+        }
+    } else if is_hex {
+        return Err(format!(
+            "hexadecimal floating constant requires an exponent: `{raw}`"
+        ));
     }
     let body = &cleaned[..end];
     let suffix_str = cleaned[end..].to_ascii_lowercase();
-    let suffix_trimmed = suffix_str.trim_end_matches(['i', 'j']);
+    let suffix_trimmed = if let Some(s) = suffix_str.strip_suffix(['i', 'j']) {
+        s
+    } else if let Some(s) = suffix_str.strip_prefix(['i', 'j']) {
+        s
+    } else {
+        suffix_str.as_str()
+    };
     let suffix = match suffix_trimmed {
         "" => FloatSuffix::None,
         "f" => FloatSuffix::Float,
@@ -825,24 +904,104 @@ fn parse_hex_float(s: &str) -> Result<f64, String> {
         Some((a, b)) => (a, b),
         None => (mant, ""),
     };
-    let mut val = 0.0f64;
-    for b in int_part.bytes() {
+    let exp_val: i64 = match exp_str {
+        Some(es) => {
+            if let Ok(v) = es.parse::<i64>() {
+                v
+            } else if es.starts_with('-') {
+                i64::MIN / 4
+            } else {
+                i64::MAX / 4
+            }
+        }
+        None => 0,
+    };
+
+    // Collect binary bits starting from the first nonzero hex digit.
+    let mut bits: Vec<bool> = Vec::with_capacity((int_part.len() + frac_part.len()) * 4);
+    let mut msb_exp: Option<i64> = None;
+    for (idx, b) in int_part.bytes().enumerate() {
         let d = hex_digit(b).ok_or_else(|| format!("invalid hex digit in `{s}`"))?;
-        val = val * 16.0 + f64::from(d);
+        let base_e = 4 * ((int_part.len() - 1 - idx) as i64);
+        for shift in (0..4).rev() {
+            let bit = ((d >> shift) & 1) != 0;
+            if msb_exp.is_none() {
+                if bit {
+                    msb_exp = Some(base_e + shift as i64);
+                    bits.push(true);
+                }
+            } else {
+                bits.push(bit);
+            }
+        }
     }
-    let mut scale = 1.0f64 / 16.0;
-    for b in frac_part.bytes() {
+    for (idx, b) in frac_part.bytes().enumerate() {
         let d = hex_digit(b).ok_or_else(|| format!("invalid hex digit in `{s}`"))?;
-        val += f64::from(d) * scale;
-        scale /= 16.0;
+        let base_e = -4 * ((idx + 1) as i64);
+        for shift in (0..4).rev() {
+            let bit = ((d >> shift) & 1) != 0;
+            if msb_exp.is_none() {
+                if bit {
+                    msb_exp = Some(base_e + shift as i64);
+                    bits.push(true);
+                }
+            } else {
+                bits.push(bit);
+            }
+        }
     }
-    if let Some(es) = exp_str {
-        let exp: i32 = es
-            .parse()
-            .map_err(|_| format!("invalid hex float exponent in `{s}`"))?;
-        val *= 2.0f64.powi(exp);
+
+    let Some(first_e) = msb_exp else {
+        return Ok(0.0);
+    };
+    let mut e = exp_val.saturating_add(first_e);
+    if e > 1023 {
+        return Ok(f64::INFINITY);
     }
-    Ok(val)
+
+    let bit_at = |i: usize| -> bool { bits.get(i).copied().unwrap_or(false) };
+    let any_from =
+        |start: usize| -> bool { start < bits.len() && bits[start..].iter().any(|&b| b) };
+
+    if e >= -1022 {
+        // Normal IEEE-754 binary64: 53 significand bits (leading 1 implicit).
+        let mut sig: u64 = 0;
+        for i in 0..53usize {
+            sig = (sig << 1) | u64::from(bit_at(i));
+        }
+        let round_bit = bit_at(53);
+        let sticky = any_from(54);
+        if round_bit && (sticky || (sig & 1) == 1) {
+            sig += 1;
+            if sig == (1u64 << 53) {
+                sig >>= 1;
+                e += 1;
+                if e > 1023 {
+                    return Ok(f64::INFINITY);
+                }
+            }
+        }
+        let biased = (e + 1023) as u64;
+        let raw_bits = (biased << 52) | (sig & ((1u64 << 52) - 1));
+        Ok(f64::from_bits(raw_bits))
+    } else {
+        // Subnormal or underflow to zero.
+        let shift = (-1022 - e) as usize;
+        if shift > 53 {
+            return Ok(0.0);
+        }
+        let kept = 53 - shift;
+        let mut sig: u64 = 0;
+        for i in 0..kept {
+            sig = (sig << 1) | u64::from(bit_at(i));
+        }
+        let round_bit = bit_at(kept);
+        let sticky = any_from(kept + 1);
+        if round_bit && (sticky || (sig & 1) == 1) {
+            sig += 1;
+        }
+        Ok(f64::from_bits(sig))
+    }
 }
 
 fn hex_digit(b: u8) -> Option<u32> {
@@ -963,15 +1122,24 @@ fn decode_char_literal(raw: &str) -> Result<CharLit, String> {
     }
     let mut chars = inner.chars().peekable();
     let mut value = 0u32;
+    let is_narrow = matches!(prefix, StringPrefix::None | StringPrefix::U8);
+    let mask = if is_narrow {
+        0xffu32
+    } else if matches!(prefix, StringPrefix::U16) {
+        0xffffu32
+    } else {
+        u32::MAX
+    };
     while let Some(ch) = chars.next() {
         let unit = if ch == '\\' {
             decode_escape(&mut chars)?
         } else {
             ch as u32
         };
-        value = value.wrapping_shl(8) | (unit & 0xff_ffff);
-        if chars.peek().is_none() && inner.len() == 1 {
-            value = unit;
+        if is_narrow {
+            value = value.wrapping_shl(8) | (unit & mask);
+        } else {
+            value = unit & mask;
         }
     }
     Ok(CharLit {
@@ -1303,6 +1471,7 @@ pub struct FuncDef {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Compound(Vec<BlockItem>, SourceSpan),
+    Decl(Declaration),
     Expr(Option<Expr>, SourceSpan),
     If {
         cond: Expr,

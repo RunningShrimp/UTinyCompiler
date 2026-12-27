@@ -197,6 +197,20 @@ pub trait SsaUnitCompiler: Send + Sync {
     ) -> Result<UnitCacheInput, DiagnosticBag>;
 
     fn compile_ssa_unit(&self, ctx: &SsaUnitCompileContext<'_>) -> FrontendSsaUnitOutput;
+
+    /// Discovers source files that are actively included/inlined into another
+    /// translation unit under the real frontend preprocessor semantics.
+    fn discover_inlined_sources(
+        &self,
+        _ws: &WorkspaceSnapshot,
+        _target_triple: &str,
+        _sysroot: Option<&str>,
+        _freestanding: bool,
+        _limits: DiagnosticLimits,
+        _shared_state: Option<&(dyn Any + Send + Sync)>,
+    ) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
 }
 
 /// Whole-project compilation capability (`CompilationMode::WholeProjectV2`).

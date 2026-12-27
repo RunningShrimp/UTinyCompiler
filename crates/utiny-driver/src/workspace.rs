@@ -747,10 +747,13 @@ pub(crate) fn include_dir_surface(
     let mut surface = BTreeSet::new();
     for dir in dirs {
         let trimmed = dir.trim();
-        let dir_path = if trimmed.is_empty() || trimmed == "." {
-            canon_root.to_path_buf()
+        let (dir_path, norm_prefix) = if trimmed.is_empty() || trimmed == "." {
+            (canon_root.to_path_buf(), None)
         } else {
-            canon_root.join(trimmed)
+            let Some(norm_dir) = normalize_rel_contained(Path::new(trimmed)) else {
+                continue;
+            };
+            (canon_root.join(&norm_dir), Some(norm_dir))
         };
         let Ok(entries) = std::fs::read_dir(&dir_path) else {
             continue;
@@ -776,10 +779,9 @@ pub(crate) fn include_dir_surface(
             }) {
                 continue;
             };
-            let rel = if trimmed.is_empty() || trimmed == "." {
-                name.into_owned()
-            } else {
-                format!("{trimmed}/{name}")
+            let rel = match &norm_prefix {
+                None => name.into_owned(),
+                Some(prefix) => format!("{prefix}/{name}"),
             };
             if let Some(norm) = normalize_rel_contained(Path::new(&rel)) {
                 surface.insert(norm);
@@ -879,7 +881,10 @@ fn resolve_operand(
         let joined = if dir == "." || dir.is_empty() {
             Path::new(target).to_path_buf()
         } else {
-            Path::new(dir).join(target)
+            let Some(norm_dir) = normalize_rel_contained(Path::new(dir)) else {
+                continue;
+            };
+            Path::new(&norm_dir).join(target)
         };
         if let Some(norm) = normalize_rel_contained(&joined) {
             if universe.contains(&norm) {
@@ -928,7 +933,10 @@ fn resolve_operand_on_disk(
         let joined = if dir == "." || dir.is_empty() {
             Path::new(target).to_path_buf()
         } else {
-            Path::new(dir).join(target)
+            let Some(norm_dir) = normalize_rel_contained(Path::new(dir)) else {
+                continue;
+            };
+            Path::new(&norm_dir).join(target)
         };
         if let Some(hit) = check_candidate(joined) {
             return Some(hit);
@@ -1006,18 +1014,21 @@ pub(crate) fn extend_seeds_with_forced_includes(
 ) {
     for inc in forced {
         let trimmed = inc.trim();
+        let Some(rel) = normalize_rel_contained(Path::new(trimmed)) else {
+            continue;
+        };
         let mut resolved = None;
-        if let Some(rel) = normalize_rel_contained(Path::new(trimmed)) {
-            if universe.contains(&rel) {
-                resolved = Some(rel);
-            }
-        }
-        if resolved.is_none() {
+        if universe.contains(&rel) {
+            resolved = Some(rel);
+        } else {
             for dir in dirs {
                 let joined = if dir == "." || dir.is_empty() {
-                    Path::new(trimmed).to_path_buf()
+                    Path::new(&rel).to_path_buf()
                 } else {
-                    Path::new(dir).join(trimmed)
+                    let Some(norm_dir) = normalize_rel_contained(Path::new(dir)) else {
+                        continue;
+                    };
+                    Path::new(&norm_dir).join(&rel)
                 };
                 if let Some(norm) = normalize_rel_contained(&joined) {
                     if universe.contains(&norm) {

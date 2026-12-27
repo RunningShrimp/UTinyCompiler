@@ -455,3 +455,132 @@ fn test_v2_m4_p1_02_preprocessor_exact_inlined_units() {
     );
     assert_eq!(r_on.result["language_result"]["value"], 7);
 }
+
+// TEST-V2-M4-P1-02 (review P1 #1): cross-module m1.defines toggling #include INC_FILE
+// between b.c and c.c must recompile cleanly and keep unrelated m4 (d.c) as session_hit.
+#[test]
+fn test_v2_m4_p1_02_cross_module_define_toggle_keeps_unrelated_green() {
+    let p = TempProject::new("p1-02-xmod-define");
+    let cache = TempProject::new("p1-02-xmod-define-cache");
+    p.write(
+        "a.c",
+        "#include INC_FILE\nint from_b(void);\nint from_c(void);\nint from_d(void);\nint main(void) { return from_b() + from_c() + from_d(); }\n",
+    );
+    p.write("b.c", "int from_b(void) { return 10; }\n");
+    p.write("c.c", "int from_c(void) { return 20; }\n");
+    p.write("d.c", "int from_d(void) { return 12; }\n");
+    let write_manifest = |inc_target: &str| {
+        p.write(
+            "project.json",
+            &format!(
+                r#"{{
+  "language_profile": "c11/0.3",
+  "target": "native",
+  "stdlib": false,
+  "modules": [
+    {{"id": "m1", "files": ["a.c"], "defines": {{"INC_FILE": "\"{inc_target}\""}}}},
+    {{"id": "m2", "files": ["b.c"]}},
+    {{"id": "m3", "files": ["c.c"]}},
+    {{"id": "m4", "files": ["d.c"]}}
+  ]
+}}"#
+            ),
+        );
+    };
+    let manifest = p.0.join("project.json");
+    let sess = Session::with_cache_dir(cache.0.clone());
+
+    write_manifest("b.c");
+    let r1 = build_resp(&sess, &ProjectInput::from_manifest_file(&manifest).unwrap());
+    assert_eq!(r1.status, Status::Ok, "run 1 failed: {:#?}", r1);
+    assert_eq!(r1.result["language_result"]["value"], 42);
+
+    write_manifest("c.c");
+    let r2 = build_resp(&sess, &ProjectInput::from_manifest_file(&manifest).unwrap());
+    assert_eq!(
+        r2.status,
+        Status::Ok,
+        "run 2 after m1.defines toggle failed: {:#?}",
+        r2
+    );
+    assert_eq!(r2.result["language_result"]["value"], 42);
+    let entries = r2.result["reuse"]["modules"]["entries"]
+        .as_array()
+        .expect("reuse entries");
+    let d_entry = entries
+        .iter()
+        .find(|e| e["module_id"] == "d.c")
+        .expect("d.c reuse entry");
+    assert_eq!(
+        d_entry["reason"], "session_hit",
+        "unrelated d.c must stay Salsa green hit: {entries:#?}"
+    );
+}
+
+// TEST-V2-M4-P1-02 (review P1 #2): backslash-newline splicing and block comment
+// between '#' and 'include' must still detect b.c as inlined.
+#[test]
+fn test_v2_m4_p1_02_spliced_and_commented_include_directive() {
+    let p = TempProject::new("p1-02-spliced");
+    p.write(
+        "a.c",
+        "# /* c */ inc\\\nlude \"b.\\\nc\"\nint main(void) { return helper(); }\n",
+    );
+    p.write("b.c", "int helper(void) { return 9; }\n");
+    p.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","files":["a.c","b.c"],"stdlib":false}"#,
+    );
+    let inp = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load");
+    let resp = build_resp(&Session::new(), &inp);
+    assert_eq!(
+        resp.status,
+        Status::Ok,
+        "spliced #include must mark b.c inlined with no duplicate symbol: {:#?}",
+        resp
+    );
+    assert_eq!(resp.result["language_result"]["value"], 9);
+}
+
+// TEST-V2-M4-P1-02 (review P1 #3): comments mentioning sibling .c files and macro
+// header includes must NOT trigger workspace-wide Salsa invalidation.
+#[test]
+fn test_v2_m4_p1_02_no_workspace_wide_invalidation_on_comment_or_macro_header() {
+    let p = TempProject::new("p1-02-no-wide-inv");
+    let cache = TempProject::new("p1-02-no-wide-inv-cache");
+    p.write("inc/defs.h", "#define VAL 1\n");
+    p.write(
+        "a.c",
+        "// see util.c\n#define MY_HDR \"defs.h\"\n#include MY_HDR\nint util(void);\nint other(void);\nint main(void) { return util() + other() + VAL; }\n",
+    );
+    p.write("util.c", "int util(void) { return 2; }\n");
+    p.write("other.c", "int other(void) { return 3; }\n");
+    p.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","include_dirs":["inc"],"files":["a.c","util.c","other.c"],"stdlib":false}"#,
+    );
+    let manifest = p.0.join("project.json");
+    let sess = Session::with_cache_dir(cache.0.clone());
+
+    let c1 = sess.check(&ProjectInput::from_manifest_file(&manifest).unwrap());
+    assert!(c1.ok, "cold check failed: {:?}", c1.diagnostics);
+    assert_eq!(c1.reuse.modules.misses, 3);
+
+    p.write(
+        "a.c",
+        "// see util.c\n#define MY_HDR \"defs.h\"\n#include MY_HDR\nint util(void);\nint other(void);\nint main(void) { return util() + other() + VAL + 10; }\n",
+    );
+    let c2 = sess.check(&ProjectInput::from_manifest_file(&manifest).unwrap());
+    assert!(c2.ok, "warm check failed: {:?}", c2.diagnostics);
+    assert_eq!(
+        c2.reuse.modules.hits, 2,
+        "util.c and other.c must remain session_hit: {:?}",
+        c2.reuse.modules
+    );
+    assert_eq!(c2.reuse.modules.misses, 1);
+    for entry in &c2.reuse.modules.entries {
+        if entry.module_id == "util.c" || entry.module_id == "other.c" {
+            assert_eq!(entry.reason, "session_hit", "entry={entry:?}");
+        }
+    }
+}

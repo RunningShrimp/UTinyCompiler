@@ -187,3 +187,56 @@ fn test_v2_m4_p1_03_capture_blocks_parent_and_absolute_escape() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+// TEST-V2-M4-P1-03 (review P2 #4): escaping include_dirs and forced_includes must never
+// read outside root or alias back to <root>/secret.h.
+#[test]
+fn test_v2_m4_p1_03_include_dirs_and_forced_includes_reject_escapes() {
+    let base = std::env::temp_dir().join(format!("utiny-closure-dir-escape-{}", id()));
+    let _ = fs::remove_dir_all(&base);
+    let root = base.join("ws");
+    let outside = base.join("outside");
+    fs::create_dir_all(root.join("inc")).expect("mkdir inc");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    fs::write(outside.join("ext.h"), "#define EXT 77\n").expect("write ext.h");
+    fs::write(root.join("secret.h"), "#define SECRET 99\n").expect("write secret.h");
+    fs::write(root.join("inc/ok.h"), "#define OK 1\n").expect("write ok.h");
+    fs::write(
+        root.join("main.c"),
+        "#include \"ok.h\"\nint main(void) { return OK; }\n",
+    )
+    .expect("write main.c");
+
+    let input = ProjectInput {
+        root: root.clone(),
+        manifest: Manifest {
+            language_profile: "c11/0.3".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["main.c".to_owned()],
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::Explicit,
+            module_path: None,
+            modules: Vec::new(),
+            include_dirs: vec!["../outside".to_owned(), "/etc".to_owned(), "inc".to_owned()],
+            defines: BTreeSet::new().into_iter().collect(),
+            forced_includes: vec!["../secret.h".to_owned(), "/secret.h".to_owned()],
+            stdlib: false,
+            entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
+            std: None,
+        }),
+    };
+
+    let ws = input.capture_workspace().expect("capture_workspace");
+    let headers: BTreeSet<&str> = ws.headers.iter().map(|h| h.logical_path.as_str()).collect();
+    let expected: BTreeSet<&str> = ["inc/ok.h"].into_iter().collect();
+    assert_eq!(
+        headers, expected,
+        "escaping include_dirs and forced_includes must not capture outside or secret.h"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

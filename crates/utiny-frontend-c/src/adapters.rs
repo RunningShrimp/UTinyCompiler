@@ -176,208 +176,80 @@ fn build_preproc_config(
 
 struct CSharedState {
     fs_cache: CachedHeaderProvider<FsHeaderProvider>,
+    preproc_cache: std::sync::Mutex<BTreeMap<String, crate::preproc::PreprocOutput>>,
     inlined_cache: std::sync::Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
 }
 
-fn sibling_c_files_for_profile<'a>(
-    ws: &'a WorkspaceSnapshot,
-    target_canonical: &str,
-) -> BTreeSet<&'a str> {
-    let mut out = BTreeSet::new();
+fn inlined_cache_key(
+    ws: &WorkspaceSnapshot,
+    target_triple: &str,
+    sysroot: Option<&str>,
+    freestanding: bool,
+) -> String {
+    let mut buf = Vec::new();
+    push_field(&mut buf, b"utiny.c.inlined.v2");
+    push_field(&mut buf, ws.snapshot.id.as_bytes());
+    push_field(
+        &mut buf,
+        ws.language_standard.as_deref().unwrap_or("").as_bytes(),
+    );
+    push_field(&mut buf, target_triple.as_bytes());
+    push_field(&mut buf, sysroot.unwrap_or("").as_bytes());
+    push_field(&mut buf, &[u8::from(freestanding), u8::from(ws.stdlib)]);
     for m in &ws.modules {
-        if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0
-            == target_canonical
-        {
-            for f in &m.files {
-                if f.ends_with(".c") {
-                    out.insert(f.as_str());
-                }
+        if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0 == LANG_C {
+            push_field(&mut buf, b"m");
+            push_field(&mut buf, m.module_id.as_bytes());
+            for (k, v) in &m.defines {
+                push_field(&mut buf, b"D");
+                push_field(&mut buf, k.as_bytes());
+                push_field(&mut buf, v.as_bytes());
+            }
+            for inc in &m.include_dirs {
+                push_field(&mut buf, b"I");
+                push_field(&mut buf, inc.as_bytes());
             }
         }
     }
-    out
-}
-
-fn path_basename(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
-fn is_filename_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+')
-}
-
-fn text_mentions_c_basename(
-    text: &str,
-    basenames: &BTreeMap<&str, usize>,
-    self_unique_basename: Option<&str>,
-) -> bool {
-    let bytes = text.as_bytes();
-    let mut pos = 0usize;
-    while let Some(rel) = text[pos..].find(".c") {
-        let dot_idx = pos + rel;
-        let end = dot_idx + 2;
-        pos = end;
-        if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-            continue;
-        }
-        let mut start = dot_idx;
-        while start > 0 && is_filename_byte(bytes[start - 1]) {
-            start -= 1;
-        }
-        let cand = &text[start..end];
-        if let Some(&count) = basenames.get(cand) {
-            if count > 1 || self_unique_basename != Some(cand) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn text_has_macro_include(text: &str) -> bool {
-    for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix('#') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let after_inc = if let Some(r) = rest.strip_prefix("include_next") {
-            r
-        } else if let Some(r) = rest.strip_prefix("include") {
-            r
-        } else {
-            continue;
-        };
-        if after_inc
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        {
-            continue;
-        }
-        let arg = after_inc.trim_start();
-        if let Some(first) = arg.as_bytes().first() {
-            if *first != b'<' && *first != b'"' {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn might_have_inlined_c_unit(ws: &WorkspaceSnapshot, target_canonical: &str) -> bool {
-    let siblings = sibling_c_files_for_profile(ws, target_canonical);
-    if siblings.len() <= 1 {
-        return false;
-    }
-    let mut basenames: BTreeMap<&str, usize> = BTreeMap::new();
-    for &f in &siblings {
-        *basenames.entry(path_basename(f)).or_insert(0) += 1;
-    }
-    for cf in &ws.snapshot.files {
-        let Ok(src) = std::str::from_utf8(&cf.bytes) else {
-            continue;
-        };
-        let self_unique = if siblings.contains(cf.logical_path.as_str()) {
-            let base = path_basename(&cf.logical_path);
-            (basenames.get(base).copied() == Some(1)).then_some(base)
-        } else {
-            None
-        };
-        if text_has_macro_include(src) || text_mentions_c_basename(src, &basenames, self_unique) {
-            return true;
-        }
-    }
-    for hdr in &ws.headers {
-        let Ok(src) = std::str::from_utf8(&hdr.bytes) else {
-            continue;
-        };
-        if text_has_macro_include(src) || text_mentions_c_basename(src, &basenames, None) {
-            return true;
-        }
-    }
-    for v in ws.defines.values() {
-        if text_mentions_c_basename(v, &basenames, None) {
-            return true;
-        }
-    }
-    for m in &ws.modules {
-        if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0
-            == target_canonical
-        {
-            for v in m.defines.values() {
-                if text_mentions_c_basename(v, &basenames, None) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    blake3_hex(&buf)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_inlined_units(
+fn preproc_cache_key(
     ws: &WorkspaceSnapshot,
-    target_canonical: &str,
-    target: TargetSpec,
+    module: &ModuleSnapshot,
+    fpath: &str,
+    target_triple: &str,
     standard: CStandard,
     sysroot: Option<&str>,
     freestanding: bool,
-    provider: &WorkspaceHeaderProvider<'_>,
-    limits: utiny_base::diagnostic::DiagnosticLimits,
-) -> BTreeSet<String> {
-    if !might_have_inlined_c_unit(ws, target_canonical) {
-        return BTreeSet::new();
+) -> String {
+    // Deliberately excludes module.module_id so ws.modules (discovery) and
+    // per-file ModuleSnapshots (compile_ssa_unit) produce the exact same key.
+    let mut buf = Vec::new();
+    push_field(&mut buf, b"utiny.c.pp.v1");
+    push_field(&mut buf, ws.snapshot.id.as_bytes());
+    push_field(&mut buf, fpath.as_bytes());
+    push_field(&mut buf, target_triple.as_bytes());
+    push_field(&mut buf, c_standard_tag(standard));
+    push_field(&mut buf, sysroot.unwrap_or("").as_bytes());
+    push_field(&mut buf, &[u8::from(freestanding), u8::from(ws.stdlib)]);
+    let mut defs = ws.defines.clone();
+    defs.extend(module.defines.clone());
+    for (k, v) in &defs {
+        push_field(&mut buf, b"D");
+        push_field(&mut buf, k.as_bytes());
+        push_field(&mut buf, v.as_bytes());
     }
-    let mut sibling_norm_to_logical: BTreeMap<String, String> = BTreeMap::new();
-    let file_map: BTreeMap<&str, &str> = ws
-        .snapshot
-        .files
-        .iter()
-        .filter_map(|f| {
-            std::str::from_utf8(&f.bytes)
-                .ok()
-                .map(|s| (f.logical_path.as_str(), s))
-        })
-        .collect();
-    for m in &ws.modules {
-        if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0
-            == target_canonical
-        {
-            for f in &m.files {
-                if f.ends_with(".c") {
-                    sibling_norm_to_logical.insert(normalize_path(f), f.clone());
-                }
-            }
+    let mut seen_inc = BTreeSet::new();
+    for inc in ws.include_dirs.iter().chain(module.include_dirs.iter()) {
+        let norm = normalize_path(inc);
+        if seen_inc.insert(norm.clone()) {
+            push_field(&mut buf, b"I");
+            push_field(&mut buf, norm.as_bytes());
         }
     }
-    let mut inlined_units: BTreeSet<String> = BTreeSet::new();
-    for m in &ws.modules {
-        if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0
-            != target_canonical
-        {
-            continue;
-        }
-        let pp_cfg = build_preproc_config(ws, m, target, standard, sysroot, freestanding, limits);
-        for fpath in &m.files {
-            if !fpath.ends_with(".c") {
-                continue;
-            }
-            let Some(&src) = file_map.get(fpath.as_str()) else {
-                continue;
-            };
-            let pp = preprocess(fpath, src, &pp_cfg, provider);
-            let norm_self = normalize_path(fpath);
-            for inc in pp.included_files {
-                let norm_inc = normalize_path(&inc);
-                if norm_inc != norm_self {
-                    if let Some(logical_target) = sibling_norm_to_logical.get(&norm_inc) {
-                        inlined_units.insert(logical_target.clone());
-                    }
-                }
-            }
-        }
-    }
-    inlined_units
+    blake3_hex(&buf)
 }
 
 fn push_field(buf: &mut Vec<u8>, bytes: &[u8]) {
@@ -615,24 +487,6 @@ impl SsaUnitCompiler for CFrontend {
             push_field(&mut h_buf, dep_id.as_bytes());
             push_field(&mut h_buf, dep_iface.as_bytes());
         }
-        let target_canonical =
-            utiny_frontend_spi::profiles::canonical_profile(module.language_profile.as_str()).0;
-        if might_have_inlined_c_unit(ws, target_canonical) {
-            let sib_paths = sibling_c_files_for_profile(ws, target_canonical);
-            let mut sibs: Vec<(&str, &str)> = ws
-                .snapshot
-                .files
-                .iter()
-                .filter(|cf| sib_paths.contains(cf.logical_path.as_str()))
-                .map(|cf| (cf.logical_path.as_str(), cf.digest.as_str()))
-                .collect();
-            sibs.sort_by(|a, b| a.0.cmp(b.0));
-            for (path, digest) in sibs {
-                push_field(&mut h_buf, b"sib");
-                push_field(&mut h_buf, path.as_bytes());
-                push_field(&mut h_buf, digest.as_bytes());
-            }
-        }
 
         let key_bytes = blake3_digest(&h_buf).to_vec();
         let source_digest = format!("blake3:{}", blake3_hex(&src_buf));
@@ -640,6 +494,121 @@ impl SsaUnitCompiler for CFrontend {
             source_digest,
             cache_key_material: key_bytes,
         })
+    }
+
+    fn discover_inlined_sources(
+        &self,
+        ws: &WorkspaceSnapshot,
+        target_triple: &str,
+        sysroot: Option<&str>,
+        freestanding: bool,
+        limits: utiny_base::diagnostic::DiagnosticLimits,
+        shared_state: Option<&(dyn Any + Send + Sync)>,
+    ) -> BTreeSet<String> {
+        let Ok(target) = resolve_target_spec(target_triple) else {
+            return BTreeSet::new();
+        };
+        let mut sibling_norm_to_logical: BTreeMap<String, String> = BTreeMap::new();
+        for m in &ws.modules {
+            if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0 == LANG_C {
+                for f in &m.files {
+                    if f.ends_with(".c") {
+                        sibling_norm_to_logical.insert(normalize_path(f), f.clone());
+                    }
+                }
+            }
+        }
+        if sibling_norm_to_logical.len() <= 1 {
+            return BTreeSet::new();
+        }
+        let shared = shared_state.and_then(|s| s.downcast_ref::<CSharedState>());
+        let cache_key = inlined_cache_key(ws, target.triple, sysroot, freestanding);
+        if let Some(shared) = shared {
+            if let Some(hit) = shared
+                .inlined_cache
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&cache_key).cloned())
+            {
+                return (*hit).clone();
+            }
+        }
+        let local_cache;
+        let fs_cache = match shared {
+            Some(s) => &s.fs_cache,
+            None => {
+                local_cache = CachedHeaderProvider::new(FsHeaderProvider);
+                &local_cache
+            }
+        };
+        let provider = WorkspaceHeaderProvider {
+            memory: workspace_memory_headers(ws),
+            fs_cache,
+        };
+        let file_map: BTreeMap<&str, &str> = ws
+            .snapshot
+            .files
+            .iter()
+            .filter_map(|f| {
+                std::str::from_utf8(&f.bytes)
+                    .ok()
+                    .map(|s| (f.logical_path.as_str(), s))
+            })
+            .collect();
+
+        let mut inlined_units: BTreeSet<String> = BTreeSet::new();
+        let mut stashed_pp: Vec<(String, String, crate::preproc::PreprocOutput)> = Vec::new();
+        for m in &ws.modules {
+            if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0 != LANG_C {
+                continue;
+            }
+            let standard = resolve_c_standard(ws, Some(m));
+            let pp_cfg =
+                build_preproc_config(ws, m, target, standard, sysroot, freestanding, limits);
+            for fpath in &m.files {
+                if !fpath.ends_with(".c") {
+                    continue;
+                }
+                let Some(&src) = file_map.get(fpath.as_str()) else {
+                    continue;
+                };
+                let pp = preprocess(fpath, src, &pp_cfg, &provider);
+                let norm_self = normalize_path(fpath);
+                for inc in &pp.included_files {
+                    let norm_inc = normalize_path(inc);
+                    if norm_inc != norm_self {
+                        if let Some(logical_target) = sibling_norm_to_logical.get(&norm_inc) {
+                            inlined_units.insert(logical_target.clone());
+                        }
+                    }
+                }
+                if shared.is_some() {
+                    let pp_key = preproc_cache_key(
+                        ws,
+                        m,
+                        fpath,
+                        target.triple,
+                        standard,
+                        sysroot,
+                        freestanding,
+                    );
+                    stashed_pp.push((fpath.clone(), pp_key, pp));
+                }
+            }
+        }
+        if let Some(shared) = shared {
+            if let Ok(mut pp_cache) = shared.preproc_cache.lock() {
+                for (fpath, pp_key, pp) in stashed_pp {
+                    if !inlined_units.contains(&fpath) {
+                        pp_cache.insert(pp_key, pp);
+                    }
+                }
+            }
+            if let Ok(mut guard) = shared.inlined_cache.lock() {
+                guard.insert(cache_key, Arc::new(inlined_units.clone()));
+            }
+        }
+        inlined_units
     }
 
     fn compile_ssa_unit(&self, ctx: &SsaUnitCompileContext<'_>) -> FrontendSsaUnitOutput {
@@ -660,15 +629,35 @@ impl SsaUnitCompiler for CFrontend {
         };
 
         let standard = resolve_c_standard(ctx.workspace, Some(ctx.module));
-        let local_cache;
-        let (fs_cache, inlined_cache_opt) = match ctx
+        let shared = ctx
             .shared_state
-            .and_then(|s| s.downcast_ref::<CSharedState>())
-        {
-            Some(shared) => (&shared.fs_cache, Some(&shared.inlined_cache)),
+            .and_then(|s| s.downcast_ref::<CSharedState>());
+        let inlined_key =
+            inlined_cache_key(ctx.workspace, target.triple, ctx.sysroot, ctx.freestanding);
+        let cached_inlined = shared.and_then(|s| {
+            s.inlined_cache
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&inlined_key).cloned())
+        });
+        let inlined_units: Arc<BTreeSet<String>> = match cached_inlined {
+            Some(hit) => hit,
+            None => Arc::new(self.discover_inlined_sources(
+                ctx.workspace,
+                target.triple,
+                ctx.sysroot,
+                ctx.freestanding,
+                ctx.limits,
+                ctx.shared_state,
+            )),
+        };
+
+        let local_cache;
+        let fs_cache = match shared {
+            Some(s) => &s.fs_cache,
             None => {
                 local_cache = CachedHeaderProvider::new(FsHeaderProvider);
-                (&local_cache, None)
+                &local_cache
             }
         };
         let provider = WorkspaceHeaderProvider {
@@ -684,61 +673,6 @@ impl SsaUnitCompiler for CFrontend {
             ctx.freestanding,
             ctx.limits,
         );
-
-        let target_canonical =
-            utiny_frontend_spi::profiles::canonical_profile(ctx.module.language_profile.as_str()).0;
-        let inlined_units: Arc<BTreeSet<String>> = if let Some(cache) = inlined_cache_opt {
-            let key = format!(
-                "{}\0{}\0{}\0{}\0{}\0{}",
-                target.triple,
-                std::str::from_utf8(c_standard_tag(standard)).unwrap_or("c11"),
-                ctx.sysroot.unwrap_or(""),
-                u8::from(ctx.freestanding),
-                u8::from(ctx.workspace.stdlib),
-                target_canonical,
-            );
-            match cache.lock() {
-                Ok(mut guard) => {
-                    if let Some(hit) = guard.get(&key) {
-                        Arc::clone(hit)
-                    } else {
-                        let computed = Arc::new(collect_inlined_units(
-                            ctx.workspace,
-                            target_canonical,
-                            target,
-                            standard,
-                            ctx.sysroot,
-                            ctx.freestanding,
-                            &provider,
-                            ctx.limits,
-                        ));
-                        guard.insert(key, Arc::clone(&computed));
-                        computed
-                    }
-                }
-                Err(_) => Arc::new(collect_inlined_units(
-                    ctx.workspace,
-                    target_canonical,
-                    target,
-                    standard,
-                    ctx.sysroot,
-                    ctx.freestanding,
-                    &provider,
-                    ctx.limits,
-                )),
-            }
-        } else {
-            Arc::new(collect_inlined_units(
-                ctx.workspace,
-                target_canonical,
-                target,
-                standard,
-                ctx.sysroot,
-                ctx.freestanding,
-                &provider,
-                ctx.limits,
-            ))
-        };
         let mut included_files = BTreeSet::new();
         let mut lowered_modules: Vec<SsaModule<Verified>> = Vec::new();
         let mut src_buf = Vec::new();
@@ -773,7 +707,17 @@ impl SsaUnitCompiler for CFrontend {
                 continue;
             };
 
-            let pp = preprocess(fpath, src, &pp_cfg, &provider);
+            let pp_key = preproc_cache_key(
+                ctx.workspace,
+                ctx.module,
+                fpath,
+                target.triple,
+                standard,
+                ctx.sysroot,
+                ctx.freestanding,
+            );
+            let cached_pp = shared.and_then(|s| s.preproc_cache.lock().ok()?.remove(&pp_key));
+            let pp = cached_pp.unwrap_or_else(|| preprocess(fpath, src, &pp_cfg, &provider));
             included_files.extend(pp.included_files);
             let pp_has_errors = pp.diagnostics.has_errors();
             bag.merge(pp.diagnostics);
@@ -1124,6 +1068,7 @@ impl LanguageFrontend for CFrontend {
     fn create_shared_state(&self) -> Option<Arc<dyn Any + Send + Sync>> {
         Some(Arc::new(CSharedState {
             fs_cache: CachedHeaderProvider::new(FsHeaderProvider),
+            preproc_cache: std::sync::Mutex::new(BTreeMap::new()),
             inlined_cache: std::sync::Mutex::new(BTreeMap::new()),
         }))
     }

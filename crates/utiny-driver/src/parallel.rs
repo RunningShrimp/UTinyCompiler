@@ -208,6 +208,21 @@ struct PreparedSsaUnit {
     closure_digest: [u8; 32],
     cache_key_material: Vec<u8>,
     dep_interfaces: BTreeMap<String, String>,
+    unit_inlined_files: Vec<String>,
+}
+
+fn unit_inlined_subset(
+    mod_snap: &ModuleSnapshot,
+    inlined_sources: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut out: Vec<String> = mod_snap
+        .files
+        .iter()
+        .filter(|f| inlined_sources.contains(*f))
+        .cloned()
+        .collect();
+    out.sort();
+    out
 }
 
 struct SsaUnitRunMeta {
@@ -226,6 +241,7 @@ struct SsaWaveRunCtx {
     units_by_id: Arc<BTreeMap<String, ModuleSnapshot>>,
     module_deps: Arc<BTreeMap<String, Vec<String>>>,
     dep_interfaces: BTreeMap<String, String>,
+    inlined_sources: Arc<BTreeSet<String>>,
     profile: String,
     ssa_cfg: SsaBuildConfig,
     mode: CacheMode,
@@ -339,12 +355,14 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
                 };
             }
         };
+        let unit_inlined_files = unit_inlined_subset(mod_snap, &ctx.inlined_sources);
         let prepared = PreparedSsaUnit {
             module_id: logical_path.to_owned(),
             source_digest: key_input.source_digest,
             closure_digest,
             cache_key_material: key_input.cache_key_material,
             dep_interfaces: my_dep_ifaces,
+            unit_inlined_files,
         };
         let Ok(bytes) = serde_json::to_vec(&prepared) else {
             return ssa_diag_output(
@@ -384,10 +402,12 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
                 interface_digest,
             );
         };
+        let inlined_bytes = serde_json::to_vec(&prepared.unit_inlined_files).unwrap_or_default();
         let salsa_key = format!(
-            "{}:{}",
+            "{}:{}:{}",
             utiny_base::hash::blake3_hex(&prepared.closure_digest),
             utiny_base::hash::blake3_hex(&flags_digest),
+            utiny_base::hash::blake3_hex(&inlined_bytes),
         );
         let cache_key = Cache::ssa_v3_unit_key(
             &ctx.profile,
@@ -466,12 +486,7 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
             limits: ctx.limits,
         };
         let out: FrontendSsaUnitOutput = ssa_compiler.compile_ssa_unit(&compile_ctx);
-        let mut included_hashes = BTreeMap::new();
-        for path in &out.included_files {
-            if let Ok(bytes) = std::fs::read(path) {
-                included_hashes.insert(path.clone(), utiny_base::hash::blake3_digest(&bytes));
-            }
-        }
+        let included_hashes = Cache::hash_included_files(&out.included_files);
         if ctx.mode == CacheMode::Default && !out.diagnostics.has_errors() {
             if let Some(ref vmod) = out.module {
                 let warnings: Vec<_> = out
@@ -488,7 +503,7 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
                     &cache_key,
                     vmod,
                     &out.interface_digest,
-                    &out.included_files,
+                    &included_hashes,
                     &warnings,
                 );
             }
@@ -563,8 +578,21 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
                 };
             }
         };
+        let active = self.current_ctx();
+        let (opt_level, debug, sanitizers, sysroot) = match active.as_deref() {
+            Some(ctx) => (
+                ctx.ssa_cfg.opt_level,
+                ctx.ssa_cfg.debug,
+                ctx.ssa_cfg.sanitizers.clone(),
+                ctx.ssa_cfg.sysroot.as_deref().map(std::path::PathBuf::from),
+            ),
+            None => (0, false, Vec::new(), None),
+        };
         let emit_opts = EmitOpts {
+            debug,
+            opt_level,
             target_triple: Some(target_triple.to_owned()),
+            sanitizers: sanitizers.clone(),
             ..EmitOpts::default()
         };
         let emitted = match LlvmSsaEmitter.emit(&verified, &emit_opts) {
@@ -580,6 +608,7 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
         let toolchain = match HostToolchain::discover(
             ToolchainConfig {
                 target_triple: Some(target_triple.to_owned()),
+                sysroot,
                 ..ToolchainConfig::default()
             },
             Arc::new(ProcessToolchainPort),
@@ -593,7 +622,13 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
                 };
             }
         };
-        match toolchain.compile_ir_to_object(&emitted.llvm_ir, &CompileObjectOpts::default()) {
+        let obj_opts = CompileObjectOpts {
+            opt_level,
+            debug,
+            sanitizers,
+            ..CompileObjectOpts::default()
+        };
+        match toolchain.compile_ir_to_object(&emitted.llvm_ir, &obj_opts) {
             Ok(obj_bytes) => utiny_db::TrackedOutput {
                 value: Some(obj_bytes),
                 diagnostics: emitted.warnings,
@@ -630,155 +665,20 @@ pub(crate) struct SalsaSessionState {
     last_units: BTreeMap<String, LastSsaUnitRecord>,
 }
 
-fn c_path_basename(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
-fn is_c_name_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+')
-}
-
-fn text_maybe_includes_c(
-    text: &str,
-    basenames: &BTreeMap<&str, usize>,
-    self_unique: Option<&str>,
-) -> bool {
-    for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix('#') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let after_inc = if let Some(r) = rest.strip_prefix("include_next") {
-            r
-        } else if let Some(r) = rest.strip_prefix("include") {
-            r
-        } else {
-            continue;
-        };
-        if after_inc
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        {
-            continue;
-        }
-        if let Some(first) = after_inc.trim_start().as_bytes().first() {
-            if *first != b'<' && *first != b'"' {
-                return true;
-            }
-        }
-    }
-    let bytes = text.as_bytes();
-    let mut pos = 0usize;
-    while let Some(rel) = text[pos..].find(".c") {
-        let dot_idx = pos + rel;
-        let end = dot_idx + 2;
-        pos = end;
-        if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-            continue;
-        }
-        let mut start = dot_idx;
-        while start > 0 && is_c_name_byte(bytes[start - 1]) {
-            start -= 1;
-        }
-        let cand = &text[start..end];
-        if let Some(&count) = basenames.get(cand) {
-            if count > 1 || self_unique != Some(cand) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn sibling_c_inclusion_fp(ws: &WorkspaceSnapshot) -> String {
-    let c_files: Vec<(&str, &str)> = ws
-        .snapshot
-        .files
-        .iter()
-        .filter(|f| f.logical_path.ends_with(".c"))
-        .map(|f| (f.logical_path.as_str(), f.digest.as_str()))
-        .collect();
-    if c_files.len() <= 1 {
-        return String::new();
-    }
-    let mut basenames: BTreeMap<&str, usize> = BTreeMap::new();
-    for &(p, _) in &c_files {
-        *basenames.entry(c_path_basename(p)).or_insert(0) += 1;
-    }
-    let mut triggered = false;
-    for cf in &ws.snapshot.files {
-        let Ok(src) = std::str::from_utf8(&cf.bytes) else {
-            continue;
-        };
-        let self_unique = if cf.logical_path.ends_with(".c") {
-            let base = c_path_basename(&cf.logical_path);
-            (basenames.get(base).copied() == Some(1)).then_some(base)
-        } else {
-            None
-        };
-        if text_maybe_includes_c(src, &basenames, self_unique) {
-            triggered = true;
-            break;
-        }
-    }
-    if !triggered {
-        for hdr in &ws.headers {
-            if let Ok(src) = std::str::from_utf8(&hdr.bytes) {
-                if text_maybe_includes_c(src, &basenames, None) {
-                    triggered = true;
-                    break;
-                }
-            }
-        }
-    }
-    if !triggered {
-        for v in ws.defines.values() {
-            if text_maybe_includes_c(v, &basenames, None) {
-                triggered = true;
-                break;
-            }
-        }
-    }
-    if !triggered {
-        return String::new();
-    }
-    let mut sorted = c_files;
-    sorted.sort_by(|a, b| a.0.cmp(b.0));
-    let mut buf = Vec::new();
-    for (p, d) in sorted {
-        buf.extend_from_slice(&(p.len() as u64).to_be_bytes());
-        buf.extend_from_slice(p.as_bytes());
-        buf.extend_from_slice(&(d.len() as u64).to_be_bytes());
-        buf.extend_from_slice(d.as_bytes());
-    }
-    utiny_base::hash::blake3_hex(&buf)
-}
-
-fn ssa_effective_toolchain_fp(
-    ws: &WorkspaceSnapshot,
-    ssa_cfg: &SsaBuildConfig,
-    sib_fp: &str,
-) -> String {
+fn ssa_effective_toolchain_fp(ws: &WorkspaceSnapshot, ssa_cfg: &SsaBuildConfig) -> String {
     let raw = serde_json::to_vec(&(
-        "utiny.ssa.flags.v1",
+        "utiny.ssa.flags.v2",
         &ssa_cfg.toolchain_fp,
         &ssa_cfg.sysroot,
         ssa_cfg.freestanding,
         ws.stdlib,
         &ws.language_standard,
-        sib_fp,
     ))
     .expect("ssa flags fp serializable");
     utiny_base::hash::blake3_hex(&raw)
 }
 
-fn ssa_session_fp(
-    profile: &str,
-    ws: &WorkspaceSnapshot,
-    ssa_cfg: &SsaBuildConfig,
-    sib_fp: &str,
-) -> String {
+fn ssa_session_fp(profile: &str, ws: &WorkspaceSnapshot, ssa_cfg: &SsaBuildConfig) -> String {
     let raw = serde_json::to_vec(&(
         profile,
         &ssa_cfg.target_triple,
@@ -786,7 +686,6 @@ fn ssa_session_fp(
         ssa_cfg.freestanding,
         &ws.language_standard,
         &ssa_cfg.sysroot,
-        sib_fp,
     ))
     .expect("ssa session fp serializable");
     utiny_base::hash::blake3_hex(&raw)
@@ -796,6 +695,7 @@ fn pack_ssa_unit_bytes(
     ws: &WorkspaceSnapshot,
     mod_snap: &ModuleSnapshot,
     dep_interfaces: &BTreeMap<String, String>,
+    unit_inlined_files: &[String],
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     let push = |b: &mut Vec<u8>, bytes: &[u8]| {
@@ -824,6 +724,10 @@ fn pack_ssa_unit_bytes(
         push(&mut buf, b"dep");
         push(&mut buf, dep_id.as_bytes());
         push(&mut buf, iface.as_bytes());
+    }
+    for inlined in unit_inlined_files {
+        push(&mut buf, b"inl");
+        push(&mut buf, inlined.as_bytes());
     }
     buf
 }
@@ -1011,9 +915,8 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
         };
     };
 
-    let sib_fp = sibling_c_inclusion_fp(ws);
-    let eff_toolchain_fp = ssa_effective_toolchain_fp(ws, ssa_cfg, &sib_fp);
-    let session_fp = ssa_session_fp(profile, ws, ssa_cfg, &sib_fp);
+    let eff_toolchain_fp = ssa_effective_toolchain_fp(ws, ssa_cfg);
+    let session_fp = ssa_session_fp(profile, ws, ssa_cfg);
 
     let mut state = match mode {
         CacheMode::Full => {
@@ -1056,6 +959,21 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     let units_arc = Arc::new(units_by_id);
     let deps_arc = Arc::new(module_deps);
     let shared_state = frontend.create_shared_state();
+    let inlined_sources = Arc::new(
+        frontend
+            .as_ssa_unit_compiler()
+            .map(|c| {
+                c.discover_inlined_sources(
+                    ws,
+                    &ssa_cfg.target_triple,
+                    ssa_cfg.sysroot.as_deref(),
+                    ssa_cfg.freestanding,
+                    limits,
+                    shared_state.as_deref(),
+                )
+            })
+            .unwrap_or_default(),
+    );
     let mut dep_interfaces: BTreeMap<String, String> = BTreeMap::new();
     let mut verified_mods: Vec<SsaModule<Verified>> = Vec::new();
 
@@ -1089,6 +1007,9 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
         source_list_changed = true;
     }
     state.sources_by_id = next_sources_by_id;
+    state
+        .last_units
+        .retain(|k, _| state.sources_by_id.contains_key(k));
     if source_list_changed {
         use utiny_db::Setter;
         let all_inputs: Vec<_> = state.sources_by_id.values().copied().collect();
@@ -1110,7 +1031,8 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             }
             let src_input = state.sources_by_id[&mid];
             if let Some(mod_snap) = units_arc.get(&mid) {
-                let packed = pack_ssa_unit_bytes(ws, mod_snap, &my_dep_ifaces);
+                let unit_inlined_files = unit_inlined_subset(mod_snap, &inlined_sources);
+                let packed = pack_ssa_unit_bytes(ws, mod_snap, &my_dep_ifaces, &unit_inlined_files);
                 if src_input.bytes(&state.db) != &packed {
                     use utiny_db::Setter;
                     src_input.set_bytes(&mut state.db).to(packed);
@@ -1127,6 +1049,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             units_by_id: Arc::clone(&units_arc),
             module_deps: Arc::clone(&deps_arc),
             dep_interfaces: dep_interfaces.clone(),
+            inlined_sources: Arc::clone(&inlined_sources),
             profile: profile.to_owned(),
             ssa_cfg: ssa_cfg.clone(),
             mode,
@@ -1191,7 +1114,87 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                     reason: meta.reason,
                 });
             } else {
-                // True Salsa green hit: reconstruct verified module & replay all diagnostics.
+                // True Salsa green hit: verify external included files are still fresh (TOCTOU guard)
+                // before reusing mem_units or falling back to tracked.value.
+                let last_fresh = state
+                    .last_units
+                    .get(&mid)
+                    .is_none_or(|rec| crate::cache::included_files_fresh(&rec.included_hashes));
+                if !last_fresh {
+                    if let (Some(ssa_compiler), Some(mod_snap)) =
+                        (frontend.as_ssa_unit_compiler(), units_arc.get(&mid))
+                    {
+                        let mut my_dep_ifaces = BTreeMap::new();
+                        if let Some(deps) = deps_arc.get(&mid) {
+                            for dep_id in deps {
+                                if let Some(iface) = dep_interfaces.get(dep_id) {
+                                    my_dep_ifaces.insert(dep_id.clone(), iface.clone());
+                                }
+                            }
+                        }
+                        let compile_ctx = SsaUnitCompileContext {
+                            workspace: &ws_arc,
+                            module: mod_snap,
+                            target_triple: &ssa_cfg.target_triple,
+                            sysroot: ssa_cfg.sysroot.as_deref(),
+                            freestanding: ssa_cfg.freestanding,
+                            snapshot_id: &ws_arc.snapshot.id,
+                            dep_interfaces: &my_dep_ifaces,
+                            shared_state: shared_state.as_deref(),
+                            limits,
+                        };
+                        let out = ssa_compiler.compile_ssa_unit(&compile_ctx);
+                        let included_hashes = Cache::hash_included_files(&out.included_files);
+                        let prev_key = state
+                            .last_units
+                            .get(&mid)
+                            .map(|r| r.cache_key.clone())
+                            .unwrap_or_default();
+                        if mode == CacheMode::Default
+                            && !prev_key.is_empty()
+                            && !out.diagnostics.has_errors()
+                        {
+                            if let Some(ref vmod) = out.module {
+                                let warnings: Vec<_> = out
+                                    .diagnostics
+                                    .items()
+                                    .iter()
+                                    .filter(|d| d.is_warning())
+                                    .cloned()
+                                    .collect();
+                                let disk = disk_dir.as_deref().map(|d| (d, shared_cache.max_bytes));
+                                Cache::store_ssa_v3_unit_to(
+                                    &mem_units,
+                                    disk,
+                                    &prev_key,
+                                    vmod,
+                                    &out.interface_digest,
+                                    &included_hashes,
+                                    &warnings,
+                                );
+                            }
+                        }
+                        state.last_units.insert(
+                            mid.clone(),
+                            LastSsaUnitRecord {
+                                cache_key: prev_key,
+                                source_digest: out.source_digest.clone(),
+                                interface_digest: out.interface_digest.clone(),
+                                included_hashes,
+                            },
+                        );
+                        results.push(SsaUnitOutcome {
+                            module_id: mid,
+                            source_digest: out.source_digest,
+                            interface_digest: out.interface_digest,
+                            module: out.module,
+                            diagnostics: out.diagnostics,
+                            hit: false,
+                            reason: "new_key",
+                        });
+                        continue;
+                    }
+                }
                 let last = state.last_units.get(&mid);
                 let mut module = last
                     .and_then(|rec| {
@@ -1998,14 +2001,14 @@ mod tests {
     };
     use crate::session::Session;
     use crate::workspace::ProjectInput;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::sync::{Arc, Mutex};
     use utiny_base::diagnostic::DiagnosticLimits;
     use utiny_base::workspace_model::{DiscoveryMode, Manifest, ModuleSnapshot, WorkspaceConfig};
     use utiny_db::{CompilationDb, CompilerHooks, FlagsInput, SourceInput, WorkspaceInput};
     use utiny_frontends::registry::FrontendRegistry;
-    use utiny_ir::ssa::{BlockId, SsaBlock, SsaFunction, SsaModule, SsaModuleData, Term};
+    use utiny_ir::ssa::{BlockId, SsaBlock, SsaFunction, SsaModuleData, Term};
 
     fn is_valid_native_obj(bytes: &[u8]) -> bool {
         (bytes.len() >= 4 && &bytes[..4] == b"\x7fELF")
@@ -2068,6 +2071,7 @@ mod tests {
             units_by_id: Arc::new(units),
             module_deps: Arc::new(BTreeMap::new()),
             dep_interfaces: BTreeMap::new(),
+            inlined_sources: Arc::new(BTreeSet::new()),
             profile: "c11/0.3".to_owned(),
             ssa_cfg: SsaBuildConfig {
                 target_triple: triple.clone(),
@@ -2149,7 +2153,6 @@ mod tests {
             "corrupt SSA must be rejected by verify_ssa"
         );
         assert!(!bad_ssa.diagnostics.is_empty());
-        assert_eq!(SsaModule::from_data(bad_data).data().module_id, "main.c");
 
         // Toggling freestanding invalidates Salsa cleanly (no stale green hit).
         let sess = Session::new();

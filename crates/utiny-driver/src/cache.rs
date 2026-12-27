@@ -737,21 +737,27 @@ impl Cache {
         Some((verified, payload.interface_digest, warnings, "disk_hit"))
     }
 
+    pub(crate) fn hash_included_files(
+        included_files: &BTreeSet<String>,
+    ) -> BTreeMap<String, [u8; 32]> {
+        let mut hashes = BTreeMap::new();
+        for path in included_files {
+            if let Ok(bytes) = fs::read(path) {
+                hashes.insert(path.clone(), utiny_base::hash::blake3_digest(&bytes));
+            }
+        }
+        hashes
+    }
+
     pub(crate) fn store_ssa_v3_unit_to(
         mem_units: &SsaMemUnits,
         disk: Option<(&Path, u64)>,
         key: &str,
         module: &SsaModule<Verified>,
         interface_digest: &str,
-        included_files: &BTreeSet<String>,
+        included_file_hashes: &BTreeMap<String, [u8; 32]>,
         warnings: &[Diagnostic],
     ) {
-        let mut included_file_hashes = BTreeMap::new();
-        for path in included_files {
-            if let Ok(bytes) = fs::read(path) {
-                included_file_hashes.insert(path.clone(), utiny_base::hash::blake3_digest(&bytes));
-            }
-        }
         if let Ok(mut map) = mem_units.lock() {
             map.insert(
                 key.to_owned(),
@@ -770,7 +776,7 @@ impl Cache {
         let payload = SsaUnitDiskPayload {
             module_data: module.data().clone(),
             interface_digest: interface_digest.to_owned(),
-            included_file_hashes,
+            included_file_hashes: included_file_hashes.clone(),
         };
         let env = utiny_db::TrackedOutput {
             value: Some(payload),

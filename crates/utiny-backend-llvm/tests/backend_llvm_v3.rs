@@ -2425,3 +2425,86 @@ fn test_v2_backend_v3_alloca_dyn_memmove_va_module_asm_path_and_header_dedup() {
         "PATH must be preserved by ProcessToolchainPort"
     );
 }
+
+#[test]
+fn test_v2_backend_global_symbol_offset_gep() {
+    let tmp = TempDir::new("sym_off");
+    let mut b = SsaModuleBuilder::new("sym_off_mod", X86_64);
+    let arr_ty = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I32,
+        len: 4,
+    });
+    let g_arr = b.add_global(GlobalData {
+        name: "g_arr".to_owned(),
+        ty: arr_ty,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    let _g_off8 = b.add_global(GlobalData {
+        name: "g_off8".to_owned(),
+        ty: SsaTypeTable::PTR,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(g_arr),
+            offset: 8,
+        },
+        span: None,
+    });
+    let _g_off0 = b.add_global(GlobalData {
+        name: "g_off0".to_owned(),
+        ty: SsaTypeTable::PTR,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(g_arr),
+            offset: 0,
+        },
+        span: None,
+    });
+    let _g_off_neg = b.add_global(GlobalData {
+        name: "g_off_neg".to_owned(),
+        ty: SsaTypeTable::PTR,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(g_arr),
+            offset: -4,
+        },
+        span: None,
+    });
+    let verified = verify_ssa(b.finish()).expect("sym_off module verifies");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit sym_off LLVM IR");
+    assert!(
+        emitted
+            .llvm_ir
+            .contains("@g_off8 = global ptr getelementptr (i8, ptr @g_arr, i64 8)"),
+        "expected GEP global initializer for offset 8:\n{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted.llvm_ir.contains("@g_off0 = global ptr @g_arr"),
+        "expected plain ptr @g_arr for offset 0:\n{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted
+            .llvm_ir
+            .contains("@g_off_neg = global ptr getelementptr (i8, ptr @g_arr, i64 -4)"),
+        "expected negative GEP global initializer for offset -4:\n{}",
+        emitted.llvm_ir
+    );
+    assert_clang_compiles_ll(&tmp, "sym_off", &emitted.llvm_ir, X86_64, false);
+}

@@ -1017,6 +1017,29 @@ _Bool from_uchar(unsigned char c) {
 _Bool cast_char(char x) {
     return (_Bool)x;
 }
+_Bool bool_post_inc(void) {
+    _Bool b = 1;
+    b++;
+    return b;
+}
+_Bool bool_pre_inc(void) {
+    _Bool b = 1;
+    return ++b;
+}
+_Bool bool_post_dec(void) {
+    _Bool z = 0;
+    z--;
+    return z;
+}
+_Bool bool_pre_dec(void) {
+    _Bool z = 0;
+    return --z;
+}
+_Bool bool_dec_from_one(void) {
+    _Bool b = 1;
+    b--;
+    return b;
+}
 "#;
     let m = lower_src("p0_03", "p0_03.c", src, CStandard::Gnu11);
     for fname in ["from_uchar", "cast_char"] {
@@ -1037,6 +1060,36 @@ _Bool cast_char(char x) {
                 Inst::ZExt { to, .. } if *to == utiny_ir::ssa::SsaTypeTable::I8
             )),
             "expected ZExt to I8 for _Bool normalization in {fname}:\n{m}"
+        );
+    }
+    for fname in ["bool_post_inc", "bool_pre_inc"] {
+        let f = find_func(&m, fname);
+        assert!(
+            !any_inst(f, |i| matches!(
+                i,
+                Inst::BinOp {
+                    op: BinOp::Add | BinOp::Sub,
+                    ..
+                }
+            )),
+            "_Bool increment in {fname} must not emit raw Add/Sub without normalization:\n{m}"
+        );
+    }
+    for fname in ["bool_post_dec", "bool_pre_dec", "bool_dec_from_one"] {
+        let f = find_func(&m, fname);
+        assert!(
+            !any_inst(f, |i| matches!(
+                i,
+                Inst::BinOp {
+                    op: BinOp::Add | BinOp::Sub,
+                    ..
+                }
+            )),
+            "_Bool decrement in {fname} must not emit raw Add/Sub without normalization:\n{m}"
+        );
+        assert!(
+            any_inst(f, |i| matches!(i, Inst::BinOp { op: BinOp::Xor, .. })),
+            "_Bool decrement in {fname} must emit Xor with 1 (0->1, 1->0):\n{m}"
         );
     }
 }
@@ -1219,15 +1272,9 @@ zero:
     let m = lower_src("p0_08_09", "p0_08_09.c", src, CStandard::Gnu11);
 
     let et = find_func(&m, "empty_tied");
-    let et_has_asm_or_store = any_inst(et, |i| matches!(i, Inst::InlineAsm(_)))
-        || all_insts(et)
-            .iter()
-            .filter(|n| matches!(n.inst, Inst::Store { .. }))
-            .count()
-            >= 3;
     assert!(
-        et_has_asm_or_store,
-        "empty asm with outputs/tied input must NOT drop output:\n{m}"
+        any_inst(et, |i| matches!(i, Inst::InlineAsm(_))),
+        "empty asm with outputs/tied input must emit Inst::InlineAsm and not drop output:\n{m}"
     );
 
     let rn = find_func(&m, "rw_and_named");
@@ -1536,6 +1583,16 @@ inline __attribute__((gnu_inline)) int non_ext_gnu_inl(int x) { return x; }
 int g_val = 1;
 int *g_ptr = &(struct { int v; }){ 7 }.v;
 void *g_cl = &(struct { int a; int b; }){ 1, 2 };
+void *g_cl_b = &(struct { int a; int b; }){ 1, 2 }.b;
+struct { int a; int b; } g_s = { 1, 2 };
+int *g_sb = &g_s.b;
+int *g_sa = &g_s.a;
+int g_arr[4] = { 10, 20, 30, 40 };
+int *g_a2 = &g_arr[2];
+int *g_a_plus2 = g_arr + 2;
+struct { struct { int x; int b[3]; } a; } g_nested = { { 0, { 1, 2, 3 } } };
+int *g_nab1 = &g_nested.a.b[1];
+struct { int pad; int *p; } g_reloc_rec = { 1, &g_s.b };
 
 int more_builtins(int a, int b, int *p, int *ret, int *valp, int *exp, int *des,
                   const char *s1, const char *s2, void *dst, const void *src,
@@ -1628,12 +1685,93 @@ int switch_promote(signed char c) {
     let negi = find_func(&m, "non_ext_gnu_inl");
     assert_eq!(negi.linkage, Linkage::External);
 
-    // P1 #10: global compound literal address
+    // P1 #10: global compound literal address + real non-zero SymbolOffset for &s.b, &arr[2], nested
     let gcl = find_global(&m, "g_cl");
     assert!(
         matches!(gcl.init, GlobalInit::SymbolAddr(_)),
         "g_cl: {:?}",
         gcl.init
+    );
+    let gcl_b = find_global(&m, "g_cl_b");
+    assert!(
+        matches!(gcl_b.init, GlobalInit::SymbolOffset { offset: 4, .. }),
+        "expected g_cl_b offset 4, got {:?}",
+        gcl_b.init
+    );
+    let gs_id = m
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_s")
+        .map(|(id, _)| utiny_ir::ssa::GlobalId(id))
+        .expect("g_s id");
+    let garr_id = m
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_arr")
+        .map(|(id, _)| utiny_ir::ssa::GlobalId(id))
+        .expect("g_arr id");
+    let gnested_id = m
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_nested")
+        .map(|(id, _)| utiny_ir::ssa::GlobalId(id))
+        .expect("g_nested id");
+    let gsa = find_global(&m, "g_sa");
+    assert_eq!(
+        gsa.init,
+        GlobalInit::SymbolAddr(utiny_ir::ssa::SymbolRef::Global(gs_id)),
+        "g_sa (&g_s.a) should stay SymbolAddr"
+    );
+    let gsb = find_global(&m, "g_sb");
+    assert_eq!(
+        gsb.init,
+        GlobalInit::SymbolOffset {
+            sym: utiny_ir::ssa::SymbolRef::Global(gs_id),
+            offset: 4,
+        },
+        "g_sb (&g_s.b) must have offset 4"
+    );
+    let ga2 = find_global(&m, "g_a2");
+    assert_eq!(
+        ga2.init,
+        GlobalInit::SymbolOffset {
+            sym: utiny_ir::ssa::SymbolRef::Global(garr_id),
+            offset: 8,
+        },
+        "g_a2 (&g_arr[2]) must have offset 8"
+    );
+    let gap2 = find_global(&m, "g_a_plus2");
+    assert_eq!(
+        gap2.init,
+        GlobalInit::SymbolOffset {
+            sym: utiny_ir::ssa::SymbolRef::Global(garr_id),
+            offset: 8,
+        },
+        "g_a_plus2 (g_arr + 2) must have offset 8"
+    );
+    let gnab1 = find_global(&m, "g_nab1");
+    assert_eq!(
+        gnab1.init,
+        GlobalInit::SymbolOffset {
+            sym: utiny_ir::ssa::SymbolRef::Global(gnested_id),
+            offset: 8,
+        },
+        "g_nab1 (&g_nested.a.b[1]) must have offset 8"
+    );
+    let greloc = find_global(&m, "g_reloc_rec");
+    let has_sb_reloc = match &greloc.init {
+        GlobalInit::Aggregate(items) => items.iter().any(|it| {
+            *it == GlobalInit::SymbolOffset {
+                sym: utiny_ir::ssa::SymbolRef::Global(gs_id),
+                offset: 4,
+            }
+        }),
+        _ => false,
+    };
+    assert!(
+        has_sb_reloc,
+        "g_reloc_rec must preserve SymbolOffset(g_s, 4), got {:?}",
+        greloc.init
     );
 
     let mb = find_func(&m, "more_builtins");

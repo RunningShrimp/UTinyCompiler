@@ -7,9 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_base::diagnostic::SourceSpan;
+use utiny_base::diagnostic::{DiagnosticLimits, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::TargetSpec;
+use utiny_frontend_kit::diag::type_error;
 use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, DebugLoc, DebugSubprogram,
     FCmpPred, FpCastOp, FuncBuilder, FuncId, GepIndex, GlobalData, GlobalId, GlobalInit, ICmpPred,
@@ -48,7 +49,12 @@ pub fn lower_checked_unit(
     diagnostics: &mut DiagnosticBag,
 ) -> Option<SsaModule<Verified>> {
     let lowerer = ModuleLowerer::new(unit, checked, config);
-    let unverified = lowerer.finish_module();
+    let (unverified, lower_diags) = lowerer.finish_module();
+    let had_errors = lower_diags.has_errors();
+    diagnostics.merge(lower_diags);
+    if had_errors {
+        return None;
+    }
     match verify_ssa(unverified) {
         Ok(verified) => Some(verified),
         Err(bag) => {
@@ -171,6 +177,8 @@ struct ModuleLowerer<'a> {
     record_ssa_types: BTreeMap<RecordId, SsaTypeId>,
     /// Pending `GlobalData` updates collected before finishing module.
     pending_global_inits: Vec<(GlobalId, SsaTypeId, GlobalInit)>,
+    /// Diagnostics emitted during lowering (e.g. non-static global initializer offsets).
+    diagnostics: DiagnosticBag,
 }
 
 impl<'a> ModuleLowerer<'a> {
@@ -204,6 +212,7 @@ impl<'a> ModuleLowerer<'a> {
             next_static_id: 0,
             record_ssa_types: BTreeMap::new(),
             pending_global_inits: Vec::new(),
+            diagnostics: DiagnosticBag::new(DiagnosticLimits::default()),
         }
     }
 
@@ -548,7 +557,7 @@ impl<'a> ModuleLowerer<'a> {
         fid
     }
 
-    fn finish_module(mut self) -> SsaModule<utiny_ir::ssa::Unverified> {
+    fn finish_module(mut self) -> (SsaModule<utiny_ir::ssa::Unverified>, DiagnosticBag) {
         let mut pending_globals: BTreeMap<String, PendingGlobal<'a>> = BTreeMap::new();
         let mut pending_funcs: BTreeMap<String, PendingFunc<'a>> = BTreeMap::new();
         let mut func_order: Vec<String> = Vec::new();
@@ -794,7 +803,7 @@ impl<'a> ModuleLowerer<'a> {
                 *slot = func;
             }
         }
-        module
+        (module, self.diagnostics)
     }
 
     fn try_unwrap_global_str_init(init: &Initializer) -> Option<&Expr> {
@@ -1403,7 +1412,10 @@ impl<'a> ModuleLowerer<'a> {
                         let gi = self.lower_global_ptr_init(e);
                         // Clear overlapping relocs (e.g. union overwriting another pointer).
                         relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
-                        if matches!(gi, GlobalInit::SymbolAddr(_)) {
+                        if matches!(
+                            gi,
+                            GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
+                        ) {
                             relocs.insert(off, gi);
                         } else if let Some(cv) = self.eval_const_expr(e) {
                             write_scalar_const_bytes(
@@ -1491,6 +1503,297 @@ impl<'a> ModuleLowerer<'a> {
         (ty, GlobalInit::Aggregate(inits))
     }
 
+    fn symbol_addr_or_offset(sym: SymbolRef, offset: i64) -> GlobalInit {
+        if offset == 0 {
+            GlobalInit::SymbolAddr(sym)
+        } else {
+            GlobalInit::SymbolOffset { sym, offset }
+        }
+    }
+
+    fn emit_global_init_error(&mut self, msg: impl Into<String>, span: &SourceSpan) {
+        self.diagnostics.push_boxed(type_error(
+            "E-C-INIT",
+            msg,
+            span.clone(),
+            "use a constant address expression with a statically computable byte offset",
+        ));
+    }
+
+    fn intern_compound_literal_global(&mut self, e: &Expr) -> Option<GlobalId> {
+        let ExprKind::CompoundLiteral(tn, init) = &e.kind else {
+            return None;
+        };
+        let c_ty = self.checked.type_name_type(tn.type_name_id);
+        let ssa_ty = self.lower_value_type(c_ty);
+        let align = self.c_alignof(c_ty);
+        let is_const = self.checked.types.get(c_ty).is_const;
+        let (eff_ty, ginit) = self.lower_global_init(c_ty, ssa_ty, init);
+        let name = format!(".compound.{}", self.next_static_id);
+        self.next_static_id += 1;
+        let gid = self.mb.add_global(GlobalData {
+            name,
+            ty: eff_ty,
+            linkage: Linkage::Internal,
+            is_const,
+            align,
+            section: None,
+            init: ginit,
+            span: Some(e.span.clone()),
+        });
+        self.global_types.insert(gid, eff_ty);
+        Some(gid)
+    }
+
+    fn ptr_or_array_elem_ty(&self, ty: CTypeId) -> Option<(CTypeId, bool)> {
+        match self.checked.types.get(ty).kind {
+            CTypeKind::Ptr(elem) => Some((elem, false)),
+            CTypeKind::Array { elem, .. } => Some((elem, true)),
+            _ => None,
+        }
+    }
+
+    fn global_elem_stride(&self, elem_ty: CTypeId) -> u64 {
+        if matches!(self.checked.types.get(elem_ty).kind, CTypeKind::Void) {
+            1
+        } else {
+            self.c_sizeof(elem_ty)
+        }
+    }
+
+    fn checked_offset_add(&mut self, base: i64, delta: i128, span: &SourceSpan) -> Result<i64, ()> {
+        let total = i128::from(base).checked_add(delta);
+        if let Some(off) = total.and_then(|v| i64::try_from(v).ok()) {
+            Ok(off)
+        } else {
+            self.emit_global_init_error("global initializer byte offset overflows i64", span);
+            Err(())
+        }
+    }
+
+    fn resolve_global_field_offset(
+        &mut self,
+        sym: SymbolRef,
+        base_off: i64,
+        rec_ty: CTypeId,
+        field: &str,
+        span: &SourceSpan,
+    ) -> Result<(SymbolRef, i64), ()> {
+        let Some(rid) = self.c_is_record(rec_ty) else {
+            self.emit_global_init_error(
+                format!(
+                    "cannot resolve member `.{field}` on non-record type in global initializer"
+                ),
+                span,
+            );
+            return Err(());
+        };
+        let Some(found) = self.checked.types.lookup_field(rid, field) else {
+            self.emit_global_init_error(
+                format!("unknown field `.{field}` in global initializer"),
+                span,
+            );
+            return Err(());
+        };
+        let off = self.checked_offset_add(base_off, i128::from(found.byte_offset), span)?;
+        Ok((sym, off))
+    }
+
+    fn resolve_global_addr(&mut self, e: &Expr) -> Result<(SymbolRef, i64), ()> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.resolve_global_addr(inner),
+            ExprKind::CompoundLiteral(..) => {
+                let Some(gid) = self.intern_compound_literal_global(e) else {
+                    self.emit_global_init_error(
+                        "failed to materialize compound literal in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                };
+                Ok((SymbolRef::Global(gid), 0))
+            }
+            ExprKind::Ident(_) => {
+                if let Some(sym_ref) = self.resolve_expr_sym_ref(e) {
+                    Ok((sym_ref, 0))
+                } else {
+                    self.emit_global_init_error(
+                        "unresolved symbol in global address initializer",
+                        &e.span,
+                    );
+                    Err(())
+                }
+            }
+            ExprKind::Member(obj, field) => {
+                let (sym, base_off) = self.resolve_global_addr(obj)?;
+                let obj_ty = self.checked.expr_type(obj.expr_id);
+                self.resolve_global_field_offset(sym, base_off, obj_ty, field, &e.span)
+            }
+            ExprKind::PtrMember(obj, field) => {
+                let (sym, base_off) = self.resolve_global_ptr_offset(obj)?;
+                let ptr_ty = self.checked.expr_type(obj.expr_id);
+                let Some((elem_ty, _)) = self.ptr_or_array_elem_ty(ptr_ty) else {
+                    self.emit_global_init_error(
+                        format!("cannot resolve `->{field}` on non-pointer in global initializer"),
+                        &e.span,
+                    );
+                    return Err(());
+                };
+                self.resolve_global_field_offset(sym, base_off, elem_ty, field, &e.span)
+            }
+            ExprKind::Index(obj, idx) => {
+                let obj_ty = self.checked.expr_type(obj.expr_id);
+                let idx_ty = self.checked.expr_type(idx.expr_id);
+                let (base_expr, idx_expr, elem_ty, is_array) =
+                    if let Some((elem, is_arr)) = self.ptr_or_array_elem_ty(obj_ty) {
+                        (obj.as_ref(), idx.as_ref(), elem, is_arr)
+                    } else if let Some((elem, is_arr)) = self.ptr_or_array_elem_ty(idx_ty) {
+                        (idx.as_ref(), obj.as_ref(), elem, is_arr)
+                    } else {
+                        self.emit_global_init_error(
+                            "subscript base is neither array nor pointer in global initializer",
+                            &e.span,
+                        );
+                        return Err(());
+                    };
+                let (sym, base_off) = if is_array {
+                    self.resolve_global_addr(base_expr)?
+                } else {
+                    self.resolve_global_ptr_offset(base_expr)?
+                };
+                let Some(idx_val) = self.eval_const_expr(idx_expr).and_then(|v| v.as_i128()) else {
+                    self.emit_global_init_error(
+                        "non-constant subscript index in global initializer",
+                        &idx_expr.span,
+                    );
+                    return Err(());
+                };
+                let stride = self.global_elem_stride(elem_ty);
+                if stride == 0 {
+                    self.emit_global_init_error(
+                        "cannot compute element stride for subscript in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                }
+                let Some(delta) = idx_val.checked_mul(i128::from(stride)) else {
+                    self.emit_global_init_error(
+                        "subscript byte offset overflows in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                };
+                let off = self.checked_offset_add(base_off, delta, &e.span)?;
+                Ok((sym, off))
+            }
+            ExprKind::Unary(UnaryOp::Deref, ptr) => self.resolve_global_ptr_offset(ptr),
+            _ => {
+                self.emit_global_init_error(
+                    "cannot statically compute address offset in global initializer",
+                    &e.span,
+                );
+                Err(())
+            }
+        }
+    }
+
+    fn resolve_global_ptr_offset(&mut self, e: &Expr) -> Result<(SymbolRef, i64), ()> {
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
+                self.resolve_global_ptr_offset(inner)
+            }
+            ExprKind::Str(parts) => {
+                let (bytes, prefix) = concat_string_lits(parts);
+                let gid = self.intern_string_literal(&bytes, prefix);
+                Ok((SymbolRef::Global(gid), 0))
+            }
+            ExprKind::CompoundLiteral(..) => {
+                let Some(gid) = self.intern_compound_literal_global(e) else {
+                    self.emit_global_init_error(
+                        "failed to materialize compound literal in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                };
+                Ok((SymbolRef::Global(gid), 0))
+            }
+            ExprKind::Unary(UnaryOp::AddrOf, inner) => self.resolve_global_addr(inner),
+            ExprKind::Ident(_) => {
+                if let Some(sym_ref) = self.resolve_expr_sym_ref(e) {
+                    Ok((sym_ref, 0))
+                } else {
+                    self.emit_global_init_error(
+                        "unresolved symbol in global pointer initializer",
+                        &e.span,
+                    );
+                    Err(())
+                }
+            }
+            ExprKind::Member(..) | ExprKind::PtrMember(..) | ExprKind::Index(..) => {
+                self.resolve_global_addr(e)
+            }
+            ExprKind::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), lhs, rhs) => {
+                let lhs_ty = self.checked.expr_type(lhs.expr_id);
+                let rhs_ty = self.checked.expr_type(rhs.expr_id);
+                let (ptr_expr, int_expr, elem_ty, is_sub) =
+                    if let Some((elem, _)) = self.ptr_or_array_elem_ty(lhs_ty) {
+                        (lhs.as_ref(), rhs.as_ref(), elem, *op == BinaryOp::Sub)
+                    } else if *op == BinaryOp::Add
+                        && let Some((elem, _)) = self.ptr_or_array_elem_ty(rhs_ty)
+                    {
+                        (rhs.as_ref(), lhs.as_ref(), elem, false)
+                    } else {
+                        self.emit_global_init_error(
+                            "unsupported pointer arithmetic in global initializer",
+                            &e.span,
+                        );
+                        return Err(());
+                    };
+                let (sym, base_off) = self.resolve_global_ptr_offset(ptr_expr)?;
+                let Some(raw_idx) = self.eval_const_expr(int_expr).and_then(|v| v.as_i128()) else {
+                    self.emit_global_init_error(
+                        "non-constant offset in global pointer initializer",
+                        &int_expr.span,
+                    );
+                    return Err(());
+                };
+                let signed_idx = if is_sub {
+                    raw_idx.checked_neg().ok_or_else(|| {
+                        self.emit_global_init_error(
+                            "pointer offset negation overflows in global initializer",
+                            &e.span,
+                        );
+                    })?
+                } else {
+                    raw_idx
+                };
+                let stride = self.global_elem_stride(elem_ty);
+                if stride == 0 {
+                    self.emit_global_init_error(
+                        "cannot compute element stride in global pointer arithmetic",
+                        &e.span,
+                    );
+                    return Err(());
+                }
+                let Some(delta) = signed_idx.checked_mul(i128::from(stride)) else {
+                    self.emit_global_init_error(
+                        "pointer arithmetic byte offset overflows in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                };
+                let off = self.checked_offset_add(base_off, delta, &e.span)?;
+                Ok((sym, off))
+            }
+            _ => {
+                self.emit_global_init_error(
+                    "cannot statically compute pointer offset in global initializer",
+                    &e.span,
+                );
+                Err(())
+            }
+        }
+    }
+
     fn lower_global_ptr_init(&mut self, e: &Expr) -> GlobalInit {
         match &e.kind {
             ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => self.lower_global_ptr_init(inner),
@@ -1501,60 +1804,36 @@ impl<'a> ModuleLowerer<'a> {
                 let gid = self.intern_string_literal(&bytes, prefix);
                 GlobalInit::SymbolAddr(SymbolRef::Global(gid))
             }
-            ExprKind::CompoundLiteral(tn, init) => {
-                let c_ty = self.checked.type_name_type(tn.type_name_id);
-                let ssa_ty = self.lower_value_type(c_ty);
-                let align = self.c_alignof(c_ty);
-                let is_const = self.checked.types.get(c_ty).is_const;
-                let (eff_ty, ginit) = self.lower_global_init(c_ty, ssa_ty, init);
-                let name = format!(".compound.{}", self.next_static_id);
-                self.next_static_id += 1;
-                let gid = self.mb.add_global(GlobalData {
-                    name,
-                    ty: eff_ty,
-                    linkage: Linkage::Internal,
-                    is_const,
-                    align,
-                    section: None,
-                    init: ginit,
-                    span: Some(e.span.clone()),
-                });
-                self.global_types.insert(gid, eff_ty);
-                GlobalInit::SymbolAddr(SymbolRef::Global(gid))
-            }
-            ExprKind::Unary(UnaryOp::AddrOf, inner) => {
-                let base = unwrap_paren(inner);
-                if let Some(sym_ref) = self.resolve_expr_sym_ref(base) {
-                    return GlobalInit::SymbolAddr(sym_ref);
-                }
-                match &base.kind {
-                    ExprKind::CompoundLiteral(..) => self.lower_global_ptr_init(base),
-                    ExprKind::Member(obj, _field) => {
-                        let o = unwrap_paren(obj);
-                        if matches!(o.kind, ExprKind::CompoundLiteral(..)) {
-                            self.lower_global_ptr_init(o)
-                        } else if let Some(sym_ref) = self.resolve_expr_sym_ref(o) {
-                            GlobalInit::SymbolAddr(sym_ref)
-                        } else {
-                            GlobalInit::ZeroInit
-                        }
-                    }
-                    ExprKind::Index(obj, _idx) => {
-                        let o = unwrap_paren(obj);
-                        if let Some(sym_ref) = self.resolve_expr_sym_ref(o) {
-                            GlobalInit::SymbolAddr(sym_ref)
-                        } else {
-                            GlobalInit::ZeroInit
-                        }
-                    }
-                    _ => GlobalInit::ZeroInit,
-                }
-            }
+            ExprKind::CompoundLiteral(..) => match self.intern_compound_literal_global(e) {
+                Some(gid) => GlobalInit::SymbolAddr(SymbolRef::Global(gid)),
+                None => GlobalInit::ZeroInit,
+            },
+            ExprKind::Unary(UnaryOp::AddrOf, inner) => match self.resolve_global_addr(inner) {
+                Ok((sym, offset)) => Self::symbol_addr_or_offset(sym, offset),
+                Err(()) => GlobalInit::ZeroInit,
+            },
             ExprKind::Ident(_) => {
                 if let Some(sym_ref) = self.resolve_expr_sym_ref(e) {
                     GlobalInit::SymbolAddr(sym_ref)
                 } else {
                     GlobalInit::ZeroInit
+                }
+            }
+            ExprKind::Member(..) | ExprKind::PtrMember(..) | ExprKind::Index(..) => {
+                match self.resolve_global_addr(e) {
+                    Ok((sym, offset)) => Self::symbol_addr_or_offset(sym, offset),
+                    Err(()) => GlobalInit::ZeroInit,
+                }
+            }
+            ExprKind::Binary(BinaryOp::Add | BinaryOp::Sub, _, _) => {
+                if let Some(cv) = self.eval_const_expr(e)
+                    && cv.as_u128() == Some(0)
+                {
+                    return GlobalInit::ZeroInit;
+                }
+                match self.resolve_global_ptr_offset(e) {
+                    Ok((sym, offset)) => Self::symbol_addr_or_offset(sym, offset),
+                    Err(()) => GlobalInit::ZeroInit,
                 }
             }
             _ => {
@@ -4553,6 +4832,29 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 val,
                 c_ty: old.c_ty,
                 ssa_ty: old.ssa_ty,
+            }
+        } else if matches!(self.ml.checked.types.get(old.c_ty).kind, CTypeKind::Bool)
+            && old.ssa_ty == SsaTypeTable::I8
+        {
+            // ISO C11 §6.3.1.2: bool + 1 is always 1; bool - 1 normalizes to old ^ 1 (0->1, 1->0).
+            let one = self.emit_const_int(SsaTypeTable::I8, 1, Some(span));
+            let val = if is_inc {
+                one
+            } else {
+                self.emit(
+                    SsaTypeTable::I8,
+                    Inst::BinOp {
+                        op: BinOp::Xor,
+                        lhs: old.val,
+                        rhs: one,
+                    },
+                    Some(span),
+                )
+            };
+            RValue {
+                val,
+                c_ty: CTypeArena::BOOL,
+                ssa_ty: SsaTypeTable::I8,
             }
         } else {
             let one = self.emit_const_int(old.ssa_ty, 1, Some(span));

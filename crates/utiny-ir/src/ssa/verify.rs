@@ -326,7 +326,7 @@ fn verify_global_init(
                 );
             }
         }
-        GlobalInit::SymbolAddr(sym) => {
+        GlobalInit::SymbolAddr(sym) | GlobalInit::SymbolOffset { sym, .. } => {
             let valid = match sym {
                 SymbolRef::Func(fid) => data.functions.get(fid.0).is_some(),
                 SymbolRef::Global(gid) => data.globals.get(gid.0).is_some(),
@@ -336,7 +336,7 @@ fn verify_global_init(
                     bag,
                     "E-SSA-GLOBAL",
                     format!(
-                        "global `{}`: invalid SymbolAddr initializer or type",
+                        "global `{}`: invalid SymbolAddr/SymbolOffset initializer or type",
                         g.name
                     ),
                     "use Ptr type and an in-bounds symbol",

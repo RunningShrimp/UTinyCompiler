@@ -311,6 +311,14 @@ impl<'a> ModuleEmitter<'a> {
                 format_float_const(&self.data.types, *fty, *bits)
             }
             GlobalInit::SymbolAddr(sym) => self.sym_name(*sym),
+            GlobalInit::SymbolOffset { sym, offset } => {
+                let name = self.sym_name(*sym);
+                if *offset == 0 {
+                    name
+                } else {
+                    format!("getelementptr (i8, ptr {name}, i64 {offset})")
+                }
+            }
             GlobalInit::Aggregate(items) => match self.data.types.get(ty) {
                 Some(SsaType::Array { elem, .. }) => {
                     let ety = self.ty_str(*elem);

@@ -63,7 +63,9 @@ pub fn walk_global_init<V: IrVisitor + ?Sized>(visitor: &mut V, init: &GlobalIni
     match init {
         GlobalInit::ZeroInit | GlobalInit::Bytes(_) | GlobalInit::Extern => {}
         GlobalInit::Int { ty, .. } | GlobalInit::Float { ty, .. } => visitor.visit_type(*ty),
-        GlobalInit::SymbolAddr(sym) => walk_symbol_ref(visitor, *sym),
+        GlobalInit::SymbolAddr(sym) | GlobalInit::SymbolOffset { sym, .. } => {
+            walk_symbol_ref(visitor, *sym)
+        }
         GlobalInit::Aggregate(items) => {
             for item in items {
                 walk_global_init(visitor, item);
@@ -307,7 +309,9 @@ pub fn rewrite_global_init<R: IrRewriter + ?Sized>(rewriter: &mut R, init: &mut 
         GlobalInit::Int { ty, .. } | GlobalInit::Float { ty, .. } => {
             *ty = rewriter.rewrite_type(*ty);
         }
-        GlobalInit::SymbolAddr(sym) => *sym = rewrite_symbol_ref(rewriter, *sym),
+        GlobalInit::SymbolAddr(sym) | GlobalInit::SymbolOffset { sym, .. } => {
+            *sym = rewrite_symbol_ref(rewriter, *sym)
+        }
         GlobalInit::Aggregate(items) => {
             for item in items {
                 rewrite_global_init(rewriter, item);

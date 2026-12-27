@@ -18,9 +18,9 @@
 | Phase 3 | SPEC-ABI-001（utiny.abi.v1）draft.27、混编引擎与 manifest v2 | 已闭（v2.0 保留演进） | 归档件第 41 节 |
 | Phase 4–5 | utiny-query、`--miri`、并发探索、wasm32 ABI | 已归档（v2.0 重建/退役） | `docs/acceptance/evidence/` |
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
-| **v2.0 重构** | **Wave 0 治理复位 / Wave 1 VM 退场 / Wave 2 狭腰重建 / Wave 3 路线 A** | **Wave 0–1 已合入 main；Wave 2 进行中** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
+| **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–2 已合入本地 main；Wave 3 C 主干切换完成（feat/v2-wave3）** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`feat/v2-wave2`（2026-12-26 签收并合入 `feat/v2-wave0-wave1` `bfa6aae` → `main`；裁决：10→5 profile 随 Task 2.4 收敛、`cargo-llvm-cov` 本机 UNKNOWN 交由 CI 校验、Wave 2 采用方案 A 绞杀者模式）。
+现行分支：`feat/v2-wave3`（`origin/feat/v2-wave3`；Wave 0–2 `5280b91` 已合入本地 `main` 并备份于 `origin/feat/v2-wave2`）。2026-12-27 实测：`preproc` + `c_v2` → SSA IR v3（`Inst` 33/35 ops）+ `utiny-db` + `utiny-backend-llvm` 切换完成，旧 `c11/` 与虚假 `c11_stdlib.rs` 已退役（`SRC_FILES = 147 ≤ 150`）；全量测试 `148/148` suites、`959/959` passed、`0` failed，`fmt`/`clippy -D warnings`/`self-check.sh` 全绿。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 
@@ -41,7 +41,7 @@
 ### R5 依赖批准记录（2026-12-26，G0-v2 预批）
 
 - **Wave 2 已落盘（Task 2.1 / 2.3 / 2.4）**：`blake3 = "1.8"`（`std`, `pure`，`utiny-base`/`utiny-db`）、`salsa = "=0.28.2"`（`utiny-db`）、`object = "0.41"`（`read_core`/`write_std`/`archive`/`elf`/`macho`，`utiny-backend-llvm`）、`clap = "4.6"`（`std`/`derive`/`help`/`usage`/`error-context`，`utiny-cli`）已写入 `Cargo.toml`/`Cargo.lock`。
-- **Wave 2 待落盘**：无。
+- **Wave 3（R5 内部依赖清理，零第三方 `Cargo.lock` 变更）**：`utiny-frontend-c` 移除 `utiny-frontend-cpreproc`/`utiny-stdlib`，`utiny-frontend-cpreproc` 移除 `utiny-stdlib`，`utiny-driver` 接入 `utiny-backend-llvm`。
 - **Wave 3（可选已批准，默认暂缓）**：`cranelift-codegen` + `cranelift-object`（视 Wave 3 Debug `-O0` 测速决定是否启用）。
 - 历史批准（2026-12-14 `c11-native/0.5` 内联汇编 profile 见 `docs/acceptance/kernel-l2-tree-report.md` 与 `tests/c11_native_asm.rs`；2026-12-13 FIX-01..11 / R2-01..02 见[归档账本](../archive/instance-ledger-2026-12.md)第四十二、四十三节）。
 
@@ -65,8 +65,12 @@
 - **冲突裁决序**：用户本轮确认 > 探测事实 > 上游沉淀 > 书单原则 > 模板默认值；无法裁决时单独询问用户，不静默选择。
 - **书单矩阵与上游**：225 本书单启用状态见归档件第五节；`UPSTREAM_STATUS: MERGED`（2026-12-01，[合并记录](../upstream/merge-notes.md)）。
 
-## 五、UNKNOWN 链接与未验证项
+## 五、仓外语料冒烟、UNKNOWN 与待办（2026-12-27）
 
-- 现行 UNKNOWN 登记于 [docs/research/unknowns.md](../research/unknowns.md)：U6（Linux 远端 CI 实跑，待真实 CI run 补证）、U7/U8/U9、U24（Rust 1.85 实测——用户裁决 2026-12-06 不再补证）、U25–U35（ABI 项，2026-12-09 登记）。
-- 旅程阶段 6 T17（验证容器底座）受阻于本机无 docker；Linux ELF 与远端 CI 行为待有环境后补证。
-- 任何未实际运行的命令、测试与发布证据一律保持 UNKNOWN 或待验证表述，不得写成通过。
+- **仓外 C 语料差分（`/tmp/utiny-corpus`，release `utiny` vs `clang 18.1.3`，`--std gnu11 --full`）**：
+  - `lz4` `v1.9.4`（`5ff8396`）：**PASS**（`build_rc=0` 0.580s vs clang 0.743s，`run_rc=0`，stdout 一致）。
+  - `cJSON`（`6d9f244`）：**FAIL**（`build_rc=1` 0.452s：`E-C-UNDEF` `__DBL_EPSILON__`；`E-CHECK-NULL-DEREF` `cJSON.c:2847`）。
+  - `xxHash` `v0.8.2`（`bbb27a5`）：**FAIL**（`build_rc=1` 0.374s：`E-C-PARSE-01` `emmintrin.h` `__v8bf`、`xxhash.h:4063` `__uint128_t`）。
+  - `expat` `R_2_6_4`（`2691aff`）：**FAIL**（`build_rc=1` 1.425s：`E-C-PREPROC` ×5 缺 `xmltok_impl.c`/`xmltok_ns.c`；`xmlparse.c`/`xmlrole.c` 0 error）。
+- **待办与 UNKNOWN**：Track 3B Rust/Go/C++/Python 桥接；`libuv`/`musl`/`BusyBox`/`Linux 6.6.70` 需在 VM 退场后于 `c_v2` 复验；`cargo-llvm-cov` 本机 **UNKNOWN**（未安装，交由 CI）；P1 #5 聚合体 ABI 展平、`2D VLA`、`callbr` 原生测试；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
+- 任何未实际运行的命令、测试与发布证据一律保持 `UNKNOWN` 或待验证表述，不得写成通过。

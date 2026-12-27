@@ -431,16 +431,36 @@ impl CTypeArena {
         min_align: u64,
         transparent_union: bool,
     ) {
+        self.set_record_body_with_pack(rid, inputs, packed, min_align, transparent_union, None);
+    }
+
+    /// Like [`Self::set_record_body`], additionally capping natural field alignment
+    /// to `pack_align` (from `#pragma pack(N)`).
+    pub fn set_record_body_with_pack(
+        &mut self,
+        rid: RecordId,
+        inputs: Vec<FieldLayoutInput>,
+        packed: bool,
+        min_align: u64,
+        transparent_union: bool,
+        pack_align: Option<u64>,
+    ) {
+        let eff_packed = packed || pack_align == Some(1);
+        let eff_pack = if eff_packed { None } else { pack_align };
         let kind = self.records[rid.0 as usize].kind;
         let (fields, size, align, has_flex) = match kind {
-            RecordKind::Struct => self.compute_struct_fields(&inputs, packed, min_align),
-            RecordKind::Union => self.compute_union_fields(&inputs, packed, min_align),
+            RecordKind::Struct => {
+                self.compute_struct_fields(&inputs, eff_packed, min_align, eff_pack)
+            }
+            RecordKind::Union => {
+                self.compute_union_fields(&inputs, eff_packed, min_align, eff_pack)
+            }
         };
         let rec = &mut self.records[rid.0 as usize];
         rec.fields = fields;
         rec.size = size;
         rec.align = align;
-        rec.packed = packed;
+        rec.packed = eff_packed;
         rec.min_align = min_align;
         rec.transparent_union = kind == RecordKind::Union && transparent_union;
         rec.has_flexible_array = has_flex;
@@ -452,6 +472,7 @@ impl CTypeArena {
         inputs: &[FieldLayoutInput],
         packed: bool,
         min_align: u64,
+        pack_align: Option<u64>,
     ) -> (Vec<FieldInfo>, u64, u64, bool) {
         let has_bitfields = inputs.iter().any(|f| f.bit_width.is_some());
         let has_field_min_align = inputs.iter().any(|f| f.min_align > 0);
@@ -459,21 +480,29 @@ impl CTypeArena {
             f.bit_width.is_none()
                 && matches!(self.get(f.ty).kind, CTypeKind::Array { len: None, .. })
         });
+        let cap_align = |a: u64| -> u64 {
+            match pack_align {
+                Some(p) if p > 0 => a.min(p).max(1),
+                _ => a.max(1),
+            }
+        };
 
         // Fast path reusing `utiny_frontend_kit::layout::compute_struct_layout` when no bitfields.
         if !has_bitfields && !has_field_min_align {
             let specs: Vec<FieldSpec> = inputs
                 .iter()
                 .map(|f| {
+                    let raw_align = self.alignof(f.ty).unwrap_or(1);
+                    let f_align = if packed { 1 } else { cap_align(raw_align) };
                     if matches!(self.get(f.ty).kind, CTypeKind::Array { len: None, .. }) {
                         FieldSpec {
                             size: 0,
-                            align: self.alignof(f.ty).unwrap_or(1),
+                            align: f_align,
                         }
                     } else {
                         FieldSpec {
                             size: self.sizeof(f.ty).unwrap_or(0),
-                            align: self.alignof(f.ty).unwrap_or(1),
+                            align: f_align,
                         }
                     }
                 })
@@ -502,7 +531,7 @@ impl CTypeArena {
 
         for inp in inputs {
             let unit_size = self.sizeof(inp.ty).unwrap_or(0);
-            let bf_type_align = self.alignof(inp.ty).unwrap_or(1).max(1);
+            let bf_type_align = cap_align(self.alignof(inp.ty).unwrap_or(1).max(1));
             let natural_align = bf_type_align.max(inp.min_align);
             let eff_align = if packed {
                 inp.min_align.max(1)
@@ -604,13 +633,20 @@ impl CTypeArena {
         inputs: &[FieldLayoutInput],
         packed: bool,
         min_align: u64,
+        pack_align: Option<u64>,
     ) -> (Vec<FieldInfo>, u64, u64, bool) {
         let unnamed_bf_affects_align = self.target.is_linux() && self.target.arch == "aarch64";
+        let cap_align = |a: u64| -> u64 {
+            match pack_align {
+                Some(p) if p > 0 => a.min(p).max(1),
+                _ => a.max(1),
+            }
+        };
         let specs: Vec<FieldSpec> = inputs
             .iter()
             .map(|f| {
                 let is_unnamed = f.name.is_none();
-                let nat_al = self.alignof(f.ty).unwrap_or(1).max(f.min_align);
+                let nat_al = cap_align(self.alignof(f.ty).unwrap_or(1)).max(f.min_align);
                 let (sz, al) = if let Some(w) = f.bit_width {
                     if w == 0 {
                         let a = if unnamed_bf_affects_align {

@@ -89,6 +89,7 @@ struct Parser<'a> {
     decl_count: usize,
     type_name_count: usize,
     record_count: usize,
+    record_pp_indices: Vec<usize>,
     enum_count: usize,
 }
 
@@ -118,6 +119,7 @@ impl<'a> Parser<'a> {
             decl_count: 0,
             type_name_count: 0,
             record_count: 0,
+            record_pp_indices: Vec::new(),
             enum_count: 0,
         }
     }
@@ -144,9 +146,10 @@ impl<'a> Parser<'a> {
         id
     }
 
-    fn alloc_record_id(&mut self) -> usize {
+    fn alloc_record_id(&mut self, start_pp_idx: usize) -> usize {
         let id = self.record_count;
         self.record_count += 1;
+        self.record_pp_indices.push(start_pp_idx);
         id
     }
 
@@ -382,6 +385,7 @@ impl<'a> Parser<'a> {
             decl_count: self.decl_count,
             type_name_count: self.type_name_count,
             record_count: self.record_count,
+            record_pp_indices: self.record_pp_indices.clone(),
             enum_count: self.enum_count,
         }
     }
@@ -1188,6 +1192,7 @@ impl<'a> Parser<'a> {
 
     fn parse_record_def(&mut self, kind: RecordKind) -> RecordDef {
         let start = self.cur_span();
+        let start_pp_idx = self.current_pp_index();
         let _ = self.ts.bump(); // struct | union
         let mut attrs = self.parse_attrs();
         let tag = if let Some(CTokenKind::Ident(name)) = self.peek_kind() {
@@ -1230,7 +1235,7 @@ impl<'a> Parser<'a> {
             None
         };
         let end = self.prev_span();
-        let record_id = self.alloc_record_id();
+        let record_id = self.alloc_record_id(start_pp_idx);
         RecordDef {
             record_id,
             kind,

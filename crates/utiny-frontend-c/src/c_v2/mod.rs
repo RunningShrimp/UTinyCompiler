@@ -5,6 +5,7 @@
 //! AST nodes in O(1) via monotonic IDs stored on [`TranslationUnit`].
 
 pub mod parser;
+pub mod sema;
 pub mod types;
 
 use std::collections::BTreeSet;
@@ -21,6 +22,10 @@ use crate::preproc::{
 };
 
 pub use parser::{parse_c_tokens_with_origins, parse_translation_unit_with_pragmas};
+pub use sema::{
+    CSemaConfig, CheckedUnit, ConstVal, SymbolId, SymbolInfo, SymbolKind, SymbolStorage,
+    Visibility, check_parsed,
+};
 pub use types::{
     CType, CTypeArena, CTypeKind, EnumInfo, FieldInfo, FieldLayoutInput, FieldLookup, RecordId,
     RecordInfo, TypeId,
@@ -904,6 +909,9 @@ fn parse_hex_float(s: &str) -> Result<f64, String> {
         Some((a, b)) => (a, b),
         None => (mant, ""),
     };
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err(format!("invalid hexadecimal floating constant `{s}`"));
+    }
     let exp_val: i64 = match exp_str {
         Some(es) => {
             if let Ok(v) = es.parse::<i64>() {
@@ -1195,6 +1203,7 @@ pub struct TranslationUnit {
     pub decl_count: usize,
     pub type_name_count: usize,
     pub record_count: usize,
+    pub record_pp_indices: Vec<usize>,
     pub enum_count: usize,
 }
 
@@ -1734,4 +1743,26 @@ pub fn parse_preprocessed_owned(
     standard: CStandard,
 ) -> ParsedUnit {
     parse_translation_unit_with_pragmas(&pp_tokens, &[], target, standard)
+}
+
+/// Preprocesses, parses, and semantically checks a single in-memory C source file.
+pub fn parse_and_check(
+    file: &str,
+    source: &str,
+    target: TargetSpec,
+    standard: CStandard,
+) -> CheckedUnit {
+    let pp_cfg = PreprocConfig::new(target, standard);
+    let pp = preprocess(file, source, &pp_cfg, &MemoryHeaderProvider::default());
+    let parsed =
+        parse_translation_unit_with_pragmas(&pp.tokens, &pp.pragma_visibilities, target, standard);
+    let mut cfg = CSemaConfig::new(target, standard);
+    cfg.pragma_packs = pp.pragma_packs;
+    cfg.macro_origins = extract_macro_origins(&pp.tokens);
+    let mut checked = check_parsed(&parsed, &cfg);
+    let mut merged = pp.diagnostics;
+    merged.merge(parsed.diagnostics);
+    merged.merge(checked.diagnostics);
+    checked.diagnostics = merged;
+    checked
 }

@@ -689,6 +689,7 @@ fn test_v2_dwarf_01_dwarf5_disubprogram_real_lines_and_dilocalvariable() {
         utiny_ir::ssa::Inst::Alloca {
             ty: SsaTypeTable::I32,
             align: 4,
+            count: None,
         },
         None,
         loc.clone(),
@@ -964,6 +965,7 @@ fn test_v2_abi_01_aggregate_coercion_and_c_header_parity_with_clang() {
         utiny_ir::ssa::Inst::Alloca {
             ty: pair_f,
             align: 8,
+            count: None,
         },
     );
     let p0 = f2.emit(
@@ -1176,7 +1178,11 @@ fn test_v2_abi_01_aggregate_coercion_and_c_header_parity_with_clang() {
     let bslot = f4.emit(
         e4,
         SsaTypeTable::PTR,
-        utiny_ir::ssa::Inst::Alloca { ty: big, align: 8 },
+        utiny_ir::ssa::Inst::Alloca {
+            ty: big,
+            align: 8,
+            count: None,
+        },
     );
     f4.emit(
         e4,
@@ -1480,6 +1486,7 @@ fn test_v2_backend_02_edge_cases_odd_aggregates_variadic_sret_empty_ret_dwarf_in
         utiny_ir::ssa::Inst::Alloca {
             ty: SsaTypeTable::I32,
             align: 4,
+            count: None,
         },
         None,
         inc_loc.clone(),
@@ -1524,6 +1531,7 @@ fn test_v2_backend_02_edge_cases_odd_aggregates_variadic_sret_empty_ret_dwarf_in
         utiny_ir::ssa::Inst::Alloca {
             ty: empty_s,
             align: 1,
+            count: None,
         },
     );
     f_ce.emit(
@@ -1932,6 +1940,7 @@ fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
         utiny_ir::ssa::Inst::Alloca {
             ty: pair_i64,
             align: 8,
+            count: None,
         },
     );
     for (idx, val) in [p0, p1].into_iter().enumerate() {
@@ -1983,6 +1992,7 @@ fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
         utiny_ir::ssa::Inst::Alloca {
             ty: pad_pair,
             align: 8,
+            count: None,
         },
     );
     let f_i32 = c(&mut main_f, SsaTypeTable::I32, 0x1234_5678);
@@ -2035,6 +2045,7 @@ fn test_v2_abi_sysv64_reg_exhaustion_downgrades_to_byval() {
         utiny_ir::ssa::Inst::Alloca {
             ty: tail_pad,
             align: 4,
+            count: None,
         },
     );
     for (idx, val, align) in [(0, f_i32, 4), (1, f_i8, 1)] {
@@ -2254,5 +2265,163 @@ fn test_v2_hardening_keyword_archive_and_wasm_sharedlib() {
     assert!(
         port.cmds.lock().unwrap().is_empty(),
         "wasm32 SharedLib rejection must not spawn toolchain subprocesses"
+    );
+}
+
+#[test]
+fn test_v2_backend_v3_alloca_dyn_memmove_va_module_asm_path_and_header_dedup() {
+    use utiny_ir::ssa::VaOp;
+
+    // 1. Emit module with module_asm, dynamic alloca in non-entry block, memmove, va_start/copy/end, va_arg.
+    let mut b = SsaModuleBuilder::new("backend_v3_ext", X86_64);
+    b.push_module_asm(".globl utiny_v3_mod_sym");
+    let va_buf = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 24,
+    });
+    let mut f = b.begin_function(
+        "v3_demo",
+        Linkage::External,
+        CallingConv::C,
+        vec![
+            ("p", SsaTypeTable::I64),
+            ("p", SsaTypeTable::PTR),
+            ("p_1", SsaTypeTable::PTR),
+        ],
+        SsaTypeTable::I32,
+        true,
+    );
+    let n = f.param_value(0);
+    let dst = f.param_value(1);
+    let src = f.param_value(2);
+    let entry = f.new_block("entry");
+    let body = f.new_block("body");
+    f.set_entry(entry);
+    let ap = f.alloca(entry, va_buf, 8);
+    let ap2 = f.alloca(entry, va_buf, 8);
+    f.terminate(entry, Term::Br(body));
+
+    // Dynamic alloca uses a value from entry, emitted in non-entry `body` (must NOT be hoisted above body!).
+    let dyn_slot = f.alloca_dyn(body, SsaTypeTable::I32, 4, n);
+    f.memmove(body, dst, src, n, false);
+    f.va_ctl(body, VaOp::Start, ap, None);
+    f.va_ctl(body, VaOp::Copy, ap2, Some(ap));
+    let val = f.va_arg(body, ap2, SsaTypeTable::I32);
+    f.va_ctl(body, VaOp::End, ap2, None);
+    f.va_ctl(body, VaOp::End, ap, None);
+    f.emit(
+        body,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Store {
+            ptr: dyn_slot,
+            val,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    f.terminate(body, Term::Ret(Some(val)));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("v3 backend module verifies");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit succeeds");
+    let ir = &emitted.llvm_ir;
+    assert!(
+        ir.contains("module asm \".globl utiny_v3_mod_sym\""),
+        "missing module asm:\n{ir}"
+    );
+    assert!(
+        ir.contains("alloca i32, i64 %__p0, align 4"),
+        "missing dynamic alloca:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare void @llvm.memmove.p0.p0.i64"),
+        "missing memmove decl:\n{ir}"
+    );
+    assert!(
+        ir.contains("call void @llvm.memmove.p0.p0.i64("),
+        "missing memmove call:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare void @llvm.va_start.p0(ptr)"),
+        "missing va_start decl:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare void @llvm.va_end.p0(ptr)"),
+        "missing va_end decl:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare void @llvm.va_copy.p0(ptr, ptr)"),
+        "missing va_copy decl:\n{ir}"
+    );
+    assert!(
+        ir.contains("va_arg ptr "),
+        "missing va_arg instruction:\n{ir}"
+    );
+
+    // 2. Verify clang -x ir -c accepts the emitted LLVM 18 IR cleanly.
+    let tmp = TempDir::new("backend_v3_clang");
+    let ll_path = tmp.path("v3.ll");
+    let obj_path = tmp.path("v3.o");
+    fs::write(&ll_path, ir).unwrap();
+    let status = Command::new("clang")
+        .args([
+            "-x",
+            "ir",
+            "-c",
+            ll_path.to_str().unwrap(),
+            "-o",
+            obj_path.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run clang -x ir -c");
+    assert!(
+        status.success(),
+        "clang failed to compile emitted IR:\n{ir}"
+    );
+
+    // 3. Verify emit_ssa_c_header deduplicates colliding parameter names ("p", "p", "p_1").
+    let hdr = emit_ssa_c_header(&verified).expect("header emit succeeds");
+    assert!(
+        hdr.contains("int32_t v3_demo(int64_t p, void * p_1, void * p_1_1);"),
+        "expected deduplicated params in C header:\n{hdr}"
+    );
+    let hdr_path = tmp.path("v3.h");
+    fs::write(&hdr_path, &hdr).unwrap();
+    let hdr_status = Command::new("clang")
+        .args([
+            "-x",
+            "c",
+            "-std=c11",
+            "-fsyntax-only",
+            hdr_path.to_str().unwrap(),
+        ])
+        .status()
+        .expect("syntax check generated header");
+    assert!(
+        hdr_status.success(),
+        "generated C header failed clang:\n{hdr}"
+    );
+
+    // 4. Verify ProcessToolchainPort preserves PATH after env_clear().
+    let port = ProcessToolchainPort;
+    let out = port
+        .run(&ToolchainCmd {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                std::ffi::OsString::from("-c"),
+                std::ffi::OsString::from("printf '%s' \"$PATH\""),
+            ],
+            stdin: None,
+            env: std::collections::BTreeMap::new(),
+        })
+        .expect("run /bin/sh via ProcessToolchainPort");
+    assert_eq!(out.exit_code, 0);
+    let child_path = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !child_path.is_empty(),
+        "PATH must be preserved by ProcessToolchainPort"
     );
 }

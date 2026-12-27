@@ -55,10 +55,14 @@ pub struct ProcessToolchainPort;
 impl ToolchainPort for ProcessToolchainPort {
     fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput> {
         ensure_executable(&cmd.program)?;
+        let path_var = env::var_os("PATH")
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| OsString::from("/usr/local/bin:/usr/bin:/bin"));
         let mut command = Command::new(&cmd.program);
         command
             .args(&cmd.args)
             .env_clear()
+            .env("PATH", path_var)
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
             .env("SOURCE_DATE_EPOCH", "0")

@@ -9,6 +9,7 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use crate::ssa::arena::{BlockId, SymbolRef, TypeId, ValueId};
 use crate::ssa::inst::{
     AtomicOrdering, FpCastOp, GepIndex, InlineAsmPayload, Inst, InstNode, Linkage, Term, UnaryOp,
+    VaOp,
 };
 use crate::ssa::module::{
     GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Unverified, ValueDef, ValueKind,
@@ -1076,15 +1077,19 @@ fn verify_inst_types(
                 );
             }
         }
-        Inst::Alloca { ty, align } => {
-            if !tt.is_ptr(res) || !tt.is_sized(*ty) || !valid_align(*align) {
+        Inst::Alloca { ty, align, count } => {
+            let count_ok = match count {
+                None => true,
+                Some(c) => val_ty(func, *c).is_some_and(|t| tt.is_int(t)),
+            };
+            if !tt.is_ptr(res) || !tt.is_sized(*ty) || !valid_align(*align) || !count_ok {
                 err(
                     bag,
                     "E-SSA-TYPE",
                     format!(
-                        "func `{n}`: Alloca requires sized type, Ptr result, power-of-two align"
+                        "func `{n}`: Alloca requires sized type, Ptr result, power-of-two align, and optional integer count"
                     ),
-                    "allocate sized type with valid align",
+                    "allocate sized type with valid align and optional integer count",
                 );
             }
         }
@@ -1333,6 +1338,31 @@ fn verify_inst_types(
             verify_call_sig(tt, func, params, *ret, *variadic, args, res, bag);
         }
         Inst::Phi { .. } => {}
+        Inst::VaCtl { op, ap, src } => {
+            let src_ok = match op {
+                VaOp::Start | VaOp::End => src.is_none(),
+                VaOp::Copy => src.is_some_and(|s| val_ty(func, s) == Some(SsaTypeTable::PTR)),
+            };
+            if res != SsaTypeTable::VOID || val_ty(func, *ap) != Some(SsaTypeTable::PTR) || !src_ok
+            {
+                err(
+                    bag,
+                    "E-SSA-TYPE",
+                    format!("func `{n}`: VaCtl {op:?} invalid operands or result type"),
+                    "use Void result, Ptr ap, src=None for Start/End, and Ptr src for Copy",
+                );
+            }
+        }
+        Inst::VaArg { ap, ty } => {
+            if val_ty(func, *ap) != Some(SsaTypeTable::PTR) || *ty != res || !tt.is_sized(*ty) {
+                err(
+                    bag,
+                    "E-SSA-TYPE",
+                    format!("func `{n}`: VaArg invalid ap or result type"),
+                    "pass Ptr ap and match result_ty to a sized non-void type",
+                );
+            }
+        }
         Inst::InlineAsm(asm) => verify_inline_asm(tt, func, asm, "InlineAsm", bag),
     }
 }

@@ -304,6 +304,7 @@ fn test_v2_kit_06_ssa_frontend_builder_control_flow_verifies() {
         Inst::Alloca {
             ty: SsaTypeTable::I32,
             align: 4,
+            count: None,
         },
     );
     b.emit_if_else(

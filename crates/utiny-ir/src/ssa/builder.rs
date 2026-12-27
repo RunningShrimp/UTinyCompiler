@@ -26,6 +26,10 @@ impl SsaModuleBuilder {
         self.data.source_file = Some(path.into());
     }
 
+    pub fn push_module_asm(&mut self, asm: impl Into<String>) {
+        self.data.module_asm.push(asm.into());
+    }
+
     pub fn intern_type(&mut self, ty: SsaType) -> TypeId {
         self.data.types.intern(ty)
     }
@@ -196,5 +200,95 @@ impl FuncBuilder {
     pub fn terminate(&mut self, block: BlockId, term: Term) {
         let bb = self.func.blocks.get_mut(block.0).expect("block must exist");
         bb.term = term;
+    }
+
+    pub fn alloca(&mut self, block: BlockId, ty: TypeId, align: u32) -> ValueId {
+        self.emit(
+            block,
+            crate::ssa::types::SsaTypeTable::PTR,
+            Inst::Alloca {
+                ty,
+                align,
+                count: None,
+            },
+        )
+    }
+
+    pub fn alloca_dyn(
+        &mut self,
+        block: BlockId,
+        ty: TypeId,
+        align: u32,
+        count: ValueId,
+    ) -> ValueId {
+        self.emit(
+            block,
+            crate::ssa::types::SsaTypeTable::PTR,
+            Inst::Alloca {
+                ty,
+                align,
+                count: Some(count),
+            },
+        )
+    }
+
+    pub fn memcpy(
+        &mut self,
+        block: BlockId,
+        dst: ValueId,
+        src: ValueId,
+        len: ValueId,
+        volatile: bool,
+    ) -> ValueId {
+        self.emit(
+            block,
+            crate::ssa::types::SsaTypeTable::VOID,
+            Inst::Memcpy {
+                dst,
+                src,
+                len,
+                volatile,
+                allow_overlap: false,
+            },
+        )
+    }
+
+    pub fn memmove(
+        &mut self,
+        block: BlockId,
+        dst: ValueId,
+        src: ValueId,
+        len: ValueId,
+        volatile: bool,
+    ) -> ValueId {
+        self.emit(
+            block,
+            crate::ssa::types::SsaTypeTable::VOID,
+            Inst::Memcpy {
+                dst,
+                src,
+                len,
+                volatile,
+                allow_overlap: true,
+            },
+        )
+    }
+
+    pub fn va_ctl(
+        &mut self,
+        block: BlockId,
+        op: crate::ssa::inst::VaOp,
+        ap: ValueId,
+        src: Option<ValueId>,
+    ) -> ValueId {
+        self.emit(
+            block,
+            crate::ssa::types::SsaTypeTable::VOID,
+            Inst::VaCtl { op, ap, src },
+        )
+    }
+
+    pub fn va_arg(&mut self, block: BlockId, ap: ValueId, ty: TypeId) -> ValueId {
+        self.emit(block, ty, Inst::VaArg { ap, ty })
     }
 }

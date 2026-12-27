@@ -12,7 +12,7 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_ir::ssa::arena::{BlockId, FuncId, SymbolRef, TypeId, ValueId};
 use utiny_ir::ssa::inst::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, FCmpPred, FpCastOp, GepIndex,
-    ICmpPred, InlineAsmPayload, Inst, InstNode, Linkage, Term, TrapCode, UnaryOp,
+    ICmpPred, InlineAsmPayload, Inst, InstNode, Linkage, Term, TrapCode, UnaryOp, VaOp,
 };
 use utiny_ir::ssa::module::{
     GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Verified,
@@ -94,6 +94,9 @@ pub fn emit_ssa_module(
     );
     let _ = writeln!(out, "target datalayout = \"{}\"", target.datalayout);
     let _ = writeln!(out, "target triple = \"{}\"", target.triple);
+    for asm in &data.module_asm {
+        let _ = writeln!(out, "module asm \"{}\"", escape_llvm_str(asm.as_bytes()));
+    }
     let _ = writeln!(out);
     ctx.emit_intrinsics(&mut out);
     out.push_str(&body);
@@ -1112,15 +1115,24 @@ impl<'a> ModuleEmitter<'a> {
                     let _ = writeln!(out, "  {res} = bitcast {from_ty} {v} to {to_ty}{dbg}");
                 }
             }
-            Inst::Alloca { ty, align } => {
+            Inst::Alloca { ty, align, count } => {
                 let alloc_ty = self.ty_str(*ty);
                 let eff_align = if *align > 0 {
                     *align
                 } else {
                     self.data.types.align_of(&self.target, *ty).unwrap_or(1) as u32
                 };
-                // Omit body debug_loc on hoisted entry allocas so stepping doesn't jump to prologue.
-                let _ = writeln!(allocas, "  {res} = alloca {alloc_ty}, align {eff_align}");
+                if let Some(cnt) = count {
+                    let cnt_ty = self.ty_str(self.val_ty_id(func, *cnt));
+                    let cnt_v = self.val_str(vals, *cnt);
+                    let _ = writeln!(
+                        out,
+                        "  {res} = alloca {alloc_ty}, {cnt_ty} {cnt_v}, align {eff_align}{dbg}"
+                    );
+                } else {
+                    // Omit body debug_loc on hoisted entry allocas so stepping doesn't jump to prologue.
+                    let _ = writeln!(allocas, "  {res} = alloca {alloc_ty}, align {eff_align}");
+                }
                 if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope.as_mut()) {
                     let var_id = dwarf.add_local_alloca(
                         scope,
@@ -1323,17 +1335,26 @@ impl<'a> ModuleEmitter<'a> {
                 src,
                 len,
                 volatile,
+                allow_overlap,
             } => {
                 let ptr_bits = u16::from(self.target.pointer_width) * 8;
-                self.intrinsics.insert(format!(
-                    "declare void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr noalias writeonly, ptr noalias readonly, i{ptr_bits}, i1 immarg)"
-                ));
+                let intrinsic = if *allow_overlap {
+                    self.intrinsics.insert(format!(
+                        "declare void @llvm.memmove.p0.p0.i{ptr_bits}(ptr writeonly, ptr readonly, i{ptr_bits}, i1 immarg)"
+                    ));
+                    "memmove"
+                } else {
+                    self.intrinsics.insert(format!(
+                        "declare void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr noalias writeonly, ptr noalias readonly, i{ptr_bits}, i1 immarg)"
+                    ));
+                    "memcpy"
+                };
                 let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, &dbg);
                 let d = self.val_str(vals, *dst);
                 let s = self.val_str(vals, *src);
                 let _ = writeln!(
                     out,
-                    "  call void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr {d}, ptr {s}, i{ptr_bits} {len_v}, i1 {volatile}){dbg}"
+                    "  call void @llvm.{intrinsic}.p0.p0.i{ptr_bits}(ptr {d}, ptr {s}, i{ptr_bits} {len_v}, i1 {volatile}){dbg}"
                 );
             }
             Inst::Memset {
@@ -1419,6 +1440,42 @@ impl<'a> ModuleEmitter<'a> {
                     .map(|(pred, v)| format!("[ {}, %b{} ]", self.val_str(vals, *v), pred.0))
                     .collect();
                 let _ = writeln!(out, "  {res} = phi {res_ty} {}{dbg}", parts.join(", "));
+            }
+            Inst::VaCtl { op, ap, src } => {
+                let ap_v = self.val_str(vals, *ap);
+                match op {
+                    VaOp::Start => {
+                        self.intrinsics
+                            .insert("declare void @llvm.va_start.p0(ptr)".to_owned());
+                        let _ = writeln!(out, "  call void @llvm.va_start.p0(ptr {ap_v}){dbg}");
+                    }
+                    VaOp::End => {
+                        self.intrinsics
+                            .insert("declare void @llvm.va_end.p0(ptr)".to_owned());
+                        let _ = writeln!(out, "  call void @llvm.va_end.p0(ptr {ap_v}){dbg}");
+                    }
+                    VaOp::Copy => {
+                        let Some(src_id) = src else {
+                            return Err(backend_codegen_error(
+                                "E-NATIVE-UNSUPPORTED-INST",
+                                "VaCtl::Copy missing source va_list pointer",
+                                "ensure the module passed verify_ssa",
+                            ));
+                        };
+                        let src_v = self.val_str(vals, *src_id);
+                        self.intrinsics
+                            .insert("declare void @llvm.va_copy.p0(ptr, ptr)".to_owned());
+                        let _ = writeln!(
+                            out,
+                            "  call void @llvm.va_copy.p0(ptr {ap_v}, ptr {src_v}){dbg}"
+                        );
+                    }
+                }
+            }
+            Inst::VaArg { ap, ty } => {
+                let ap_v = self.val_str(vals, *ap);
+                let arg_ty = self.ty_str(*ty);
+                let _ = writeln!(out, "  {res} = va_arg ptr {ap_v}, {arg_ty}{dbg}");
             }
             Inst::InlineAsm(asm) => {
                 let assign = if node.result_ty == SsaTypeTable::VOID {

@@ -1324,6 +1324,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             Inst::Alloca {
                 ty: safe_ty,
                 align: safe_align,
+                count: None,
             },
         )
     }
@@ -1930,7 +1931,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     let align = self.ml.c_alignof(elem);
                     let vla_ptr = self.emit(
                         SsaTypeTable::PTR,
-                        Inst::Alloca { ty: elem_ty, align },
+                        Inst::Alloca {
+                            ty: elem_ty,
+                            align,
+                            count: None,
+                        },
                         Some(&init_decl.span),
                     );
                     self.locals.insert(
@@ -2015,6 +2020,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             src,
                             len: cn_v,
                             volatile: false,
+                            allow_overlap: false,
                         },
                         Some(&e.span),
                     );
@@ -2164,6 +2170,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                     src: src_lv.ptr,
                                     len: len_v,
                                     volatile: src_lv.is_volatile,
+                                    allow_overlap: false,
                                 },
                                 Some(&e.span),
                             );
@@ -3529,6 +3536,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                 src: src_lv.ptr,
                                 len: len_v,
                                 volatile: lv.is_volatile || src_lv.is_volatile,
+                                allow_overlap: false,
                             },
                             Some(span),
                         );
@@ -4889,6 +4897,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     Inst::Alloca {
                         ty: SsaTypeTable::I8,
                         align: 16,
+                        count: None,
                     },
                     Some(span),
                 );
@@ -4918,6 +4927,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         src,
                         len,
                         volatile: false,
+                        allow_overlap: false,
                     },
                     Some(span),
                 );
@@ -4982,6 +4992,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             src: sl.ptr,
                             len: len_v,
                             volatile: false,
+                            allow_overlap: false,
                         },
                         Some(span),
                     );

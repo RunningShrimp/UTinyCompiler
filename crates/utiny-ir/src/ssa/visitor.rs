@@ -150,7 +150,12 @@ pub fn walk_inst<V: IrVisitor + ?Sized>(visitor: &mut V, inst: &Inst) {
             visitor.visit_value(*val);
             visitor.visit_type(*to);
         }
-        Inst::Alloca { ty, .. } => visitor.visit_type(*ty),
+        Inst::Alloca { ty, count, .. } => {
+            visitor.visit_type(*ty);
+            if let Some(c) = count {
+                visitor.visit_value(*c);
+            }
+        }
         Inst::Load { ptr, ty, .. } => {
             visitor.visit_value(*ptr);
             visitor.visit_type(*ty);
@@ -221,6 +226,16 @@ pub fn walk_inst<V: IrVisitor + ?Sized>(visitor: &mut V, inst: &Inst) {
                 visitor.visit_block_ref(bb);
                 visitor.visit_value(val);
             }
+        }
+        Inst::VaCtl { ap, src, .. } => {
+            visitor.visit_value(*ap);
+            if let Some(s) = src {
+                visitor.visit_value(*s);
+            }
+        }
+        Inst::VaArg { ap, ty } => {
+            visitor.visit_value(*ap);
+            visitor.visit_type(*ty);
         }
         Inst::InlineAsm(asm) => walk_inline_asm(visitor, asm),
     }
@@ -387,7 +402,12 @@ pub fn rewrite_inst<R: IrRewriter + ?Sized>(rewriter: &mut R, inst: &mut Inst) {
             *val = rewriter.rewrite_value(*val);
             *to = rewriter.rewrite_type(*to);
         }
-        Inst::Alloca { ty, .. } => *ty = rewriter.rewrite_type(*ty),
+        Inst::Alloca { ty, count, .. } => {
+            *ty = rewriter.rewrite_type(*ty);
+            if let Some(c) = count {
+                *c = rewriter.rewrite_value(*c);
+            }
+        }
         Inst::Load { ptr, ty, .. } => {
             *ptr = rewriter.rewrite_value(*ptr);
             *ty = rewriter.rewrite_type(*ty);
@@ -458,6 +478,16 @@ pub fn rewrite_inst<R: IrRewriter + ?Sized>(rewriter: &mut R, inst: &mut Inst) {
                 *bb = rewriter.rewrite_block_ref(*bb);
                 *val = rewriter.rewrite_value(*val);
             }
+        }
+        Inst::VaCtl { ap, src, .. } => {
+            *ap = rewriter.rewrite_value(*ap);
+            if let Some(s) = src {
+                *s = rewriter.rewrite_value(*s);
+            }
+        }
+        Inst::VaArg { ap, ty } => {
+            *ap = rewriter.rewrite_value(*ap);
+            *ty = rewriter.rewrite_type(*ty);
         }
         Inst::InlineAsm(asm) => rewrite_inline_asm(rewriter, asm),
     }

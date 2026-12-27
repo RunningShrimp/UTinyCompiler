@@ -88,6 +88,7 @@ pub fn link_ssa_modules(
     out.source_file = first.source_file().map(str::to_owned);
     let mut type_maps: Vec<Vec<TypeId>> = Vec::with_capacity(modules.len());
     for m in modules {
+        out.module_asm.extend(m.module_asm().iter().cloned());
         type_maps.push(merge_types(&mut out.types, m.types()));
     }
 

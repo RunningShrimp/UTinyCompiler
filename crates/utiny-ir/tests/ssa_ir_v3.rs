@@ -381,7 +381,15 @@ fn test_v2_ir_visitor_01_multi_module_relocation_covers_inline_asm_global_data_a
     );
     let bb = fa.new_block("entry");
     fa.set_entry(bb);
-    let slot = fa.emit(bb, SsaTypeTable::PTR, Inst::Alloca { ty: s_a, align: 8 });
+    let slot = fa.emit(
+        bb,
+        SsaTypeTable::PTR,
+        Inst::Alloca {
+            ty: s_a,
+            align: 8,
+            count: None,
+        },
+    );
     let fp = fa.emit(
         bb,
         SsaTypeTable::PTR,
@@ -470,7 +478,15 @@ fn test_v2_ir_visitor_01_multi_module_relocation_covers_inline_asm_global_data_a
     let bb = fb.new_block("entry");
     let normal = fb.new_block("normal");
     fb.set_entry(bb);
-    let sslot = fb.emit(bb, SsaTypeTable::PTR, Inst::Alloca { ty: s_b, align: 8 });
+    let sslot = fb.emit(
+        bb,
+        SsaTypeTable::PTR,
+        Inst::Alloca {
+            ty: s_b,
+            align: 8,
+            count: None,
+        },
+    );
     let s_res = fb.alloc_value(SsaTypeTable::I32, ValueKind::CallBrResult { block: bb });
     fb.terminate(
         bb,
@@ -1285,4 +1301,312 @@ fn test_v2_ir_hardening_deep_type_chain_and_calling_conv_mismatch() {
         "expected E-SSA-CALL, got {:?}",
         codes(&link_err)
     );
+}
+
+#[test]
+fn test_v2_ir_v3_alloca_dyn_memmove_va_and_module_asm() {
+    use utiny_ir::ssa::{IrRewriter, IrVisitor, VaOp, rewrite_module, walk_module};
+
+    const {
+        assert!(SSA_INST_VARIANT_COUNT == 33);
+        assert!(SSA_INST_VARIANT_COUNT <= MAX_SSA_INST_VARIANTS);
+    }
+
+    // 1. Valid module exercising alloca_dyn, memmove, va_ctl (Start/Copy/End), va_arg, module_asm.
+    let mut b = SsaModuleBuilder::new("ir-v3-ext", X86_64);
+    b.push_module_asm(".text");
+    b.push_module_asm(".globl utiny_asm_hook");
+    let va_buf_ty = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 24,
+    });
+    let mut f = b.begin_function(
+        "variadic_ops",
+        Linkage::External,
+        CallingConv::C,
+        vec![
+            ("n", SsaTypeTable::I64),
+            ("dst", SsaTypeTable::PTR),
+            ("src", SsaTypeTable::PTR),
+        ],
+        SsaTypeTable::I32,
+        true,
+    );
+    let n = f.param_value(0);
+    let dst = f.param_value(1);
+    let src = f.param_value(2);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+
+    let dyn_buf = f.alloca_dyn(entry, SsaTypeTable::I32, 4, n);
+    let ap = f.alloca(entry, va_buf_ty, 8);
+    let ap2 = f.alloca(entry, va_buf_ty, 8);
+    f.memcpy(entry, dst, src, n, false);
+    f.memmove(entry, dst, src, n, true);
+    f.va_ctl(entry, VaOp::Start, ap, None);
+    f.va_ctl(entry, VaOp::Copy, ap2, Some(ap));
+    let arg = f.va_arg(entry, ap2, SsaTypeTable::I32);
+    f.va_ctl(entry, VaOp::End, ap2, None);
+    f.va_ctl(entry, VaOp::End, ap, None);
+    f.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::Store {
+            ptr: dyn_buf,
+            val: arg,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    f.terminate(entry, Term::Ret(Some(arg)));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("valid SSA IR v3 module must verify");
+    assert_eq!(verified.module_asm(), &[".text", ".globl utiny_asm_hook"]);
+    let dump = verified.to_string();
+    assert!(dump.contains("module_asm"), "dump:\n{dump}");
+    assert!(dump.contains("alloca"), "dump:\n{dump}");
+    assert!(dump.contains("memmove"), "dump:\n{dump}");
+    assert!(dump.contains("va_start"), "dump:\n{dump}");
+    assert!(dump.contains("va_copy"), "dump:\n{dump}");
+    assert!(dump.contains("va_end"), "dump:\n{dump}");
+    assert!(dump.contains("va_arg"), "dump:\n{dump}");
+
+    // 2. IrVisitor visits Alloca.count, VaCtl.ap, VaCtl.src, VaArg.ap and VaArg.ty.
+    struct Collector {
+        vals: Vec<ValueId>,
+        tys: Vec<utiny_ir::ssa::TypeId>,
+    }
+    impl IrVisitor for Collector {
+        fn visit_value(&mut self, val: ValueId) {
+            self.vals.push(val);
+        }
+        fn visit_type(&mut self, ty: utiny_ir::ssa::TypeId) {
+            self.tys.push(ty);
+        }
+    }
+    let mut col = Collector {
+        vals: Vec::new(),
+        tys: Vec::new(),
+    };
+    walk_module(&mut col, verified.data());
+    assert!(col.vals.contains(&n), "must visit Alloca.count");
+    assert!(col.vals.contains(&ap), "must visit VaCtl.ap / VaArg.ap");
+    assert!(col.vals.contains(&ap2), "must visit VaCtl.ap");
+
+    // 3. IrRewriter rewrites Alloca.count, VaCtl.{ap,src}, VaArg.{ap,ty}.
+    struct BumpVal;
+    impl IrRewriter for BumpVal {
+        fn rewrite_value(&mut self, val: ValueId) -> ValueId {
+            ValueId(val.0 + 100)
+        }
+    }
+    let mut cloned = verified.data().clone();
+    rewrite_module(&mut BumpVal, &mut cloned);
+    let insts = &cloned
+        .functions
+        .get(0)
+        .unwrap()
+        .blocks
+        .get(0)
+        .unwrap()
+        .insts;
+    assert!(matches!(
+        insts[0].inst,
+        Inst::Alloca {
+            count: Some(ValueId(c)),
+            ..
+        } if c == n.0 + 100
+    ));
+    assert!(matches!(
+        insts[6].inst,
+        Inst::VaCtl {
+            op: VaOp::Copy,
+            ap: ValueId(a),
+            src: Some(ValueId(s)),
+        } if a == ap2.0 + 100 && s == ap.0 + 100
+    ));
+    assert!(matches!(
+        insts[7].inst,
+        Inst::VaArg {
+            ap: ValueId(a),
+            ty: SsaTypeTable::I32,
+        } if a == ap2.0 + 100
+    ));
+
+    // 4. Linker concatenates module_asm deterministically in module order.
+    let mut m2 = SsaModuleBuilder::new("ir-v3-ext-2", X86_64);
+    m2.push_module_asm(".data");
+    let v2 = verify_ssa(m2.finish()).expect("m2 verifies");
+    let linked = link_ssa_modules("linked-v3", &[verified, v2]).expect("link succeeds");
+    assert_eq!(
+        linked.module_asm(),
+        &[".text", ".globl utiny_asm_hook", ".data"]
+    );
+}
+
+#[test]
+fn test_v2_ir_v3_verify_rejects_invalid_alloca_count_vactl_and_vaarg() {
+    use utiny_ir::ssa::VaOp;
+
+    // Alloca.count non-integer rejected.
+    let mut b = SsaModuleBuilder::new("bad-alloca-cnt", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("p", SsaTypeTable::PTR)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let p = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.alloca_dyn(entry, SsaTypeTable::I32, 4, p);
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+
+    // VaCtl Start with Some(src) rejected.
+    let mut b = SsaModuleBuilder::new("bad-va-start", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("ap", SsaTypeTable::PTR)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let ap = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.va_ctl(entry, VaOp::Start, ap, Some(ap));
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+
+    // VaCtl Copy with None src rejected.
+    let mut b = SsaModuleBuilder::new("bad-va-copy-none", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("ap", SsaTypeTable::PTR)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let ap = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.va_ctl(entry, VaOp::Copy, ap, None);
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+
+    // VaCtl Copy with non-ptr src rejected.
+    let mut b = SsaModuleBuilder::new("bad-va-copy-ty", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("ap", SsaTypeTable::PTR), ("x", SsaTypeTable::I32)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let ap = f.param_value(0);
+    let x = f.param_value(1);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.va_ctl(entry, VaOp::Copy, ap, Some(x));
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+
+    // VaCtl non-void result rejected.
+    let mut b = SsaModuleBuilder::new("bad-va-res", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("ap", SsaTypeTable::PTR)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let ap = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.emit(
+        entry,
+        SsaTypeTable::I32,
+        Inst::VaCtl {
+            op: VaOp::End,
+            ap,
+            src: None,
+        },
+    );
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+
+    // VaArg void type rejected.
+    let mut b = SsaModuleBuilder::new("bad-va-arg-void", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("ap", SsaTypeTable::PTR)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let ap = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.va_arg(entry, ap, SsaTypeTable::VOID);
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+
+    // VaArg non-ptr ap rejected.
+    let mut b = SsaModuleBuilder::new("bad-va-arg-ap", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I32)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let x = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.va_arg(entry, x, SsaTypeTable::I32);
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+
+    // VaArg result_ty mismatch rejected.
+    let mut b = SsaModuleBuilder::new("bad-va-arg-mismatch", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("ap", SsaTypeTable::PTR)],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let ap = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    f.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::VaArg {
+            ap,
+            ty: SsaTypeTable::I32,
+        },
+    );
+    f.terminate(entry, Term::Ret(None));
+    b.finish_function(f);
+    assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
 }

@@ -15,7 +15,7 @@ pub use builder::{FuncBuilder, SsaModuleBuilder};
 pub use inst::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, DebugLoc, FCmpPred, FpCastOp,
     GepIndex, ICmpPred, InlineAsmPayload, Inst, InstNode, Linkage, MAX_SSA_INST_VARIANTS,
-    SSA_INST_VARIANT_COUNT, Term, TrapCode, UnaryOp,
+    SSA_INST_VARIANT_COUNT, Term, TrapCode, UnaryOp, VaOp,
 };
 pub use linker::link_ssa_modules;
 pub use module::{

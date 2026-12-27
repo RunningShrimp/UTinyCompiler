@@ -315,13 +315,26 @@ pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<Strin
         collect_header_type(tt, &names, func.ret_ty, &mut visited, &mut emitted_types)?;
         let ret = c_type_spelling(tt, &names, func.ret_ty, true)?;
         let mut params = Vec::with_capacity(func.params.len());
+        let mut used_param_names = BTreeSet::new();
         for (idx, param) in func.params.iter().enumerate() {
             collect_header_type(tt, &names, param.ty, &mut visited, &mut emitted_types)?;
             let c_type = c_type_spelling(tt, &names, param.ty, false)?;
-            let pname = if is_valid_c_symbol(&param.name) && !is_c_or_cpp_keyword(&param.name) {
+            let base = if is_valid_c_symbol(&param.name) && !is_c_or_cpp_keyword(&param.name) {
                 param.name.clone()
             } else {
                 format!("arg{idx}")
+            };
+            let pname = if used_param_names.insert(base.clone()) {
+                base
+            } else {
+                let mut suffix = 1_u32;
+                loop {
+                    let alt = format!("{base}_{suffix}");
+                    if !is_c_or_cpp_keyword(&alt) && used_param_names.insert(alt.clone()) {
+                        break alt;
+                    }
+                    suffix += 1;
+                }
             };
             params.push(AbiHeaderParam {
                 name: pname,

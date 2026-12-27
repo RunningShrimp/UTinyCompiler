@@ -110,6 +110,8 @@ pub struct SsaModuleData {
     pub types: SsaTypeTable,
     pub globals: Arena<GlobalData>,
     pub functions: Arena<SsaFunction>,
+    #[serde(default)]
+    pub module_asm: Vec<String>,
 }
 
 impl SsaModuleData {
@@ -121,6 +123,7 @@ impl SsaModuleData {
             types: SsaTypeTable::new(),
             globals: Arena::new(),
             functions: Arena::new(),
+            module_asm: Vec::new(),
         }
     }
 
@@ -223,6 +226,10 @@ impl SsaModule<Verified> {
 
     pub fn source_file(&self) -> Option<&str> {
         self.data.source_file.as_deref()
+    }
+
+    pub fn module_asm(&self) -> &[String] {
+        &self.data.module_asm
     }
 
     pub fn into_unverified(self) -> SsaModule<Unverified> {

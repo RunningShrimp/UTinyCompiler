@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::ssa::arena::{SymbolRef, TypeId};
-use crate::ssa::inst::{GepIndex, Inst, Term};
+use crate::ssa::inst::{GepIndex, Inst, Term, VaOp};
 use crate::ssa::module::SsaModuleData;
 use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 
@@ -24,6 +24,9 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
         "module \"{}\" target \"{}\"",
         module.module_id, module.target_triple
     );
+    for asm in &module.module_asm {
+        let _ = writeln!(out, "module_asm {asm:?}");
+    }
     for (id, g) in module.globals.iter() {
         let _ = writeln!(
             out,
@@ -164,6 +167,53 @@ fn write_inst(
                 .collect::<Vec<_>>()
                 .join(", ");
             let _ = write!(out, "call f{}({a})", callee.0);
+        }
+        Inst::Alloca { ty, align, count } => {
+            if let Some(c) = count {
+                let _ = write!(
+                    out,
+                    "alloca {}, %v{}, align {align}",
+                    fmt_ty(tt, *ty, name_counts),
+                    c.0
+                );
+            } else {
+                let _ = write!(
+                    out,
+                    "alloca {}, align {align}",
+                    fmt_ty(tt, *ty, name_counts)
+                );
+            }
+        }
+        Inst::Memcpy {
+            dst,
+            src,
+            len,
+            volatile,
+            allow_overlap,
+        } => {
+            let op = if *allow_overlap { "memmove" } else { "memcpy" };
+            let _ = write!(
+                out,
+                "{op} %v{}, %v{}, %v{}, volatile={volatile}",
+                dst.0, src.0, len.0
+            );
+        }
+        Inst::VaCtl { op, ap, src } => match (op, src) {
+            (VaOp::Start, _) => {
+                let _ = write!(out, "va_start %v{}", ap.0);
+            }
+            (VaOp::End, _) => {
+                let _ = write!(out, "va_end %v{}", ap.0);
+            }
+            (VaOp::Copy, Some(s)) => {
+                let _ = write!(out, "va_copy %v{}, %v{}", ap.0, s.0);
+            }
+            (VaOp::Copy, None) => {
+                let _ = write!(out, "va_copy %v{}, <none>", ap.0);
+            }
+        },
+        Inst::VaArg { ap, ty } => {
+            let _ = write!(out, "va_arg {} %v{}", fmt_ty(tt, *ty, name_counts), ap.0);
         }
         other => {
             let _ = write!(out, "{other:?}");

@@ -1,4 +1,4 @@
-//! Orthogonal machine-level SSA instructions and terminators (31 variants <= 35).
+//! Orthogonal machine-level SSA instructions and terminators (33 variants <= 35).
 
 use serde::{Deserialize, Serialize};
 use utiny_base::diagnostic::SourceSpan;
@@ -9,7 +9,7 @@ use crate::ssa::arena::{BlockId, FuncId, SymbolRef, TypeId, ValueId};
 pub const MAX_SSA_INST_VARIANTS: usize = 35;
 
 /// Exact count of `Inst` variants in SSA IR v3.
-pub const SSA_INST_VARIANT_COUNT: usize = 31;
+pub const SSA_INST_VARIANT_COUNT: usize = 33;
 
 /// Binary integer and floating-point arithmetic/bitwise operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -177,7 +177,15 @@ pub struct DebugLoc {
     pub column: u32,
 }
 
-/// Single orthogonal machine-level SSA instruction (31 variants).
+/// Variadic argument list control operations (`va_start`, `va_end`, `va_copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VaOp {
+    Start,
+    End,
+    Copy,
+}
+
+/// Single orthogonal machine-level SSA instruction (33 variants).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Inst {
     ConstInt {
@@ -248,6 +256,7 @@ pub enum Inst {
     Alloca {
         ty: TypeId,
         align: u32,
+        count: Option<ValueId>,
     },
     Load {
         ptr: ValueId,
@@ -300,6 +309,7 @@ pub enum Inst {
         src: ValueId,
         len: ValueId,
         volatile: bool,
+        allow_overlap: bool,
     },
     Memset {
         dst: ValueId,
@@ -318,6 +328,15 @@ pub enum Inst {
     },
     Phi {
         incoming: Vec<(BlockId, ValueId)>,
+    },
+    VaCtl {
+        op: VaOp,
+        ap: ValueId,
+        src: Option<ValueId>,
+    },
+    VaArg {
+        ap: ValueId,
+        ty: TypeId,
     },
     InlineAsm(InlineAsmPayload),
 }

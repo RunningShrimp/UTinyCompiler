@@ -56,6 +56,7 @@ fn build_go1_v2(p: &TempProject, src: &str) -> utiny_compiler::BuildOutcome {
 fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v2::VerifiedIrV2 {
     match &outcome.program {
         CompiledProgram::V2(v) => v,
+        other => panic!("expected IR v2, got {}", other.artifact_format()),
     }
 }
 

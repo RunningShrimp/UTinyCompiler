@@ -48,10 +48,10 @@ fn test_v03_m1_capabilities_and_profile_isolation() {
 
     // 0.1/0.2 profiles must reject 0.3 discovery fields strictly
     let p = TempProject::new();
-    p.write("main.c", "int main(void) { return 0; }\n");
+    p.write("main.go", "package main\nfunc main() {}\n");
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.2","target":"native","files":["main.c"],"include_dirs":["inc"]}"#,
+        r#"{"language_profile":"go1/0.2","target":"native","files":["main.go"],"include_dirs":["inc"]}"#,
     );
     let err = ProjectInput::from_manifest_file(p.0.join("project.json")).unwrap_err();
     assert_eq!(err.code, "E-PROJECT-MANIFEST");

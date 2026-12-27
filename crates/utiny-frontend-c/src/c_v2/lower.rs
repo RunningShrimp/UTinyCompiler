@@ -1521,10 +1521,10 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn intern_compound_literal_global(&mut self, e: &Expr) -> Option<GlobalId> {
-        let ExprKind::CompoundLiteral(tn, init) = &e.kind else {
+        let ExprKind::CompoundLiteral(_tn, init) = &e.kind else {
             return None;
         };
-        let c_ty = self.checked.type_name_type(tn.type_name_id);
+        let c_ty = self.checked.expr_type(e.expr_id);
         let ssa_ty = self.lower_value_type(c_ty);
         let align = self.c_alignof(c_ty);
         let is_const = self.checked.types.get(c_ty).is_const;
@@ -4112,8 +4112,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 };
                 self.lower_member_from_ptr(&fake_lv, pointee, field, &expr.span)
             }
-            ExprKind::CompoundLiteral(tn, init) => {
-                let c_ty = self.ml.checked.type_name_type(tn.type_name_id);
+            ExprKind::CompoundLiteral(_tn, init) => {
+                let c_ty = self.ml.checked.expr_type(expr.expr_id);
                 let ssa_ty = self.ml.lower_value_type(c_ty);
                 let align = self.ml.c_alignof(c_ty);
                 let slot = self.emit_entry_alloca(ssa_ty, align);

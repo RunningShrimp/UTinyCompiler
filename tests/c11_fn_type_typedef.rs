@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -65,13 +65,13 @@ fn build_and_run_main(tag: &str, code: &str) -> i32 {
                 .join("\n")
         )
     });
-    let CompiledProgram::V2(ir) = &build.program;
-    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
-        panic!(
-            "run failed for {tag}: [{}] {}: {}",
-            d.code, d.stage, d.message
-        )
-    });
+    let v2 = native_oracle::run_compiled_program_native(&build.program, None, &[], true)
+        .unwrap_or_else(|d| {
+            panic!(
+                "run failed for {tag}: [{}] {}: {}",
+                d.code, d.stage, d.message
+            )
+        });
     match v2.values.first() {
         Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i32,
         other => panic!("expected int exit value for {tag}, got {other:?}"),
@@ -88,7 +88,7 @@ int main(void) {
     /* R2-01 stopgap: mutable file-scope variables are rejected, so the
      * alias variable is a local; the N-10 adjustment semantics are
      * unchanged (declaration, assignment and call share one shape). */
-    HANDLER h1;
+    HANDLER *h1;
     h1 = impl;                     /* assign through the function type alias */
     if (h1(1, "y") != 122) return 1;   /* 1 + 'y'(121) */
     if (caller(impl) != 122) return 2; /* 2 + 'x' via typedef-typed param */

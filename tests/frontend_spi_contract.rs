@@ -338,7 +338,9 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
         .expect("cold dummy build");
     assert_eq!(cold.reuse.modules.misses, 3);
     assert_eq!(cold.reuse.modules.hits, 0);
-    let CompiledProgram::V2(ref verified) = cold.program;
+    let CompiledProgram::V2(ref verified) = cold.program else {
+        panic!("expected IR v2");
+    };
     let exec = native_oracle::run_verified_ir_native(verified, None, &[], true)
         .expect("execute dummy program natively");
     assert_eq!(
@@ -608,15 +610,15 @@ fn test_v2_lang_std_01_canonical_languages_with_std() {
     // 5. Review fix #2: legacy 0.2 manifest rejects `"std"` field and `with_language_standard`
     // does NOT silently flip `stdlib` to `true`.
     let legacy_manifest = proj.write(
-        "legacy_c.json",
-        r#"{"language_profile":"c11/0.2","target":"native","files":["c23.c"],"std":"c23"}"#,
+        "legacy_go.json",
+        r#"{"language_profile":"go1/0.2","target":"native","files":["c23.c"],"std":"c23"}"#,
     );
     let legacy_err = ProjectInput::from_manifest_file(&legacy_manifest)
         .expect_err("legacy 0.2 manifest must reject std field");
     assert_eq!(legacy_err.code, "E-PROJECT-MANIFEST");
     let legacy_clean = proj.write(
         "legacy_clean.json",
-        r#"{"language_profile":"c11/0.2","target":"native","files":["c23.c"]}"#,
+        r#"{"language_profile":"go1/0.2","target":"native","files":["c23.c"]}"#,
     );
     let upgraded = ProjectInput::from_manifest_file(&legacy_clean)
         .expect("load clean 0.2 manifest")

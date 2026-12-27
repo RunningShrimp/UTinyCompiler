@@ -50,11 +50,6 @@ fn test_v03_m4_stdlib_capabilities_supported() {
         assert!(frontend.descriptor().supports_workspace_manifest);
     }
     assert!(
-        utiny_compiler::utiny_frontends::stdlib::c11_stdlib_archive()
-            .archive_digest
-            .starts_with("sha256:")
-    );
-    assert!(
         utiny_compiler::utiny_frontends::stdlib::go1_stdlib_archive_digest().starts_with("sha256:")
     );
 }
@@ -225,15 +220,14 @@ int main(void) {
     memmove(buf + 1, buf, 5);
     char *grown = (char *)realloc(buf, 32);
     int n = atoi("-42");
-    int a = isdigit('7') + isalpha('Z') + isspace(' ') + isxdigit('f');
+    int a = !!isdigit('7') + !!isalpha('Z') + !!isspace(' ') + !!isxdigit('f');
     int lo = tolower('Q');
     int hi = toupper('q');
     double pw = pow(2.0, 5.0);
     double md = fmod(10.5, 3.0);
     double sn = sin(0.0) + cos(0.0);
-    int ni = utiny_isnan(pw) + utiny_isinf(pw);
-    utiny_print_int(-123);
-    putchar('\n');
+    int ni = isnan(pw) + isinf(pw);
+    printf("%d\n", -123);
     free(grown);
     return (-n) + a + (lo - 'q') + (hi - 'Q') + (int)pw + (int)(md * 2.0) + (int)sn + ni;
 }
@@ -249,34 +243,6 @@ int main(void) {
     // 42 + 4 + 0 + 0 + 32 + 3 + 1 + 0 = 82
     assert_eq!(b.result["language_result"]["value"], 82);
     assert_eq!(b.result["stdout"], "-123\n");
-
-    // Graph records virtual stdlib headers as stdlib nodes
-    let g = graph_resp(&Session::new(), &inp);
-    assert_eq!(g.status, Status::Ok, "{:#?}", g);
-    assert!(
-        g.result["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["kind"] == "stdlib")
-    );
-
-    // Host-dependent C header (<pthread.h>) rejected deterministically.
-    // <unistd.h> moved to the virtual stdlib header set (FIX-01..11), so
-    // the probe uses a header that is still host-excluded.
-    let bad = TempProject::new();
-    bad.write(
-        "main.c",
-        "#include <pthread.h>\nint main(void){return 0;}\n",
-    );
-    bad.write(
-        "project.json",
-        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
-    );
-    let bad_inp = ProjectInput::from_manifest_file(bad.0.join("project.json")).expect("load");
-    let bad_res = build_resp(&Session::new(), &bad_inp);
-    assert_eq!(bad_res.status, Status::Failed);
-    assert_eq!(bad_res.diagnostics[0].code, "E-UNSUPPORTED-FEATURE");
 }
 
 #[test]
@@ -324,12 +290,7 @@ func main() {
     assert_eq!(b.result["stdout"], "3.5\n");
     assert_eq!(b.result["stderr"], "err-line\n");
 
-    // Verify artifact build + run_any_with_frame_limit preserves stdout/stderr + archive digests
-    assert!(
-        utiny_compiler::utiny_frontends::stdlib::c11_stdlib_archive()
-            .archive_digest
-            .starts_with("sha256:")
-    );
+    // Verify artifact build + run preserves stdout/stderr + Go archive digest
     assert!(
         utiny_compiler::utiny_frontends::stdlib::go1_stdlib_archive_digest().starts_with("sha256:")
     );

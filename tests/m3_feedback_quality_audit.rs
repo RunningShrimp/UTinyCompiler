@@ -514,17 +514,18 @@ int main(void) {
 fn test_m3_04_runtime_vm_fault_rustc_snippet_rendering() {
     let p = TempProject::new("vm-fault-render");
     p.write(
-        "main.c",
-        r#"int denom(void) { return 0; }
-int main(void) {
-    int d = denom();
-    return 42 / d;
+        "main.go",
+        r#"package main
+func denom() int { return 0 }
+func main() {
+    d := denom()
+    _ = 42 / d
 }
 "#,
     );
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
+        r#"{"language_profile":"go1/0.2","target":"native","files":["main.go"]}"#,
     );
     let exe = p.path("app.bin");
     let b = run_cli(

@@ -634,7 +634,250 @@ impl SsaUnitCompiler for CFrontend {
 
 impl DiagnosticCatalog for CFrontend {
     fn explain_rules(&self) -> Vec<ExplainRule> {
-        Vec::new()
+        let profiles = vec![
+            "c".to_owned(),
+            "c11/0.2".to_owned(),
+            "c11/0.3".to_owned(),
+            "c23/0.4".to_owned(),
+            "c11-native/0.5".to_owned(),
+        ];
+        let specs: [(&str, &str, &str, &str, &str, &str, &str); 24] = [
+            (
+                "E-C-CHAR-01",
+                "user_source",
+                "lex",
+                "invalid C character constant",
+                "Character constants must contain valid UTF-8/escape sequences and at least one character.",
+                "int c = '';",
+                "int c = 'a';",
+            ),
+            (
+                "E-C-CONST",
+                "user_source",
+                "type_check",
+                "invalid compile-time constant expression in C",
+                "Array bounds, enum values, case labels, and static initializers require integer or constant expressions.",
+                "int x = 1; enum E { A = x };",
+                "enum E { A = 1 };",
+            ),
+            (
+                "E-C-DEPTH-01",
+                "compiler_limitation",
+                "parse",
+                "C syntax nesting depth limit exceeded",
+                "Keep nested expressions, types, and blocks within the parser recursion limit.",
+                "int f(void) { return (((...))); }",
+                "int f(void) { int t = 1; return t; }",
+            ),
+            (
+                "E-C-ENUM-01",
+                "user_source",
+                "type_check",
+                "invalid C enumerator definition",
+                "Enumerator values must be valid constant integer expressions.",
+                "enum E { A = 1.5 };",
+                "enum E { A = 1 };",
+            ),
+            (
+                "E-C-EXPR-01",
+                "user_source",
+                "parse",
+                "malformed C expression",
+                "Expressions must conform to ISO C11/C23 grammar rules.",
+                "int f(void) { return 1 + ; }",
+                "int f(void) { return 1 + 2; }",
+            ),
+            (
+                "E-C-INIT",
+                "user_source",
+                "type_check",
+                "invalid C initializer",
+                "Initializers must match the target object type and use constant expressions at file scope.",
+                "int a[] = ;",
+                "int a[] = { 1, 2 };",
+            ),
+            (
+                "E-C-NUM-01",
+                "user_source",
+                "lex",
+                "invalid C numeric literal",
+                "Integer and floating-point literals must use valid digits, prefixes, exponents, and suffixes.",
+                "int x = 0x;",
+                "int x = 0x10;",
+            ),
+            (
+                "E-C-PARSE-01",
+                "user_source",
+                "parse",
+                "unexpected token or missing delimiter in C syntax",
+                "Statements and declarations must be properly terminated and balanced.",
+                "int main(void) { return 0 }",
+                "int main(void) { return 0; }",
+            ),
+            (
+                "E-C-PARSE-02",
+                "user_source",
+                "parse",
+                "invalid C declaration specifier or declarator",
+                "Declarations must specify valid types, qualifiers, storage classes, and declarator syntax.",
+                "int * ;",
+                "int *p;",
+            ),
+            (
+                "E-C-PARSE-03",
+                "user_source",
+                "parse",
+                "invalid C statement syntax",
+                "Control-flow and compound statements must conform to ISO C syntax.",
+                "int f(void) { if 1 return 0; }",
+                "int f(void) { if (1) return 0; return 1; }",
+            ),
+            (
+                "E-C-PARSE-04",
+                "user_source",
+                "parse",
+                "invalid C struct, union, or enum definition",
+                "Tag definitions must contain valid field or enumerator declarations.",
+                "struct S { int x };",
+                "struct S { int x; };",
+            ),
+            (
+                "E-C-PARSE-05",
+                "user_source",
+                "parse",
+                "invalid C type name or cast syntax",
+                "Abstract declarators and cast operands must be valid C type names.",
+                "int f(void) { return (int ) ; }",
+                "int f(void) { return (int)1; }",
+            ),
+            (
+                "E-C-PARSE-06",
+                "user_source",
+                "parse",
+                "invalid C attribute or extension syntax",
+                "GNU and C23 attributes must be well-formed.",
+                "__attribute__((aligned(bad))) int x;",
+                "__attribute__((aligned(8))) int x;",
+            ),
+            (
+                "E-C-PARSE-07",
+                "user_source",
+                "parse",
+                "invalid C inline assembly syntax",
+                "Inline assembly templates, constraints, and clobbers must be syntactically valid.",
+                "int f(void) { asm(); return 0; }",
+                "int f(void) { asm(\"\"); return 0; }",
+            ),
+            (
+                "E-C-PREPROC",
+                "user_source",
+                "preprocess",
+                "C preprocessor error",
+                "Preprocessor directives, `#include` paths, and macro invocations must be well-formed.",
+                "#include \"missing.h\"",
+                "#include <stdio.h>",
+            ),
+            (
+                "E-C-PREPROC-ERROR",
+                "user_source",
+                "preprocess",
+                "explicit `#error` directive triggered",
+                "A `#error` directive was reached during conditional compilation.",
+                "#error unsupported config",
+                "#define SUPPORTED 1",
+            ),
+            (
+                "E-C-SEMA",
+                "user_source",
+                "type_check",
+                "C semantic constraint violation",
+                "Translation units must satisfy ISO C semantic rules for linkage, storage duration, and definitions.",
+                "int f(void) { break; return 0; }",
+                "int f(void) { while (1) break; return 0; }",
+            ),
+            (
+                "E-C-STATIC-ASSERT",
+                "user_source",
+                "type_check",
+                "C `_Static_assert` assertion failed",
+                "The constant expression in `_Static_assert` evaluated to zero.",
+                "_Static_assert(0, \"bad\");",
+                "_Static_assert(1, \"ok\");",
+            ),
+            (
+                "E-C-STR-01",
+                "user_source",
+                "lex",
+                "invalid C string literal",
+                "String literals must be properly terminated with valid escape sequences.",
+                "const char *s = \"unterminated;",
+                "const char *s = \"ok\";",
+            ),
+            (
+                "E-C-TOK-01",
+                "user_source",
+                "lex",
+                "unexpected character in C source",
+                "Source tokens must consist of valid ISO C preprocessing tokens.",
+                "int x = @;",
+                "int x = 0;",
+            ),
+            (
+                "E-C-TOK-02",
+                "user_source",
+                "lex",
+                "unterminated comment or token in C source",
+                "Block comments and literals must be closed before end of file.",
+                "/* unterminated comment",
+                "/* closed comment */",
+            ),
+            (
+                "E-C-TYPE",
+                "user_source",
+                "type_check",
+                "C type error or incompatible types",
+                "Operands, assignments, calls, returns, and conversions must use compatible types.",
+                "int f(void) { return ; }",
+                "int f(void) { return 0; }",
+            ),
+            (
+                "E-C-UNDEF",
+                "user_source",
+                "bind",
+                "use of undeclared C identifier",
+                "Declare variables, functions, labels, and typedef names before referencing them.",
+                "int f(void) { return missing; }",
+                "int f(void) { int missing = 0; return missing; }",
+            ),
+            (
+                "W-C-PREPROC-WARNING",
+                "user_source",
+                "preprocess",
+                "explicit `#warning` directive triggered",
+                "A `#warning` directive was reached during conditional compilation.",
+                "#warning deprecated path",
+                "/* updated path */",
+            ),
+        ];
+        specs
+            .into_iter()
+            .map(
+                |(code, category, stage, summary, rule, bad, good)| ExplainRule {
+                    explain_id: code.to_owned(),
+                    code: code.to_owned(),
+                    category: category.to_owned(),
+                    stage: stage.to_owned(),
+                    summary: summary.to_owned(),
+                    rule: rule.to_owned(),
+                    applicable_profiles: profiles.clone(),
+                    examples: vec![utiny_base::diagnostic_explain::ExplainExample {
+                        bad: bad.to_owned(),
+                        good: good.to_owned(),
+                        note: None,
+                    }],
+                },
+            )
+            .collect()
     }
 
     fn build_suggestion(
@@ -660,7 +903,11 @@ fn build_c_semicolon_suggestion(
     diagnostic: &Diagnostic,
     snapshot: &Snapshot,
 ) -> Option<DiagnosticSuggestion> {
-    if diagnostic.constraint_id.as_deref() != Some("syntax.return_semicolon") {
+    let is_missing_semi = diagnostic.constraint_id.as_deref() == Some("syntax.return_semicolon")
+        || (diagnostic.code == "E-C-PARSE-01"
+            && diagnostic.message.contains("expected `;`")
+            && diagnostic.message.contains("`}`"));
+    if !is_missing_semi {
         return None;
     }
     let span = diagnostic.primary.as_ref()?;

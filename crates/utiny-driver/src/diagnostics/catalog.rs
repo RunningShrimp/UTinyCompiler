@@ -233,6 +233,7 @@ define_diagnostics! {
         ("E-MOD-DECODE", "artifact_invalid", "link", ALL, "failed to decode `.utmod` / `.utlib` artifact", "module and library archives must be valid JSON conforming to the utiny.mod.v1 / utiny.lib.v1 schema"),
         ("E-MOD-DIGEST", "artifact_invalid", "link", ALL, "module artifact digest mismatch", "each `.utmod` / `.utlib` digest must match the canonical SHA-256 of its contents"),
         ("E-MOD-FORMAT", "artifact_invalid", "link", ALL, "unsupported `.utmod` or `.utlib` format version", "module artifacts must declare a supported format identifier"),
+        ("E-NATIVE-WRITE", "project_config", "codegen", ALL, "failed to write native build artifact", "ensure the output path directory exists and is writable"),
         ("E-PP-BUDGET", "compiler_limitation", "preprocess", C, "C11 preprocessor token or expansion budget exceeded", "macro expansion and preprocessing output must remain within the deterministic preprocessor budget"),
         ("E-PP-DEPTH", "compiler_limitation", "preprocess", C, "C11 preprocessor include or macro depth exceeded", "`#include` nesting and recursive macro expansion must stay within the maximum depth limit"),
         ("E-PP-DIRECTIVE", "user_source", "preprocess", C, "malformed or unsupported C11 preprocessor directive", "preprocessor directives must be syntactically balanced and valid"),

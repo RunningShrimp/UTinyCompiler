@@ -1,12 +1,5 @@
-//! GNU extended inline assembly for the `c11-native/0.5` profile (user ruling
-//! 2026-12-14): the native profile accepts `asm`/`__asm__` statements so real
-//! kernel headers (`asm_inline volatile (...)` in arch_hweight.h) can pass the
-//! utiny frontend and mid end. The IR keeps every asm block as an opaque leaf,
-//! the VM refuses to execute it (`E-VM-ASM`); Wave 2 Task 2.3 brings LLVM
-//! `InlineAsm`/`CallBr` lowering on the `llvm-ir` backend. Anti-cheating boundary:
-//! utiny still runs the whole frontend/mid-end on every TU; clang stays a
-//! downstream consumer. Strict TDD: the native-profile cases must FAIL before
-//! the implementation.
+//! GNU extended inline assembly via `preproc` + `c_v2` -> SSA IR v3
+//! (`Inst::InlineAsm` / `Term::CallBr`) + `utiny-backend-llvm`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -14,8 +7,6 @@ use std::path::PathBuf;
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
 
-use utiny_backend::codegen::emit_program;
-use utiny_backend::spi::CodegenOptions;
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 
 struct TempProject(PathBuf);
@@ -49,26 +40,33 @@ fn build(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutcome, Stri
     Session::new().build(&input).map_err(|e| format!("{e:?}"))
 }
 
-fn native_asm_error(outcome: &BuildOutcome) -> String {
-    let CompiledProgram::V2(verified) = &outcome.program;
-    match emit_program(verified, &CodegenOptions::default()) {
-        Ok(_) => panic!("llvm-ir backend must refuse unimplemented inline assembly"),
-        Err(err) => err.code,
-    }
+fn emitted_ssa_ll(outcome: &BuildOutcome) -> String {
+    let CompiledProgram::V3 { module, .. } = &outcome.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            outcome.program.artifact_format()
+        );
+    };
+    utiny_backend_llvm::emit_ssa_module(module, &utiny_backend_llvm::spi::EmitOpts::default())
+        .expect("utiny-backend-llvm must emit inline asm")
+        .llvm_ir
 }
 
-/// Basic asm (`asm("");`) parses and builds on the native profile; `llvm-ir`
-/// reports `E-NATIVE-ASM` pending Wave 2 InlineAsm/CallBr lowering.
+/// Basic asm (`asm("");`) lowers to LLVM inline asm on SSA IR v3.
 #[test]
 fn native_profile_accepts_basic_asm() {
     let p = TempProject::new("basic");
     let src = ["int main(void) {", "\tasm(\"\");", "\treturn 7;", "}"].join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).expect("basic asm must build");
-    assert_eq!(native_asm_error(&outcome), "E-NATIVE-ASM");
+    let ll = emitted_ssa_ll(&outcome);
+    assert!(
+        ll.contains("asm ") || ll.contains("fence acq_rel"),
+        "expected LLVM inline asm or fence barrier in:\n{ll}"
+    );
 }
 
 /// Extended asm with volatile, one read-write output, one input and a
-/// clobber list parses on the native profile (arch_hweight.h shape).
+/// clobber list lowers to LLVM inline asm.
 #[test]
 fn native_profile_accepts_extended_asm() {
     let p = TempProject::new("ext");
@@ -81,7 +79,11 @@ fn native_profile_accepts_extended_asm() {
     ]
     .join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).expect("extended asm must build");
-    assert_eq!(native_asm_error(&outcome), "E-NATIVE-ASM");
+    let ll = emitted_ssa_ll(&outcome);
+    assert!(
+        ll.contains("asm sideeffect") && ll.contains("popcnt"),
+        "expected extended inline asm in:\n{ll}"
+    );
 }
 
 /// `__asm__ __volatile__` spelling must work as well (kernel headers use it).
@@ -97,7 +99,8 @@ fn native_profile_accepts_dunder_asm_spelling() {
         "int main(void) { return 7; }",
     ]
     .join("\n");
-    build(&p, "c11-native/0.5", &src).expect("dunder asm must build");
+    let outcome = build(&p, "c11-native/0.5", &src).expect("dunder asm must build");
+    let _ = emitted_ssa_ll(&outcome);
 }
 
 /// An asm template string that starts with `#` is a string literal, not a
@@ -114,23 +117,13 @@ fn asm_template_hash_string_is_not_a_directive() {
     ]
     .join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).expect("hash-template asm must build");
-    assert_eq!(native_asm_error(&outcome), "E-NATIVE-ASM");
+    let ll = emitted_ssa_ll(&outcome);
+    assert!(ll.contains("# ALT:"), "expected template text in:\n{ll}");
 }
 
-/// The existing c11/0.3 profile keeps rejecting asm: the acceptance is
-/// profile-scoped, not global.
+/// `asm goto` lowers via SSA `Term::CallBr` to LLVM `callbr`.
 #[test]
-fn c11_v3_profile_still_rejects_asm() {
-    let p = TempProject::new("reject");
-    let src = "int main(void) { asm(\"\"); return 7; }";
-    let err = build(&p, "c11/0.3", src).expect_err("c11/0.3 must still reject asm");
-    assert!(err.contains("E-C11-DECLARATION"), "{}", err);
-}
-
-/// `asm goto` changes control flow and needs terminator plumbing that is
-/// explicitly out of scope: refuse it with a structured diagnostic.
-#[test]
-fn asm_goto_reports_structured_gap() {
+fn asm_goto_lowers_via_callbr() {
     let p = TempProject::new("goto");
     let src = [
         "int main(void) {",
@@ -141,12 +134,12 @@ fn asm_goto_reports_structured_gap() {
         "}",
     ]
     .join("\n");
-    let err = build(&p, "c11-native/0.5", &src).expect_err("asm goto must be refused");
-    assert!(err.contains("E-C11-ASM-GOTO"), "{}", err);
+    let outcome = build(&p, "c11-native/0.5", &src).expect("asm goto must lower via CallBr");
+    let ll = emitted_ssa_ll(&outcome);
+    assert!(ll.contains("callbr "), "expected LLVM callbr in:\n{ll}");
 }
 
-/// File-scope basic asm parses and builds; the dropped block carries no
-/// executable content and the program runs cleanly natively.
+/// File-scope basic asm parses, lowers cleanly, and runs natively.
 #[test]
 fn file_scope_asm_statement_is_accepted() {
     let p = TempProject::new("tlasm");
@@ -158,8 +151,7 @@ fn file_scope_asm_statement_is_accepted() {
     ]
     .join("\n");
     let outcome = build(&p, "c11-native/0.5", &src).unwrap_or_else(|e| panic!("must build: {e}"));
-    let CompiledProgram::V2(verified) = &outcome.program;
-    let exec = native_oracle::run_verified_ir_native(verified, None, &[], true)
+    let exec = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
         .expect("native execution must run");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "6\n");

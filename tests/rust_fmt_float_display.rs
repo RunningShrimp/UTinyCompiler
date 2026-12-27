@@ -58,7 +58,9 @@ fn build_stdout(tag: &str, src: &str) -> String {
     let built = session
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}: {:#?}", e.diagnostics));
-    let CompiledProgram::V2(ir) = &built.program;
+    let CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
     String::from_utf8(res.stdout).expect("utf8 stdout")

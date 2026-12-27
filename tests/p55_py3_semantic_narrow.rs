@@ -77,7 +77,9 @@ fn narrow_01_prelude_helper_is_gone_and_static_bind_gate_stays() {
     // (2) reading an undefined name keeps failing fast at type-check with
     //     `E-PY-BIND`, so the runtime miss path is only a defensive backstop.
     let built = build("helper", MINIMAL_MAIN);
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     assert!(
         !ir.program()
             .functions
@@ -110,7 +112,9 @@ fn narrow_01_prelude_helper_is_gone_and_static_bind_gate_stays() {
 #[test]
 fn narrow_02_narrowed_program_keeps_exact_stdout() {
     let built = build("run", MINIMAL_MAIN);
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("runtime fault");
     let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
     assert!(
@@ -144,7 +148,9 @@ print(msg)
 print(done)
 "#;
     let built = build("dyn", source);
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("runtime fault");
     let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
     assert!(stdout.contains("caught boom"), "stdout: {stdout:?}");

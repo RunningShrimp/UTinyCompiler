@@ -22,18 +22,10 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
     ("utiny-frontend-spi", &["serde"]),
     ("utiny-stdlib", &[]),
     ("utiny-frontend-kit", &["utiny-abi"]),
-    (
-        "utiny-frontend-cpreproc",
-        &["utiny-frontend-spi", "utiny-stdlib"],
-    ),
+    ("utiny-frontend-cpreproc", &["utiny-frontend-spi"]),
     (
         "utiny-frontend-c",
-        &[
-            "utiny-frontend-cpreproc",
-            "utiny-frontend-kit",
-            "utiny-frontend-spi",
-            "utiny-stdlib",
-        ],
+        &["utiny-frontend-kit", "utiny-frontend-spi"],
     ),
     (
         "utiny-frontend-go",
@@ -67,9 +59,8 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
 /// `utiny-base` and `utiny-ir`.
 const FACADE_CRATE: &str = "utiny-frontends";
 
-/// Files the facade crate keeps: the re-export root, the registry mechanism
-/// and the virtual-stdlib facade.
-const FACADE_SRC_FILES: [&str; 3] = ["lib.rs", "registry.rs", "stdlib.rs"];
+/// Files the facade crate keeps: the re-export root and the registry mechanism.
+const FACADE_SRC_FILES: [&str; 2] = ["lib.rs", "registry.rs"];
 
 /// Canonical built-in languages registered by `FrontendRegistry::builtin()`.
 const BUILTIN_PROFILES: [&str; 5] = ["c", "cpp", "go", "python", "rust"];
@@ -242,11 +233,9 @@ fn test_layout_04_facade_paths_used_by_consumers_stay_resolvable() {
     let _ = (
         utiny_compiler::utiny_frontends::registry::FrontendRegistry::new,
         utiny_frontends::registry::ensure_builtin_registered,
-        utiny_compiler::utiny_frontends::stdlib::c11_stdlib_archive,
         utiny_compiler::utiny_frontends::stdlib::go1_stdlib_archive_digest,
-        utiny_frontends::c11::compile_single_tu_module,
-        utiny_frontends::c11::compile_single_tu_module_bag,
-        utiny_frontends::c11::compile_with_cache_bag,
+        utiny_frontends::c_v2::parse_translation_unit_with_pragmas,
+        utiny_frontends::preproc::preprocess,
         utiny_frontends::go1::compile_with_cache_bag,
     );
     // The dependency-graph algorithms the driver imports from the facade.

@@ -64,7 +64,9 @@ fn build_minimal(tag: &str, src: &str) -> utiny_compiler::driver::BuildOutcome {
 #[test]
 fn t01_minimal_program_carries_no_prelude_functions() {
     let built = build_minimal("count", "fn main() { let x = 1; }\n");
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let fns = &ir.program().functions;
     assert!(
         fns.len() <= 2,

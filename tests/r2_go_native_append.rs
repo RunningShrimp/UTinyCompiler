@@ -22,7 +22,9 @@ fn vm_stdout(tag: &str, src: &str) -> String {
     let outcome: BuildOutcome = Session::new()
         .build(&input)
         .expect("go1 VM build must succeed");
-    let CompiledProgram::V2(verified) = &outcome.program;
+    let CompiledProgram::V2(verified) = &outcome.program else {
+        panic!("expected IR v2");
+    };
     let exec =
         native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
     String::from_utf8(exec.stdout).expect("VM stdout must be utf-8")

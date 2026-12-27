@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -50,9 +50,8 @@ fn build_with(p: &TempProject) -> Result<BuildOutcome, String> {
 }
 
 fn vm_stdout(outcome: &BuildOutcome) -> String {
-    let CompiledProgram::V2(verified) = &outcome.program;
-    let exec =
-        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
+    let exec = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+        .expect("native run must succeed");
     String::from_utf8(exec.stdout).expect("stdout must be utf-8")
 }
 

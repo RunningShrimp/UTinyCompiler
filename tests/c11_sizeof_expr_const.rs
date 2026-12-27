@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -65,13 +65,13 @@ fn build_and_run_main(tag: &str, code: &str) -> i32 {
                 .join("\n")
         )
     });
-    let CompiledProgram::V2(ir) = &build.program;
-    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
-        panic!(
-            "run failed for {tag}: [{}] {}: {}",
-            d.code, d.stage, d.message
-        )
-    });
+    let v2 = native_oracle::run_compiled_program_native(&build.program, None, &[], true)
+        .unwrap_or_else(|d| {
+            panic!(
+                "run failed for {tag}: [{}] {}: {}",
+                d.code, d.stage, d.message
+            )
+        });
     match v2.values.first() {
         Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i32,
         other => panic!("expected int exit value for {tag}, got {other:?}"),

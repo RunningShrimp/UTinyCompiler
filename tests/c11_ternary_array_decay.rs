@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{ProjectInput, Session};
 
 struct TempProject {
     dir: PathBuf,
@@ -68,8 +68,8 @@ fn p_g3_ternary_array_decay_unifies_with_pointer() {
                 .join("\n")
         )
     });
-    let CompiledProgram::V2(ir) = &build.program;
-    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("run must succeed");
+    let v2 = native_oracle::run_compiled_program_native(&build.program, None, &[], true)
+        .expect("run must succeed");
     let code = match v2.values.first() {
         Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i32,
         _ => 0,

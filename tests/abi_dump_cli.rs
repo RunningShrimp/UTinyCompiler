@@ -127,7 +127,11 @@ fn test_abi_dump_cli_02_out_file_is_deterministic_and_matches_stdout() {
 #[test]
 fn test_abi_dump_cli_03_whole_program_profile_is_rejected() {
     let p = TempProject::new("03");
-    write_c_module(&p, "c11/0.2");
+    p.write("main.go", "package main\nfunc main() {}\n");
+    p.write(
+        "project.json",
+        r#"{"language_profile":"go1/0.2","target":"native","files":["main.go"]}"#,
+    );
     let out = run_cli(&p.0, &["abi", "dump", "--root", ".", "--out", "abi.json"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr_of(&out));
     assert!(

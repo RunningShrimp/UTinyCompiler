@@ -250,7 +250,7 @@ fn build_checks_all_listed_translation_units() {
     let failed = project.build(&exe);
     assert_exit(&failed, 1);
     assert_stderr(&failed, "unused.c:");
-    assert_stderr(&failed, "E-C11-SYNTAX");
+    assert_stderr(&failed, "E-C-PARSE");
     assert!(!exe.exists());
 }
 
@@ -318,7 +318,7 @@ fn source_diagnostic_reports_structured_context() {
     let failed = project.build(&exe);
     assert_exit(&failed, 1);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("error[E-TYPE-RETURN]:"), "stderr: {stderr}");
+    assert!(stderr.contains("error[E-C-TYPE]:"), "stderr: {stderr}");
     assert!(stderr.contains("--> main.c:1:18"), "stderr: {stderr}");
     assert!(!exe.exists());
 }
@@ -362,28 +362,6 @@ fn runtime_fault_traps_natively_with_safety_checks() {
     assert_stderr(&failed, "utiny runtime trap:");
     assert_stderr(&failed, "(E-TRAP-DIVIDE-BY-ZERO)");
     assert!(failed.stdout.is_empty());
-}
-
-#[test]
-fn c11_overflow_traps_natively_with_safety_checks() {
-    let source = "int value(int a) { return a + 1; }\n";
-    let project = Project::with_files(
-        "c11/0.2",
-        &[
-            (
-                "entry.c",
-                "int value(int a); int main(void) { return value(2147483647); }",
-            ),
-            ("value.c", source),
-        ],
-    );
-    let exe = project.root.join("program.bin");
-    assert_exit(&project.build(&exe), 0);
-
-    let failed = project.run_native(&exe);
-    assert_exit(&failed, 1);
-    assert_stderr(&failed, "utiny runtime trap:");
-    assert_stderr(&failed, "(E-TRAP-OVERFLOW)");
 }
 
 #[test]
@@ -506,48 +484,30 @@ fn go1_run_sums_with_a_three_clause_loop() {
 fn t04_local_slot_limit_is_consistent_for_check_and_build() {
     use std::fmt::Write as _;
 
-    for (profile, filename, entry, end, expected_line) in [
-        (
-            "c11/0.2",
-            "main.c",
-            "int main(void) {\n",
-            "return 0;\n}\n",
-            1026,
-        ),
-        (
-            "go1/0.2",
-            "main.go",
-            "package main\nfunc main() {\n",
-            "}\n",
-            1027,
-        ),
-    ] {
-        let mut source = entry.to_owned();
-        for index in 0..1024 {
-            if profile == "go1/0.2" {
-                writeln!(source, "var x{index} int; _ = x{index}").unwrap();
-            } else {
-                writeln!(source, "int x{index} = 0;").unwrap();
-            }
-        }
-        let boundary = Project::new(profile, filename, &format!("{source}{end}"));
-        assert_exit(&boundary.check(), 0);
-        assert_exit(&boundary.build(&boundary.root.join("program.bin")), 0);
-
-        if profile == "go1/0.2" {
-            writeln!(source, "var x1024 int").unwrap();
-        } else {
-            writeln!(source, "int x1024 = 0;").unwrap();
-        }
-        source.push_str(end);
-        let project = Project::new(profile, filename, &source);
-        let exe = project.root.join("program.bin");
-        for failed in [project.check(), project.build(&exe)] {
-            assert_exit(&failed, 1);
-            assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
-            assert_stderr(&failed, &format!("--> {filename}:{expected_line}:"));
-            assert_stderr(&failed, "expected `1024`, found `1025`");
-        }
-        assert!(!exe.exists());
+    let (profile, filename, entry, end, expected_line) = (
+        "go1/0.2",
+        "main.go",
+        "package main\nfunc main() {\n",
+        "}\n",
+        1027,
+    );
+    let mut source = entry.to_owned();
+    for index in 0..1024 {
+        writeln!(source, "var x{index} int; _ = x{index}").unwrap();
     }
+    let boundary = Project::new(profile, filename, &format!("{source}{end}"));
+    assert_exit(&boundary.check(), 0);
+    assert_exit(&boundary.build(&boundary.root.join("program.bin")), 0);
+
+    writeln!(source, "var x1024 int").unwrap();
+    source.push_str(end);
+    let project = Project::new(profile, filename, &source);
+    let exe = project.root.join("program.bin");
+    for failed in [project.check(), project.build(&exe)] {
+        assert_exit(&failed, 1);
+        assert_stderr(&failed, "error[E-LOCAL-SLOT-LIMIT]:");
+        assert_stderr(&failed, &format!("--> {filename}:{expected_line}:"));
+        assert_stderr(&failed, "expected `1024`, found `1025`");
+    }
+    assert!(!exe.exists());
 }

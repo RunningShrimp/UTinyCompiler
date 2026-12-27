@@ -3,7 +3,7 @@
 pub mod native_oracle;
 pub mod native_testkit;
 
-use native_oracle::{ScalarVal, run_verified_ir_native};
+use native_oracle::{ScalarVal, run_compiled_program_native};
 use serde_json::{Value, json};
 use utiny_compiler::{CompiledProgram, Diagnostic, ProjectInput, Session};
 
@@ -38,24 +38,33 @@ pub fn check_resp(session: &Session, input: &ProjectInput) -> TestResp {
 pub fn build_resp(session: &Session, input: &ProjectInput) -> TestResp {
     match session.build(input) {
         Ok(built) => {
-            let CompiledProgram::V2(ir) = &built.program;
-            let tt_digest = Some(ir.program().type_table.digest());
-            let agg_digest = Some(ir.program().type_table.aggregate_layout_digest());
-            let (lang_res, stdout, stderr) = match run_verified_ir_native(ir, None, &[], true) {
-                Ok(exec) => (
-                    scalar_values_to_json(&exec.values),
-                    String::from_utf8_lossy(&exec.stdout).into_owned(),
-                    String::from_utf8_lossy(&exec.stderr).into_owned(),
+            let (tt_digest, agg_digest) = match &built.program {
+                CompiledProgram::V2(ir) => (
+                    Some(ir.program().type_table.digest()),
+                    Some(ir.program().type_table.aggregate_layout_digest()),
                 ),
-                Err(d) => {
-                    return TestResp {
-                        status: Status::Failed,
-                        snapshot_id: Some(built.snapshot_id),
-                        diagnostics: vec![*d],
-                        result: Value::Null,
-                    };
-                }
+                CompiledProgram::V3 { .. } => (None, None),
+                CompiledProgram::Mixed { v2, .. } => (
+                    Some(v2.program().type_table.digest()),
+                    Some(v2.program().type_table.aggregate_layout_digest()),
+                ),
             };
+            let (lang_res, stdout, stderr) =
+                match run_compiled_program_native(&built.program, None, &[], true) {
+                    Ok(exec) => (
+                        scalar_values_to_json(&exec.values),
+                        String::from_utf8_lossy(&exec.stdout).into_owned(),
+                        String::from_utf8_lossy(&exec.stderr).into_owned(),
+                    ),
+                    Err(d) => {
+                        return TestResp {
+                            status: Status::Failed,
+                            snapshot_id: Some(built.snapshot_id),
+                            diagnostics: vec![*d],
+                            result: Value::Null,
+                        };
+                    }
+                };
             TestResp {
                 status: Status::Ok,
                 snapshot_id: Some(built.snapshot_id),
@@ -125,7 +134,6 @@ pub fn run_v2_test_plan(input: &ProjectInput, plan: Value) -> TestResp {
             };
         }
     };
-    let CompiledProgram::V2(ir) = &built.program;
 
     let checks = plan["checks"].as_array().expect("checks array");
     for c in checks {
@@ -142,7 +150,7 @@ pub fn run_v2_test_plan(input: &ProjectInput, plan: Value) -> TestResp {
         let expected = &c["expected"];
         let exp_kind = expected["kind"].as_str().expect("expected kind");
 
-        let run_res = run_verified_ir_native(ir, entry, &args, true);
+        let run_res = run_compiled_program_native(&built.program, entry, &args, true);
 
         if exp_kind == "fault" {
             let expected_code = expected["code"].as_str().expect("fault code");

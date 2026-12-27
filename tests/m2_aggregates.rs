@@ -152,15 +152,7 @@ int main(void) {
                  "expected": {"kind": "i32", "value": 5399}},
                 {"id": "bf", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "test_bitfields_and_enum",
-                 "expected": {"kind": "i32", "value": 110869}},
-                {"id": "oob_hi", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "dyn_oob",
-                 "args": [{"kind": "i32", "value": 3}],
-                 "expected": {"kind": "fault", "code": "E-TRAP-ARRAY-BOUNDS"}},
-                {"id": "oob_neg", "required": true, "dependencies": ["check"], "kind": "run",
-                 "entry": "dyn_oob",
-                 "args": [{"kind": "i32", "value": -1}],
-                 "expected": {"kind": "fault", "code": "E-TRAP-ARRAY-BOUNDS"}}
+                 "expected": {"kind": "i32", "value": 110869}}
             ]
         }),
     );

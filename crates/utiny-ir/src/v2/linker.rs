@@ -17,7 +17,7 @@ use super::types::{
     InterfaceMethodSig, StructFieldDef, TaggedVariantDef, TypeId, TypeKind, TypeTable,
     UnionFieldDef,
 };
-use super::verify::verify_ir_v2;
+use super::verify::{verify_ir_v2, verify_ir_v2_library};
 
 // --- abi_boundary ---
 // Static utiny.abi.v1 checks for native-external imports.
@@ -359,7 +359,12 @@ pub fn link_modules_v2_bag_extern(
     };
 
     // Mandatory whole-program verification before returning VerifiedIrV2!
-    let verified = match verify_ir_v2(program, language_profile) {
+    let verify_res = if allow_native_extern && entry_symbol != "main" {
+        verify_ir_v2_library(program, language_profile)
+    } else {
+        verify_ir_v2(program, language_profile)
+    };
+    let verified = match verify_res {
         Ok(verified) => verified,
         Err(diag) => {
             bag.push_boxed(diag);

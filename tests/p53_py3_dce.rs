@@ -65,7 +65,9 @@ fn build_minimal(tag: &str) -> utiny_compiler::driver::BuildOutcome {
 #[test]
 fn t01_minimal_program_drops_unreachable_runtime_functions() {
     let built = build_minimal("count");
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let total = ir.program().functions.len();
     // Conservative first cut: the `<builtins>` module init registers every
     // runtime function object (MakeClosure edges are load-bearing for dynamic
@@ -80,7 +82,9 @@ fn t01_minimal_program_drops_unreachable_runtime_functions() {
 #[test]
 fn t02_pruned_program_keeps_exact_stdout() {
     let built = build_minimal("run");
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("runtime fault");
     let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
     assert!(

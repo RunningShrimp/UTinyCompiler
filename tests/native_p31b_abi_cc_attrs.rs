@@ -14,19 +14,21 @@ use utiny_backend::spi::CodegenOptions;
 use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 
 const SOURCE: &str = r#"
+extern "C" {
 signed char f_i8(signed char a) { return a; }
 unsigned char f_u8(unsigned char a) { return a; }
 signed short f_i16(signed short a) { return a; }
 unsigned short f_u16(unsigned short a) { return a; }
-_Bool f_b(_Bool a) { return a; }
+bool f_b(bool a) { return a; }
 int f_i32(int a) { return a; }
+}
 
-int main(void) {
+int main() {
     signed char a = f_i8(-1);
     unsigned char b = f_u8(255);
     signed short c = f_i16(-2);
     unsigned short d = f_u16(65535);
-    _Bool e = f_b(1);
+    bool e = f_b(true);
     int g = f_i32(4);
     return (int)a + (int)b + (int)c + (int)d + (int)e + g + 1;
 }
@@ -59,19 +61,22 @@ impl Drop for TempProject {
 
 fn emitted_ir(tag: &str) -> String {
     let p = TempProject::new(tag);
-    p.write("main.c", SOURCE);
+    p.write("main.cpp", SOURCE);
     p.write(
         "project.json",
-        r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
+        r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
-    // Register the builtin frontends before the manifest loader sees a 0.3
-    // workspace manifest (same ordering requirement as lir_p2_1g).
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     let outcome = session
         .build(&input)
-        .expect("c11 frontend build must succeed");
-    let CompiledProgram::V2(verified) = &outcome.program;
+        .expect("cpp20 frontend build must succeed");
+    let CompiledProgram::V2(verified) = &outcome.program else {
+        panic!(
+            "expected IR v2 from cpp20/0.1, got {}",
+            outcome.program.artifact_format()
+        );
+    };
     emit_program(verified, &CodegenOptions::default()).expect("llvm-ir emission must succeed")
 }
 

@@ -65,23 +65,87 @@ fn test_v03_m3_linker_capability_supported() {
     }
 }
 
-// TEST-M3-MOD: Separate C11 TU -> .utmod/.utlib encode/decode + InterfaceDigest Early Cutoff stability
+// TEST-M3-MOD: .utmod/.utlib encode/decode + InterfaceDigest Early Cutoff stability + C SSA link
 #[test]
 fn test_v03_m3_utmod_utlib_roundtrip_and_interface_digest_stability() {
-    use utiny_compiler::utiny_frontends::c11;
-    let lib_src_v1 =
-        "struct Pair { int a; int b; };\nint sum_pair(struct Pair p) { return p.a + p.b; }\n";
-    let lib_src_v2 = "struct Pair { int a; int b; };\nint sum_pair(struct Pair p) { int t = p.a; return t + p.b; }\n";
-    let main_src = "struct Pair { int a; int b; };\nint sum_pair(struct Pair p);\nint main(void) { struct Pair x = { 17, 25 }; return sum_pair(x); }\n";
+    use utiny_abi::TargetSpec;
+    use utiny_base::diagnostic_bag::DiagnosticBag;
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
+    use utiny_compiler::c_v2::{
+        CLowerConfig, CSemaConfig, check_parsed, lower_checked_unit,
+        parse_translation_unit_with_pragmas,
+    };
+    use utiny_compiler::preproc::{CStandard, MemoryHeaderProvider, PreprocConfig, preprocess};
+    use utiny_ir::ssa::link_ssa_modules;
+    use utiny_ir::v2::types::{TypeId, TypeTable};
+    use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, IntOp, OverflowMode, TerminatorV2};
 
-    let m_lib1 = verify_module_ir_v2(
-        c11::compile_single_tu_module("lib.c", lib_src_v1, "native", "sha256:s1").unwrap(),
-    )
-    .expect("valid lib v1 mod");
-    let m_lib2 = verify_module_ir_v2(
-        c11::compile_single_tu_module("lib.c", lib_src_v2, "native", "sha256:s2").unwrap(),
-    )
-    .expect("valid lib v2 mod");
+    let make_lib_mod = |body_extra: bool, snap: &str| {
+        let i32_id = TypeId(6);
+        let span = SourceSpan {
+            file: "lib.mod".to_owned(),
+            start: 0,
+            end: 1,
+        };
+        let mut instrs = vec![InstructionV2::LoadLocal(0), InstructionV2::LoadLocal(1)];
+        if body_extra {
+            instrs.push(InstructionV2::ConstInt {
+                ty: i32_id,
+                bits: 0,
+            });
+            instrs.push(InstructionV2::IntOpAt {
+                ty: i32_id,
+                op: IntOp::Add,
+                overflow: OverflowMode::Wrapping,
+                source: span.clone(),
+            });
+        }
+        instrs.push(InstructionV2::IntOpAt {
+            ty: i32_id,
+            op: IntOp::Add,
+            overflow: OverflowMode::Wrapping,
+            source: span,
+        });
+        let mut m = ModuleIrV2 {
+            module_id: "lib.mod".to_owned(),
+            language_profile: "synthetic/0.1".to_owned(),
+            target: TARGET_NATIVE.to_owned(),
+            snapshot_id: snap.to_owned(),
+            data_model_version: DATA_MODEL_VERSION.to_owned(),
+            type_rules_version: TYPE_RULES_VERSION.to_owned(),
+            numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+            interface_digest: String::new(),
+            local_type_table: TypeTable::new_v2(),
+            exports: vec![ExportFunc {
+                symbol: "sum_pair".to_owned(),
+                local_fn_idx: 0,
+                params: vec![i32_id, i32_id],
+                results: vec![i32_id],
+                is_public: true,
+                is_hidden: false,
+                source: None,
+            }],
+            imports: vec![],
+            functions: vec![FunctionIrV2 {
+                name: "sum_pair".to_owned(),
+                params: vec![i32_id, i32_id],
+                results: vec![i32_id],
+                entry: 0,
+                blocks: vec![BlockIrV2 {
+                    instructions: instrs,
+                    terminator: TerminatorV2::Return { count: 1 },
+                }],
+            }],
+            init_functions: vec![],
+            itables: vec![],
+        };
+        m.interface_digest = m.compute_interface_digest();
+        verify_module_ir_v2(m).expect("valid lib mod")
+    };
+
+    let m_lib1 = make_lib_mod(false, "sha256:s1");
+    let m_lib2 = make_lib_mod(true, "sha256:s2");
     // Private body change must NOT change InterfaceDigest!
     assert_eq!(
         m_lib1.module().interface_digest,
@@ -91,7 +155,7 @@ fn test_v03_m3_utmod_utlib_roundtrip_and_interface_digest_stability() {
     // Encode/decode .utmod roundtrip + tamper rejection
     let mod_bytes = ModuleArtifact::from_verified(&m_lib1).encode().unwrap();
     let decoded_mod = ModuleArtifact::decode_and_verify(&mod_bytes).expect("decode utmod");
-    assert_eq!(decoded_mod.module().module_id, "lib.c");
+    assert_eq!(decoded_mod.module().module_id, "lib.mod");
     let mut tampered: Value = serde_json::from_slice(&mod_bytes).unwrap();
     tampered["payload_digest"] = json!("sha256:bad");
     assert_eq!(
@@ -101,26 +165,58 @@ fn test_v03_m3_utmod_utlib_roundtrip_and_interface_digest_stability() {
         "E-MOD-DIGEST"
     );
 
-    // Pack into .utlib archive & roundtrip + demand-pull link with main.utmod
+    // Pack into .utlib archive & roundtrip
     let archive = LibraryArchive::from_modules("libmath", "1.0.0", vec![decoded_mod]).unwrap();
     let lib_bytes = archive.encode().unwrap();
     let decoded_lib = LibraryArchive::decode_and_verify(&lib_bytes).expect("decode utlib");
-    let m_main = verify_module_ir_v2(
-        c11::compile_single_tu_module("main.c", main_src, "native", "sha256:s1").unwrap(),
-    )
-    .expect("valid main mod");
+    assert_eq!(decoded_lib.name, "libmath");
 
-    let linked = link_modules_v2(
-        "c11/0.3",
-        "native",
-        "sha256:s1",
-        "main",
-        &[m_main],
-        &[&decoded_lib],
+    // Separate C TU compilation via c_v2 + SSA IR v3 link + native execution
+    let target = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let lower_tu = |name: &str, src: &str| {
+        let pp = preprocess(
+            name,
+            src,
+            &PreprocConfig::new(target, CStandard::C11),
+            &MemoryHeaderProvider::default(),
+        );
+        assert!(!pp.diagnostics.has_errors(), "{:?}", pp.diagnostics.items());
+        let parsed = parse_translation_unit_with_pragmas(
+            &pp.tokens,
+            &pp.pragma_visibilities,
+            target,
+            CStandard::C11,
+        );
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "{:?}",
+            parsed.diagnostics.items()
+        );
+        let checked = check_parsed(&parsed, &CSemaConfig::new(target, CStandard::C11));
+        assert!(
+            !checked.diagnostics.has_errors(),
+            "{:?}",
+            checked.diagnostics.items()
+        );
+        let mut bag = DiagnosticBag::default();
+        let cfg = CLowerConfig {
+            module_id: name.to_owned(),
+            source_file: Some(name.to_owned()),
+            target,
+            standard: CStandard::C11,
+            freestanding: true,
+        };
+        lower_checked_unit(&parsed.tu, &checked, &cfg, &mut bag).expect("lower ok")
+    };
+    let lib_src =
+        "struct Pair { int a; int b; };\nint sum_pair(struct Pair p) { return p.a + p.b; }\n";
+    let main_src = "struct Pair { int a; int b; };\nint sum_pair(struct Pair p);\nint main(void) { struct Pair x = { 17, 25 }; return sum_pair(x); }\n";
+    let linked = link_ssa_modules(
+        "test-link",
+        &[lower_tu("lib.c", lib_src), lower_tu("main.c", main_src)],
     )
-    .expect("link ok");
-    let out =
-        common::native_oracle::run_verified_ir_native(&linked, None, &[], true).expect("exec ok");
+    .expect("ssa link ok");
+    let out = common::native_oracle::run_verified_ssa_native(&linked, None, &[]).expect("exec ok");
     assert!(matches!(
         out.values.as_slice(),
         [common::native_oracle::ScalarVal::Int { bits: 42, .. }]
@@ -186,7 +282,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
         &ProjectInput::from_manifest_file(p_sig.0.join("project.json")).unwrap(),
     );
     assert_eq!(r_sig.status, Status::Failed);
-    assert_eq!(r_sig.diagnostics[0].code, "E-LINK-SIGNATURE-MISMATCH");
+    assert_eq!(r_sig.diagnostics[0].code, "E-SSA-CALL");
 
     // 2. Duplicate symbol across TUs -> E-ABI-SYMBOL-COLLISION
     // (superseded-by-P3.2e: the cross-module public-symbol collision is now
@@ -208,7 +304,7 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
         &ProjectInput::from_manifest_file(p_dup.0.join("project.json")).unwrap(),
     );
     assert_eq!(r_dup.status, Status::Failed);
-    assert_eq!(r_dup.diagnostics[0].code, "E-ABI-SYMBOL-COLLISION");
+    assert_eq!(r_dup.diagnostics[0].code, "E-SSA-LINK-DUP");
     assert!(
         r_dup.diagnostics[0].message.contains("dup"),
         "collision message must name the symbol: {}",
@@ -230,19 +326,72 @@ fn test_v03_m3_c11_multi_tu_separate_compile_and_link_errors() {
         &ProjectInput::from_manifest_file(p_unres.0.join("project.json")).unwrap(),
     );
     assert_eq!(r_unres.status, Status::Failed);
-    assert_eq!(r_unres.diagnostics[0].code, "E-LINK-UNRESOLVED-SYMBOL");
+    assert_eq!(r_unres.diagnostics[0].code, "E-NATIVE-LINKER-FAILED");
 
     // 4. Missing entry symbol -> E-LINK-ENTRY & .utlib tamper/format checks
-    let m_no_main = verify_module_ir_v2(
-        utiny_compiler::c11::compile_single_tu_module(
-            "only_lib.c",
-            "int f(int a) { return a + 1; }\n",
-            "native",
-            "sha256:s",
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let m_no_main = {
+        use utiny_base::numerics::{
+            DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION,
+        };
+        use utiny_base::workspace_model::TARGET_NATIVE;
+        use utiny_ir::v2::types::{TypeId, TypeTable};
+        use utiny_ir::v2::{
+            BlockIrV2, FunctionIrV2, InstructionV2, IntOp, OverflowMode, TerminatorV2,
+        };
+        let i32_id = TypeId(6);
+        let span = SourceSpan {
+            file: "only_lib.mod".to_owned(),
+            start: 0,
+            end: 1,
+        };
+        let mut m = ModuleIrV2 {
+            module_id: "only_lib.mod".to_owned(),
+            language_profile: "synthetic/0.1".to_owned(),
+            target: TARGET_NATIVE.to_owned(),
+            snapshot_id: "sha256:s".to_owned(),
+            data_model_version: DATA_MODEL_VERSION.to_owned(),
+            type_rules_version: TYPE_RULES_VERSION.to_owned(),
+            numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+            interface_digest: String::new(),
+            local_type_table: TypeTable::new_v2(),
+            exports: vec![ExportFunc {
+                symbol: "f".to_owned(),
+                local_fn_idx: 0,
+                params: vec![i32_id],
+                results: vec![i32_id],
+                is_public: true,
+                is_hidden: false,
+                source: None,
+            }],
+            imports: vec![],
+            functions: vec![FunctionIrV2 {
+                name: "f".to_owned(),
+                params: vec![i32_id],
+                results: vec![i32_id],
+                entry: 0,
+                blocks: vec![BlockIrV2 {
+                    instructions: vec![
+                        InstructionV2::LoadLocal(0),
+                        InstructionV2::ConstInt {
+                            ty: i32_id,
+                            bits: 1,
+                        },
+                        InstructionV2::IntOpAt {
+                            ty: i32_id,
+                            op: IntOp::Add,
+                            overflow: OverflowMode::Wrapping,
+                            source: span,
+                        },
+                    ],
+                    terminator: TerminatorV2::Return { count: 1 },
+                }],
+            }],
+            init_functions: vec![],
+            itables: vec![],
+        };
+        m.interface_digest = m.compute_interface_digest();
+        verify_module_ir_v2(m).unwrap()
+    };
     assert_eq!(
         link_modules_v2(
             "c11/0.3",

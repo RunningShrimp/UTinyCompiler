@@ -69,7 +69,9 @@ fn build_and_run(
     let built = sess
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}:\n{e:#?}"));
-    let CompiledProgram::V2(ir) = &built.program;
+    let CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let r = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
     (

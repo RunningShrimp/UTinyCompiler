@@ -1968,6 +1968,13 @@ impl<'a> Sema<'a> {
                 }
                 let rhs_ty = self.check_expr_decayed(expr);
                 let ok = self.check_assignable(target_ty, rhs_ty, expr, span);
+                if (self.types.is_int(rhs_ty) || self.types.is_float(rhs_ty))
+                    && !self.const_values.contains_key(&(expr.expr_id as u32))
+                {
+                    if let Some((val, _)) = self.eval_const_inner(expr) {
+                        self.const_values.insert(expr.expr_id as u32, val);
+                    }
+                }
                 (target_ty, ok)
             }
             Initializer::List(items, _) => {

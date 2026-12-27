@@ -12,10 +12,21 @@ use utiny_compiler::{ProjectInput, Session};
 fn emit_ll_bytes(sess: &Session, manifest: &std::path::Path) -> Vec<u8> {
     let inp = ProjectInput::from_manifest_file(manifest).expect("load manifest");
     let built = sess.build(&inp).expect("build");
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
-    utiny_backend::codegen::emit_program(ir, &utiny_backend::spi::CodegenOptions::default())
-        .expect("emit ll")
-        .into_bytes()
+    match &built.program {
+        utiny_compiler::CompiledProgram::V2(ir) => {
+            utiny_backend::codegen::emit_program(ir, &utiny_backend::spi::CodegenOptions::default())
+                .expect("emit ll")
+                .into_bytes()
+        }
+        utiny_compiler::CompiledProgram::V3 { module, .. } => utiny_backend_llvm::emit_ssa_module(
+            module,
+            &utiny_backend_llvm::spi::EmitOpts::default(),
+        )
+        .expect("emit ssa ll")
+        .llvm_ir
+        .into_bytes(),
+        other => panic!("unexpected program format: {}", other.artifact_format()),
+    }
 }
 
 struct TempProject(PathBuf);
@@ -231,8 +242,8 @@ fn test_v03_m6_c11_large_50mod_200file_2000fn_stress_and_parity() {
     );
     assert_eq!(bytes_inc, bytes_full);
 
-    // 5. Corrupt a cached .utmod file and verify clean recovery
-    let mod_cache = cache_dir.join("v3").join("mod");
+    // 5. Corrupt a cached .utenv unit file and verify clean recovery
+    let mod_cache = cache_dir.join("ssa-v3").join("unit");
     let first_mod = fs::read_dir(&mod_cache)
         .unwrap()
         .flatten()

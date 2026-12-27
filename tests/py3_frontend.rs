@@ -104,7 +104,9 @@ fn build_and_run_single_with_steps(tag: &str, src: &str, _max_steps: u64) -> Str
     let built = sess.build(&input).unwrap_or_else(|e| {
         panic!("build failed for {tag}:\n{e:#?}");
     });
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
     String::from_utf8(res.stdout).expect("UTF-8 stdout")
@@ -509,7 +511,9 @@ class Bad(A, B):
         let input = ProjectInput::from_manifest_file(&manifest).expect("load");
         _sess.build(&input).expect("build")
     };
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let err = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .expect_err("expected uncaught exception");
     assert_eq!(
@@ -883,7 +887,9 @@ print(list(pipe(4)))
     );
 
     let built = sess.build(&input).expect("build multi-module py3");
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let r =
         native_oracle::run_verified_ir_native(ir, None, &[], true).expect("run multi-module py3");
     let stdout = String::from_utf8(r.stdout).unwrap();
@@ -997,8 +1003,12 @@ print(double_compute(5))
         .with_jobs(4)
         .build(&inp0)
         .expect("build j4");
-    let utiny_compiler::CompiledProgram::V2(ir1) = &b1.program;
-    let utiny_compiler::CompiledProgram::V2(ir4) = &b4.program;
+    let utiny_compiler::CompiledProgram::V2(ir1) = &b1.program else {
+        panic!("expected IR v2");
+    };
+    let utiny_compiler::CompiledProgram::V2(ir4) = &b4.program else {
+        panic!("expected IR v2");
+    };
     assert_eq!(
         utiny_backend::codegen::emit_program(ir1, &utiny_backend::spi::CodegenOptions::default())
             .unwrap(),
@@ -1051,8 +1061,12 @@ def compute(x: int) -> int:
         .with_jobs(1)
         .build(&inp2)
         .expect("full build");
-    let utiny_compiler::CompiledProgram::V2(ir_inc) = &b_inc.program;
-    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program;
+    let utiny_compiler::CompiledProgram::V2(ir_inc) = &b_inc.program else {
+        panic!("expected IR v2");
+    };
+    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program else {
+        panic!("expected IR v2");
+    };
     assert_eq!(
         utiny_backend::codegen::emit_program(
             ir_inc,

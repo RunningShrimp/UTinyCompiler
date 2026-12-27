@@ -87,7 +87,9 @@ fn build_and_run_single(tag: &str, code: &str) -> (i32, String, String) {
                 .join("\n")
         )
     });
-    let CompiledProgram::V2(ir) = &build.program;
+    let CompiledProgram::V2(ir) = &build.program else {
+        panic!("expected IR v2");
+    };
     let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
         panic!(
             "run failed for {tag}: [{}] {}: {}",
@@ -296,7 +298,9 @@ int main() {
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
     let built = session.build(&input).expect("build double throw");
-    let CompiledProgram::V2(ir) = &built.program;
+    let CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let err = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .expect_err("expected double throw trap");
     assert_eq!(err.code, "E-TRAP-DOUBLE-THROW");
@@ -1227,12 +1231,16 @@ int main() {
         .with_cache_mode(CacheMode::Default)
         .with_jobs(4);
     let res_cold = s_inc.build(&discovered).expect("cold inc build");
-    let CompiledProgram::V2(ref v_cold) = res_cold.program;
+    let CompiledProgram::V2(ref v_cold) = res_cold.program else {
+        panic!("expected IR v2");
+    };
     let bytes_cold = cli_like_artifact_bytes(&discovered, v_cold);
     assert_eq!(bytes_cold, bytes1);
 
     let res_warm = s_inc.build(&discovered).expect("warm inc build");
-    let CompiledProgram::V2(ref v_warm) = res_warm.program;
+    let CompiledProgram::V2(ref v_warm) = res_warm.program else {
+        panic!("expected IR v2");
+    };
     let bytes_warm = cli_like_artifact_bytes(&discovered, v_warm);
     assert_eq!(bytes_warm, bytes1);
     let warm_hits = res_warm.reuse.modules.hits;
@@ -1275,7 +1283,9 @@ int scale(int x, int factor) { return x * factor; }
         "unchanged src/main.cpp should hit cache on private shapes.cpp edit: {:?}",
         res_cutoff.reuse
     );
-    let CompiledProgram::V2(ir_updated) = &res_cutoff.program;
+    let CompiledProgram::V2(ir_updated) = &res_cutoff.program else {
+        panic!("expected IR v2");
+    };
     let v2_updated =
         native_oracle::run_verified_ir_native(ir_updated, None, &[], true).expect("run updated");
     assert!(matches!(
@@ -1298,7 +1308,9 @@ int scale(int x, int factor) { return x * factor; }
         .expect("valid ccdb");
     assert_eq!(cc_input.manifest.language_profile, "cpp");
     let cc_built = session.build(&cc_input).expect("build ccdb");
-    let CompiledProgram::V2(cc_ir) = &cc_built.program;
+    let CompiledProgram::V2(cc_ir) = &cc_built.program else {
+        panic!("expected IR v2");
+    };
     let cc_v2 = native_oracle::run_verified_ir_native(cc_ir, None, &[], true).expect("run ccdb");
     assert!(matches!(
         cc_v2.values.first(),

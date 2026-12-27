@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -48,9 +48,8 @@ fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
 }
 
 fn vm_stdout(outcome: &BuildOutcome) -> String {
-    let CompiledProgram::V2(verified) = &outcome.program;
-    let exec =
-        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
+    let exec = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+        .expect("native run must succeed");
     String::from_utf8(exec.stdout).expect("stdout must be utf-8")
 }
 
@@ -71,7 +70,7 @@ fn kconfig_second_arg_yields_one_in_if() {
 fn comma_from_expanded_arg_splits_at_rescan() {
     let p = TempProject::new("if-comma");
     let src = "#define N1 10,\n\
-#define PICK(a, b) a\n\
+#define PICK(a, ...) a\n\
 #define COMBINE(p, q) PICK(p q, 99)\n\
 #if COMBINE(N1, 7) != 10\n#error comma-from-expanded-arg rescan broken\n#endif\nint main(void) { return 0; }\n";
     build_c11(&p, src);

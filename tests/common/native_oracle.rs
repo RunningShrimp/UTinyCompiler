@@ -11,13 +11,20 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
+use std::sync::Arc;
 use utiny_backend::codegen::emit_program;
 use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
 use utiny_backend::runtime::required_components;
 use utiny_backend::spi::CodegenOptions;
+use utiny_backend_llvm::spi::{EmitOpts, LlvmSsaEmitter, NativeEmitter};
+use utiny_backend_llvm::toolchain::{
+    CompileObjectOpts, HostToolchain, LinkOpts, ProcessToolchainPort, ToolchainConfig,
+};
 use utiny_base::diagnostic::Diagnostic;
-use utiny_compiler::{ProjectInput, Session};
+use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 use utiny_driver::artifact_io::NativeBuildRequest;
+use utiny_ir::ssa::types::{FloatKind, SsaType};
+use utiny_ir::ssa::{SsaModule, Verified};
 use utiny_ir::v2::VerifiedIrV2;
 use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeKind};
 
@@ -331,6 +338,289 @@ pub fn run_verified_ir_native_sanitized(
     sanitizers: &[&str],
 ) -> Result<NativeExecResult, Box<Diagnostic>> {
     run_verified_ir_native_inner(program, entry, args, safety_checks, sanitizers)
+}
+
+/// Dispatches native execution across `CompiledProgram::{V2, V3, Mixed}`.
+pub fn run_compiled_program_native(
+    program: &CompiledProgram,
+    entry: Option<&str>,
+    args: &[ScalarVal],
+    safety_checks: bool,
+) -> Result<NativeExecResult, Box<Diagnostic>> {
+    match program {
+        CompiledProgram::V2(ir) => run_verified_ir_native(ir, entry, args, safety_checks),
+        CompiledProgram::V3 { module, .. } => run_verified_ssa_native(module, entry, args),
+        CompiledProgram::Mixed { v2, v3 } => {
+            let target = entry.unwrap_or("main");
+            let in_v3 = v3
+                .functions()
+                .iter()
+                .any(|(_, f)| !f.is_declaration && f.name == target);
+            if in_v3 {
+                run_verified_ssa_native(v3, entry, args)
+            } else {
+                run_verified_ir_native(v2, entry, args, safety_checks)
+            }
+        }
+    }
+}
+
+/// Compiles an `SsaModule<Verified>` via `utiny-backend-llvm` + `HostToolchain`,
+/// calls `entry` (default `"main"`) directly in native code with full return bit
+/// patterns (avoiding POSIX 8-bit exit-code truncation), and returns stdout/stderr.
+pub fn run_verified_ssa_native(
+    module: &SsaModule<Verified>,
+    entry: Option<&str>,
+    args: &[ScalarVal],
+) -> Result<NativeExecResult, Box<Diagnostic>> {
+    run_verified_ssa_native_inner(module, entry, args, &[])
+}
+
+/// Same as [`run_verified_ssa_native`], linking with the requested sanitizers.
+pub fn run_verified_ssa_native_sanitized(
+    module: &SsaModule<Verified>,
+    entry: Option<&str>,
+    args: &[ScalarVal],
+    sanitizers: &[&str],
+) -> Result<NativeExecResult, Box<Diagnostic>> {
+    run_verified_ssa_native_inner(module, entry, args, sanitizers)
+}
+
+fn ssa_rename_main_define(ll: &str) -> (String, bool) {
+    let mut out = String::with_capacity(ll.len() + 32);
+    let mut renamed = false;
+    for line in ll.split_inclusive('\n') {
+        if !renamed && line.starts_with("define ") && line.contains("@main(") {
+            out.push_str(&line.replacen("@main(", "@__utiny_orig_main(", 1));
+            renamed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    (out, renamed)
+}
+
+fn run_verified_ssa_native_inner(
+    module: &SsaModule<Verified>,
+    entry: Option<&str>,
+    args: &[ScalarVal],
+    sanitizers: &[&str],
+) -> Result<NativeExecResult, Box<Diagnostic>> {
+    let san_vec: Vec<String> = sanitizers.iter().map(|s| (*s).to_owned()).collect();
+    let emit_opts = EmitOpts {
+        debug: false,
+        opt_level: 0,
+        pic: false,
+        target_triple: None,
+        sanitizers: san_vec.clone(),
+    };
+    let emitted = LlvmSsaEmitter.emit(module, &emit_opts).map_err(|bag| {
+        bag.items()
+            .first()
+            .cloned()
+            .map(Box::new)
+            .unwrap_or_else(|| {
+                Diagnostic::project_config(
+                    "E-NATIVE-EMIT",
+                    "failed to emit LLVM IR for SSA module",
+                    "",
+                )
+            })
+    })?;
+
+    let target_name = entry.unwrap_or("main");
+    let fn_ir = module
+        .functions()
+        .iter()
+        .map(|(_, f)| f)
+        .find(|f| !f.is_declaration && f.name == target_name)
+        .ok_or_else(|| {
+            Diagnostic::project_config(
+                "E-NATIVE-ENTRY-MISSING",
+                format!("entry function `{target_name}` not found in SSA module"),
+                "",
+            )
+        })?;
+
+    let (mut ll, renamed_main) = ssa_rename_main_define(&emitted.llvm_ir);
+    let sym = if target_name == "main" && renamed_main {
+        "@__utiny_orig_main".to_owned()
+    } else {
+        llvm_symbol_name(target_name)
+    };
+
+    let call_args: Vec<String> = if !args.is_empty() {
+        args.iter().map(ScalarVal::llvm_arg).collect()
+    } else if entry.is_none() && fn_ir.params.len() == 2 {
+        vec!["i32 0".to_owned(), "ptr null".to_owned()]
+    } else {
+        Vec::new()
+    };
+
+    let mut wrap_san = String::new();
+    for s in &san_vec {
+        match s.as_str() {
+            "address" => wrap_san.push_str(" sanitize_address"),
+            "thread" => wrap_san.push_str(" sanitize_thread"),
+            _ => {}
+        }
+    }
+    let mut wrap = format!(
+        "\ndeclare void @__utiny_rep_unit(ptr)\n\
+         declare void @__utiny_rep_bool(ptr, i8)\n\
+         declare void @__utiny_rep_i64(ptr, i64)\n\
+         declare void @__utiny_rep_f32(ptr, i32)\n\
+         declare void @__utiny_rep_f64(ptr, i64)\n\
+         define i32 @main(i32 %__argc, ptr %__argv){wrap_san} {{\n\
+         entry:\n\
+           %__slot = getelementptr ptr, ptr %__argv, i64 1\n\
+           %__path = load ptr, ptr %__slot\n"
+    );
+
+    let ret_ty = module.types().get(fn_ir.ret_ty).cloned();
+    let arg_csv = call_args.join(", ");
+    match &ret_ty {
+        None | Some(SsaType::Void) => {
+            wrap.push_str(&format!(
+                "  call void {sym}({arg_csv})\n  call void @__utiny_rep_unit(ptr %__path)\n"
+            ));
+        }
+        Some(SsaType::Int { bits: 1 }) => {
+            wrap.push_str(&format!(
+                "  %__r = call i1 {sym}({arg_csv})\n  %__rz = zext i1 %__r to i8\n  call void @__utiny_rep_bool(ptr %__path, i8 %__rz)\n"
+            ));
+        }
+        Some(SsaType::Int { bits }) if matches!(*bits, 8 | 16 | 32 | 64) => {
+            let bits = *bits;
+            if bits == 64 {
+                wrap.push_str(&format!(
+                    "  %__r = call i64 {sym}({arg_csv})\n  call void @__utiny_rep_i64(ptr %__path, i64 %__r)\n"
+                ));
+            } else {
+                wrap.push_str(&format!(
+                    "  %__r = call i{bits} {sym}({arg_csv})\n  %__rx = zext i{bits} %__r to i64\n  call void @__utiny_rep_i64(ptr %__path, i64 %__rx)\n"
+                ));
+            }
+        }
+        Some(SsaType::Float(FloatKind::F32)) => {
+            wrap.push_str(&format!(
+                "  %__r = call float {sym}({arg_csv})\n  %__rb = bitcast float %__r to i32\n  call void @__utiny_rep_f32(ptr %__path, i32 %__rb)\n"
+            ));
+        }
+        Some(SsaType::Float(FloatKind::F64)) => {
+            wrap.push_str(&format!(
+                "  %__r = call double {sym}({arg_csv})\n  %__rb = bitcast double %__r to i64\n  call void @__utiny_rep_f64(ptr %__path, i64 %__rb)\n"
+            ));
+        }
+        Some(SsaType::Ptr) => {
+            wrap.push_str(&format!(
+                "  %__r = call ptr {sym}({arg_csv})\n  %__ri = ptrtoint ptr %__r to i64\n  call void @__utiny_rep_i64(ptr %__path, i64 %__ri)\n"
+            ));
+        }
+        Some(other) => {
+            return Err(Diagnostic::project_config(
+                "E-NATIVE-ORACLE-RETURN",
+                format!("unsupported SSA oracle return type: {other:?}"),
+                "",
+            ));
+        }
+    }
+    wrap.push_str("  ret i32 0\n}\n");
+    ll.push_str(&wrap);
+
+    let dir = next_temp_dir("ssa");
+    let tc_cfg = ToolchainConfig {
+        linker_override: (!san_vec.is_empty()
+            && cfg!(target_os = "linux")
+            && Path::new("/usr/bin/gcc").is_file())
+        .then(|| PathBuf::from("/usr/bin/gcc")),
+        ..ToolchainConfig::default()
+    };
+    let tc = HostToolchain::discover(tc_cfg, Arc::new(ProcessToolchainPort))?;
+    let obj_bytes = tc.compile_ir_to_object(
+        &ll,
+        &CompileObjectOpts {
+            opt_level: 0,
+            debug: false,
+            pic: false,
+            sanitizers: san_vec.clone(),
+        },
+    )?;
+
+    let driver = ToolchainDriver::discover(ToolchainOptions::default())?;
+    let harness_bytes = fs::read(cached_harness_obj(&driver)).map_err(|e| {
+        Diagnostic::project_config("E-NATIVE-HARNESS", format!("read oracle harness: {e}"), "")
+    })?;
+
+    let exe = dir.join("oracle_ssa_prog");
+    let link_opts = LinkOpts {
+        link_libs: if !cfg!(target_os = "macos") {
+            vec!["m".to_owned()]
+        } else {
+            Vec::new()
+        },
+        sanitizers: san_vec.clone(),
+        ..LinkOpts::default()
+    };
+    tc.link_executable(&[obj_bytes, harness_bytes], &exe, &link_opts)?;
+
+    let res_path = dir.join("result.txt");
+    let mut cmd = Command::new(&exe);
+    cmd.arg(&res_path);
+    if !san_vec.is_empty() {
+        cmd.env(
+            "ASAN_OPTIONS",
+            "detect_stack_use_after_return=1:abort_on_error=0:detect_leaks=0",
+        );
+        cmd.env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1");
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| Diagnostic::project_config("E-NATIVE-SPAWN", e.to_string(), ""))?;
+    let exit_code = out.status.code().unwrap_or(-1);
+    if exit_code != 0 {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(extract_trap_diagnostic(&out.stderr, exit_code));
+    }
+
+    let res_text = fs::read_to_string(&res_path).unwrap_or_default();
+    let _ = fs::remove_dir_all(&dir);
+    let mut parts = res_text.split_whitespace();
+    let tag = parts.next().unwrap_or("unit");
+    let a: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+
+    let values = match (tag, &ret_ty) {
+        ("unit", _) | (_, None | Some(SsaType::Void)) => Vec::new(),
+        ("bool", _) => vec![ScalarVal::Bool(a != 0)],
+        ("int", Some(SsaType::Int { bits })) => {
+            let width = match *bits {
+                8 => IntWidth::I8,
+                16 => IntWidth::I16,
+                32 => IntWidth::I32,
+                _ => IntWidth::I64,
+            };
+            vec![ScalarVal::Int {
+                width,
+                signed: true,
+                bits: a,
+            }]
+        }
+        ("int", Some(SsaType::Ptr)) => vec![ScalarVal::Int {
+            width: IntWidth::I64,
+            signed: false,
+            bits: a,
+        }],
+        ("f32", _) => vec![ScalarVal::Float32(a as u32)],
+        ("f64", _) => vec![ScalarVal::Float64(a)],
+        _ => Vec::new(),
+    };
+
+    Ok(NativeExecResult {
+        values,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        exit_code,
+    })
 }
 
 fn run_verified_ir_native_inner(

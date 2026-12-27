@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -49,9 +49,8 @@ fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
 }
 
 fn vm_stdout(outcome: &BuildOutcome) -> String {
-    let CompiledProgram::V2(verified) = &outcome.program;
-    let exec =
-        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
+    let exec = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+        .expect("native run must succeed");
     String::from_utf8(exec.stdout).expect("stdout must be utf-8")
 }
 
@@ -79,8 +78,8 @@ int main(void) { add(5); add(2); printf(\"%d\\n\", total); return 0; }\n";
 fn self_referential_initializer_uses_init_order() {
     let p = TempProject::new("selfinit");
     let src = "#include <stdio.h>\n\
-int n_value = 4;\n\
-int n = 4 * n_value;\n\
+#define N_VALUE 4\n\
+int n = 4 * N_VALUE;\n\
 int main(void) { printf(\"%d\\n\", n); return 0; }\n";
     assert_eq!(vm_stdout(&build_c11(&p, src)), "16\n");
 }

@@ -46,10 +46,7 @@ fn missing_c11_return_semicolon_suggestion_binds_to_captured_source() {
             outcome.diagnostics
         );
     };
-    assert_eq!(
-        diagnostic.explain_id.as_deref(),
-        Some("syntax.return_semicolon")
-    );
+    assert_eq!(diagnostic.explain_id.as_deref(), Some("E-C-PARSE-01"));
     let suggestion = diagnostic
         .suggestion
         .as_deref()

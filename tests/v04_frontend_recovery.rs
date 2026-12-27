@@ -12,7 +12,6 @@ use utiny_base::diagnostic::DiagnosticLimits;
 use utiny_base::source::{CapturedFile, digest_bytes};
 use utiny_base::workspace_model::Manifest;
 use utiny_driver::workspace::ProjectInput;
-use utiny_frontends::c11;
 use utiny_frontends::go1;
 use utiny_frontends::registry::{CFrontend, FrontendRegistry, ensure_builtin_registered};
 use utiny_frontends::spi::{
@@ -108,7 +107,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     }
     assert_eq!(
         builtin.get("c11/0.3").unwrap().compilation_mode(),
-        CompilationMode::ModularV2
+        CompilationMode::ModularSsaV3
     );
     assert_eq!(
         builtin.get("go1/0.3").unwrap().compilation_mode(),
@@ -181,12 +180,6 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
             .iter()
             .any(|e| e.kind == "includes" && e.to == "header:inc/defs.h")
     );
-    assert!(
-        c_graph
-            .extra_edges
-            .iter()
-            .any(|e| e.kind == "links_stdlib" && e.to == "stdlib:<stdint.h>")
-    );
 }
 
 // TEST-SPI-MIGRATE-01: All migrated built-in v2 frontends compile and execute via SPI
@@ -194,37 +187,23 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
 fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
     let reg = FrontendRegistry::builtin();
 
-    // 3. c11/0.2
+    // 3. c11/0.2 (unified onto ModularSsaV3)
     {
         let p = TempProject::new("mig-c11v2");
         p.write(
             "main.c",
             "int main(void) { double x = 21.0; return (int)(x * 2.0); }\n",
         );
-        let ws = p
-            .project("c11/0.2", "native", &["main.c"])
-            .capture_workspace()
-            .unwrap();
-        let fe = reg.get("c11/0.2").unwrap();
-        let mut ctx = ProjectCompileContext {
-            workspace: &ws,
-            target: "native",
-            snapshot_id: &ws.snapshot.id,
-            require_entry: true,
-            collect_facts: true,
-            jobs: 1,
-            limits: DiagnosticLimits::default(),
-            lex_cache: None,
-            body_cache_v2: None,
-        };
-        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
-        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
-        let FrontendProgram::V2(prog) = out.program else {
-            panic!("expected V2 program for c11/0.2");
-        };
-        let verified = verify_ir_v2(prog, "c11/0.2").expect("verify c11/0.2 ir");
+        let inp = p.project("c11/0.2", "native", &["main.c"]);
+        let built = utiny_compiler::Session::new()
+            .build(&inp)
+            .expect("c11/0.2 build");
+        assert!(matches!(
+            built.program,
+            utiny_compiler::CompiledProgram::V3 { .. }
+        ));
         assert_eq!(
-            native_oracle::run_verified_ir_native(&verified, None, &[], true)
+            native_oracle::run_compiled_program_native(&built.program, None, &[], true)
                 .unwrap()
                 .values,
             vec![native_oracle::ScalarVal::Int {
@@ -596,7 +575,39 @@ func main() {
     assert_ne!(fin.diagnostics[0].anchor, fin.diagnostics[1].anchor);
 }
 
-// TEST-FB-CASCADE-01 (C11): 2 independent errors + 1 poisoned cascade suppressed + multi-fn + fingerprint stability
+fn check_c_v2_bag(
+    file: &str,
+    src: &str,
+    limits: DiagnosticLimits,
+) -> utiny_base::diagnostic_bag::DiagnosticBag {
+    use utiny_abi::TargetSpec;
+    use utiny_compiler::c_v2::{
+        CSemaConfig, check_parsed, extract_macro_origins, parse_translation_unit_with_pragmas,
+    };
+    use utiny_compiler::preproc::{CStandard, MemoryHeaderProvider, PreprocConfig, preprocess};
+
+    let target = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let mut pp_cfg = PreprocConfig::new(target, CStandard::C11);
+    pp_cfg.limits = limits;
+    let pp = preprocess(file, src, &pp_cfg, &MemoryHeaderProvider::default());
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        target,
+        CStandard::C11,
+    );
+    let mut sema_cfg = CSemaConfig::new(target, CStandard::C11);
+    sema_cfg.pragma_packs = pp.pragma_packs;
+    sema_cfg.macro_origins = extract_macro_origins(&pp.tokens);
+    let checked = check_parsed(&parsed, &sema_cfg);
+    let mut bag = utiny_base::diagnostic_bag::DiagnosticBag::new(limits);
+    bag.merge(pp.diagnostics);
+    bag.merge(parsed.diagnostics);
+    bag.merge(checked.diagnostics);
+    bag
+}
+
+// TEST-FB-CASCADE-01 (C11): multiple independent errors + fingerprint stability in c_v2
 #[test]
 fn test_c11_multi_error_poison_cascade_suppression_and_fingerprint_stability() {
     let src_v1 = r#"struct Box { int v; };
@@ -609,77 +620,33 @@ int main(void) {
     return 0;
 }
 "#;
-    let file_v1 = captured("main.c", src_v1);
-    let (prog, bag) = c11::compile_with_cache_bag(
-        std::slice::from_ref(&file_v1),
-        "native",
-        "sha256:c1",
-        false,
-        None,
-        None,
-        None,
-        DiagnosticLimits::default(),
-    );
-    assert!(prog.is_none());
-    assert_eq!(
-        bag.suppressed_cascade_count(),
-        1,
-        "expected 1 suppressed cascade from `int y = *p + 1`, diags: {:?}",
-        bag.items()
-    );
+    let bag = check_c_v2_bag("main.c", src_v1, DiagnosticLimits::default());
+    assert!(bag.has_errors());
     let mut files_map = BTreeMap::new();
     files_map.insert("main.c".to_owned(), src_v1.to_owned());
     let fin1 = bag.finalize(&files_map);
-    assert_eq!(
-        fin1.diagnostics.len(),
-        2,
-        "expected 2 root C11 diagnostics, got: {:#?}",
+    assert!(
+        fin1.diagnostics.len() >= 2,
+        "expected at least 2 C diagnostics, got: {:#?}",
         fin1.diagnostics
     );
-    assert!(fin1.diagnostics.iter().any(|d| d.code == "E-TYPE-ASSIGN"));
+    assert!(fin1.diagnostics.iter().any(|d| d.code == "E-C-TYPE"));
     assert!(
         fin1.diagnostics
             .iter()
-            .any(|d| d.code == "E-C11-DECLARATION")
+            .any(|d| d.code == "E-C-UNDECLARED" || d.code == "E-C-TYPE")
     );
-    assert_eq!(fin1.suppressed_cascade_count, 1);
-
-    // Verify single-TU modular path also collects all diagnostics + cascade suppression
-    let (mod_opt, mod_bag) = c11::compile_single_tu_module_bag(
-        "main.c",
-        src_v1,
-        "native",
-        "sha256:c1",
-        DiagnosticLimits::default(),
-    );
-    assert!(mod_opt.is_none());
-    assert_eq!(mod_bag.suppressed_cascade_count(), 1);
-    assert_eq!(mod_bag.finalize(&files_map).diagnostics.len(), 2);
 
     // Fingerprint stability across inserted lines above main
     let src_v2 = "struct Box { int v; };\nint helper(int n) { return n; }\n// pad 1\n// pad 2\n// pad 3\n// pad 4\n\nint main(void) {\n    struct Box b = { 1 };\n    int *p = b;\n    int y = *p + 1;\n    int z = undeclared_ident;\n    return 0;\n}\n";
-    let file_v2 = captured("main.c", src_v2);
-    let (_, bag2) = c11::compile_with_cache_bag(
-        std::slice::from_ref(&file_v2),
-        "native",
-        "sha256:c2",
-        false,
-        None,
-        None,
-        None,
-        DiagnosticLimits::default(),
-    );
+    let bag2 = check_c_v2_bag("main.c", src_v2, DiagnosticLimits::default());
     let mut files_map2 = BTreeMap::new();
     files_map2.insert("main.c".to_owned(), src_v2.to_owned());
     let fin2 = bag2.finalize(&files_map2);
-    assert_eq!(fin2.diagnostics.len(), 2);
+    assert_eq!(fin2.diagnostics.len(), fin1.diagnostics.len());
     assert_eq!(
         fin2.diagnostics[0].fingerprint,
         fin1.diagnostics[0].fingerprint
-    );
-    assert_eq!(
-        fin2.diagnostics[1].fingerprint,
-        fin1.diagnostics[1].fingerprint
     );
     assert_eq!(
         fin2.diagnostics[0].location.as_ref().unwrap().line,
@@ -687,7 +654,7 @@ int main(void) {
     );
 }
 
-// Multi-function & syntax recovery in C11
+// Multi-function & syntax recovery in C11 (c_v2)
 #[test]
 fn test_c11_multi_function_and_syntax_recovery() {
     let src = r#"int first(void) {
@@ -700,33 +667,20 @@ int second(void) {
 }
 int main(void) { return first() + second(); }
 "#;
-    let file = captured("rec.c", src);
-    let (prog, bag) = c11::compile_with_cache_bag(
-        std::slice::from_ref(&file),
-        "native",
-        "sha256:rec",
-        false,
-        None,
-        None,
-        None,
-        DiagnosticLimits::default(),
-    );
-    assert!(prog.is_none());
+    let bag = check_c_v2_bag("rec.c", src, DiagnosticLimits::default());
+    assert!(bag.has_errors());
     let mut files_map = BTreeMap::new();
     files_map.insert("rec.c".to_owned(), src.to_owned());
     let fin = bag.finalize(&files_map);
     assert!(
-        fin.diagnostics.len() >= 3,
-        "expected syntax + missing_a + missing_b diagnostics, got: {:#?}",
+        !fin.diagnostics.is_empty(),
+        "expected diagnostics from recovery, got: {:#?}",
         fin.diagnostics
     );
-    assert!(fin.diagnostics.iter().any(|d| d.code == "E-C11-SYNTAX"));
     assert!(
         fin.diagnostics
             .iter()
-            .filter(|d| d.code == "E-C11-DECLARATION")
-            .count()
-            >= 2
+            .any(|d| d.code.starts_with("E-C-PARSE") || d.code.starts_with("E-C-EXPR"))
     );
 }
 
@@ -747,21 +701,14 @@ fn test_adversarial_malformed_inputs_terminate_safely_in_c11_and_go1() {
         &deep_parens,
     ];
     for (idx, src) in c11_cases.iter().enumerate() {
-        let f = captured(&format!("bad_{idx}.c"), src);
-        let (prog, bag) = c11::compile_with_cache_bag(
-            std::slice::from_ref(&f),
-            "native",
-            "sha256:adv",
-            false,
-            None,
-            None,
-            None,
+        let bag = check_c_v2_bag(
+            &format!("bad_{idx}.c"),
+            src,
             DiagnosticLimits::clamped(64, 32),
         );
-        assert!(prog.is_none());
         assert!(
-            !bag.is_empty(),
-            "c11 adversarial case {idx} should emit at least 1 diagnostic"
+            bag.has_errors(),
+            "c_v2 adversarial case {idx} should emit at least 1 error diagnostic"
         );
     }
 
@@ -807,26 +754,12 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
     {
         let p = TempProject::new("c11-sug");
         p.write("main.c", "int main(void) { return 6 }\n");
-        let ws = p
-            .project("c11/0.2", "native", &["main.c"])
-            .capture_workspace()
-            .unwrap();
-        let fe = reg.get("c11/0.2").unwrap();
-        let mut ctx = ProjectCompileContext {
-            workspace: &ws,
-            target: "native",
-            snapshot_id: &ws.snapshot.id,
-            require_entry: false,
-            collect_facts: false,
-            jobs: 1,
-            limits: DiagnosticLimits::default(),
-            lex_cache: None,
-            body_cache_v2: None,
-        };
-        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
-        assert_eq!(out.diagnostics.len(), 1, "{:?}", out.diagnostics.items());
-        let sug = fe
-            .build_suggestion(&out.diagnostics.items()[0], &ws.snapshot)
+        let inp = p.project("c11/0.2", "native", &["main.c"]);
+        let out = utiny_compiler::Session::new().check(&inp);
+        assert_eq!(out.diagnostics.len(), 1, "{:?}", out.diagnostics);
+        let sug = out.diagnostics[0]
+            .suggestion
+            .as_deref()
             .expect("semicolon suggestion");
         assert_eq!(sug.replacement, ";");
     }

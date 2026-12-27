@@ -61,22 +61,40 @@ pub(crate) fn compile_any_with_session_extern(
             }
         }
         AnalyzedProgram::Mixed { v2, v3 } => {
-            let program = v2.expect("mixed workspace v2 group produces IR on success");
-            let policy = session
-                .registry()
-                .lookup_descriptor(profile)
-                .map_or_else(|| default_entry_policy(profile), |d| d.entry_policy);
-            let verified_v2 =
-                verify_ir_v2_with_policy(program, profile, policy).map_err(|diagnostic| {
-                    Box::new(CompileFailure {
-                        snapshot_id: Some(snapshot_id.clone()),
-                        diagnostics: vec![*diagnostic],
-                        sources: sources.clone(),
-                        suppressed_cascade_count: 0,
-                        truncation: None,
-                    })
-                })?;
             let linked_v3 = link_ssa_units(profile, v3, &snapshot_id, &sources)?;
+            let Some(program) = v2 else {
+                return Ok((
+                    CompiledProgram::V3 {
+                        snapshot_id,
+                        target,
+                        module: linked_v3,
+                    },
+                    warnings,
+                    sources,
+                ));
+            };
+            let entry_in_v3 = linked_v3
+                .functions()
+                .iter()
+                .any(|(_, f)| !f.is_declaration && f.name == "main");
+            let verify_res = if entry_in_v3 {
+                utiny_ir::v2::verify_ir_v2_library(program, profile)
+            } else {
+                let policy = session
+                    .registry()
+                    .lookup_descriptor(profile)
+                    .map_or_else(|| default_entry_policy(profile), |d| d.entry_policy);
+                verify_ir_v2_with_policy(program, profile, policy)
+            };
+            let verified_v2 = verify_res.map_err(|diagnostic| {
+                Box::new(CompileFailure {
+                    snapshot_id: Some(snapshot_id.clone()),
+                    diagnostics: vec![*diagnostic],
+                    sources: sources.clone(),
+                    suppressed_cascade_count: 0,
+                    truncation: None,
+                })
+            })?;
             CompiledProgram::Mixed {
                 v2: verified_v2,
                 v3: linked_v3,

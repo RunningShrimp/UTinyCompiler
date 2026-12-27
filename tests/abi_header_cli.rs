@@ -97,8 +97,9 @@ fn test_abi_header_cli_01_emits_header_for_a_c_module() {
     let header = p.read("build/utiny_abi.h");
     for needle in [
         "#ifndef UTINY_ABI_H",
-        "typedef struct utiny_string { const char *ptr; uint64_t len; } utiny_string;",
-        "int32_t add(int32_t arg0, int32_t arg1);",
+        "#include <stdbool.h>",
+        "#include <stdint.h>",
+        "int32_t add(int32_t a, int32_t b);",
         "int32_t main(void);",
         "#endif /* UTINY_ABI_H */",
     ] {
@@ -141,7 +142,11 @@ fn test_abi_header_cli_02_output_is_byte_deterministic() {
 #[test]
 fn test_abi_header_cli_03_whole_project_profile_is_rejected() {
     let p = TempProject::new("03");
-    write_c_module(&p, "c11/0.2");
+    p.write("main.go", "package main\nfunc main() {}\n");
+    p.write(
+        "project.json",
+        r#"{"language_profile":"go1/0.2","target":"native","files":["main.go"]}"#,
+    );
     let out = run_cli(
         &p.0,
         &[

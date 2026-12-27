@@ -74,22 +74,22 @@ fn expect_error(p: &TempProject, code: &str) -> Box<Diagnostic> {
 fn test_abi_manifest_01_v1_manifest_keeps_the_single_profile_path() {
     let p = TempProject::new(
         "01",
-        "{\"language_profile\":\"c11/0.2\",\"target\":\"native\",\"files\":[\"main.c\"]}",
-        &[("main.c", "int main(void) { return 0; }\n")],
+        "{\"language_profile\":\"go1/0.2\",\"target\":\"native\",\"files\":[\"main.go\"]}",
+        &[("main.go", "package main\nfunc main() {}\n")],
     );
     let input = p.load().expect("v1 manifest must load");
     assert!(
         input.workspace.is_none(),
         "v1 manifests must stay on the single-profile path"
     );
-    assert_eq!(input.manifest.language_profile, "c11/0.2");
+    assert_eq!(input.manifest.language_profile, "go1/0.2");
     assert_eq!(input.manifest.target, "native");
     let ws = input
         .capture_workspace()
         .expect("v1 workspace must capture");
     assert_eq!(ws.modules.len(), 1);
     assert_eq!(ws.modules[0].module_id, "main");
-    assert_eq!(ws.modules[0].language_profile, "c11/0.2");
+    assert_eq!(ws.modules[0].language_profile, "go1/0.2");
 }
 
 #[test]

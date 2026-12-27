@@ -54,17 +54,46 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                 (Ok(ib), Ok(fb)) => {
                     assert!(error.is_none(), "{profile} edit {index}");
                     assert_eq!(ib.snapshot_id, fb.snapshot_id);
-                    let CompiledProgram::V2(inc_ir) = &ib.program;
-                    let CompiledProgram::V2(full_ir) = &fb.program;
-                    let inc_ll = emit_program(inc_ir, &CodegenOptions::default()).unwrap();
-                    let full_ll = emit_program(full_ir, &CodegenOptions::default()).unwrap();
+                    let (inc_ll, full_ll) = match (&ib.program, &fb.program) {
+                        (CompiledProgram::V2(inc_ir), CompiledProgram::V2(full_ir)) => (
+                            emit_program(inc_ir, &CodegenOptions::default()).unwrap(),
+                            emit_program(full_ir, &CodegenOptions::default()).unwrap(),
+                        ),
+                        (
+                            CompiledProgram::V3 { module: inc_m, .. },
+                            CompiledProgram::V3 { module: full_m, .. },
+                        ) => (
+                            utiny_backend_llvm::emit_ssa_module(
+                                inc_m,
+                                &utiny_backend_llvm::spi::EmitOpts::default(),
+                            )
+                            .unwrap()
+                            .llvm_ir,
+                            utiny_backend_llvm::emit_ssa_module(
+                                full_m,
+                                &utiny_backend_llvm::spi::EmitOpts::default(),
+                            )
+                            .unwrap()
+                            .llvm_ir,
+                        ),
+                        (a, b) => panic!(
+                            "{profile} edit {index}: mismatched program variants {} vs {}",
+                            a.artifact_format(),
+                            b.artifact_format()
+                        ),
+                    };
                     assert_eq!(
                         inc_ll, full_ll,
                         "{profile} edit {index} produced different LLVM IR"
                     );
                     if index == 0 || index == 10 {
-                        let exec =
-                            native_oracle::run_verified_ir_native(inc_ir, None, &[], true).unwrap();
+                        let exec = native_oracle::run_compiled_program_native(
+                            &ib.program,
+                            None,
+                            &[],
+                            true,
+                        )
+                        .unwrap();
                         if is_c {
                             assert_eq!(
                                 exec.values,

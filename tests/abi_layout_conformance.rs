@@ -27,9 +27,10 @@ fn sysroot_available(triple: &str) -> bool {
     !Path::new("/usr/include").exists()
 }
 
-use utiny_compiler::ir::v2::VerifiedIrV2;
+use utiny_abi::TargetSpec;
+use utiny_compiler::c_v2::{RecordKind, TagId, parse_and_check};
+use utiny_compiler::preproc::CStandard;
 use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
-use utiny_ir::v2::types::{TypeKind, TypeTable};
 
 const SOURCE: &str = r#"
 struct Mixed {
@@ -115,82 +116,66 @@ fn fixture(tag: &str) -> (TempProject, BuildOutcome) {
         "project.json",
         r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"],"stdlib":true}"#,
     );
-    // Frontends register their workspace-manifest capability on first use, so
-    // the session must exist before the manifest is validated.
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(project.0.join("project.json"))
         .expect("project manifest must load");
     let outcome = session.build(&input).expect("c11/0.3 build must succeed");
+    assert!(
+        matches!(outcome.program, CompiledProgram::V3 { .. }),
+        "expected V3 SSA module from C frontend"
+    );
     (project, outcome)
-}
-
-fn verified(outcome: &BuildOutcome) -> &VerifiedIrV2 {
-    match &outcome.program {
-        CompiledProgram::V2(v) => v,
-    }
-}
-
-fn table(outcome: &BuildOutcome) -> &TypeTable {
-    &verified(outcome).program().type_table
 }
 
 /// One aggregate as the ABI sees it: keyword, name, size, align and the named
 /// struct fields (unions have no per-field offsets).
-struct Agg<'a> {
+struct Agg {
     keyword: &'static str,
-    name: &'a str,
+    name: String,
     size: u64,
     align: u64,
-    fields: Vec<(&'a str, u64)>,
+    fields: Vec<(String, u64)>,
 }
 
-fn aggregate<'a>(table: &'a TypeTable, needle: &str) -> Agg<'a> {
-    let mut seen = Vec::new();
-    for kind in table.entries() {
-        match kind {
-            TypeKind::Struct {
-                nominal_id,
-                fields,
-                size,
-                align,
-                ..
-            } => {
-                seen.push(nominal_id.name.clone());
-                if nominal_id.name.contains(needle) {
-                    return Agg {
-                        keyword: "struct",
-                        name: nominal_id.name.as_str(),
-                        size: *size,
-                        align: *align,
-                        fields: fields
-                            .iter()
-                            .filter(|field| field.bitfield.is_none())
-                            .map(|field| (field.name.as_str(), field.byte_offset))
-                            .collect(),
-                    };
-                }
-            }
-            TypeKind::Union {
-                nominal_id,
-                size,
-                align,
-                ..
-            } => {
-                seen.push(nominal_id.name.clone());
-                if nominal_id.name.contains(needle) {
-                    return Agg {
-                        keyword: "union",
-                        name: nominal_id.name.as_str(),
-                        size: *size,
-                        align: *align,
-                        fields: Vec::new(),
-                    };
-                }
-            }
-            _ => {}
-        }
+fn checked_for_triple(triple: &str) -> utiny_compiler::c_v2::CheckedUnit {
+    let target = TargetSpec::from_triple(triple).expect("known target triple");
+    let checked = parse_and_check("layout.c", SOURCE, target, CStandard::C11);
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "c_v2 parse_and_check failed for {triple}: {:?}",
+        checked.diagnostics.items()
+    );
+    checked
+}
+
+fn aggregate(checked: &utiny_compiler::c_v2::CheckedUnit, needle: &str) -> Agg {
+    let Some(TagId::Record(rid)) = checked.file_tags.get(needle).copied() else {
+        panic!(
+            "checked unit has no aggregate named {needle:?}; saw {:?}",
+            checked.file_tags.keys().collect::<Vec<_>>()
+        );
+    };
+    let rec = checked.types.record(rid);
+    let keyword = match rec.kind {
+        RecordKind::Struct => "struct",
+        RecordKind::Union => "union",
+    };
+    let fields = if rec.kind == RecordKind::Struct {
+        rec.fields
+            .iter()
+            .filter(|f| f.bit_width.is_none())
+            .filter_map(|f| f.name.as_ref().map(|n| (n.clone(), f.byte_offset)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Agg {
+        keyword,
+        name: rec.tag.clone().unwrap_or_else(|| needle.to_owned()),
+        size: rec.size,
+        align: rec.align,
+        fields,
     }
-    panic!("type table has no aggregate named {needle:?}; saw {seen:?}");
 }
 
 fn clang_available() -> bool {
@@ -231,15 +216,11 @@ fn assert_clang_accepts(project: &TempProject, probe: &str, triples: &[&str]) {
     }
 }
 
-fn size_align_probe(outcome: &BuildOutcome) -> String {
-    let table = table(outcome);
+fn size_align_probe(checked: &utiny_compiler::c_v2::CheckedUnit) -> String {
     let mut probe = String::from(DECLARATIONS);
     let mut asserts = 0;
-    // The expected numbers come from the clang baseline recorded on 2026-12-07
-    // (docs/acceptance/evidence/abi-clang-baseline-2026-12-07.md) and are
-    // re-checked by clang itself through the probe below.
     for (needle, size, align) in [("Mixed", 24u64, 8u64), ("Nested", 32, 8), ("Wide", 8, 8)] {
-        let agg = aggregate(table, needle);
+        let agg = aggregate(checked, needle);
         assert_eq!(
             (agg.size, agg.align),
             (size, align),
@@ -267,16 +248,22 @@ fn size_align_probe(outcome: &BuildOutcome) -> String {
     probe
 }
 
-fn offset_probe(outcome: &BuildOutcome) -> String {
-    let table = table(outcome);
+fn offset_probe(checked: &utiny_compiler::c_v2::CheckedUnit) -> String {
     let mut probe = String::from(DECLARATIONS);
     let mut asserts = 0;
-    let expected: [(&str, Vec<(&str, u64)>); 2] = [
-        ("Mixed", vec![("a", 0), ("b", 8), ("c", 16)]),
-        ("Nested", vec![("m", 0), ("tail", 24)]),
+    let expected: [(&str, Vec<(String, u64)>); 2] = [
+        (
+            "Mixed",
+            vec![
+                ("a".to_owned(), 0),
+                ("b".to_owned(), 8),
+                ("c".to_owned(), 16),
+            ],
+        ),
+        ("Nested", vec![("m".to_owned(), 0), ("tail".to_owned(), 24)]),
     ];
     for (needle, offsets) in expected {
-        let agg = aggregate(table, needle);
+        let agg = aggregate(checked, needle);
         assert_eq!(agg.keyword, "struct", "offset probe needs a struct");
         assert_eq!(
             agg.fields, offsets,
@@ -300,9 +287,7 @@ fn offset_probe(outcome: &BuildOutcome) -> String {
     probe
 }
 
-/// clang wasm32 is ILP32 (`long` is 4 bytes), so its C layout numbers differ
-/// from the VM64 table; these probes pin clang's own wasm32 model so a triple
-/// regression shows up here too.
+/// clang wasm32 is ILP32 (`long` is 4 bytes), verified against both c_v2 and clang.
 const WASM32_SIZE_ALIGN_PROBE: &str = r#"
 struct Mixed { signed char a; long b; short c; };
 struct Nested { struct Mixed m; int tail; };
@@ -328,48 +313,85 @@ int main(void) { return 0; }
 "#;
 
 // TEST-ABI-LAYOUT-01: sizeof and alignof agree with clang on the LP64
-// targets, and clang's own wasm32 ILP32 model stays pinned.
+// targets and wasm32 ILP32 in c_v2, plus Session::build V3 smoke check.
 #[test]
 fn test_abi_layout_01_size_and_align_match_clang() {
-    let (project, outcome) = fixture("size-align");
-    assert_clang_accepts(&project, &size_align_probe(&outcome), &LP64_TRIPLES);
+    let (project, _outcome) = fixture("size-align");
+    for triple in LP64_TRIPLES {
+        let checked = checked_for_triple(triple);
+        assert_clang_accepts(&project, &size_align_probe(&checked), &[triple]);
+    }
+    let wasm = checked_for_triple(WASM32_TRIPLE);
+    assert_eq!(
+        (
+            aggregate(&wasm, "Mixed").size,
+            aggregate(&wasm, "Mixed").align
+        ),
+        (12, 4)
+    );
+    assert_eq!(
+        (
+            aggregate(&wasm, "Nested").size,
+            aggregate(&wasm, "Nested").align
+        ),
+        (16, 4)
+    );
+    assert_eq!(
+        (
+            aggregate(&wasm, "Wide").size,
+            aggregate(&wasm, "Wide").align
+        ),
+        (8, 8)
+    );
     assert_clang_accepts(&project, WASM32_SIZE_ALIGN_PROBE, &[WASM32_TRIPLE]);
 }
 
 // TEST-ABI-LAYOUT-02: every field offset agrees with clang on the LP64
-// targets, and clang's own wasm32 ILP32 offsets stay pinned.
+// targets and wasm32 ILP32 in c_v2.
 #[test]
 fn test_abi_layout_02_field_offsets_match_clang() {
-    let (project, outcome) = fixture("offsets");
-    assert_clang_accepts(&project, &offset_probe(&outcome), &LP64_TRIPLES);
+    let (project, _outcome) = fixture("offsets");
+    for triple in LP64_TRIPLES {
+        let checked = checked_for_triple(triple);
+        assert_clang_accepts(&project, &offset_probe(&checked), &[triple]);
+    }
+    let wasm = checked_for_triple(WASM32_TRIPLE);
+    assert_eq!(
+        aggregate(&wasm, "Mixed").fields,
+        vec![
+            ("a".to_owned(), 0),
+            ("b".to_owned(), 4),
+            ("c".to_owned(), 8)
+        ]
+    );
+    assert_eq!(
+        aggregate(&wasm, "Nested").fields,
+        vec![("m".to_owned(), 0), ("tail".to_owned(), 12)]
+    );
     assert_clang_accepts(&project, WASM32_OFFSET_PROBE, &[WASM32_TRIPLE]);
 }
 
 // TEST-ABI-LAYOUT-03: size is always a multiple of align.
 #[test]
 fn test_abi_layout_03_size_is_a_multiple_of_align() {
-    let (_project, outcome) = fixture("multiple");
-    let table = table(&outcome);
-    let mut checked = 0;
-    for kind in table.entries() {
-        let (size, align) = match kind {
-            TypeKind::Struct { size, align, .. } | TypeKind::Union { size, align, .. } => {
-                (*size, *align)
-            }
-            _ => continue,
-        };
-        assert!(align > 0, "aggregate alignment must be positive");
-        assert_eq!(
-            size % align,
-            0,
-            "aggregate size {size} is not a multiple of align {align}"
-        );
-        checked += 1;
+    let (_project, _outcome) = fixture("multiple");
+    for triple in [LP64_TRIPLES[0], LP64_TRIPLES[1], WASM32_TRIPLE] {
+        let checked = checked_for_triple(triple);
+        let mut checked_count = 0;
+        for name in ["Mixed", "Nested", "Wide"] {
+            let agg = aggregate(&checked, name);
+            assert!(agg.align > 0, "aggregate alignment must be positive");
+            assert_eq!(
+                agg.size % agg.align,
+                0,
+                "aggregate {name} size {} is not a multiple of align {} on {triple}",
+                agg.size,
+                agg.align
+            );
+            checked_count += 1;
+        }
+        assert_eq!(checked_count, 3);
     }
-    assert!(
-        checked >= 3,
-        "fixture must intern at least three aggregates"
-    );
 }
 
 // TEST-V2-ABI-01: unified TargetSpec + classify_aggregate handles SysV64 eightbyte

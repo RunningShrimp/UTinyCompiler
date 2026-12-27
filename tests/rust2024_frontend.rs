@@ -103,7 +103,9 @@ fn build_and_run(tag: &str, src: &str) -> (String, String) {
     let built = session
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}: {:#?}", e.diagnostics));
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
     (
@@ -814,7 +816,9 @@ fn main() {
     let built = Session::new()
         .build(&input_rc_conflict)
         .expect("RefCell conflict is statically valid");
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let err = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_err();
     assert_eq!(
         err.code, "E-TRAP-REFCELL-BORROW",
@@ -1093,7 +1097,9 @@ fn main() {
     let built = session
         .build(&input)
         .unwrap_or_else(|e| panic!("multi-mod build failed: {:#?}", e.diagnostics));
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
+    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
+        panic!("expected IR v2");
+    };
     let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("run ok");
     assert_eq!(String::from_utf8(res.stdout).unwrap(), "42\n");
 
@@ -1434,8 +1440,12 @@ fn main() {
         .with_jobs(4)
         .build(&input)
         .expect("warm build");
-    let utiny_compiler::CompiledProgram::V2(cold_ir) = &cold_res.program;
-    let utiny_compiler::CompiledProgram::V2(warm_ir) = &warm_res.program;
+    let utiny_compiler::CompiledProgram::V2(cold_ir) = &cold_res.program else {
+        panic!("expected IR v2");
+    };
+    let utiny_compiler::CompiledProgram::V2(warm_ir) = &warm_res.program else {
+        panic!("expected IR v2");
+    };
     let cold_d = utiny_base::source::digest_bytes(
         utiny_backend::codegen::emit_program(
             cold_ir,
@@ -1722,7 +1732,9 @@ fn main() {
     let outcome = Session::new()
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed: {:#?}", e.diagnostics));
-    let CompiledProgram::V2(verified) = &outcome.program;
+    let CompiledProgram::V2(verified) = &outcome.program else {
+        panic!("expected IR v2");
+    };
     let llvm = utiny_backend::registry::BackendRegistry::builtin()
         .get("llvm-ir")
         .expect("llvm-ir backend must be registered");

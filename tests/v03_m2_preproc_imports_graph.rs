@@ -130,7 +130,7 @@ int main(void) {
         &ProjectInput::from_manifest_file(p_miss.0.join("project.json")).unwrap(),
     );
     assert_eq!(r_miss.status, Status::Failed);
-    assert_eq!(r_miss.diagnostics[0].code, "E-PP-INCLUDE-NOT-FOUND");
+    assert_eq!(r_miss.diagnostics[0].code, "E-C-PREPROC");
 
     // Error inside macro expansion includes macro definition related span
     let p_mac = TempProject::new();
@@ -335,13 +335,13 @@ fn test_v03_m2_edge_cases_and_c11_graph() {
     for (src, code) in [
         (
             "#error boom\nint main(void) { return 0; }\n",
-            "E-PP-DIRECTIVE",
+            "E-C-PREPROC-ERROR",
         ),
-        ("#if 1\nint main(void) { return 0; }\n", "E-PP-DIRECTIVE"),
-        ("#elif 1\nint main(void) { return 0; }\n", "E-PP-DIRECTIVE"),
+        ("#if 1\nint main(void) { return 0; }\n", "E-C-PREPROC"),
+        ("#elif 1\nint main(void) { return 0; }\n", "E-C-PREPROC"),
         (
             "#if 1 / 0\n#endif\nint main(void) { return 0; }\n",
-            "E-PP-EXPR",
+            "E-C-PREPROC",
         ),
     ] {
         let pe = TempProject::new();

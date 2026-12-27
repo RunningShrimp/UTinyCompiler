@@ -165,13 +165,14 @@ pub(crate) fn analyze_workspace_bag(
                     profile,
                     target,
                     &outcome.v2_modules,
+                    &outcome.ssa_modules,
                     true,
                     true,
                     require_entry,
                     limits,
                     &mut bag,
                 );
-                let prog = if outcome.v2_modules.is_empty() {
+                let prog = if linked_v2.is_none() && !outcome.ssa_modules.is_empty() {
                     AnalyzedProgram::V3(outcome.ssa_modules.clone())
                 } else {
                     AnalyzedProgram::Mixed {
@@ -267,6 +268,7 @@ pub(crate) fn analyze_workspace_bag(
                 profile,
                 target,
                 &v2_modules,
+                &ssa_modules,
                 mixed,
                 native_extern || is_mixed_v2v3,
                 require_entry,
@@ -314,6 +316,7 @@ fn link_v2_modules_if_ready(
     profile: &str,
     target: &str,
     v2_modules: &[VerifiedModuleIrV2],
+    ssa_modules: &[SsaModule<Verified>],
     mixed: bool,
     native_extern: bool,
     require_entry: bool,
@@ -332,6 +335,24 @@ fn link_v2_modules_if_ready(
     let has_entry = v2_modules
         .iter()
         .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
+    let v3_has_entry = ssa_modules.iter().any(|m| {
+        m.functions()
+            .iter()
+            .any(|(_, f)| !f.is_declaration && f.name == entry_sym)
+    });
+    let effective_entry = if has_entry {
+        entry_sym
+    } else if v3_has_entry {
+        v2_modules.iter().find_map(|m| {
+            m.module()
+                .exports
+                .iter()
+                .find(|e| e.is_public)
+                .map(|e| e.symbol.as_str())
+        })?
+    } else {
+        entry_sym
+    };
     if !(require_entry || has_entry) {
         return None;
     }
@@ -340,7 +361,7 @@ fn link_v2_modules_if_ready(
             profile,
             target,
             &ws.snapshot.id,
-            entry_sym,
+            effective_entry,
             v2_modules,
             &stdlib_libs,
             limits,
@@ -351,7 +372,7 @@ fn link_v2_modules_if_ready(
             profile,
             target,
             &ws.snapshot.id,
-            entry_sym,
+            effective_entry,
             v2_modules,
             &stdlib_libs,
             limits,

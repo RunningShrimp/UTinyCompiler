@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -55,9 +55,8 @@ fn gnu_signed_spelling_typedefs_cascade() {
     ]
     .join("\n");
     let outcome = build(&p, "c11/0.3", &src).expect("gnu spellings must build");
-    let CompiledProgram::V2(verified) = &outcome.program;
-    let exec =
-        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
+    let exec = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+        .expect("native run must succeed");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "7\n");
 }
@@ -76,9 +75,8 @@ fn extension_qualifier_is_transparent() {
     ]
     .join("\n");
     let outcome = build(&p, "c11/0.3", &src).expect("__extension__ typedef must build");
-    let CompiledProgram::V2(verified) = &outcome.program;
-    let exec =
-        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
+    let exec = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+        .expect("native run must succeed");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, "7\n");
 }

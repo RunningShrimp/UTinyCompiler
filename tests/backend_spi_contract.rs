@@ -25,6 +25,8 @@ use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
 const C11_MANIFEST: &str = "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}";
 const HELLO: &str = "#include <stdio.h>\nint main(void) { puts(\"hello c11\"); return 7; }\n";
 
+const GO_HELLO: &str = "package main\nfunc main() {}\n";
+
 fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
     p.write("main.c", src);
     p.write("project.json", C11_MANIFEST);
@@ -34,15 +36,29 @@ fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
         .expect("c11 frontend build must succeed")
 }
 
+fn build_go_v2(p: &TempProject) -> BuildOutcome {
+    p.write("main.go", GO_HELLO);
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"go1/0.3\",\"target\":\"native\",\"files\":[\"main.go\"],\"stdlib\":true}",
+    );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    Session::new()
+        .build(&input)
+        .expect("go1 frontend build must succeed")
+}
+
 fn verified_v2(outcome: &BuildOutcome) -> &VerifiedIrV2 {
     match &outcome.program {
         CompiledProgram::V2(v) => v,
+        other => panic!("expected IR v2, got {}", other.artifact_format()),
     }
 }
 
 fn vm_exit_and_stdout(outcome: &BuildOutcome) -> (i32, Vec<u8>) {
-    let exec = common::native_oracle::run_verified_ir_native(verified_v2(outcome), None, &[], true)
-        .expect("native execution must succeed");
+    let exec =
+        common::native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+            .expect("native execution must succeed");
     let exit = match exec.values.first() {
         Some(common::native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
         _ => exec.exit_code,
@@ -142,7 +158,7 @@ fn test_backend_p2_4_02_llvm_ir_descriptor() {
 #[test]
 fn test_backend_p2_4_03_spi_dispatch() {
     let p = TempProject::new("p24-03");
-    let outcome = build_c11(&p, HELLO);
+    let outcome = build_go_v2(&p);
     let llvm = BackendRegistry::builtin().get(LLVM_IR_BACKEND).unwrap();
     let opts = CodegenOptions::default();
 
@@ -151,7 +167,7 @@ fn test_backend_p2_4_03_spi_dispatch() {
         .expect("llvm-ir emits .ll");
     assert_eq!(ll.backend_id, "llvm-ir");
     assert_eq!(ll.emit, EmitKind::LlvmIr);
-    assert!(ll.text.contains("define i32 @main()"), "{}", ll.text);
+    assert!(ll.text.contains("define i32 @main("), "{}", ll.text);
 
     assert_emit_unsupported(llvm.compile_program_ir(
         verified_v2(&outcome),
@@ -165,7 +181,7 @@ fn test_backend_p2_4_03_spi_dispatch() {
 #[test]
 fn test_backend_p2_4_04_llvm_ir_emit_is_pure_offline_and_deterministic() {
     let p = TempProject::new("p24-04");
-    let outcome = build_c11(&p, HELLO);
+    let outcome = build_go_v2(&p);
     let llvm = BackendRegistry::builtin().get(LLVM_IR_BACKEND).unwrap();
     let opts = NativeBuildOptions {
         cc_override: Some(Path::new("/nonexistent/utiny-no-cc").to_path_buf()),
@@ -196,7 +212,7 @@ fn test_backend_p2_4_04_llvm_ir_emit_is_pure_offline_and_deterministic() {
         fs::read_to_string(&a).unwrap(),
         fs::read_to_string(&b).unwrap(),
     );
-    assert!(ta.contains("define i32 @main()"));
+    assert!(ta.contains("define i32 @main("));
     assert_eq!(ta, tb, "the same verified program emits byte-identical .ll");
 }
 
@@ -205,7 +221,7 @@ fn test_backend_p2_4_04_llvm_ir_emit_is_pure_offline_and_deterministic() {
 #[test]
 fn test_backend_p2_4_05_pipeline_rejects_unsupported_emit_and_unknown_backend() {
     let p = TempProject::new("p24-05");
-    let outcome = build_c11(&p, HELLO);
+    let outcome = build_go_v2(&p);
     let opts = cache_opts(&p);
     let out = p.0.join("x.out");
     let err = build_native_artifact_with_backend(
@@ -263,7 +279,7 @@ fn test_backend_p2_4_06_native_request_uses_llvm_ir() {
 #[test]
 fn test_backend_p2_4_07_llvm_ir_toolchain_emit_forms() {
     let p = TempProject::new("p24-07");
-    let outcome = build_c11(&p, HELLO);
+    let outcome = build_go_v2(&p);
     let llvm = BackendRegistry::builtin().get(LLVM_IR_BACKEND).unwrap();
     let opts = cache_opts(&p);
 
@@ -320,7 +336,7 @@ fn test_backend_p2_4_07_llvm_ir_toolchain_emit_forms() {
     )
     .expect("exe");
     let run = expect_native(NativeOutcome::Run(run_binary(&exe)), "llvm-ir exe");
-    assert_eq!((run.exit_code, run.stdout), (7, b"hello c11\n".to_vec()));
+    assert_eq!((run.exit_code, run.stdout), (0, Vec::new()));
 }
 
 // P2-4-08: the CLI accepts `--backend llvm-ir` and `--emit llvm-ir` and rejects

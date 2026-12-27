@@ -269,12 +269,26 @@ fn test_v2_db_01_header_defines_include_forced_and_toolchain_invalidation() {
         .build(&ProjectInput::from_manifest_file(&manifest).expect("load inc"))
         .expect("inc build");
     assert_eq!(full.snapshot_id, inc.snapshot_id);
-    let utiny_compiler::CompiledProgram::V2(full_ir) = &full.program;
-    let utiny_compiler::CompiledProgram::V2(inc_ir) = &inc.program;
-    assert_eq!(
-        serde_json::to_vec(full_ir.program()).unwrap(),
-        serde_json::to_vec(inc_ir.program()).unwrap()
-    );
+    match (&full.program, &inc.program) {
+        (
+            utiny_compiler::CompiledProgram::V3 {
+                module: full_mod, ..
+            },
+            utiny_compiler::CompiledProgram::V3 {
+                module: inc_mod, ..
+            },
+        ) => {
+            assert_eq!(
+                serde_json::to_vec(full_mod.data()).unwrap(),
+                serde_json::to_vec(inc_mod.data()).unwrap()
+            );
+        }
+        (a, b) => panic!(
+            "expected matching V3 programs, got {} vs {}",
+            a.artifact_format(),
+            b.artifact_format()
+        ),
+    }
 }
 
 #[test]

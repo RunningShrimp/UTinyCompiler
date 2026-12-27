@@ -2876,6 +2876,28 @@ pub fn verify_ir_v2_with_policy(
     language_profile: &str,
     entry_policy: EntrySignaturePolicy,
 ) -> DiagnosticResult<VerifiedIrV2> {
+    verify_ir_v2_inner(program, language_profile, entry_policy, true)
+}
+
+/// Verifies an IR v2 program used as a library linked against a V3 (`SsaModule`) entry point.
+pub fn verify_ir_v2_library(
+    program: ProgramIrV2,
+    language_profile: &str,
+) -> DiagnosticResult<VerifiedIrV2> {
+    verify_ir_v2_inner(
+        program,
+        language_profile,
+        EntrySignaturePolicy::AnyScalarOrUnit,
+        false,
+    )
+}
+
+fn verify_ir_v2_inner(
+    program: ProgramIrV2,
+    language_profile: &str,
+    entry_policy: EntrySignaturePolicy,
+    require_main: bool,
+) -> DiagnosticResult<VerifiedIrV2> {
     if program.target != TARGET_NATIVE {
         return Err(Diagnostic::target_limitation(
             "E-IR-TARGET",
@@ -2908,60 +2930,62 @@ pub fn verify_ir_v2_with_policy(
         ));
     }
 
-    let entry_fn = program
-        .functions
-        .first()
-        .ok_or_else(|| invalid("E-IR-NO-ENTRY", "program contains no functions"))?;
-    if entry_fn.name != "main" {
-        return Err(invalid("E-IR-ENTRY", "entry function must be named main"));
-    }
-    if !entry_fn.params.is_empty() {
-        return Err(invalid(
-            "E-IR-ENTRY-SIGNATURE",
-            "main cannot have parameters",
-        ));
-    }
-    match entry_policy {
-        EntrySignaturePolicy::I32Return => {
-            if entry_fn.results.len() != 1
-                || !matches!(
-                    program.type_table.get(entry_fn.results[0]),
-                    Some(TypeKind::Int {
-                        width: IntWidth::I32,
-                        signed: true
-                    })
-                )
-            {
-                return Err(invalid(
-                    "E-IR-ENTRY",
-                    &format!("{language_profile} main must return int (i32)"),
-                ));
-            }
+    if require_main {
+        let entry_fn = program
+            .functions
+            .first()
+            .ok_or_else(|| invalid("E-IR-NO-ENTRY", "program contains no functions"))?;
+        if entry_fn.name != "main" {
+            return Err(invalid("E-IR-ENTRY", "entry function must be named main"));
         }
-        EntrySignaturePolicy::UnitReturn => {
-            if !entry_fn.results.is_empty() {
-                return Err(invalid(
-                    "E-IR-ENTRY",
-                    &format!("{language_profile} main must have no return values"),
-                ));
-            }
+        if !entry_fn.params.is_empty() {
+            return Err(invalid(
+                "E-IR-ENTRY-SIGNATURE",
+                "main cannot have parameters",
+            ));
         }
-        EntrySignaturePolicy::AnyScalarOrUnit => {
-            if entry_fn.results.len() > 1 {
-                return Err(invalid(
-                    "E-IR-ENTRY",
-                    &format!("{language_profile} main must return at most one scalar value"),
-                ));
-            }
-            if let Some(&ret_ty) = entry_fn.results.first() {
-                if !matches!(
-                    program.type_table.get(ret_ty),
-                    Some(TypeKind::Int { .. } | TypeKind::Float { .. } | TypeKind::Bool)
-                ) {
+        match entry_policy {
+            EntrySignaturePolicy::I32Return => {
+                if entry_fn.results.len() != 1
+                    || !matches!(
+                        program.type_table.get(entry_fn.results[0]),
+                        Some(TypeKind::Int {
+                            width: IntWidth::I32,
+                            signed: true
+                        })
+                    )
+                {
                     return Err(invalid(
                         "E-IR-ENTRY",
-                        &format!("{language_profile} main return type must be scalar or unit"),
+                        &format!("{language_profile} main must return int (i32)"),
                     ));
+                }
+            }
+            EntrySignaturePolicy::UnitReturn => {
+                if !entry_fn.results.is_empty() {
+                    return Err(invalid(
+                        "E-IR-ENTRY",
+                        &format!("{language_profile} main must have no return values"),
+                    ));
+                }
+            }
+            EntrySignaturePolicy::AnyScalarOrUnit => {
+                if entry_fn.results.len() > 1 {
+                    return Err(invalid(
+                        "E-IR-ENTRY",
+                        &format!("{language_profile} main must return at most one scalar value"),
+                    ));
+                }
+                if let Some(&ret_ty) = entry_fn.results.first() {
+                    if !matches!(
+                        program.type_table.get(ret_ty),
+                        Some(TypeKind::Int { .. } | TypeKind::Float { .. } | TypeKind::Bool)
+                    ) {
+                        return Err(invalid(
+                            "E-IR-ENTRY",
+                            &format!("{language_profile} main return type must be scalar or unit"),
+                        ));
+                    }
                 }
             }
         }

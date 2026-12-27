@@ -61,7 +61,7 @@ fn test_v03_m5_capabilities_supported() {
         assert!(frontend.descriptor().supports_workspace_manifest);
         assert!(frontend.descriptor().supports_parallel_modules);
     }
-    let d02 = registry.lookup_descriptor("c11/0.2").expect("c11/0.2");
+    let d02 = registry.lookup_descriptor("go1/0.2").expect("go1/0.2");
     assert!(!d02.supports_parallel_modules);
 }
 
@@ -120,15 +120,7 @@ int main(void) { return mid_a(5) + mid_b(5); }
         let sess = Session::new().with_jobs(jobs);
         let inp = ProjectInput::from_manifest_file(&manifest).expect("load");
         let built = sess.build(&inp).expect("build");
-        let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
-        artifacts.push(
-            utiny_backend::codegen::emit_program(
-                ir,
-                &utiny_backend::spi::CodegenOptions::default(),
-            )
-            .expect("emit ll")
-            .into_bytes(),
-        );
+        artifacts.push(emit_program_ll(&built.program));
     }
     for (idx, bytes) in artifacts.iter().enumerate().skip(1) {
         assert_eq!(
@@ -191,20 +183,28 @@ int leaf_val(int x) { return helper(x); }
         .with_jobs(1)
         .build(&inp_final)
         .expect("full build");
-    let utiny_compiler::CompiledProgram::V2(ir_inc) = &b_inc.program;
-    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program;
     assert_eq!(
-        utiny_backend::codegen::emit_program(
-            ir_inc,
-            &utiny_backend::spi::CodegenOptions::default()
-        )
-        .unwrap(),
-        utiny_backend::codegen::emit_program(
-            ir_full,
-            &utiny_backend::spi::CodegenOptions::default()
-        )
-        .unwrap(),
+        emit_program_ll(&b_inc.program),
+        emit_program_ll(&b_full.program),
     );
+}
+
+fn emit_program_ll(program: &utiny_compiler::CompiledProgram) -> Vec<u8> {
+    match program {
+        utiny_compiler::CompiledProgram::V2(ir) => {
+            utiny_backend::codegen::emit_program(ir, &utiny_backend::spi::CodegenOptions::default())
+                .expect("emit ll")
+                .into_bytes()
+        }
+        utiny_compiler::CompiledProgram::V3 { module, .. } => utiny_backend_llvm::emit_ssa_module(
+            module,
+            &utiny_backend_llvm::spi::EmitOpts::default(),
+        )
+        .expect("emit ssa ll")
+        .llvm_ir
+        .into_bytes(),
+        other => panic!("unexpected program format: {}", other.artifact_format()),
+    }
 }
 
 #[test]
@@ -265,15 +265,7 @@ func main() {
             .with_jobs(jobs)
             .build(&inp)
             .expect("build go");
-        let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
-        arts.push(
-            utiny_backend::codegen::emit_program(
-                ir,
-                &utiny_backend::spi::CodegenOptions::default(),
-            )
-            .unwrap()
-            .into_bytes(),
-        );
+        arts.push(emit_program_ll(&built.program));
     }
     for (idx, b) in arts.iter().enumerate().skip(1) {
         assert_eq!(b, &arts[0], "go artifact mismatch for jobs idx {idx}");
@@ -359,17 +351,21 @@ fn test_v03_m5_cache_corruption_recovery_and_quota_eviction() {
     assert_eq!(r1.status, Status::Ok, "{:#?}", r1);
     assert_eq!(r1.result["language_result"]["value"], 42);
 
-    // Corrupt every cached file in v3/
-    let v3_dir = cache_dir.join("v3");
-    assert!(v3_dir.exists(), "expected v3 cache directory");
+    // Corrupt every cached file in ssa-v3/ (and legacy v3/ if present)
     let mut corrupted = 0usize;
-    for sub in ["mod", "iface", "body", "lex"] {
-        let d = v3_dir.join(sub);
-        if let Ok(rd) = fs::read_dir(&d) {
-            for entry in rd.flatten() {
-                if entry.path().is_file() {
-                    fs::write(entry.path(), b"{corrupted-truncated-bytes").unwrap();
-                    corrupted += 1;
+    for root_name in ["ssa-v3", "v3"] {
+        let root_dir = cache_dir.join(root_name);
+        if let Ok(rd) = fs::read_dir(&root_dir) {
+            for sub in rd.flatten() {
+                if sub.path().is_dir() {
+                    if let Ok(entries) = fs::read_dir(sub.path()) {
+                        for entry in entries.flatten() {
+                            if entry.path().is_file() {
+                                fs::write(entry.path(), b"{corrupted-truncated-bytes").unwrap();
+                                corrupted += 1;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -386,19 +382,9 @@ fn test_v03_m5_cache_corruption_recovery_and_quota_eviction() {
         .with_jobs(1)
         .build(&inp)
         .expect("full build");
-    let utiny_compiler::CompiledProgram::V2(ir_rec) = &b_rec.program;
-    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program;
     assert_eq!(
-        utiny_backend::codegen::emit_program(
-            ir_rec,
-            &utiny_backend::spi::CodegenOptions::default()
-        )
-        .unwrap(),
-        utiny_backend::codegen::emit_program(
-            ir_full,
-            &utiny_backend::spi::CodegenOptions::default()
-        )
-        .unwrap(),
+        emit_program_ll(&b_rec.program),
+        emit_program_ll(&b_full.program),
     );
 
     // Quota eviction: tiny quota (4 KiB) evicts deterministically without failing
@@ -409,9 +395,10 @@ fn test_v03_m5_cache_corruption_recovery_and_quota_eviction() {
         &inp,
     );
     assert_eq!(r_small.status, Status::Ok, "{:#?}", r_small);
+    let ssa_dir = cache_dir.join("ssa-v3");
     assert!(
-        dir_size(&v3_dir) <= 4096 * 2,
-        "expected quota eviction to bound v3 cache dir, got {} bytes",
-        dir_size(&v3_dir)
+        dir_size(&ssa_dir) <= 4096 * 2,
+        "expected quota eviction to bound ssa-v3 cache dir, got {} bytes",
+        dir_size(&ssa_dir)
     );
 }

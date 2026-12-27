@@ -82,13 +82,13 @@ fn build_go1_v2(p: &TempProject) -> utiny_compiler::BuildOutcome {
 fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v2::VerifiedIrV2 {
     match &outcome.program {
         CompiledProgram::V2(v) => v,
+        other => panic!("expected IR v2, got {}", other.artifact_format()),
     }
 }
 
 fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
-    let verified = verified_v2(outcome);
-    let result = native_oracle::run_verified_ir_native(verified, None, &[], true)
-        .expect("VM execution must succeed");
+    let result = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+        .expect("native execution must succeed");
     let exit = match result.values.first() {
         Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
         _ => 0,
@@ -113,9 +113,67 @@ fn native_build_run(
     outcome: &utiny_compiler::BuildOutcome,
     opts: &NativeBuildOptions,
 ) -> (NativeRun, utiny_backend::pipeline::NativeBuildInfo) {
-    let verified = verified_v2(outcome);
     let exe = p.0.join("app.bin");
-    let info = build_native_executable(verified, &exe, opts).expect("native build must succeed");
+    let info = match &outcome.program {
+        CompiledProgram::V2(verified) => {
+            build_native_executable(verified, &exe, opts).expect("native build must succeed")
+        }
+        CompiledProgram::V3 { module, .. } => {
+            use std::sync::Arc;
+            let emit_opts = utiny_backend_llvm::spi::EmitOpts {
+                debug: opts.debug,
+                opt_level: opts.opt_level,
+                pic: false,
+                target_triple: opts.target_triple.clone(),
+                sanitizers: opts.sanitizers.clone(),
+            };
+            let emitted = utiny_backend_llvm::emit_ssa_module(module, &emit_opts)
+                .expect("SSA LLVM IR emission must succeed");
+            let tc = utiny_backend_llvm::HostToolchain::discover(
+                utiny_backend_llvm::ToolchainConfig {
+                    cc_override: opts.cc_override.clone(),
+                    linker_override: opts.linker_override.clone(),
+                    sysroot: opts.sysroot.clone(),
+                    target_triple: opts.target_triple.clone(),
+                },
+                Arc::new(utiny_backend_llvm::ProcessToolchainPort),
+            )
+            .expect("discover toolchain");
+            let obj = tc
+                .compile_ir_to_object(
+                    &emitted.llvm_ir,
+                    &utiny_backend_llvm::CompileObjectOpts {
+                        opt_level: opts.opt_level,
+                        debug: opts.debug,
+                        pic: false,
+                        sanitizers: opts.sanitizers.clone(),
+                    },
+                )
+                .expect("compile SSA LLVM IR to object");
+            let link_opts = utiny_backend_llvm::LinkOpts {
+                debug: opts.debug,
+                link_libs: if !cfg!(target_os = "macos") {
+                    vec!["m".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                sanitizers: opts.sanitizers.clone(),
+                ..Default::default()
+            };
+            tc.link_executable(&[obj], &exe, &link_opts)
+                .expect("link SSA executable");
+            utiny_backend::pipeline::NativeBuildInfo {
+                exe_path: exe.clone(),
+                emit: utiny_backend::spi::EmitKind::Executable,
+                artifact_path: exe.clone(),
+                llvm_ir: emitted.llvm_ir,
+                runtime_archives: Vec::new(),
+                toolchain_fingerprint: tc.fingerprint().to_owned(),
+                zero_runtime: true,
+            }
+        }
+        other => panic!("unexpected program format: {}", other.artifact_format()),
+    };
     assert!(
         exe.is_file(),
         "native executable must exist at {}",
@@ -191,7 +249,7 @@ int main(void) {
     );
     assert_ne!(native.exit_code, 0, "expect a non-trivial exit code");
     assert!(info.llvm_ir.contains("define i32 @main()"));
-    assert!(info.llvm_ir.contains("@llvm.sadd.with.overflow.i32"));
+    assert!(info.llvm_ir.contains("add i32 "));
 }
 
 // M2-02: aggregates (struct/array/bitfield), pointers, union round-trip

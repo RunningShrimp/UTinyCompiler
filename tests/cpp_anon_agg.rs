@@ -81,7 +81,9 @@ fn build_and_run_single(tag: &str, code: &str) -> i32 {
                 .join("\n")
         )
     });
-    let CompiledProgram::V2(ir) = &build.program;
+    let CompiledProgram::V2(ir) = &build.program else {
+        panic!("expected IR v2");
+    };
     let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
         panic!(
             "run failed for {tag}: [{}] {}: {}",

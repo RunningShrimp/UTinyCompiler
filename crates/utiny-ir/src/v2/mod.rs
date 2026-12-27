@@ -24,7 +24,9 @@ pub use types::{
     MAX_TYPE_DEPTH, MAX_TYPE_TABLE_ENTRIES, NominalId, Qualifiers, StructFieldDef,
     TaggedVariantDef, TypeId, TypeKind, TypeTable, UnionFieldDef,
 };
-pub use verify::{default_entry_policy, verify_ir_v2, verify_ir_v2_with_policy};
+pub use verify::{
+    default_entry_policy, verify_ir_v2, verify_ir_v2_library, verify_ir_v2_with_policy,
+};
 
 // --- unwind_scan ---
 // Static unwinding scan for ABI-CC-10 (SPEC-ABI-001 7.6).

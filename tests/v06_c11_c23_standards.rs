@@ -486,8 +486,8 @@ int main(void) {
 fn test_std_explain_deny_warnings_and_parallel_parity() {
     let base_session = Session::new();
     for code in [
-        "E-C11-STATIC-ASSERT",
-        "E-C11-GENERIC-NO-MATCH",
+        "E-C-STATIC-ASSERT",
+        "E-C-TYPE",
         "E-C23-CONSTEXPR",
         "E-C23-BITINT",
         "W-C23-NODISCARD",
@@ -550,16 +550,24 @@ int main(void) {
     let s4 = Session::new().with_jobs(4);
     let b1 = s1.build(&input2).expect("jobs 1 build");
     let b4 = s4.build(&input2).expect("jobs 4 build");
-    let utiny_compiler::CompiledProgram::V2(ir1) = &b1.program;
-    let utiny_compiler::CompiledProgram::V2(ir4) = &b4.program;
+    let (
+        utiny_compiler::CompiledProgram::V3 { module: m1, .. },
+        utiny_compiler::CompiledProgram::V3 { module: m4, .. },
+    ) = (&b1.program, &b4.program)
+    else {
+        panic!("expected V3 SSA modules");
+    };
     let ll1 =
-        utiny_backend::codegen::emit_program(ir1, &utiny_backend::spi::CodegenOptions::default())
-            .unwrap();
+        utiny_backend_llvm::emit_ssa_module(m1, &utiny_backend_llvm::spi::EmitOpts::default())
+            .unwrap()
+            .llvm_ir;
     let ll4 =
-        utiny_backend::codegen::emit_program(ir4, &utiny_backend::spi::CodegenOptions::default())
-            .unwrap();
+        utiny_backend_llvm::emit_ssa_module(m4, &utiny_backend_llvm::spi::EmitOpts::default())
+            .unwrap()
+            .llvm_ir;
     assert_eq!(ll1, ll4);
-    let exec = common::native_oracle::run_verified_ir_native(ir1, None, &[], true).expect("exec");
+    let exec = common::native_oracle::run_compiled_program_native(&b1.program, None, &[], true)
+        .expect("exec");
     assert_eq!(
         exec.values,
         vec![common::native_oracle::ScalarVal::Int {
@@ -691,8 +699,8 @@ int main(void) {
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("manifest");
     let session = Session::new().with_jobs(2);
     let built = session.build(&input).expect("build multi-TU C project");
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
-    let exec = common::native_oracle::run_verified_ir_native(ir, None, &[], true).expect("exec");
+    let exec = common::native_oracle::run_compiled_program_native(&built.program, None, &[], true)
+        .expect("exec");
     assert_eq!(
         exec.values,
         vec![common::native_oracle::ScalarVal::Int {

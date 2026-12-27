@@ -196,12 +196,16 @@ int main(void) {
     let built = Session::new()
         .build(&input)
         .expect("build c11 pointer traps");
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
-    let oob_err = common::native_oracle::run_verified_ir_native_sanitized(
-        ir,
+    let utiny_compiler::CompiledProgram::V3 { module, .. } = &built.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            built.program.artifact_format()
+        );
+    };
+    let oob_err = common::native_oracle::run_verified_ssa_native_sanitized(
+        module,
         Some("trap_oob_ptr"),
         &[],
-        true,
         &["address"],
     )
     .expect_err("ASan must trap stack-buffer-overflow");
@@ -209,11 +213,10 @@ int main(void) {
         oob_err.message.contains("stack-buffer-overflow"),
         "expected ASan stack-buffer-overflow, got: {oob_err:#?}"
     );
-    let dangle_err = common::native_oracle::run_verified_ir_native_sanitized(
-        ir,
+    let dangle_err = common::native_oracle::run_verified_ssa_native_sanitized(
+        module,
         Some("trap_dangling_ptr"),
         &[],
-        true,
         &["address"],
     )
     .expect_err("ASan must trap stack-use-after-return");
@@ -255,7 +258,7 @@ fn test_m3_c11_union_byte_view_provenance_and_vla() {
     let project = TempProject::new();
     project.write(
         "main.c",
-        r#"
+        r#"#include <stddef.h>
 union Pun {
     unsigned int u;
     float f;
@@ -322,12 +325,16 @@ int main(void) {
     let built = Session::new()
         .build(&input)
         .expect("build c11 union/vla checks");
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program;
-    let forge_err = common::native_oracle::run_verified_ir_native_sanitized(
-        ir,
+    let utiny_compiler::CompiledProgram::V3 { module, .. } = &built.program else {
+        panic!(
+            "expected V3 SSA module, got {}",
+            built.program.artifact_format()
+        );
+    };
+    let forge_err = common::native_oracle::run_verified_ssa_native_sanitized(
+        module,
         Some("union_forged_ptr_trap"),
         &[],
-        true,
         &["address"],
     )
     .expect_err("ASan must trap dereference of forged integer pointer");

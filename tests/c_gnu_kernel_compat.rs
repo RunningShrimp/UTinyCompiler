@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{BuildOutcome, CompiledProgram, Diagnostic, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, Diagnostic, ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -48,12 +48,12 @@ fn check_error_diagnostics(p: &TempProject, profile: &str, src: &str) -> Vec<Dia
     report.diagnostics
 }
 
-/// The `E-TYPE-INCOMPLETE` diagnostic among the reported ones.
+/// The `E-C-TYPE` incomplete-type diagnostic among the reported ones.
 fn find_incomplete_diag(diags: &[Diagnostic]) -> &Diagnostic {
     diags
         .iter()
-        .find(|d| d.code == "E-TYPE-INCOMPLETE")
-        .expect("E-TYPE-INCOMPLETE diagnostic")
+        .find(|d| d.code == "E-C-TYPE")
+        .expect("E-C-TYPE diagnostic")
 }
 
 fn build_outcome(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutcome, String> {
@@ -69,9 +69,8 @@ fn build_outcome(p: &TempProject, profile: &str, src: &str) -> Result<BuildOutco
 /// Builds the project, runs it in the VM and asserts the captured stdout.
 fn run_native_expect_stdout(p: &TempProject, profile: &str, src: &str, expected: &str) {
     let outcome = build_outcome(p, profile, src).unwrap_or_else(|e| panic!("must build: {e}"));
-    let CompiledProgram::V2(verified) = &outcome.program;
-    let exec =
-        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
+    let exec = native_oracle::run_compiled_program_native(&outcome.program, None, &[], true)
+        .expect("native run must succeed");
     let stdout = String::from_utf8(exec.stdout).expect("stdout must be utf-8");
     assert_eq!(stdout, expected);
 }
@@ -173,7 +172,7 @@ fn empty_struct_still_rejected_in_c11() {
     ]
     .join("\n");
     let err = build(&p, "c11/0.3", &src).expect_err("must fail");
-    assert!(err.contains("E-TYPE-EMPTY-STRUCT"), "unexpected: {err}");
+    assert!(err.contains("E-C-TYPE"), "unexpected: {err}");
 }
 
 /// `char _f[20 - 2*sizeof(long) - sizeof(int)];` — expression array
@@ -450,10 +449,7 @@ fn builtin_types_compatible_p_mismatch_fails_assert() {
     .join("\n");
     let err = build(&p, "c11-native/0.5", &src)
         .expect_err("mismatched compatible_p must fail the assertion");
-    assert!(
-        err.contains("E-C11-STATIC-ASSERT"),
-        "unexpected error: {err}"
-    );
+    assert!(err.contains("E-C-STATIC-ASSERT"), "unexpected error: {err}");
 }
 /// `typeof` of a general expression — member dereference through a null
 /// pointer cast (`typeof(((Box*)0)->m)`, kernel typeof_member) and a

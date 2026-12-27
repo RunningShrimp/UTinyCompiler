@@ -24,7 +24,7 @@ use crate::c_v2::{
 };
 use crate::preproc::{CStandard, PackAction, PragmaPackEvent, VisibilityKind};
 
-const MAX_SEMA_DEPTH: usize = 256;
+const MAX_SEMA_DEPTH: usize = 128;
 
 /// Symbol visibility corresponding to ELF / Mach-O / GNU visibility modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -177,21 +177,26 @@ pub struct CheckedUnit {
     pub types: CTypeArena,
     pub symbols: Vec<SymbolInfo>,
     pub expr_types: Vec<TypeId>,
+    pub expr_symbols: Vec<Option<SymbolId>>,
     pub decl_symbols: Vec<Option<SymbolId>>,
+    pub init_decl_symbols: BTreeMap<u32, Vec<Option<SymbolId>>>,
+    pub param_symbols: BTreeMap<u32, Vec<SymbolId>>,
     pub type_name_types: Vec<TypeId>,
     pub record_ids: Vec<Option<RecordId>>,
     pub enum_ids: Vec<Option<EnumId>>,
     pub const_values: BTreeMap<u32, ConstVal>,
     pub generic_selected: BTreeMap<u32, usize>,
+    pub file_symbols: BTreeMap<String, SymbolId>,
+    pub file_tags: BTreeMap<String, TagId>,
     pub diagnostics: DiagnosticBag,
 }
 
 impl CheckedUnit {
-    /// Looks up the first file-scope symbol with `name` (falling back to any matching symbol).
+    /// Looks up the file-scope symbol with `name` (falling back to any matching symbol).
     pub fn lookup_symbol(&self, name: &str) -> Option<&SymbolInfo> {
-        self.symbols
-            .iter()
-            .find(|s| s.is_file_scope && s.name == name)
+        self.file_symbols
+            .get(name)
+            .and_then(|id| self.symbols.get(id.0 as usize))
             .or_else(|| self.symbols.iter().find(|s| s.name == name))
     }
 
@@ -200,6 +205,25 @@ impl CheckedUnit {
             .get(expr_id)
             .copied()
             .unwrap_or(CTypeArena::ERROR)
+    }
+
+    pub fn expr_symbol(&self, expr_id: usize) -> Option<SymbolId> {
+        self.expr_symbols.get(expr_id).copied().flatten()
+    }
+
+    pub fn init_decl_symbol(&self, decl_id: u32, index: usize) -> Option<SymbolId> {
+        self.init_decl_symbols
+            .get(&decl_id)
+            .and_then(|v| v.get(index))
+            .copied()
+            .flatten()
+    }
+
+    pub fn func_params(&self, decl_id: u32) -> &[SymbolId] {
+        self.param_symbols
+            .get(&decl_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn type_name_type(&self, id: usize) -> TypeId {
@@ -218,8 +242,9 @@ impl CheckedUnit {
     }
 }
 
+/// Tag namespace entry (struct/union record or enum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TagId {
+pub enum TagId {
     Record(RecordId),
     Enum(EnumId),
 }
@@ -254,7 +279,10 @@ struct Sema<'a> {
     types: CTypeArena,
     symbols: Vec<SymbolInfo>,
     expr_types: Vec<TypeId>,
+    expr_symbols: Vec<Option<SymbolId>>,
     decl_symbols: Vec<Option<SymbolId>>,
+    init_decl_symbols: BTreeMap<u32, Vec<Option<SymbolId>>>,
+    param_symbols: BTreeMap<u32, Vec<SymbolId>>,
     type_name_types: Vec<TypeId>,
     record_ids: Vec<Option<RecordId>>,
     enum_ids: Vec<Option<EnumId>>,
@@ -284,16 +312,23 @@ pub fn check_parsed(parsed: &ParsedUnit, config: &CSemaConfig) -> CheckedUnit {
     sema.check_unit(&parsed.tu);
     sema.finalize_tentative_definitions();
     attach_macro_origins(&mut sema.diags, &config.macro_origins);
+    let file_symbols = sema.sym_scopes.root().cloned().unwrap_or_default();
+    let file_tags = sema.tag_scopes.root().cloned().unwrap_or_default();
     CheckedUnit {
         types: sema.types,
         symbols: sema.symbols,
         expr_types: sema.expr_types,
+        expr_symbols: sema.expr_symbols,
         decl_symbols: sema.decl_symbols,
+        init_decl_symbols: sema.init_decl_symbols,
+        param_symbols: sema.param_symbols,
         type_name_types: sema.type_name_types,
         record_ids: sema.record_ids,
         enum_ids: sema.enum_ids,
         const_values: sema.const_values,
         generic_selected: sema.generic_selected,
+        file_symbols,
+        file_tags,
         diagnostics: sema.diags,
     }
 }
@@ -351,7 +386,10 @@ impl<'a> Sema<'a> {
             types,
             symbols,
             expr_types: vec![CTypeArena::ERROR; tu.expr_count],
+            expr_symbols: vec![None; tu.expr_count],
             decl_symbols: vec![None; tu.decl_count],
+            init_decl_symbols: BTreeMap::new(),
+            param_symbols: BTreeMap::new(),
             type_name_types: vec![CTypeArena::ERROR; tu.type_name_count],
             record_ids: vec![None; tu.record_count],
             enum_ids: vec![None; tu.enum_count],
@@ -461,11 +499,12 @@ impl<'a> Sema<'a> {
 
     fn enter_depth(&mut self, span: &SourceSpan) -> bool {
         if !self.depth.enter() {
-            self.emit_sema_error(
+            self.diags.push_boxed(bind_error(
+                "E-C-DEPTH-01",
                 format!("semantic nesting depth exceeded maximum ({MAX_SEMA_DEPTH})"),
                 span.clone(),
                 "simplify deeply nested types or expressions",
-            );
+            ));
             return false;
         }
         true
@@ -480,6 +519,48 @@ impl<'a> Sema<'a> {
             *slot = ty;
         }
         ty
+    }
+
+    fn set_expr_symbol(&mut self, expr: &Expr, sym_id: SymbolId) {
+        if let Some(slot) = self.expr_symbols.get_mut(expr.expr_id) {
+            *slot = Some(sym_id);
+        }
+    }
+
+    fn sizeof_for_expr(&self, ty: TypeId) -> Option<u64> {
+        if self.config.standard.is_gnu()
+            && matches!(
+                self.types.get(ty).kind,
+                CTypeKind::Void | CTypeKind::Func { .. }
+            )
+        {
+            Some(1)
+        } else {
+            self.types.sizeof(ty)
+        }
+    }
+
+    fn alignof_for_expr(&self, ty: TypeId) -> Option<u64> {
+        if self.config.standard.is_gnu()
+            && matches!(
+                self.types.get(ty).kind,
+                CTypeKind::Void | CTypeKind::Func { .. }
+            )
+        {
+            Some(1)
+        } else {
+            self.types.alignof(ty)
+        }
+    }
+
+    fn unqual_for_types_compat(&mut self, id: TypeId) -> TypeId {
+        let ty = self.types.unqual(id);
+        if let CTypeKind::Array { elem, len } = self.types.get(ty).kind.clone() {
+            let ue = self.unqual_for_types_compat(elem);
+            self.types.array_of(ue, len)
+        } else {
+            ty
+        }
     }
 
     fn check_unit(&mut self, tu: &TranslationUnit) {
@@ -724,6 +805,19 @@ impl<'a> Sema<'a> {
     }
 
     fn resolve_decl_specs(&mut self, specs: &DeclSpecs, allow_auto_type: bool) -> (TypeId, bool) {
+        if !self.enter_depth(&specs.span) {
+            return (CTypeArena::ERROR, false);
+        }
+        let res = self.resolve_decl_specs_inner(specs, allow_auto_type);
+        self.leave_depth();
+        res
+    }
+
+    fn resolve_decl_specs_inner(
+        &mut self,
+        specs: &DeclSpecs,
+        allow_auto_type: bool,
+    ) -> (TypeId, bool) {
         let mut has_void = false;
         let mut has_char = false;
         let mut has_short = false;
@@ -914,10 +1008,25 @@ impl<'a> Sema<'a> {
         let Some(d) = decl else {
             return base;
         };
+        if !self.enter_depth(&d.span) {
+            return CTypeArena::ERROR;
+        }
         // `derived` is ordered inside-out (first applies directly to identifier).
         // Apply from outermost to innermost to construct the C type.
         let mut ty = base;
+        let mut derived_depth = 0usize;
         for step in d.derived.iter().rev() {
+            derived_depth += 1;
+            if derived_depth > MAX_SEMA_DEPTH {
+                self.diags.push_boxed(bind_error(
+                    "E-C-DEPTH-01",
+                    format!("declarator nesting depth exceeded maximum ({MAX_SEMA_DEPTH})"),
+                    d.span.clone(),
+                    "simplify deeply nested pointer/array/function declarators",
+                ));
+                self.leave_depth();
+                return CTypeArena::ERROR;
+            }
             match step {
                 DerivedDecl::Pointer(q, _) => {
                     let ptr = self.types.ptr_to(ty);
@@ -932,7 +1041,7 @@ impl<'a> Sema<'a> {
                     ty = self.types.array_of(ty, len);
                 }
                 DerivedDecl::Func(plist) => {
-                    ty = self.resolve_func_type(ty, plist);
+                    ty = self.resolve_func_type(ty, plist, &d.span);
                 }
                 DerivedDecl::IdentList(names) => {
                     let params = vec![CTypeArena::INT; names.len()];
@@ -940,6 +1049,7 @@ impl<'a> Sema<'a> {
                 }
             }
         }
+        self.leave_depth();
         if is_param {
             match self.types.get(ty).kind.clone() {
                 CTypeKind::Array { elem, .. } => self.types.ptr_to(elem),
@@ -951,8 +1061,12 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn resolve_func_type(&mut self, ret: TypeId, plist: &ParamList) -> TypeId {
+    fn resolve_func_type(&mut self, ret: TypeId, plist: &ParamList, span: &SourceSpan) -> TypeId {
+        if !self.enter_depth(span) {
+            return CTypeArena::ERROR;
+        }
         if plist.params.is_empty() {
+            self.leave_depth();
             return self.types.func_type(ret, Vec::new(), plist.variadic);
         }
         // `(void)` denotes zero parameters in C.
@@ -960,6 +1074,7 @@ impl<'a> Sema<'a> {
             && plist.params[0].declarator.is_none()
             && plist.params[0].specs.type_specs == [TypeSpec::Void]
         {
+            self.leave_depth();
             return self.types.func_type(ret, Vec::new(), false);
         }
         let mut param_tys = Vec::with_capacity(plist.params.len());
@@ -968,6 +1083,7 @@ impl<'a> Sema<'a> {
             let pty = self.resolve_declarator_type(pbase, p.declarator.as_ref(), true);
             param_tys.push(pty);
         }
+        self.leave_depth();
         self.types.func_type(ret, param_tys, plist.variadic)
     }
 
@@ -992,6 +1108,7 @@ impl<'a> Sema<'a> {
 
     fn check_record_def(&mut self, rec: &RecordDef) -> RecordId {
         let is_def = rec.items.is_some();
+        let mut duplicate_def = false;
         let rid = if let Some(tag) = &rec.tag {
             let existing = if is_def {
                 self.tag_scopes.lookup_in_current(tag).copied()
@@ -1006,6 +1123,13 @@ impl<'a> Sema<'a> {
                             rec.span.clone(),
                             "use matching `struct`/`union` tag keywords",
                         );
+                    } else if is_def && self.types.record(existing_rid).complete {
+                        self.emit_type_error(
+                            format!("redefinition of `{tag}`"),
+                            rec.span.clone(),
+                            "remove the duplicate struct/union definition",
+                        );
+                        duplicate_def = true;
                     }
                     existing_rid
                 }
@@ -1032,6 +1156,9 @@ impl<'a> Sema<'a> {
         }
 
         if let Some(items) = &rec.items {
+            if duplicate_def {
+                return rid;
+            }
             if !self.enter_depth(&rec.span) {
                 return rid;
             }
@@ -1081,14 +1208,16 @@ impl<'a> Sema<'a> {
         spec_attrs.min_align = spec_attrs.min_align.max(spec_align);
 
         if field.declarators.is_empty() {
-            // Anonymous struct/union member or pure tag declaration inside record.
-            if matches!(self.types.get(base_ty).kind, CTypeKind::Record(_)) {
-                out.push(FieldLayoutInput {
-                    name: None,
-                    ty: base_ty,
-                    bit_width: None,
-                    min_align: spec_attrs.min_align,
-                });
+            // Only untagged struct/union specifiers declare anonymous members (C11 §6.7.2.1p13).
+            if let CTypeKind::Record(rid) = self.types.get(base_ty).kind {
+                if self.types.record(rid).tag.is_none() {
+                    out.push(FieldLayoutInput {
+                        name: None,
+                        ty: base_ty,
+                        bit_width: None,
+                        min_align: spec_attrs.min_align,
+                    });
+                }
             }
             return;
         }
@@ -1127,6 +1256,7 @@ impl<'a> Sema<'a> {
 
     fn check_enum_def(&mut self, en: &EnumDef) -> EnumId {
         let is_def = en.variants.is_some();
+        let mut duplicate_def = false;
         let eid = if let Some(tag) = &en.tag {
             let existing = if is_def {
                 self.tag_scopes.lookup_in_current(tag).copied()
@@ -1134,7 +1264,17 @@ impl<'a> Sema<'a> {
                 self.tag_scopes.lookup(tag).copied()
             };
             match existing {
-                Some(TagId::Enum(existing_eid)) => existing_eid,
+                Some(TagId::Enum(existing_eid)) => {
+                    if is_def && self.types.enum_info(existing_eid).complete {
+                        self.emit_type_error(
+                            format!("redefinition of enum `{tag}`"),
+                            en.span.clone(),
+                            "remove the duplicate enum definition",
+                        );
+                        duplicate_def = true;
+                    }
+                    existing_eid
+                }
                 Some(TagId::Record(_)) => {
                     self.emit_type_error(
                         format!("`{tag}` redeclared as a different kind of tag"),
@@ -1163,18 +1303,27 @@ impl<'a> Sema<'a> {
             .map(|tn| self.resolve_type_name(tn));
 
         if let Some(variants) = &en.variants {
+            if duplicate_def {
+                return eid;
+            }
             let attr_info = self.parse_attrs(&en.attrs);
             let mut next_val: i128 = 0;
             let mut min_v: i128 = 0;
             let mut max_v: i128 = 0;
             let mut first = true;
-            let mut entries: Vec<(String, i128, SourceSpan)> = Vec::with_capacity(variants.len());
             let mut map = BTreeMap::new();
 
             for v in variants {
-                let val = if let Some(expr) = &v.value {
-                    match self.eval_const_expr(expr) {
-                        Some(cv) => cv.as_i128().unwrap_or(next_val),
+                let (val, explicit_ty) = if let Some(expr) = &v.value {
+                    match self.eval_const_typed(expr) {
+                        Some((cv, cty)) => {
+                            let iv = match cv {
+                                ConstVal::Int(i) => i,
+                                ConstVal::UInt(u) => u as i128,
+                                ConstVal::Float(_) => next_val,
+                            };
+                            (iv, Some(cty))
+                        }
                         None => {
                             self.emit_sema_error(
                                 format!(
@@ -1184,11 +1333,11 @@ impl<'a> Sema<'a> {
                                 expr.span.clone(),
                                 "use an integer constant expression",
                             );
-                            next_val
+                            (next_val, None)
                         }
                     }
                 } else {
-                    next_val
+                    (next_val, None)
                 };
                 if first {
                     min_v = val;
@@ -1199,37 +1348,26 @@ impl<'a> Sema<'a> {
                     max_v = max_v.max(val);
                 }
                 map.insert(v.name.clone(), val);
-                entries.push((v.name.clone(), val, v.span.clone()));
                 next_val = val.saturating_add(1);
-            }
 
-            let underlying = if let Some(u) = explicit_underlying {
-                u
-            } else if attr_info.packed {
-                self.pick_packed_enum_type(min_v, max_v)
-            } else {
-                self.pick_default_enum_type(min_v, max_v)
-            };
-
-            let info = self.types.enum_mut(eid);
-            info.underlying = underlying;
-            info.variants = map;
-            info.complete = true;
-
-            // Define enumerator constants in the ordinary namespace.
-            // ISO C11 §6.7.2.2p3: enumerators whose value fits in `int` retain type `int`
-            // even when the enum itself is `__attribute__((packed))`.
-            for (name, val, span) in entries {
+                // ISO C11 §6.7.2.2p3: enumerators enter scope immediately so subsequent
+                // enumerators may reference them (e.g. `enum { A = 1, B = A + 1 }`).
                 let const_ty = if let Some(u) = explicit_underlying {
                     u
                 } else if val >= i128::from(i32::MIN) && val <= i128::from(i32::MAX) {
                     CTypeArena::INT
+                } else if let Some(ety) = explicit_ty {
+                    if self.types.is_int(ety) && self.types.int_rank(ety) >= 4 {
+                        ety
+                    } else {
+                        self.pick_default_enum_type(val, val)
+                    }
                 } else {
                     self.pick_default_enum_type(val, val)
                 };
                 let sym_id = self.alloc_symbol(SymbolInfo {
                     id: SymbolId(0),
-                    name: name.clone(),
+                    name: v.name.clone(),
                     kind: SymbolKind::EnumConst,
                     ty: const_ty,
                     storage: SymbolStorage::Static,
@@ -1253,10 +1391,23 @@ impl<'a> Sema<'a> {
                     min_align: 0,
                     const_val: Some(val),
                     referenced: false,
-                    span,
+                    span: v.span.clone(),
                 });
-                self.sym_scopes.define(name, sym_id);
+                self.sym_scopes.define(v.name.clone(), sym_id);
             }
+
+            let underlying = if let Some(u) = explicit_underlying {
+                u
+            } else if attr_info.packed {
+                self.pick_packed_enum_type(min_v, max_v)
+            } else {
+                self.pick_default_enum_type(min_v, max_v)
+            };
+
+            let info = self.types.enum_mut(eid);
+            info.underlying = underlying;
+            info.variants = map;
+            info.complete = true;
         } else if let Some(u) = explicit_underlying {
             self.types.enum_mut(eid).underlying = u;
         }
@@ -1377,6 +1528,7 @@ impl<'a> Sema<'a> {
         let spec_align = self.eval_align_specs(&decl.specs.aligns);
 
         let mut first_sym = None;
+        let mut all_syms = Vec::with_capacity(decl.declarators.len());
         for id_decl in &decl.declarators {
             let sym_id = self.check_init_declarator(
                 decl,
@@ -1392,6 +1544,10 @@ impl<'a> Sema<'a> {
             if first_sym.is_none() {
                 first_sym = sym_id;
             }
+            all_syms.push(sym_id);
+        }
+        if !all_syms.is_empty() {
+            self.init_decl_symbols.insert(decl.decl_id as u32, all_syms);
         }
         if let Some(slot) = self.decl_symbols.get_mut(decl.decl_id) {
             *slot = first_sym;
@@ -1415,6 +1571,11 @@ impl<'a> Sema<'a> {
         let mut attrs = AttrInfo::default();
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&decl.specs.attrs));
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&id_decl.declarator.attrs));
+        for step in &id_decl.declarator.derived {
+            if let DerivedDecl::Array(arr) = step {
+                Self::merge_attr_info(&mut attrs, self.parse_attrs(&arr.attrs));
+            }
+        }
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&id_decl.attrs));
         attrs.min_align = attrs.min_align.max(spec_align).max(spec_attrs.min_align);
 
@@ -1576,7 +1737,11 @@ impl<'a> Sema<'a> {
         if init_failed && !is_file_scope {
             self.poisoned_locals.insert(sym_id);
         }
-        if !is_file_scope && kind == SymbolKind::Var && self.in_function {
+        if !is_file_scope
+            && kind == SymbolKind::Var
+            && storage != SymbolStorage::Extern
+            && self.in_function
+        {
             self.current_fn_locals.push(sym_id);
         }
 
@@ -1584,10 +1749,28 @@ impl<'a> Sema<'a> {
     }
 
     fn define_or_merge_symbol(&mut self, incoming: SymbolInfo) -> SymbolId {
+        self.define_or_merge_symbol_inner(incoming, false)
+    }
+
+    fn define_or_merge_symbol_at_file_scope(&mut self, mut incoming: SymbolInfo) -> SymbolId {
+        incoming.is_file_scope = true;
+        self.define_or_merge_symbol_inner(incoming, true)
+    }
+
+    fn define_or_merge_symbol_inner(
+        &mut self,
+        incoming: SymbolInfo,
+        force_file_scope: bool,
+    ) -> SymbolId {
         let name = incoming.name.clone();
-        let existing_id = if incoming.is_file_scope {
+        let is_block_extern = !force_file_scope
+            && !incoming.is_file_scope
+            && incoming.storage == SymbolStorage::Extern;
+        let existing_id = if force_file_scope {
+            self.sym_scopes.root().and_then(|r| r.get(&name).copied())
+        } else if incoming.is_file_scope {
             self.sym_scopes.lookup_in_current(&name).copied()
-        } else if incoming.storage == SymbolStorage::Extern {
+        } else if is_block_extern {
             self.sym_scopes.root().and_then(|r| r.get(&name).copied())
         } else {
             None
@@ -1595,22 +1778,50 @@ impl<'a> Sema<'a> {
 
         if let Some(eid) = existing_id {
             let ex = self.symbols[eid.0 as usize].clone();
-            // Allow matching typedef redeclarations (C11 §6.7p3).
-            if ex.kind == SymbolKind::Typedef && incoming.kind == SymbolKind::Typedef {
+            // Conflicting symbol kinds (e.g. function vs variable, typedef vs variable).
+            if ex.kind != incoming.kind {
+                self.emit_type_error(
+                    format!("redefinition of `{name}` as a different kind of symbol"),
+                    incoming.span.clone(),
+                    "rename one of the conflicting declarations",
+                );
+                if is_block_extern {
+                    self.sym_scopes.define(name, eid);
+                }
                 return eid;
             }
-            if ex.kind == incoming.kind
-                && matches!(ex.kind, SymbolKind::Var | SymbolKind::Func)
-                && incoming.is_file_scope
-            {
+            // Typedef redeclarations must have compatible types (C11 §6.7p3).
+            if ex.kind == SymbolKind::Typedef {
+                if !self.types.types_compatible(ex.ty, incoming.ty)
+                    && !matches!(self.types.get(ex.ty).kind, CTypeKind::Error)
+                    && !matches!(self.types.get(incoming.ty).kind, CTypeKind::Error)
+                {
+                    self.emit_type_error(
+                        format!("typedef redefinition with different types for `{name}`"),
+                        incoming.span.clone(),
+                        "ensure duplicate typedefs refer to compatible types",
+                    );
+                }
+                return eid;
+            }
+            if matches!(ex.kind, SymbolKind::Var | SymbolKind::Func) {
                 let merged_ty = self.merge_types(ex.ty, incoming.ty, &incoming.span, &name);
-                let sym = &mut self.symbols[eid.0 as usize];
-                sym.ty = merged_ty;
-                // ISO C11 §6.2.2p4: retain `static` if prior declaration had internal linkage.
+                if is_block_extern {
+                    self.symbols[eid.0 as usize].ty = merged_ty;
+                    self.sym_scopes.define(name, eid);
+                    return eid;
+                }
+                // ISO C11 §6.2.2p4 / §6.2.2p7: `static` after non-static declaration is invalid.
                 if ex.storage != SymbolStorage::Static && incoming.storage == SymbolStorage::Static
                 {
-                    sym.storage = SymbolStorage::Static;
+                    self.emit_type_error(
+                        format!("static declaration of `{name}` follows non-static declaration"),
+                        incoming.span.clone(),
+                        "add `static` to the earlier declaration or remove it here",
+                    );
                 }
+                let sym = &mut self.symbols[eid.0 as usize];
+                sym.ty = merged_ty;
                 if incoming.is_defined {
                     sym.is_defined = true;
                     sym.is_tentative = false;
@@ -1645,7 +1856,13 @@ impl<'a> Sema<'a> {
         }
 
         let id = self.alloc_symbol(incoming);
-        self.sym_scopes.define(name, id);
+        if force_file_scope {
+            if let Some(root) = self.sym_scopes.root_mut() {
+                root.insert(name, id);
+            }
+        } else {
+            self.sym_scopes.define(name, id);
+        }
         id
     }
 
@@ -1706,13 +1923,33 @@ impl<'a> Sema<'a> {
                 if self.types.types_compatible(a, b) {
                     a
                 } else {
-                    b
+                    self.emit_type_error(
+                        format!("conflicting types for `{name}`"),
+                        span.clone(),
+                        "ensure all declarations of this symbol have compatible types",
+                    );
+                    a
                 }
             }
         }
     }
 
     fn check_initializer(
+        &mut self,
+        target_ty: TypeId,
+        init: &Initializer,
+        span: &SourceSpan,
+        name: &str,
+    ) -> (TypeId, bool) {
+        if !self.enter_depth(span) {
+            return (target_ty, false);
+        }
+        let res = self.check_initializer_inner(target_ty, init, span, name);
+        self.leave_depth();
+        res
+    }
+
+    fn check_initializer_inner(
         &mut self,
         target_ty: TypeId,
         init: &Initializer,
@@ -1724,8 +1961,8 @@ impl<'a> Sema<'a> {
                 if let (CTypeKind::Array { elem, len: None }, ExprKind::Str(parts)) =
                     (self.types.get(target_ty).kind.clone(), &expr.kind)
                 {
-                    let total_bytes: u64 = parts.iter().map(|s| s.bytes.len() as u64).sum();
-                    let ty = self.types.array_of(elem, Some(total_bytes + 1));
+                    let total_units = string_code_unit_count(parts);
+                    let ty = self.types.array_of(elem, Some(total_units + 1));
                     let _ = self.check_expr_raw(expr);
                     return (ty, true);
                 }
@@ -1734,42 +1971,205 @@ impl<'a> Sema<'a> {
                 (target_ty, ok)
             }
             Initializer::List(items, _) => {
+                // Handle `char s[] = { "hello" };` (braced string literal for incomplete array).
+                if let CTypeKind::Array { elem, len: None } = self.types.get(target_ty).kind.clone()
+                {
+                    if items.len() == 1 && items[0].designators.is_empty() {
+                        if let Initializer::Expr(expr) = &items[0].init {
+                            if let ExprKind::Str(parts) = &expr.kind {
+                                if self.types.is_int(elem) {
+                                    let total_units = string_code_unit_count(parts);
+                                    let ty = self.types.array_of(elem, Some(total_units + 1));
+                                    let _ = self.check_expr_raw(expr);
+                                    return (ty, true);
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let mut max_idx = 0u64;
                 let mut cur_idx = 0u64;
+                let mut cur_field_idx = 0usize;
+                let mut all_ok = true;
+                let is_array = matches!(self.types.get(target_ty).kind, CTypeKind::Array { .. });
+
                 for item in items {
-                    if let Some(crate::c_v2::Designator::Index(idx_e, _)) = item.designators.first()
-                    {
-                        if let Some(v) = self.eval_const_expr(idx_e).and_then(|v| v.as_u64()) {
-                            cur_idx = v;
+                    let elem_ty = if !item.designators.is_empty() {
+                        let mut active_ty = target_ty;
+                        let mut designator_ok = true;
+                        for (di, des) in item.designators.iter().enumerate() {
+                            match des {
+                                crate::c_v2::Designator::Index(idx_e, dspan) => {
+                                    match self.eval_const_expr(idx_e) {
+                                        Some(cv) => {
+                                            if let Some(iv) = cv.as_i128() {
+                                                if iv < 0 {
+                                                    self.emit_type_error(
+                                                        "array designator index must be non-negative",
+                                                        dspan.clone(),
+                                                        "use a non-negative integer constant index",
+                                                    );
+                                                    designator_ok = false;
+                                                    all_ok = false;
+                                                } else {
+                                                    let u = iv as u64;
+                                                    if di == 0 {
+                                                        cur_idx = u;
+                                                    }
+                                                }
+                                            } else {
+                                                designator_ok = false;
+                                                all_ok = false;
+                                            }
+                                        }
+                                        None => {
+                                            designator_ok = false;
+                                            all_ok = false;
+                                        }
+                                    }
+                                    active_ty = match self.types.get(active_ty).kind.clone() {
+                                        CTypeKind::Array { elem, .. } => elem,
+                                        _ => CTypeArena::ERROR,
+                                    };
+                                }
+                                crate::c_v2::Designator::IndexRange(lo_e, hi_e, dspan) => {
+                                    let lo_v = self.eval_const_expr(lo_e).and_then(|v| v.as_i128());
+                                    let hi_v = self.eval_const_expr(hi_e).and_then(|v| v.as_i128());
+                                    match (lo_v, hi_v) {
+                                        (Some(lo), Some(hi)) if lo >= 0 && hi >= lo => {
+                                            if di == 0 {
+                                                cur_idx = hi as u64;
+                                            }
+                                        }
+                                        _ => {
+                                            self.emit_type_error(
+                                                "invalid array designator range",
+                                                dspan.clone(),
+                                                "ensure range bounds are non-negative with lo <= hi",
+                                            );
+                                            designator_ok = false;
+                                            all_ok = false;
+                                        }
+                                    }
+                                    active_ty = match self.types.get(active_ty).kind.clone() {
+                                        CTypeKind::Array { elem, .. } => elem,
+                                        _ => CTypeArena::ERROR,
+                                    };
+                                }
+                                crate::c_v2::Designator::Field(fname, dspan) => {
+                                    if let CTypeKind::Record(rid) = self.types.get(active_ty).kind {
+                                        if let Some(found) = self.types.lookup_field(rid, fname) {
+                                            if di == 0 {
+                                                if let Some(&top_idx) = found.path.first() {
+                                                    cur_field_idx = top_idx;
+                                                }
+                                            }
+                                            active_ty = found.ty;
+                                        } else {
+                                            if self.types.record(rid).complete {
+                                                self.emit_type_error(
+                                                    format!("record has no member named `{fname}`"),
+                                                    dspan.clone(),
+                                                    "check the field name on the struct/union",
+                                                );
+                                            }
+                                            active_ty = CTypeArena::ERROR;
+                                            designator_ok = false;
+                                            all_ok = false;
+                                        }
+                                    } else {
+                                        self.emit_type_error(
+                                            format!("field designator `.{fname}` used on non-record type"),
+                                            dspan.clone(),
+                                            "use a field designator only on a struct or union",
+                                        );
+                                        active_ty = CTypeArena::ERROR;
+                                        designator_ok = false;
+                                        all_ok = false;
+                                    }
+                                }
+                            }
                         }
-                    }
-                    let elem_ty = match self.types.get(target_ty).kind.clone() {
-                        CTypeKind::Array { elem, .. } => elem,
-                        _ => CTypeArena::INT,
+                        if designator_ok {
+                            active_ty
+                        } else {
+                            CTypeArena::ERROR
+                        }
+                    } else {
+                        match self.types.get(target_ty).kind.clone() {
+                            CTypeKind::Array { elem, .. } => elem,
+                            CTypeKind::Record(rid) => {
+                                let fields = self.types.record(rid).fields.clone();
+                                if cur_field_idx < fields.len() {
+                                    fields[cur_field_idx].ty
+                                } else {
+                                    CTypeArena::ERROR
+                                }
+                            }
+                            _ => target_ty,
+                        }
                     };
+
                     match &item.init {
                         Initializer::Expr(e) => {
-                            let _ = self.check_expr_decayed(e);
+                            let rhs_ty = self.check_expr_decayed(e);
+                            let elem_is_record =
+                                matches!(self.types.get(elem_ty).kind, CTypeKind::Record(_));
+                            let rhs_is_record =
+                                matches!(self.types.get(rhs_ty).kind, CTypeKind::Record(_));
+                            // Allow brace elision for scalar initializing a record member,
+                            // but always reject mismatched records or record-to-scalar.
+                            if !(elem_is_record && !rhs_is_record)
+                                && !self.check_assignable(elem_ty, rhs_ty, e, &e.span)
+                            {
+                                all_ok = false;
+                            }
                         }
                         Initializer::List(..) => {
-                            let _ = self.check_initializer(elem_ty, &item.init, &item.span, "");
+                            let (_, ok) =
+                                self.check_initializer(elem_ty, &item.init, &item.span, "");
+                            all_ok &= ok;
                         }
                     }
-                    cur_idx += 1;
-                    max_idx = max_idx.max(cur_idx);
+
+                    if is_array {
+                        match cur_idx.checked_add(1) {
+                            Some(next) => {
+                                cur_idx = next;
+                                max_idx = max_idx.max(next);
+                            }
+                            None => {
+                                self.emit_type_error(
+                                    "array designator index overflows addressable array size",
+                                    item.span.clone(),
+                                    "use a smaller array index constant",
+                                );
+                                max_idx = u64::MAX;
+                                all_ok = false;
+                            }
+                        }
+                    } else if let CTypeKind::Record(rid) = self.types.get(target_ty).kind {
+                        if self.types.record(rid).kind == crate::c_v2::RecordKind::Struct {
+                            cur_field_idx = cur_field_idx.saturating_add(1);
+                        }
+                    }
                 }
                 if let CTypeKind::Array { elem, len: None } = self.types.get(target_ty).kind.clone()
                 {
-                    (self.types.array_of(elem, Some(max_idx.max(1))), true)
+                    (self.types.array_of(elem, Some(max_idx.max(1))), all_ok)
                 } else {
-                    (target_ty, true)
+                    (target_ty, all_ok)
                 }
             }
         }
     }
 
     fn is_null_ptr_const(&mut self, expr: &Expr) -> bool {
-        match &expr.kind {
+        if !self.enter_depth(&expr.span) {
+            return false;
+        }
+        let res = match &expr.kind {
             ExprKind::Nullptr => true,
             ExprKind::Int(i) => i.value == 0,
             ExprKind::Paren(inner) => self.is_null_ptr_const(inner),
@@ -1780,7 +2180,9 @@ impl<'a> Sema<'a> {
                     && self.is_null_ptr_const(inner)
             }
             _ => false,
-        }
+        };
+        self.leave_depth();
+        res
     }
 
     fn check_assignable(
@@ -1855,7 +2257,6 @@ impl<'a> Sema<'a> {
 
     fn check_func_def(&mut self, fdef: &FuncDef) {
         let (base_ret, _) = self.resolve_decl_specs(&fdef.specs, false);
-        let func_ty = self.resolve_declarator_type(base_ret, Some(&fdef.declarator), false);
         let mut attrs = AttrInfo::default();
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&fdef.specs.attrs));
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&fdef.declarator.attrs));
@@ -1869,9 +2270,225 @@ impl<'a> Sema<'a> {
             .visibility
             .unwrap_or_else(|| self.current_visibility());
 
-        let sym_id = self.define_or_merge_symbol(SymbolInfo {
+        let prev_ret = self.current_ret_type;
+        let prev_main = self.current_fn_is_main;
+        let prev_params = std::mem::take(&mut self.current_fn_params);
+        let prev_locals = std::mem::take(&mut self.current_fn_locals);
+        let prev_in_fn = self.in_function;
+        self.current_fn_is_main = name == "main";
+        self.in_function = true;
+
+        // Push function prototype + body scope ONCE before resolving parameters so that
+        // parameter tags do not leak into file scope and `#pragma pack` advances once.
+        self.sym_scopes.push();
+        self.tag_scopes.push();
+
+        let mut param_sym_ids: Vec<SymbolId> = Vec::new();
+        let mut func_ty = base_ret;
+        let mut derived_depth = 0usize;
+        for (idx, step) in fdef.declarator.derived.iter().enumerate().rev() {
+            derived_depth += 1;
+            if derived_depth > MAX_SEMA_DEPTH {
+                self.diags.push_boxed(bind_error(
+                    "E-C-DEPTH-01",
+                    format!("declarator nesting depth exceeded maximum ({MAX_SEMA_DEPTH})"),
+                    fdef.declarator.span.clone(),
+                    "simplify deeply nested declarators",
+                ));
+                func_ty = CTypeArena::ERROR;
+                break;
+            }
+            match step {
+                DerivedDecl::Pointer(q, _) => {
+                    let ptr = self.types.ptr_to(func_ty);
+                    func_ty = self.apply_qualifiers_checked(ptr, *q, &fdef.declarator.span);
+                }
+                DerivedDecl::Array(arr) => {
+                    let len = if let Some(sz_expr) = &arr.size {
+                        self.eval_const_expr(sz_expr).and_then(|v| v.as_u64())
+                    } else {
+                        None
+                    };
+                    func_ty = self.types.array_of(func_ty, len);
+                }
+                DerivedDecl::Func(plist) if idx == 0 => {
+                    if plist.params.is_empty() {
+                        func_ty = self.types.func_type(func_ty, Vec::new(), plist.variadic);
+                    } else if plist.params.len() == 1
+                        && plist.params[0].declarator.is_none()
+                        && plist.params[0].specs.type_specs == [TypeSpec::Void]
+                    {
+                        func_ty = self.types.func_type(func_ty, Vec::new(), false);
+                    } else {
+                        let mut param_tys = Vec::with_capacity(plist.params.len());
+                        for p in &plist.params {
+                            let (pb, _) = self.resolve_decl_specs(&p.specs, false);
+                            let pty = self.resolve_declarator_type(pb, p.declarator.as_ref(), true);
+                            param_tys.push(pty);
+
+                            let mut pattrs = AttrInfo::default();
+                            Self::merge_attr_info(&mut pattrs, self.parse_attrs(&p.specs.attrs));
+                            Self::merge_attr_info(&mut pattrs, self.parse_attrs(&p.attrs));
+                            let (pname, pspan, is_unnamed) = if let Some(d) = &p.declarator {
+                                Self::merge_attr_info(&mut pattrs, self.parse_attrs(&d.attrs));
+                                for step in &d.derived {
+                                    if let DerivedDecl::Array(arr) = step {
+                                        Self::merge_attr_info(
+                                            &mut pattrs,
+                                            self.parse_attrs(&arr.attrs),
+                                        );
+                                    }
+                                }
+                                match &d.name {
+                                    Some(n) => (n.clone(), d.span.clone(), false),
+                                    None => (String::new(), d.span.clone(), true),
+                                }
+                            } else {
+                                (String::new(), p.span.clone(), true)
+                            };
+                            let pid = self.alloc_symbol(SymbolInfo {
+                                id: SymbolId(0),
+                                name: pname.clone(),
+                                kind: SymbolKind::Param,
+                                ty: pty,
+                                storage: SymbolStorage::Auto,
+                                is_file_scope: false,
+                                is_defined: true,
+                                is_tentative: false,
+                                is_inline: false,
+                                is_gnu_inline: false,
+                                is_noreturn: false,
+                                is_thread_local: false,
+                                is_weak: false,
+                                is_used: false,
+                                is_unused: pattrs.unused || is_unnamed,
+                                is_constructor: false,
+                                is_destructor: false,
+                                visibility: Visibility::Default,
+                                section: None,
+                                alias_target: None,
+                                cleanup_fn: None,
+                                asm_label: None,
+                                min_align: 0,
+                                const_val: None,
+                                referenced: false,
+                                span: pspan,
+                            });
+                            if !is_unnamed {
+                                self.sym_scopes.define(pname, pid);
+                            }
+                            param_sym_ids.push(pid);
+                        }
+                        func_ty = self.types.func_type(func_ty, param_tys, plist.variadic);
+                    }
+                }
+                DerivedDecl::Func(plist) => {
+                    func_ty = self.resolve_func_type(func_ty, plist, &fdef.declarator.span);
+                }
+                DerivedDecl::IdentList(names) if idx == 0 => {
+                    let mut kr_map: BTreeMap<String, (TypeId, SourceSpan, bool, SymbolStorage)> =
+                        BTreeMap::new();
+                    for kr in &fdef.kr_decls {
+                        let (kr_base, _) = self.resolve_decl_specs(&kr.specs, false);
+                        let (kr_storage, _) = Self::extract_storage(&kr.specs, false);
+                        let kr_spec_attrs = self.parse_attrs(&kr.specs.attrs);
+                        for id_decl in &kr.declarators {
+                            if let Some(pname) = &id_decl.declarator.name {
+                                let pty = self.resolve_declarator_type(
+                                    kr_base,
+                                    Some(&id_decl.declarator),
+                                    true,
+                                );
+                                let mut pattrs = AttrInfo::default();
+                                Self::merge_attr_info(
+                                    &mut pattrs,
+                                    AttrInfo {
+                                        unused: kr_spec_attrs.unused,
+                                        ..AttrInfo::default()
+                                    },
+                                );
+                                Self::merge_attr_info(
+                                    &mut pattrs,
+                                    self.parse_attrs(&id_decl.declarator.attrs),
+                                );
+                                Self::merge_attr_info(
+                                    &mut pattrs,
+                                    self.parse_attrs(&id_decl.attrs),
+                                );
+                                kr_map.insert(
+                                    pname.clone(),
+                                    (
+                                        pty,
+                                        id_decl.declarator.span.clone(),
+                                        pattrs.unused,
+                                        kr_storage,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    let mut param_tys = Vec::with_capacity(names.len());
+                    for (pname, pspan) in names {
+                        let (pty, sp, is_unused, pstorage) = kr_map.remove(pname).unwrap_or((
+                            CTypeArena::INT,
+                            pspan.clone(),
+                            false,
+                            SymbolStorage::Auto,
+                        ));
+                        param_tys.push(pty);
+                        let pid = self.alloc_symbol(SymbolInfo {
+                            id: SymbolId(0),
+                            name: pname.clone(),
+                            kind: SymbolKind::Param,
+                            ty: pty,
+                            storage: pstorage,
+                            is_file_scope: false,
+                            is_defined: true,
+                            is_tentative: false,
+                            is_inline: false,
+                            is_gnu_inline: false,
+                            is_noreturn: false,
+                            is_thread_local: false,
+                            is_weak: false,
+                            is_used: false,
+                            is_unused,
+                            is_constructor: false,
+                            is_destructor: false,
+                            visibility: Visibility::Default,
+                            section: None,
+                            alias_target: None,
+                            cleanup_fn: None,
+                            asm_label: None,
+                            min_align: 0,
+                            const_val: None,
+                            referenced: false,
+                            span: sp,
+                        });
+                        self.sym_scopes.define(pname.clone(), pid);
+                        param_sym_ids.push(pid);
+                    }
+                    for (extra_name, (_, extra_span, _, _)) in kr_map {
+                        self.emit_sema_error(
+                            format!(
+                                "parameter `{extra_name}` not named in function identifier list"
+                            ),
+                            extra_span,
+                            "add the parameter name to the K&R parameter list",
+                        );
+                    }
+                    func_ty = self.types.func_type(func_ty, param_tys, false);
+                }
+                DerivedDecl::IdentList(names) => {
+                    let params = vec![CTypeArena::INT; names.len()];
+                    func_ty = self.types.func_type(func_ty, params, false);
+                }
+            }
+        }
+
+        // Define/merge the function symbol directly in file scope.
+        let sym_id = self.define_or_merge_symbol_at_file_scope(SymbolInfo {
             id: SymbolId(0),
-            name: name.clone(),
+            name,
             kind: SymbolKind::Func,
             ty: func_ty,
             storage,
@@ -1900,77 +2517,15 @@ impl<'a> Sema<'a> {
         if let Some(slot) = self.decl_symbols.get_mut(fdef.decl_id) {
             *slot = Some(sym_id);
         }
+        self.param_symbols
+            .insert(fdef.decl_id as u32, param_sym_ids.clone());
+        self.current_fn_params = param_sym_ids;
 
         let ret_ty = match self.types.get(func_ty).kind.clone() {
             CTypeKind::Func { ret, .. } => ret,
             _ => CTypeArena::INT,
         };
-
-        let prev_ret = self.current_ret_type.replace(ret_ty);
-        let prev_main = self.current_fn_is_main;
-        let prev_params = std::mem::take(&mut self.current_fn_params);
-        let prev_locals = std::mem::take(&mut self.current_fn_locals);
-        let prev_in_fn = self.in_function;
-        self.current_fn_is_main = name == "main";
-        self.in_function = true;
-
-        self.sym_scopes.push();
-        self.tag_scopes.push();
-
-        // Bind ANSI parameters (if present).
-        if let Some(DerivedDecl::Func(plist)) = fdef
-            .declarator
-            .derived
-            .iter()
-            .find(|d| matches!(d, DerivedDecl::Func(_)))
-        {
-            for p in &plist.params {
-                let (pb, _) = self.resolve_decl_specs(&p.specs, false);
-                let pty = self.resolve_declarator_type(pb, p.declarator.as_ref(), true);
-                let mut pattrs = AttrInfo::default();
-                Self::merge_attr_info(&mut pattrs, self.parse_attrs(&p.specs.attrs));
-                Self::merge_attr_info(&mut pattrs, self.parse_attrs(&p.attrs));
-                if let Some(d) = &p.declarator {
-                    Self::merge_attr_info(&mut pattrs, self.parse_attrs(&d.attrs));
-                    if let Some(pname) = &d.name {
-                        let pid = self.alloc_symbol(SymbolInfo {
-                            id: SymbolId(0),
-                            name: pname.clone(),
-                            kind: SymbolKind::Param,
-                            ty: pty,
-                            storage: SymbolStorage::Auto,
-                            is_file_scope: false,
-                            is_defined: true,
-                            is_tentative: false,
-                            is_inline: false,
-                            is_gnu_inline: false,
-                            is_noreturn: false,
-                            is_thread_local: false,
-                            is_weak: false,
-                            is_used: false,
-                            is_unused: pattrs.unused,
-                            is_constructor: false,
-                            is_destructor: false,
-                            visibility: Visibility::Default,
-                            section: None,
-                            alias_target: None,
-                            cleanup_fn: None,
-                            asm_label: None,
-                            min_align: 0,
-                            const_val: None,
-                            referenced: false,
-                            span: d.span.clone(),
-                        });
-                        self.sym_scopes.define(pname.clone(), pid);
-                        self.current_fn_params.push(pid);
-                    }
-                }
-            }
-        }
-        // Bind K&R parameter declarations if any.
-        for kr in &fdef.kr_decls {
-            self.check_declaration(kr, false);
-        }
+        self.current_ret_type = Some(ret_ty);
 
         let errs_before = self.diags.error_count();
         self.check_stmt(&fdef.body, false);
@@ -1995,7 +2550,12 @@ impl<'a> Sema<'a> {
             let params = self.current_fn_params.clone();
             for pid in params {
                 let sym = &self.symbols[pid.0 as usize];
-                if !sym.referenced && !sym.is_unused && !sym.name.starts_with('_') {
+                if !sym.referenced
+                    && !sym.is_unused
+                    && !sym.is_used
+                    && !sym.name.is_empty()
+                    && !sym.name.starts_with('_')
+                {
                     let msg = format!("unused parameter `{}`", sym.name);
                     let span = sym.span.clone();
                     self.emit_warning(
@@ -2012,6 +2572,8 @@ impl<'a> Sema<'a> {
             let sym = &self.symbols[lid.0 as usize];
             if !sym.referenced
                 && !sym.is_unused
+                && !sym.is_used
+                && sym.storage != SymbolStorage::Extern
                 && sym.cleanup_fn.is_none()
                 && !sym.name.starts_with('_')
             {
@@ -2027,12 +2589,40 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn check_stmt(&mut self, stmt: &Stmt, open_scope: bool) {
+    fn stmt_span(stmt: &Stmt) -> &SourceSpan {
         match stmt {
-            Stmt::Compound(items, span) => {
-                if !self.enter_depth(span) {
-                    return;
-                }
+            Stmt::Compound(_, s)
+            | Stmt::Expr(_, s)
+            | Stmt::If { span: s, .. }
+            | Stmt::Switch { span: s, .. }
+            | Stmt::While { span: s, .. }
+            | Stmt::DoWhile { span: s, .. }
+            | Stmt::For { span: s, .. }
+            | Stmt::Goto(_, s)
+            | Stmt::GotoExpr(_, s)
+            | Stmt::Continue(s)
+            | Stmt::Break(s)
+            | Stmt::Return(_, s)
+            | Stmt::Label(_, _, _, s)
+            | Stmt::Case { span: s, .. }
+            | Stmt::Default(_, s)
+            | Stmt::Error(s) => s,
+            Stmt::Decl(d) => &d.span,
+            Stmt::Asm(a) => &a.span,
+        }
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt, open_scope: bool) {
+        if !self.enter_depth(Self::stmt_span(stmt)) {
+            return;
+        }
+        self.check_stmt_inner(stmt, open_scope);
+        self.leave_depth();
+    }
+
+    fn check_stmt_inner(&mut self, stmt: &Stmt, open_scope: bool) {
+        match stmt {
+            Stmt::Compound(items, _) => {
                 if open_scope {
                     self.sym_scopes.push();
                     self.tag_scopes.push();
@@ -2048,7 +2638,6 @@ impl<'a> Sema<'a> {
                     self.tag_scopes.pop();
                     self.sym_scopes.pop();
                 }
-                self.leave_depth();
             }
             Stmt::Decl(d) => self.check_declaration(d, false),
             Stmt::Expr(opt, _) => {
@@ -2124,7 +2713,10 @@ impl<'a> Sema<'a> {
                     Some(e) => {
                         let et = self.check_expr_decayed(e);
                         if ret_is_void {
-                            if !matches!(self.types.get(et).kind, CTypeKind::Error) {
+                            let et_is_void = matches!(self.types.get(et).kind, CTypeKind::Void);
+                            if !matches!(self.types.get(et).kind, CTypeKind::Error)
+                                && !(self.config.standard.is_gnu() && et_is_void)
+                            {
                                 self.emit_type_error(
                                     "void function must not return a value",
                                     span.clone(),
@@ -2215,30 +2807,8 @@ impl<'a> Sema<'a> {
     fn check_expr_inner(&mut self, expr: &Expr) -> TypeId {
         match &expr.kind {
             ExprKind::Error => CTypeArena::ERROR,
-            ExprKind::Ident(name) => self.resolve_ident_expr(name, &expr.span),
-            ExprKind::Int(lit) => {
-                if lit.unsigned {
-                    if lit.long_count >= 2 {
-                        CTypeArena::ULLONG
-                    } else if lit.long_count == 1 {
-                        CTypeArena::ULONG
-                    } else {
-                        CTypeArena::UINT
-                    }
-                } else if lit.long_count >= 2 {
-                    CTypeArena::LLONG
-                } else if lit.long_count == 1 {
-                    CTypeArena::LONG
-                } else if lit.value <= i32::MAX as u128 {
-                    CTypeArena::INT
-                } else if lit.value <= u32::MAX as u128 {
-                    CTypeArena::UINT
-                } else if lit.value <= i64::MAX as u128 {
-                    CTypeArena::LLONG
-                } else {
-                    CTypeArena::ULLONG
-                }
-            }
+            ExprKind::Ident(name) => self.resolve_ident_expr(name, expr),
+            ExprKind::Int(lit) => self.int_lit_type(lit),
             ExprKind::Float(lit) => match lit.suffix {
                 crate::c_v2::FloatSuffix::Float | crate::c_v2::FloatSuffix::Float32 => {
                     CTypeArena::FLOAT
@@ -2254,7 +2824,7 @@ impl<'a> Sema<'a> {
                 _ => CTypeArena::INT,
             },
             ExprKind::Str(parts) => {
-                let len: u64 = parts.iter().map(|s| s.bytes.len() as u64).sum::<u64>() + 1;
+                let len = string_code_unit_count(parts) + 1;
                 let elem = match parts.first().map(|p| p.prefix) {
                     Some(crate::c_v2::StringPrefix::L) => self.types.wchar_type(),
                     Some(crate::c_v2::StringPrefix::U16) => CTypeArena::USHORT,
@@ -2283,7 +2853,10 @@ impl<'a> Sema<'a> {
                 let _ = self.check_expr_decayed(cond);
                 let lt = match then_expr {
                     Some(t) => self.check_expr_decayed(t),
-                    None => self.expr_type_or_check(cond),
+                    None => {
+                        let ct = self.expr_type_or_check(cond);
+                        self.types.decay(ct)
+                    }
                 };
                 let rt = self.check_expr_decayed(else_expr);
                 self.merge_cond_types(lt, rt)
@@ -2327,30 +2900,34 @@ impl<'a> Sema<'a> {
                 }
             }
             ExprKind::SizeofExpr(inner) => {
-                let _ = self.check_expr_raw(inner);
-                if let Some(v) = self.eval_const_expr(expr) {
-                    self.const_values.insert(expr.expr_id as u32, v);
+                let ty = self.check_expr_raw(inner);
+                if let Some(sz) = self.sizeof_for_expr(ty) {
+                    self.const_values
+                        .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(sz)));
                 }
                 self.size_t_type()
             }
             ExprKind::SizeofType(tn) => {
-                let _ = self.resolve_type_name(tn);
-                if let Some(v) = self.eval_const_expr(expr) {
-                    self.const_values.insert(expr.expr_id as u32, v);
+                let ty = self.resolve_type_name(tn);
+                if let Some(sz) = self.sizeof_for_expr(ty) {
+                    self.const_values
+                        .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(sz)));
                 }
                 self.size_t_type()
             }
             ExprKind::AlignofExpr(inner) => {
-                let _ = self.check_expr_raw(inner);
-                if let Some(v) = self.eval_const_expr(expr) {
-                    self.const_values.insert(expr.expr_id as u32, v);
+                let ty = self.check_expr_raw(inner);
+                if let Some(al) = self.alignof_for_expr(ty) {
+                    self.const_values
+                        .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(al)));
                 }
                 self.size_t_type()
             }
             ExprKind::AlignofType(tn) => {
-                let _ = self.resolve_type_name(tn);
-                if let Some(v) = self.eval_const_expr(expr) {
-                    self.const_values.insert(expr.expr_id as u32, v);
+                let ty = self.resolve_type_name(tn);
+                if let Some(al) = self.alignof_for_expr(ty) {
+                    self.const_values
+                        .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(al)));
                 }
                 self.size_t_type()
             }
@@ -2367,12 +2944,7 @@ impl<'a> Sema<'a> {
                         BlockItem::Decl(d) => self.check_declaration(d, false),
                         BlockItem::StaticAssert(sa) => self.check_static_assert(sa),
                         BlockItem::Stmt(s) => {
-                            if let Stmt::Expr(Some(e), _) = s {
-                                last_ty = self.check_expr_raw(e);
-                            } else {
-                                self.check_stmt(s, true);
-                                last_ty = CTypeArena::VOID;
-                            }
+                            last_ty = self.check_stmt_expr_item(s);
                         }
                     }
                 }
@@ -2385,13 +2957,7 @@ impl<'a> Sema<'a> {
                 self.resolve_type_name(tn)
             }
             ExprKind::Offsetof(tn, steps) => {
-                let _ = self.resolve_type_name(tn);
-                for st in steps {
-                    if let OffsetofStep::Index(ie) = st {
-                        let _ = self.check_expr_raw(ie);
-                    }
-                }
-                if let Some(v) = self.eval_const_expr(expr) {
+                if let Some(v) = self.eval_offsetof(tn, steps, &expr.span) {
                     self.const_values.insert(expr.expr_id as u32, v);
                 }
                 self.size_t_type()
@@ -2399,20 +2965,46 @@ impl<'a> Sema<'a> {
             ExprKind::TypesCompatibleP(t1, t2) => {
                 let raw_a = self.resolve_type_name(t1);
                 let raw_b = self.resolve_type_name(t2);
-                let a = self.types.unqual(raw_a);
-                let b = self.types.unqual(raw_b);
+                let a = self.unqual_for_types_compat(raw_a);
+                let b = self.unqual_for_types_compat(raw_b);
                 let res = i128::from(self.types.types_compatible(a, b));
                 self.const_values
                     .insert(expr.expr_id as u32, ConstVal::Int(res));
                 CTypeArena::INT
             }
-            ExprKind::ChooseExpr(cond, a, b) => {
-                let cv = self.eval_const_expr(cond);
-                if cv.is_some_and(|v| v.is_nonzero()) {
-                    self.check_expr_decayed(a)
-                } else {
-                    self.check_expr_decayed(b)
+            ExprKind::ChooseExpr(cond, a, b) => match self.eval_const_expr(cond) {
+                None => {
+                    self.diags.push_boxed(bind_error(
+                        "E-C-CONST",
+                        "first argument to `__builtin_choose_expr` must be a constant expression",
+                        cond.span.clone(),
+                        "use an integer constant expression as the condition",
+                    ));
+                    CTypeArena::ERROR
                 }
+                Some(v) if v.is_nonzero() => self.check_expr_raw(a),
+                Some(_) => self.check_expr_raw(b),
+            },
+        }
+    }
+
+    fn check_stmt_expr_item(&mut self, stmt: &Stmt) -> TypeId {
+        match stmt {
+            Stmt::Expr(Some(e), _) => self.check_expr_raw(e),
+            Stmt::Label(_, _, inner, _) => self.check_stmt_expr_item(inner),
+            Stmt::Case {
+                low, high, stmt, ..
+            } => {
+                let _ = self.eval_const_expr(low);
+                if let Some(h) = high {
+                    let _ = self.eval_const_expr(h);
+                }
+                self.check_stmt_expr_item(stmt)
+            }
+            Stmt::Default(inner, _) => self.check_stmt_expr_item(inner),
+            other => {
+                self.check_stmt(other, true);
+                CTypeArena::VOID
             }
         }
     }
@@ -2425,6 +3017,118 @@ impl<'a> Sema<'a> {
         }
     }
 
+    fn int_lit_type(&self, lit: &crate::c_v2::IntLit) -> TypeId {
+        let lp64 = self.config.target.pointer_width >= 8;
+        let long_max = if lp64 {
+            i64::MAX as u128
+        } else {
+            i32::MAX as u128
+        };
+        let ulong_max = if lp64 {
+            u64::MAX as u128
+        } else {
+            u32::MAX as u128
+        };
+        let is_non_decimal = lit.raw.starts_with("0x")
+            || lit.raw.starts_with("0X")
+            || lit.raw.starts_with("0b")
+            || lit.raw.starts_with("0B")
+            || (lit.raw.starts_with('0')
+                && lit.raw.len() > 1
+                && lit.raw.as_bytes()[1].is_ascii_digit());
+        let v = lit.value;
+        if lit.unsigned {
+            if lit.long_count >= 2 {
+                if v <= u64::MAX as u128 {
+                    CTypeArena::ULLONG
+                } else {
+                    CTypeArena::UINT128
+                }
+            } else if lit.long_count == 1 {
+                if v <= ulong_max {
+                    CTypeArena::ULONG
+                } else if v <= u64::MAX as u128 {
+                    CTypeArena::ULLONG
+                } else {
+                    CTypeArena::UINT128
+                }
+            } else if v <= u32::MAX as u128 {
+                CTypeArena::UINT
+            } else if v <= ulong_max {
+                CTypeArena::ULONG
+            } else if v <= u64::MAX as u128 {
+                CTypeArena::ULLONG
+            } else {
+                CTypeArena::UINT128
+            }
+        } else if lit.long_count >= 2 {
+            if v <= i64::MAX as u128 {
+                CTypeArena::LLONG
+            } else if is_non_decimal && v <= u64::MAX as u128 {
+                CTypeArena::ULLONG
+            } else {
+                CTypeArena::INT128
+            }
+        } else if lit.long_count == 1 {
+            if v <= long_max {
+                CTypeArena::LONG
+            } else if is_non_decimal && v <= ulong_max {
+                CTypeArena::ULONG
+            } else if v <= i64::MAX as u128 {
+                CTypeArena::LLONG
+            } else if is_non_decimal && v <= u64::MAX as u128 {
+                CTypeArena::ULLONG
+            } else {
+                CTypeArena::INT128
+            }
+        } else if v <= i32::MAX as u128 {
+            CTypeArena::INT
+        } else if is_non_decimal && v <= u32::MAX as u128 {
+            CTypeArena::UINT
+        } else if v <= long_max {
+            CTypeArena::LONG
+        } else if is_non_decimal && v <= ulong_max {
+            CTypeArena::ULONG
+        } else if v <= i64::MAX as u128 {
+            CTypeArena::LLONG
+        } else if is_non_decimal && v <= u64::MAX as u128 {
+            CTypeArena::ULLONG
+        } else {
+            CTypeArena::INT128
+        }
+    }
+
+    fn char_lit_val(&self, ch: &crate::c_v2::CharLit) -> (ConstVal, TypeId) {
+        match ch.prefix {
+            crate::c_v2::StringPrefix::L => {
+                let ty = self.types.wchar_type();
+                (
+                    self.cast_const_val(ConstVal::UInt(u128::from(ch.value)), ty),
+                    ty,
+                )
+            }
+            crate::c_v2::StringPrefix::U16 => (
+                ConstVal::UInt(u128::from(ch.value & 0xffff)),
+                CTypeArena::USHORT,
+            ),
+            crate::c_v2::StringPrefix::U32 => {
+                (ConstVal::UInt(u128::from(ch.value)), CTypeArena::UINT)
+            }
+            crate::c_v2::StringPrefix::U8 => {
+                (ConstVal::Int(i128::from(ch.value & 0xff)), CTypeArena::INT)
+            }
+            crate::c_v2::StringPrefix::None => {
+                // Single-byte narrow char literal is signed when target `char` is signed (P2 #32).
+                let v = if ch.value <= 0xff && !self.config.char_unsigned {
+                    i128::from((ch.value as u8) as i8)
+                } else {
+                    i128::from(ch.value as i32)
+                };
+                (ConstVal::Int(v), CTypeArena::INT)
+            }
+        }
+    }
+
     fn expr_type_or_check(&mut self, expr: &Expr) -> TypeId {
         self.expr_types
             .get(expr.expr_id)
@@ -2433,13 +3137,14 @@ impl<'a> Sema<'a> {
             .unwrap_or_else(|| self.check_expr_decayed(expr))
     }
 
-    fn resolve_ident_expr(&mut self, name: &str, span: &SourceSpan) -> TypeId {
+    fn resolve_ident_expr(&mut self, name: &str, expr: &Expr) -> TypeId {
         if self.in_function && matches!(name, "__func__" | "__FUNCTION__" | "__PRETTY_FUNCTION__") {
             let cc = self.types.qualify(CTypeArena::CHAR, true, false, false);
             return self.types.ptr_to(cc);
         }
         if let Some(&sym_id) = self.sym_scopes.lookup(name) {
             self.symbols[sym_id.0 as usize].referenced = true;
+            self.set_expr_symbol(expr, sym_id);
             if self.poisoned_locals.contains(&sym_id) {
                 return CTypeArena::ERROR;
             }
@@ -2461,13 +3166,30 @@ impl<'a> Sema<'a> {
             suffix
         };
         self.diags
-            .push_boxed(bind_error("E-C-UNDEF", msg, span.clone(), help));
+            .push_boxed(bind_error("E-C-UNDEF", msg, expr.span.clone(), help));
         CTypeArena::ERROR
     }
 
     fn check_modifiable(&mut self, ty: TypeId, span: &SourceSpan) {
-        if matches!(self.types.get(ty).kind, CTypeKind::Error) {
-            return;
+        match self.types.get(ty).kind {
+            CTypeKind::Error => return,
+            CTypeKind::Array { .. } => {
+                self.emit_type_error(
+                    "cannot modify expression of array type",
+                    span.clone(),
+                    "arrays are not modifiable lvalues",
+                );
+                return;
+            }
+            CTypeKind::Func { .. } => {
+                self.emit_type_error(
+                    "cannot modify expression of function type",
+                    span.clone(),
+                    "functions are not modifiable lvalues",
+                );
+                return;
+            }
+            _ => {}
         }
         if self.types.get(ty).is_const {
             self.emit_type_error(
@@ -2738,7 +3460,8 @@ impl<'a> Sema<'a> {
         let win_idx = matched.or(default_idx);
         if let Some(idx) = win_idx {
             self.generic_selected.insert(expr_id as u32, idx);
-            self.check_expr_decayed(&assocs[idx].expr)
+            // Preserve lvalue, const, and array types per C11 §6.5.1.1 (P1 #13).
+            self.check_expr_raw(&assocs[idx].expr)
         } else {
             self.emit_type_error(
                 "controlling expression type not compatible with any `_Generic` association",
@@ -2754,55 +3477,96 @@ impl<'a> Sema<'a> {
     // ========================================================================
 
     fn eval_const_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
+        self.eval_const_typed(expr).map(|(v, _)| v)
+    }
+
+    fn eval_const_typed(&mut self, expr: &Expr) -> Option<(ConstVal, TypeId)> {
         if !self.enter_depth(&expr.span) {
             return None;
         }
         let res = self.eval_const_inner(expr);
         self.leave_depth();
-        if let Some(val) = res {
+        if let Some((val, ty)) = res {
             self.const_values.insert(expr.expr_id as u32, val);
+            self.set_expr_type(expr, ty);
         }
         res
     }
 
-    fn eval_const_inner(&mut self, expr: &Expr) -> Option<ConstVal> {
+    fn eval_const_inner(&mut self, expr: &Expr) -> Option<(ConstVal, TypeId)> {
         match &expr.kind {
             ExprKind::Int(lit) => {
-                if lit.unsigned {
-                    Some(ConstVal::UInt(lit.value))
-                } else {
-                    Some(ConstVal::Int(lit.value as i128))
-                }
+                let ty = self.int_lit_type(lit);
+                let val = self.cast_const_val(ConstVal::UInt(lit.value), ty);
+                Some((val, ty))
             }
-            ExprKind::Char(ch) => Some(ConstVal::Int(i128::from(ch.value as i32))),
-            ExprKind::Bool(b) => Some(ConstVal::Int(i128::from(*b))),
-            ExprKind::Nullptr => Some(ConstVal::Int(0)),
-            ExprKind::Float(f) => Some(ConstVal::Float(f.value)),
-            ExprKind::Paren(inner) => self.eval_const_expr(inner),
+            ExprKind::Char(ch) => Some(self.char_lit_val(ch)),
+            ExprKind::Bool(b) => Some((ConstVal::Int(i128::from(*b)), CTypeArena::BOOL)),
+            ExprKind::Nullptr => Some((ConstVal::Int(0), CTypeArena::VOID_PTR)),
+            ExprKind::Float(f) => {
+                let ty = match f.suffix {
+                    crate::c_v2::FloatSuffix::Float | crate::c_v2::FloatSuffix::Float32 => {
+                        CTypeArena::FLOAT
+                    }
+                    crate::c_v2::FloatSuffix::LongDouble => CTypeArena::LONG_DOUBLE,
+                    crate::c_v2::FloatSuffix::Float128 => CTypeArena::FLOAT128,
+                    _ => CTypeArena::DOUBLE,
+                };
+                Some((ConstVal::Float(f.value), ty))
+            }
+            ExprKind::Paren(inner) => self.eval_const_typed(inner),
             ExprKind::Ident(name) => {
                 let sym_id = self.sym_scopes.lookup(name).copied()?;
+                self.set_expr_symbol(expr, sym_id);
                 let sym = &self.symbols[sym_id.0 as usize];
                 if sym.kind == SymbolKind::EnumConst {
-                    sym.const_val.map(ConstVal::Int)
+                    let ty = sym.ty;
+                    let raw = sym.const_val?;
+                    Some((self.cast_const_val(ConstVal::Int(raw), ty), ty))
                 } else {
                     None
                 }
             }
             ExprKind::Unary(op, inner) => {
-                let v = self.eval_const_expr(inner)?;
+                let (v, ty) = self.eval_const_typed(inner)?;
                 match op {
-                    UnaryOp::Plus => Some(v),
-                    UnaryOp::Minus => match v {
-                        ConstVal::Int(i) => Some(ConstVal::Int(i.wrapping_neg())),
-                        ConstVal::UInt(u) => Some(ConstVal::UInt(u.wrapping_neg())),
-                        ConstVal::Float(f) => Some(ConstVal::Float(-f)),
-                    },
-                    UnaryOp::BitNot => Some(match v {
-                        ConstVal::Int(i) => ConstVal::Int(!i),
-                        ConstVal::UInt(u) => ConstVal::UInt(!u),
-                        ConstVal::Float(_) => return None,
-                    }),
-                    UnaryOp::LogNot => Some(ConstVal::Int(i128::from(!v.is_nonzero()))),
+                    UnaryOp::Plus => {
+                        let pty = if self.types.is_int(ty) {
+                            self.types.int_promote(ty)
+                        } else {
+                            ty
+                        };
+                        Some((self.cast_const_val(v, pty), pty))
+                    }
+                    UnaryOp::Minus => {
+                        if self.types.is_float(ty) {
+                            return Some((ConstVal::Float(-v.as_f64()), ty));
+                        }
+                        let pty = self.types.int_promote(ty);
+                        let cv = self.cast_const_val(v, pty);
+                        let neg = match cv {
+                            ConstVal::Int(i) => ConstVal::Int(i.wrapping_neg()),
+                            ConstVal::UInt(u) => ConstVal::UInt(u.wrapping_neg()),
+                            ConstVal::Float(f) => ConstVal::Float(-f),
+                        };
+                        Some((self.cast_const_val(neg, pty), pty))
+                    }
+                    UnaryOp::BitNot => {
+                        if !self.types.is_int(ty) {
+                            return None;
+                        }
+                        let pty = self.types.int_promote(ty);
+                        let cv = self.cast_const_val(v, pty);
+                        let inv = match cv {
+                            ConstVal::Int(i) => ConstVal::Int(!i),
+                            ConstVal::UInt(u) => ConstVal::UInt(!u),
+                            ConstVal::Float(_) => return None,
+                        };
+                        Some((self.cast_const_val(inv, pty), pty))
+                    }
+                    UnaryOp::LogNot => {
+                        Some((ConstVal::Int(i128::from(!v.is_nonzero())), CTypeArena::INT))
+                    }
                     _ => None,
                 }
             }
@@ -2812,56 +3576,68 @@ impl<'a> Sema<'a> {
                 then_expr,
                 else_expr,
             } => {
-                let c = self.eval_const_expr(cond)?;
+                let (c, ct) = self.eval_const_typed(cond)?;
                 if c.is_nonzero() {
                     match then_expr {
-                        Some(t) => self.eval_const_expr(t),
-                        None => Some(c),
+                        Some(t) => self.eval_const_typed(t),
+                        None => Some((c, self.types.decay(ct))),
                     }
                 } else {
-                    self.eval_const_expr(else_expr)
+                    self.eval_const_typed(else_expr)
                 }
             }
-            ExprKind::Comma(_, b) => self.eval_const_expr(b),
+            ExprKind::Comma(_, b) => self.eval_const_typed(b),
             ExprKind::Cast(tn, inner) => {
-                let val = self.eval_const_expr(inner)?;
-                let ty = self.resolve_type_name(tn);
-                Some(self.cast_const_val(val, ty))
+                let (val, _) = self.eval_const_typed(inner)?;
+                let raw_ty = self.resolve_type_name(tn);
+                let ty = self.types.unqual(raw_ty);
+                Some((self.cast_const_val(val, ty), ty))
             }
             ExprKind::SizeofType(tn) => {
                 let ty = self.resolve_type_name(tn);
-                self.types.sizeof(ty).map(|s| ConstVal::UInt(u128::from(s)))
+                let sz_ty = self.size_t_type();
+                self.sizeof_for_expr(ty)
+                    .map(|s| (ConstVal::UInt(u128::from(s)), sz_ty))
             }
             ExprKind::SizeofExpr(inner) => {
                 let ty = self.check_expr_raw(inner);
-                self.types.sizeof(ty).map(|s| ConstVal::UInt(u128::from(s)))
+                let sz_ty = self.size_t_type();
+                self.sizeof_for_expr(ty)
+                    .map(|s| (ConstVal::UInt(u128::from(s)), sz_ty))
             }
             ExprKind::AlignofType(tn) => {
                 let ty = self.resolve_type_name(tn);
-                self.types
-                    .alignof(ty)
-                    .map(|a| ConstVal::UInt(u128::from(a)))
+                let sz_ty = self.size_t_type();
+                self.alignof_for_expr(ty)
+                    .map(|a| (ConstVal::UInt(u128::from(a)), sz_ty))
             }
             ExprKind::AlignofExpr(inner) => {
                 let ty = self.check_expr_raw(inner);
-                self.types
-                    .alignof(ty)
-                    .map(|a| ConstVal::UInt(u128::from(a)))
+                let sz_ty = self.size_t_type();
+                self.alignof_for_expr(ty)
+                    .map(|a| (ConstVal::UInt(u128::from(a)), sz_ty))
             }
-            ExprKind::Offsetof(tn, steps) => self.eval_offsetof(tn, steps),
+            ExprKind::Offsetof(tn, steps) => {
+                let sz_ty = self.size_t_type();
+                self.eval_offsetof(tn, steps, &expr.span)
+                    .map(|v| (v, sz_ty))
+            }
             ExprKind::TypesCompatibleP(t1, t2) => {
                 let raw_a = self.resolve_type_name(t1);
                 let raw_b = self.resolve_type_name(t2);
-                let a = self.types.unqual(raw_a);
-                let b = self.types.unqual(raw_b);
-                Some(ConstVal::Int(i128::from(self.types.types_compatible(a, b))))
+                let a = self.unqual_for_types_compat(raw_a);
+                let b = self.unqual_for_types_compat(raw_b);
+                Some((
+                    ConstVal::Int(i128::from(self.types.types_compatible(a, b))),
+                    CTypeArena::INT,
+                ))
             }
             ExprKind::ChooseExpr(cond, a, b) => {
-                let c = self.eval_const_expr(cond)?;
+                let (c, _) = self.eval_const_typed(cond)?;
                 if c.is_nonzero() {
-                    self.eval_const_expr(a)
+                    self.eval_const_typed(a)
                 } else {
-                    self.eval_const_expr(b)
+                    self.eval_const_typed(b)
                 }
             }
             ExprKind::Generic {
@@ -2885,7 +3661,7 @@ impl<'a> Sema<'a> {
                 }
                 let win_idx = matched.or(default_idx)?;
                 self.generic_selected.insert(expr.expr_id as u32, win_idx);
-                self.eval_const_expr(&assocs[win_idx].expr)
+                self.eval_const_typed(&assocs[win_idx].expr)
             }
             ExprKind::Call(callee, args) => {
                 if let ExprKind::Ident(name) = &callee.kind {
@@ -2898,145 +3674,214 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn eval_const_binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Option<ConstVal> {
-        let lv = self.eval_const_expr(lhs)?;
+    fn eval_const_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        rhs: &Expr,
+    ) -> Option<(ConstVal, TypeId)> {
+        let (lv, lt) = self.eval_const_typed(lhs)?;
         // Short-circuit logical operators before evaluating rhs.
         if op == BinaryOp::LogAnd {
             return if !lv.is_nonzero() {
-                Some(ConstVal::Int(0))
+                Some((ConstVal::Int(0), CTypeArena::INT))
             } else {
-                let rv = self.eval_const_expr(rhs)?;
-                Some(ConstVal::Int(i128::from(rv.is_nonzero())))
+                let (rv, _) = self.eval_const_typed(rhs)?;
+                Some((ConstVal::Int(i128::from(rv.is_nonzero())), CTypeArena::INT))
             };
         }
         if op == BinaryOp::LogOr {
             return if lv.is_nonzero() {
-                Some(ConstVal::Int(1))
+                Some((ConstVal::Int(1), CTypeArena::INT))
             } else {
-                let rv = self.eval_const_expr(rhs)?;
-                Some(ConstVal::Int(i128::from(rv.is_nonzero())))
+                let (rv, _) = self.eval_const_typed(rhs)?;
+                Some((ConstVal::Int(i128::from(rv.is_nonzero())), CTypeArena::INT))
             };
         }
-        let rv = self.eval_const_expr(rhs)?;
+        let (rv, rt) = self.eval_const_typed(rhs)?;
 
-        if matches!(lv, ConstVal::Float(_)) || matches!(rv, ConstVal::Float(_)) {
+        // Shifts use only the promoted left operand type (C11 §6.5.7p3).
+        if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+            if !self.types.is_int(lt) || !self.types.is_int(rt) {
+                return None;
+            }
+            let res_ty = self.types.int_promote(lt);
+            let bits = self.types.int_bit_width(res_ty);
+            let is_signed = self.types.is_signed_int(res_ty);
+            let lv_c = self.cast_const_val(lv, res_ty);
+            let ru = rv.as_u128()?;
+            let val = match op {
+                BinaryOp::Shl => {
+                    if ru >= u128::from(bits) {
+                        if is_signed {
+                            ConstVal::Int(0)
+                        } else {
+                            ConstVal::UInt(0)
+                        }
+                    } else {
+                        let sh = ru as u32;
+                        let raw = lv_c.as_u128()?.wrapping_shl(sh);
+                        self.cast_const_val(ConstVal::UInt(raw), res_ty)
+                    }
+                }
+                BinaryOp::Shr => {
+                    if ru >= u128::from(bits) {
+                        if is_signed && lv_c.as_i128()? < 0 {
+                            ConstVal::Int(-1)
+                        } else if is_signed {
+                            ConstVal::Int(0)
+                        } else {
+                            ConstVal::UInt(0)
+                        }
+                    } else {
+                        let sh = ru as u32;
+                        if is_signed {
+                            let li = lv_c.as_i128()?;
+                            self.cast_const_val(ConstVal::Int(li >> sh), res_ty)
+                        } else {
+                            let lu = lv_c.as_u128()?;
+                            self.cast_const_val(ConstVal::UInt(lu >> sh), res_ty)
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            };
+            return Some((val, res_ty));
+        }
+
+        let common_ty = self.types.usual_arith(lt, rt);
+        if self.types.is_float(common_ty)
+            || matches!(lv, ConstVal::Float(_))
+            || matches!(rv, ConstVal::Float(_))
+        {
             let a = lv.as_f64();
             let b = rv.as_f64();
             return Some(match op {
-                BinaryOp::Add => ConstVal::Float(a + b),
-                BinaryOp::Sub => ConstVal::Float(a - b),
-                BinaryOp::Mul => ConstVal::Float(a * b),
-                BinaryOp::Div => ConstVal::Float(a / b),
-                BinaryOp::Lt => ConstVal::Int(i128::from(a < b)),
-                BinaryOp::Gt => ConstVal::Int(i128::from(a > b)),
-                BinaryOp::Le => ConstVal::Int(i128::from(a <= b)),
-                BinaryOp::Ge => ConstVal::Int(i128::from(a >= b)),
-                BinaryOp::Eq => ConstVal::Int(i128::from(a == b)),
-                BinaryOp::Ne => ConstVal::Int(i128::from(a != b)),
+                BinaryOp::Add => (ConstVal::Float(a + b), common_ty),
+                BinaryOp::Sub => (ConstVal::Float(a - b), common_ty),
+                BinaryOp::Mul => (ConstVal::Float(a * b), common_ty),
+                BinaryOp::Div => (ConstVal::Float(a / b), common_ty),
+                BinaryOp::Lt => (ConstVal::Int(i128::from(a < b)), CTypeArena::INT),
+                BinaryOp::Gt => (ConstVal::Int(i128::from(a > b)), CTypeArena::INT),
+                BinaryOp::Le => (ConstVal::Int(i128::from(a <= b)), CTypeArena::INT),
+                BinaryOp::Ge => (ConstVal::Int(i128::from(a >= b)), CTypeArena::INT),
+                BinaryOp::Eq => (ConstVal::Int(i128::from(a == b)), CTypeArena::INT),
+                BinaryOp::Ne => (ConstVal::Int(i128::from(a != b)), CTypeArena::INT),
                 _ => return None,
             });
         }
 
-        let is_unsigned = matches!(lv, ConstVal::UInt(_)) || matches!(rv, ConstVal::UInt(_));
-        let li = lv.as_i128()?;
-        let ri = rv.as_i128()?;
-        let lu = lv.as_u128()?;
-        let ru = rv.as_u128()?;
+        let bits = self.types.int_bit_width(common_ty);
+        let is_signed = self.types.is_signed_int(common_ty);
+        let lv_c = self.cast_const_val(lv, common_ty);
+        let rv_c = self.cast_const_val(rv, common_ty);
+        let li = lv_c.as_i128()?;
+        let ri = rv_c.as_i128()?;
+        let lu = lv_c.as_u128()?;
+        let ru = rv_c.as_u128()?;
+        let min_signed = if bits >= 128 {
+            i128::MIN
+        } else {
+            -(1i128 << (bits - 1))
+        };
 
         Some(match op {
             BinaryOp::Add => {
-                if is_unsigned {
-                    ConstVal::UInt(lu.wrapping_add(ru))
-                } else {
-                    ConstVal::Int(li.wrapping_add(ri))
-                }
+                let raw = lu.wrapping_add(ru);
+                (
+                    self.cast_const_val(ConstVal::UInt(raw), common_ty),
+                    common_ty,
+                )
             }
             BinaryOp::Sub => {
-                if is_unsigned {
-                    ConstVal::UInt(lu.wrapping_sub(ru))
-                } else {
-                    ConstVal::Int(li.wrapping_sub(ri))
-                }
+                let raw = lu.wrapping_sub(ru);
+                (
+                    self.cast_const_val(ConstVal::UInt(raw), common_ty),
+                    common_ty,
+                )
             }
             BinaryOp::Mul => {
-                if is_unsigned {
-                    ConstVal::UInt(lu.wrapping_mul(ru))
-                } else {
-                    ConstVal::Int(li.wrapping_mul(ri))
-                }
+                let raw = lu.wrapping_mul(ru);
+                (
+                    self.cast_const_val(ConstVal::UInt(raw), common_ty),
+                    common_ty,
+                )
             }
             BinaryOp::Div => {
                 if ru == 0 {
                     return None;
                 }
-                if is_unsigned {
-                    ConstVal::UInt(lu / ru)
+                if is_signed {
+                    if li == min_signed && ri == -1 {
+                        return None;
+                    }
+                    (
+                        self.cast_const_val(ConstVal::Int(li / ri), common_ty),
+                        common_ty,
+                    )
                 } else {
-                    ConstVal::Int(li.wrapping_div(ri))
+                    (
+                        self.cast_const_val(ConstVal::UInt(lu / ru), common_ty),
+                        common_ty,
+                    )
                 }
             }
             BinaryOp::Rem => {
                 if ru == 0 {
                     return None;
                 }
-                if is_unsigned {
-                    ConstVal::UInt(lu % ru)
+                if is_signed {
+                    if li == min_signed && ri == -1 {
+                        return Some((ConstVal::Int(0), common_ty));
+                    }
+                    (
+                        self.cast_const_val(ConstVal::Int(li % ri), common_ty),
+                        common_ty,
+                    )
                 } else {
-                    ConstVal::Int(li.wrapping_rem(ri))
+                    (
+                        self.cast_const_val(ConstVal::UInt(lu % ru), common_ty),
+                        common_ty,
+                    )
                 }
             }
-            BinaryOp::Shl => {
-                let sh = (ru & 127) as u32;
-                if is_unsigned {
-                    ConstVal::UInt(lu.wrapping_shl(sh))
-                } else {
-                    ConstVal::Int(li.wrapping_shl(sh))
-                }
-            }
-            BinaryOp::Shr => {
-                let sh = (ru & 127) as u32;
-                if is_unsigned {
-                    ConstVal::UInt(lu.wrapping_shr(sh))
-                } else {
-                    ConstVal::Int(li.wrapping_shr(sh))
-                }
-            }
-            BinaryOp::BitAnd => {
-                if is_unsigned {
-                    ConstVal::UInt(lu & ru)
-                } else {
-                    ConstVal::Int(li & ri)
-                }
-            }
-            BinaryOp::BitXor => {
-                if is_unsigned {
-                    ConstVal::UInt(lu ^ ru)
-                } else {
-                    ConstVal::Int(li ^ ri)
-                }
-            }
-            BinaryOp::BitOr => {
-                if is_unsigned {
-                    ConstVal::UInt(lu | ru)
-                } else {
-                    ConstVal::Int(li | ri)
-                }
-            }
-            BinaryOp::Lt => ConstVal::Int(i128::from(if is_unsigned { lu < ru } else { li < ri })),
-            BinaryOp::Gt => ConstVal::Int(i128::from(if is_unsigned { lu > ru } else { li > ri })),
-            BinaryOp::Le => {
-                ConstVal::Int(i128::from(if is_unsigned { lu <= ru } else { li <= ri }))
-            }
-            BinaryOp::Ge => {
-                ConstVal::Int(i128::from(if is_unsigned { lu >= ru } else { li >= ri }))
-            }
-            BinaryOp::Eq => {
-                ConstVal::Int(i128::from(if is_unsigned { lu == ru } else { li == ri }))
-            }
-            BinaryOp::Ne => {
-                ConstVal::Int(i128::from(if is_unsigned { lu != ru } else { li != ri }))
-            }
-            BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
+            BinaryOp::BitAnd => (
+                self.cast_const_val(ConstVal::UInt(lu & ru), common_ty),
+                common_ty,
+            ),
+            BinaryOp::BitXor => (
+                self.cast_const_val(ConstVal::UInt(lu ^ ru), common_ty),
+                common_ty,
+            ),
+            BinaryOp::BitOr => (
+                self.cast_const_val(ConstVal::UInt(lu | ru), common_ty),
+                common_ty,
+            ),
+            BinaryOp::Lt => (
+                ConstVal::Int(i128::from(if is_signed { li < ri } else { lu < ru })),
+                CTypeArena::INT,
+            ),
+            BinaryOp::Gt => (
+                ConstVal::Int(i128::from(if is_signed { li > ri } else { lu > ru })),
+                CTypeArena::INT,
+            ),
+            BinaryOp::Le => (
+                ConstVal::Int(i128::from(if is_signed { li <= ri } else { lu <= ru })),
+                CTypeArena::INT,
+            ),
+            BinaryOp::Ge => (
+                ConstVal::Int(i128::from(if is_signed { li >= ri } else { lu >= ru })),
+                CTypeArena::INT,
+            ),
+            BinaryOp::Eq => (
+                ConstVal::Int(i128::from(if is_signed { li == ri } else { lu == ru })),
+                CTypeArena::INT,
+            ),
+            BinaryOp::Ne => (
+                ConstVal::Int(i128::from(if is_signed { li != ri } else { lu != ru })),
+                CTypeArena::INT,
+            ),
+            BinaryOp::Shl | BinaryOp::Shr | BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
         })
     }
 
@@ -3049,7 +3894,7 @@ impl<'a> Sema<'a> {
             return ConstVal::Float(val.as_f64());
         }
         if self.types.is_int(ty) || self.types.is_ptr(ty) {
-            let bits = self.types.sizeof(ty).unwrap_or(8).min(16) * 8;
+            let bits = self.types.int_bit_width(ty);
             let raw = match val {
                 ConstVal::Int(i) => i as u128,
                 ConstVal::UInt(u) => u,
@@ -3064,11 +3909,7 @@ impl<'a> Sema<'a> {
             if self.types.is_ptr(ty) || !self.types.is_signed_int(ty) {
                 return ConstVal::UInt(masked);
             }
-            let sign_bit = if bits >= 128 {
-                1u128 << 127
-            } else {
-                1u128 << (bits - 1)
-            };
+            let sign_bit = 1u128 << (bits - 1);
             let signed = if (masked & sign_bit) != 0 && bits < 128 {
                 (masked | !mask) as i128
             } else {
@@ -3079,7 +3920,12 @@ impl<'a> Sema<'a> {
         val
     }
 
-    fn eval_offsetof(&mut self, tn: &TypeName, steps: &[OffsetofStep]) -> Option<ConstVal> {
+    fn eval_offsetof(
+        &mut self,
+        tn: &TypeName,
+        steps: &[OffsetofStep],
+        span: &SourceSpan,
+    ) -> Option<ConstVal> {
         let mut cur_ty = self.resolve_type_name(tn);
         let mut offset: u64 = 0;
         for step in steps {
@@ -3089,6 +3935,14 @@ impl<'a> Sema<'a> {
                         return None;
                     };
                     let found = self.types.lookup_field(rid, name)?;
+                    if found.bit_width.is_some() {
+                        self.emit_type_error(
+                            format!("cannot compute offset of bit-field `{name}`"),
+                            span.clone(),
+                            "`offsetof` cannot be applied to bit-field members",
+                        );
+                        return None;
+                    }
                     offset = offset.checked_add(found.byte_offset)?;
                     cur_ty = found.ty;
                 }
@@ -3106,78 +3960,251 @@ impl<'a> Sema<'a> {
         Some(ConstVal::UInt(u128::from(offset)))
     }
 
-    fn eval_builtin_const_call(&mut self, name: &str, args: &[Expr]) -> Option<ConstVal> {
+    fn eval_builtin_const_call(&mut self, name: &str, args: &[Expr]) -> Option<(ConstVal, TypeId)> {
+        let long_is_64 = self.config.target.pointer_width >= 8;
         match name {
             "__builtin_constant_p" => {
                 let is_const = args
                     .first()
                     .is_some_and(|e| self.eval_const_expr(e).is_some());
-                Some(ConstVal::Int(i128::from(is_const)))
+                Some((ConstVal::Int(i128::from(is_const)), CTypeArena::INT))
             }
-            "__builtin_expect" => self.eval_const_expr(args.first()?),
+            "__builtin_expect" => self.eval_const_typed(args.first()?),
             "__builtin_clz" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u32;
-                (v != 0).then(|| ConstVal::Int(i128::from(v.leading_zeros())))
+                (v != 0).then(|| {
+                    (
+                        ConstVal::Int(i128::from(v.leading_zeros())),
+                        CTypeArena::INT,
+                    )
+                })
             }
-            "__builtin_clzl" | "__builtin_clzll" => {
+            "__builtin_clzl" => {
+                let raw = self.eval_const_expr(args.first()?)?.as_u128()?;
+                if long_is_64 {
+                    let v = raw as u64;
+                    (v != 0).then(|| {
+                        (
+                            ConstVal::Int(i128::from(v.leading_zeros())),
+                            CTypeArena::INT,
+                        )
+                    })
+                } else {
+                    let v = raw as u32;
+                    (v != 0).then(|| {
+                        (
+                            ConstVal::Int(i128::from(v.leading_zeros())),
+                            CTypeArena::INT,
+                        )
+                    })
+                }
+            }
+            "__builtin_clzll" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u64;
-                (v != 0).then(|| ConstVal::Int(i128::from(v.leading_zeros())))
+                (v != 0).then(|| {
+                    (
+                        ConstVal::Int(i128::from(v.leading_zeros())),
+                        CTypeArena::INT,
+                    )
+                })
             }
             "__builtin_ctz" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u32;
-                (v != 0).then(|| ConstVal::Int(i128::from(v.trailing_zeros())))
+                (v != 0).then(|| {
+                    (
+                        ConstVal::Int(i128::from(v.trailing_zeros())),
+                        CTypeArena::INT,
+                    )
+                })
             }
-            "__builtin_ctzl" | "__builtin_ctzll" => {
+            "__builtin_ctzl" => {
+                let raw = self.eval_const_expr(args.first()?)?.as_u128()?;
+                if long_is_64 {
+                    let v = raw as u64;
+                    (v != 0).then(|| {
+                        (
+                            ConstVal::Int(i128::from(v.trailing_zeros())),
+                            CTypeArena::INT,
+                        )
+                    })
+                } else {
+                    let v = raw as u32;
+                    (v != 0).then(|| {
+                        (
+                            ConstVal::Int(i128::from(v.trailing_zeros())),
+                            CTypeArena::INT,
+                        )
+                    })
+                }
+            }
+            "__builtin_ctzll" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u64;
-                (v != 0).then(|| ConstVal::Int(i128::from(v.trailing_zeros())))
+                (v != 0).then(|| {
+                    (
+                        ConstVal::Int(i128::from(v.trailing_zeros())),
+                        CTypeArena::INT,
+                    )
+                })
             }
             "__builtin_ffs" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u32;
-                Some(ConstVal::Int(if v == 0 {
+                let r = if v == 0 {
                     0
                 } else {
                     i128::from(v.trailing_zeros() + 1)
-                }))
+                };
+                Some((ConstVal::Int(r), CTypeArena::INT))
             }
-            "__builtin_ffsl" | "__builtin_ffsll" => {
+            "__builtin_ffsl" => {
+                let raw = self.eval_const_expr(args.first()?)?.as_u128()?;
+                let r = if long_is_64 {
+                    let v = raw as u64;
+                    if v == 0 {
+                        0
+                    } else {
+                        i128::from(v.trailing_zeros() + 1)
+                    }
+                } else {
+                    let v = raw as u32;
+                    if v == 0 {
+                        0
+                    } else {
+                        i128::from(v.trailing_zeros() + 1)
+                    }
+                };
+                Some((ConstVal::Int(r), CTypeArena::INT))
+            }
+            "__builtin_ffsll" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u64;
-                Some(ConstVal::Int(if v == 0 {
+                let r = if v == 0 {
                     0
                 } else {
                     i128::from(v.trailing_zeros() + 1)
-                }))
+                };
+                Some((ConstVal::Int(r), CTypeArena::INT))
             }
             "__builtin_popcount" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u32;
-                Some(ConstVal::Int(i128::from(v.count_ones())))
+                Some((ConstVal::Int(i128::from(v.count_ones())), CTypeArena::INT))
             }
-            "__builtin_popcountl" | "__builtin_popcountll" => {
+            "__builtin_popcountl" => {
+                let raw = self.eval_const_expr(args.first()?)?.as_u128()?;
+                let c = if long_is_64 {
+                    (raw as u64).count_ones()
+                } else {
+                    (raw as u32).count_ones()
+                };
+                Some((ConstVal::Int(i128::from(c)), CTypeArena::INT))
+            }
+            "__builtin_popcountll" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u64;
-                Some(ConstVal::Int(i128::from(v.count_ones())))
+                Some((ConstVal::Int(i128::from(v.count_ones())), CTypeArena::INT))
             }
             "__builtin_parity" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u32;
-                Some(ConstVal::Int(i128::from(v.count_ones() & 1)))
+                Some((
+                    ConstVal::Int(i128::from(v.count_ones() & 1)),
+                    CTypeArena::INT,
+                ))
             }
-            "__builtin_parityl" | "__builtin_parityll" => {
+            "__builtin_parityl" => {
+                let raw = self.eval_const_expr(args.first()?)?.as_u128()?;
+                let c = if long_is_64 {
+                    (raw as u64).count_ones() & 1
+                } else {
+                    (raw as u32).count_ones() & 1
+                };
+                Some((ConstVal::Int(i128::from(c)), CTypeArena::INT))
+            }
+            "__builtin_parityll" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u64;
-                Some(ConstVal::Int(i128::from(v.count_ones() & 1)))
+                Some((
+                    ConstVal::Int(i128::from(v.count_ones() & 1)),
+                    CTypeArena::INT,
+                ))
             }
             "__builtin_bswap16" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u16;
-                Some(ConstVal::UInt(u128::from(v.swap_bytes())))
+                Some((
+                    ConstVal::UInt(u128::from(v.swap_bytes())),
+                    CTypeArena::USHORT,
+                ))
             }
             "__builtin_bswap32" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u32;
-                Some(ConstVal::UInt(u128::from(v.swap_bytes())))
+                Some((ConstVal::UInt(u128::from(v.swap_bytes())), CTypeArena::UINT))
             }
             "__builtin_bswap64" => {
                 let v = self.eval_const_expr(args.first()?)?.as_u128()? as u64;
-                Some(ConstVal::UInt(u128::from(v.swap_bytes())))
+                Some((
+                    ConstVal::UInt(u128::from(v.swap_bytes())),
+                    CTypeArena::ULLONG,
+                ))
             }
             _ => None,
         }
     }
+}
+
+fn string_code_unit_count(parts: &[crate::c_v2::StringLit]) -> u64 {
+    let prefix = parts
+        .iter()
+        .find(|p| p.prefix != crate::c_v2::StringPrefix::None)
+        .map(|p| p.prefix)
+        .unwrap_or(crate::c_v2::StringPrefix::None);
+    let mut total = 0u64;
+    for part in parts {
+        match prefix {
+            crate::c_v2::StringPrefix::None | crate::c_v2::StringPrefix::U8 => {
+                total += part.bytes.len() as u64;
+            }
+            crate::c_v2::StringPrefix::U16 => {
+                let mut rest = part.bytes.as_slice();
+                while !rest.is_empty() {
+                    match std::str::from_utf8(rest) {
+                        Ok(s) => {
+                            total += s.chars().map(|c| c.len_utf16() as u64).sum::<u64>();
+                            break;
+                        }
+                        Err(e) => {
+                            let valid = e.valid_up_to();
+                            if valid > 0 {
+                                if let Ok(s) = std::str::from_utf8(&rest[..valid]) {
+                                    total += s.chars().map(|c| c.len_utf16() as u64).sum::<u64>();
+                                }
+                            }
+                            let skip = e.error_len().unwrap_or(1).max(1);
+                            total += skip as u64;
+                            rest = &rest[(valid + skip).min(rest.len())..];
+                        }
+                    }
+                }
+            }
+            crate::c_v2::StringPrefix::L | crate::c_v2::StringPrefix::U32 => {
+                let mut rest = part.bytes.as_slice();
+                while !rest.is_empty() {
+                    match std::str::from_utf8(rest) {
+                        Ok(s) => {
+                            total += s.chars().count() as u64;
+                            break;
+                        }
+                        Err(e) => {
+                            let valid = e.valid_up_to();
+                            if valid > 0 {
+                                if let Ok(s) = std::str::from_utf8(&rest[..valid]) {
+                                    total += s.chars().count() as u64;
+                                }
+                            }
+                            let skip = e.error_len().unwrap_or(1).max(1);
+                            total += skip as u64;
+                            rest = &rest[(valid + skip).min(rest.len())..];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    total
 }
 
 fn ts_bit_int(specs: &[TypeSpec]) -> Option<bool> {

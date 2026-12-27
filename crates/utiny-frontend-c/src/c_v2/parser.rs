@@ -21,7 +21,7 @@ use crate::c_v2::{
 };
 use crate::preproc::{CStandard, PpToken, PragmaVisibilityEvent};
 
-const MAX_PARSE_DEPTH: usize = 256;
+const MAX_PARSE_DEPTH: usize = 128;
 
 /// Parses preprocessed tokens (plus optional `#pragma GCC visibility` events)
 /// into a [`ParsedUnit`], automatically attaching macro expansion origins.

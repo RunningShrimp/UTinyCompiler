@@ -23,7 +23,7 @@ use crate::preproc::{
 
 pub use parser::{parse_c_tokens_with_origins, parse_translation_unit_with_pragmas};
 pub use sema::{
-    CSemaConfig, CheckedUnit, ConstVal, SymbolId, SymbolInfo, SymbolKind, SymbolStorage,
+    CSemaConfig, CheckedUnit, ConstVal, SymbolId, SymbolInfo, SymbolKind, SymbolStorage, TagId,
     Visibility, check_parsed,
 };
 pub use types::{

@@ -36,6 +36,7 @@ fn check_src(src: &str, standard: CStandard) -> CheckedUnit {
     cfg.macro_origins = extract_macro_origins(&pp.tokens);
     let mut checked = check_parsed(&parsed, &cfg);
     let mut merged = pp.diagnostics;
+    merged.merge(parsed.diagnostics);
     merged.merge(checked.diagnostics);
     checked.diagnostics = merged;
     checked
@@ -642,14 +643,20 @@ int main(void) {
         "preproc errors on system headers: {:#?}",
         pp.diagnostics.items()
     );
-    let parsed = parse_preprocessed_owned(pp.tokens, t, CStandard::Gnu11);
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        t,
+        CStandard::Gnu11,
+    );
     assert!(
-        !parsed.diagnostics.has_errors(),
-        "parse errors on system headers: {:#?}",
+        parsed.diagnostics.is_empty(),
+        "parse diagnostics on system headers: {:#?}",
         parsed.diagnostics.items()
     );
     let mut sema_cfg = CSemaConfig::new(t, CStandard::Gnu11);
     sema_cfg.pragma_packs = pp.pragma_packs;
+    sema_cfg.macro_origins = extract_macro_origins(&pp.tokens);
     let checked = check_parsed(&parsed, &sema_cfg);
     assert!(
         !checked.diagnostics.has_errors(),
@@ -662,6 +669,18 @@ int main(void) {
             .take(20)
             .collect::<Vec<_>>()
     );
+    // Also exercise the single-shot `parse_and_check` entry point (P2 #33).
+    let single = utiny_frontend_c::c_v2::parse_and_check(
+        "single.c",
+        "int add(int a, int b) { return a + b; }",
+        t,
+        CStandard::Gnu11,
+    );
+    assert!(
+        single.diagnostics.is_empty(),
+        "parse_and_check diagnostics: {:#?}",
+        single.diagnostics.items()
+    );
 }
 
 // Keep unused imports check quiet if needed by verifying helper functions work.
@@ -670,6 +689,7 @@ fn test_v2_c_sema_16_helpers_and_const_val_api() {
     let parsed = parse_c_source("t.c", "int x = 1;", target(), CStandard::C11);
     let checked = check_parsed(&parsed, &CSemaConfig::new(target(), CStandard::C11));
     assert!(!checked.diagnostics.has_errors());
+    let _ = parse_preprocessed_owned;
     let _ = (
         ConstVal::Int(1),
         ExternalDecl::Empty(utiny_base::diagnostic::SourceSpan {
@@ -679,5 +699,562 @@ fn test_v2_c_sema_16_helpers_and_const_val_api() {
         }),
         ExprKind::Nullptr,
         warning_codes(&checked),
+    );
+}
+
+// ============================================================================
+// Adversarial review regression tests (P0 #1-#7, P1 #8-#20, P2 #23/#28/#31/#32)
+// ============================================================================
+
+#[test]
+fn test_v2_c_sema_17_p0_01_self_referencing_enum() {
+    let src = r#"
+enum E { A = 1, B = A + 1, C = B << 1 };
+_Static_assert(C == 4, "C must be 4");
+"#;
+    let unit = check_ok(src, CStandard::C11);
+    assert_eq!(unit.lookup_symbol("A").unwrap().const_val, Some(1));
+    assert_eq!(unit.lookup_symbol("B").unwrap().const_val, Some(2));
+    assert_eq!(unit.lookup_symbol("C").unwrap().const_val, Some(4));
+}
+
+#[test]
+fn test_v2_c_sema_18_p0_02_nested_tagged_struct_no_anon_field() {
+    let src = r#"
+struct Outer { struct Inner { int a; }; int x; };
+_Static_assert(sizeof(struct Outer) == 4, "tagged Inner must not become anon field");
+struct Outer2 { struct Fwd; int x; };
+_Static_assert(sizeof(struct Outer2) == 4, "forward tag must not become anon field");
+"#;
+    let unit = check_ok(src, CStandard::C11);
+    let outer = unit.record_id(0).expect("Outer");
+    assert_eq!(unit.types.record(outer).fields.len(), 1);
+    assert_eq!(unit.types.record(outer).size, 4);
+    let outer2 = unit.record_id(2).expect("Outer2");
+    assert_eq!(unit.types.record(outer2).fields.len(), 1);
+    assert_eq!(unit.types.record(outer2).size, 4);
+}
+
+#[test]
+fn test_v2_c_sema_19_p0_03_width_aware_const_arith() {
+    let src = r#"
+_Static_assert((~0U) == 0xFFFFFFFFU, "~0U");
+_Static_assert((~0ULL) == 0xFFFFFFFFFFFFFFFFULL, "~0ULL");
+_Static_assert((0U - 1) == 0xFFFFFFFFU, "0U - 1");
+_Static_assert(((-1) / 2U) == 0x7FFFFFFFU, "(-1) / 2U");
+_Static_assert(((-1) % 100U) == 95U, "(-1) % 100U");
+_Static_assert((1U << 32) == 0U, "1U << 32");
+"#;
+    let _ = check_ok(src, CStandard::Gnu11);
+}
+
+#[test]
+fn test_v2_c_sema_20_p0_04_param_scope_pack_and_tag_no_leak() {
+    let src = r#"
+void f(
+#pragma pack(push, 1)
+    struct P1 { char a; int b; } p1,
+#pragma pack(pop)
+    struct P2 { char a; int b; } p2
+) {
+    _Static_assert(sizeof(p1) == 5 && sizeof(p2) == 8, "param pragma pack");
+}
+
+void g(struct Q { int a; } q) {
+    struct Q q2 = q;
+    (void)q2;
+}
+"#;
+    let unit = check_ok(src, CStandard::Gnu11);
+    assert!(
+        !unit.file_tags.contains_key("Q"),
+        "param tag `struct Q` must not leak into file scope: {:?}",
+        unit.file_tags
+    );
+    let q_count = unit
+        .record_ids
+        .iter()
+        .flatten()
+        .filter(|&&rid| unit.types.record(rid).tag.as_deref() == Some("Q"))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    assert_eq!(q_count, 1, "expected exactly 1 RecordId for `struct Q`");
+}
+
+#[test]
+fn test_v2_c_sema_21_p0_05_designator_index_overflow_no_panic() {
+    let src = "int a[] = { [18446744073709551615ULL] = 1 };";
+    let unit = check_src(src, CStandard::C11);
+    assert!(
+        error_codes(&unit).contains(&"E-C-TYPE"),
+        "expected E-C-TYPE for overflowing designator index, got: {:#?}",
+        unit.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_c_sema_22_p0_06_no_double_eval_in_sizeof() {
+    let u1 = check_src(
+        "int f(void) { return (int)sizeof(missing_var); }",
+        CStandard::C11,
+    );
+    assert_eq!(
+        error_codes(&u1),
+        vec!["E-C-UNDEF"],
+        "sizeof(missing_var) must emit EXACTLY 1 E-C-UNDEF, got: {:#?}",
+        u1.diagnostics.items()
+    );
+
+    let u2 = check_src(
+        "int f(void) { return (int)sizeof(struct S { _Static_assert(0, \"x\"); int a; }); }",
+        CStandard::C11,
+    );
+    assert_eq!(
+        error_codes(&u2),
+        vec!["E-C-STATIC-ASSERT"],
+        "sizeof(struct with failing _Static_assert) must emit EXACTLY 1 error, got: {:#?}",
+        u2.diagnostics.items()
+    );
+
+    let u3 = check_ok(
+        "int f(void) { return (int)sizeof(enum { A = 1 }); }",
+        CStandard::C11,
+    );
+    let a_syms: Vec<_> = u3.symbols.iter().filter(|s| s.name == "A").collect();
+    assert_eq!(
+        a_syms.len(),
+        1,
+        "enum variant A must be defined once, got: {a_syms:#?}"
+    );
+}
+
+#[test]
+fn test_v2_c_sema_23_p0_07_depth_guards_emit_depth_01() {
+    let depth = 320usize;
+
+    // 1. Deep initializer list
+    let init_src = format!(
+        "void f(void) {{ int x = {}0{}; (void)x; }}",
+        "{".repeat(depth),
+        "}".repeat(depth)
+    );
+    let u_init = check_src(&init_src, CStandard::C11);
+    assert!(
+        error_codes(&u_init).contains(&"E-C-DEPTH-01"),
+        "deep init must emit E-C-DEPTH-01, got: {:?}",
+        error_codes(&u_init)
+    );
+
+    // 2. Deep null-ptr check
+    let null_src = format!(
+        "void f(void) {{ void *p = {}0{}; (void)p; }}",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let u_null = check_src(&null_src, CStandard::C11);
+    assert!(
+        error_codes(&u_null).contains(&"E-C-DEPTH-01"),
+        "deep null-ptr check must emit E-C-DEPTH-01, got: {:?}",
+        error_codes(&u_null)
+    );
+
+    // 3. Deep if/if/if chain
+    let if_src = format!("void f(int c) {{ {} (void)c; }}", "if (c) ".repeat(depth));
+    let u_if = check_src(&if_src, CStandard::C11);
+    assert!(
+        error_codes(&u_if).contains(&"E-C-DEPTH-01"),
+        "deep if chain must emit E-C-DEPTH-01, got: {:?}",
+        error_codes(&u_if)
+    );
+
+    // 4. Deep pointer declarator
+    let ptr_src = format!("int {}p;", "*".repeat(depth));
+    let u_ptr = check_src(&ptr_src, CStandard::C11);
+    assert!(
+        error_codes(&u_ptr).contains(&"E-C-DEPTH-01"),
+        "deep pointer declarator must emit E-C-DEPTH-01, got: {:?}",
+        error_codes(&u_ptr)
+    );
+}
+
+#[test]
+fn test_v2_c_sema_24_p1_08_int_literal_and_enum_signedness() {
+    let src = r#"
+enum E { HIGH = 0x80000000U };
+_Static_assert((HIGH > -1) == 0, "HIGH is unsigned int");
+_Static_assert((0xFFFFFFFFFFFFFFFF > -1) == 0, "unsuffixed hex is unsigned long on LP64");
+_Static_assert(_Generic(2147483648, long: 1, default: 0) == 1, "decimal 2147483648 is long on LP64");
+"#;
+    let _ = check_ok(src, CStandard::C11);
+}
+
+#[test]
+fn test_v2_c_sema_25_p1_09_conflicting_redecls_and_block_extern() {
+    let u1 = check_src("int foo(void) { return 1; } int foo;", CStandard::C11);
+    assert!(!error_codes(&u1).is_empty(), "func/var conflict must error");
+
+    let u2 = check_src("int x; double x;", CStandard::C11);
+    assert!(
+        !error_codes(&u2).is_empty(),
+        "int/double conflict must error"
+    );
+
+    let u3 = check_src("int g; static int g;", CStandard::C11);
+    assert!(
+        !error_codes(&u3).is_empty(),
+        "non-static then static must error"
+    );
+
+    let u4 = check_src("struct S { int x; }; struct S { int y; };", CStandard::C11);
+    assert!(
+        !error_codes(&u4).is_empty(),
+        "duplicate struct def must error"
+    );
+
+    let u5 = check_src("enum E { A = 1 }; enum E { B = 2 };", CStandard::C11);
+    assert!(
+        !error_codes(&u5).is_empty(),
+        "duplicate enum def must error"
+    );
+
+    // Block-scope extern links to file-scope SymbolId and checks type compatibility
+    let u_link = check_ok(
+        "int g; int f(void) { extern int g; return g; }",
+        CStandard::C11,
+    );
+    let file_g = u_link.file_symbols["g"];
+    let ret_expr_syms: Vec<_> = u_link.expr_symbols.iter().flatten().copied().collect();
+    assert!(
+        ret_expr_syms.contains(&file_g),
+        "block-scope extern must link to file-scope g ({file_g:?}), got {ret_expr_syms:?}"
+    );
+
+    let u_bad_ext = check_src(
+        "int g; int f(void) { extern double g; return 0; }",
+        CStandard::C11,
+    );
+    assert!(
+        !error_codes(&u_bad_ext).is_empty(),
+        "incompatible block-scope extern must error"
+    );
+}
+
+#[test]
+fn test_v2_c_sema_26_p1_10_side_tables_complete_for_lower() {
+    let src = r#"
+int g = 10;
+int foo(int a, int b) {
+    int x = 1, y = 2, z = 3;
+    {
+        int x = 99;
+        g = x + y + z + a + b;
+    }
+    _Static_assert(1 + 2 == 3, "const expr types");
+    return x + g;
+}
+"#;
+    let parsed = parse_c_source("st.c", src, target(), CStandard::C11);
+    let checked = check_parsed(&parsed, &CSemaConfig::new(target(), CStandard::C11));
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "{:#?}",
+        checked.diagnostics.items()
+    );
+
+    // Find `foo` FuncDef and verify param_symbols.
+    let fdef = parsed
+        .tu
+        .decls
+        .iter()
+        .find_map(|d| match d {
+            ExternalDecl::FuncDef(f) => Some(f),
+            _ => None,
+        })
+        .expect("foo");
+    let params = checked
+        .param_symbols
+        .get(&(fdef.decl_id as u32))
+        .expect("param_symbols for foo");
+    assert_eq!(params.len(), 2);
+    assert_eq!(checked.symbols[params[0].0 as usize].name, "a");
+    assert_eq!(checked.symbols[params[1].0 as usize].name, "b");
+
+    // Verify `int x = 1, y = 2, z = 3;` exposes all 3 symbols in `init_decl_symbols`.
+    let stmt_items = match &fdef.body {
+        utiny_frontend_c::c_v2::Stmt::Compound(items, _) => items,
+        _ => panic!("expected compound body"),
+    };
+    let xyz_decl = match &stmt_items[0] {
+        utiny_frontend_c::c_v2::BlockItem::Decl(d) => d,
+        _ => panic!("expected decl"),
+    };
+    let xyz_syms = checked
+        .init_decl_symbols
+        .get(&(xyz_decl.decl_id as u32))
+        .expect("init_decl_symbols");
+    assert_eq!(xyz_syms.len(), 3);
+    assert_eq!(checked.symbols[xyz_syms[0].unwrap().0 as usize].name, "x");
+    assert_eq!(checked.symbols[xyz_syms[1].unwrap().0 as usize].name, "y");
+    assert_eq!(checked.symbols[xyz_syms[2].unwrap().0 as usize].name, "z");
+
+    // Verify shadowed `x` resolves to distinct SymbolIds in `expr_symbols`.
+    let x_ids: std::collections::BTreeSet<_> = checked
+        .expr_symbols
+        .iter()
+        .flatten()
+        .filter(|&&sid| checked.symbols[sid.0 as usize].name == "x")
+        .copied()
+        .collect();
+    assert_eq!(x_ids.len(), 2, "expected outer and inner x SymbolIds");
+
+    // Verify constant expression in `_Static_assert(1 + 2 == 3, ...)` has expr_types populated.
+    let sa = match &stmt_items[2] {
+        utiny_frontend_c::c_v2::BlockItem::StaticAssert(sa) => sa,
+        _ => panic!("expected static assert"),
+    };
+    assert_eq!(checked.expr_type(sa.cond.expr_id), CTypeArena::INT);
+}
+
+#[test]
+fn test_v2_c_sema_27_p1_11_kr_params() {
+    let src = r#"
+int kr(a, b)
+int a;
+int b[];
+{
+    _Static_assert(sizeof(b) == 8, "K&R array param decays to ptr");
+    return a + (int)sizeof(b);
+}
+int kr_unused(x)
+int x;
+{
+    return 0;
+}
+"#;
+    let unit = check_ok(src, CStandard::Gnu11);
+    let kr = unit.lookup_symbol("kr").expect("kr");
+    match &unit.types.get(kr.ty).kind {
+        CTypeKind::Func { params, .. } => {
+            assert_eq!(params.len(), 2);
+            assert_eq!(params[0], CTypeArena::INT);
+            assert_eq!(
+                unit.types.get(params[1]).kind,
+                CTypeKind::Ptr(CTypeArena::INT)
+            );
+        }
+        other => panic!("expected Func, got {other:?}"),
+    }
+    assert_eq!(
+        warning_codes(&unit),
+        vec!["W-UNUSED-PARAM"],
+        "unused K&R param must emit W-UNUSED-PARAM, not W-UNUSED-LOCAL"
+    );
+}
+
+#[test]
+fn test_v2_c_sema_28_p1_12_initializers_designators_and_wide_strings() {
+    // Reject mismatched record inside struct initializer list
+    let bad = check_src(
+        "struct A { int x; }; struct B { int y; }; void f(void) { struct A a = { 1 }; struct B b = { a }; (void)b; }",
+        CStandard::C11,
+    );
+    assert!(
+        error_codes(&bad).contains(&"E-C-TYPE"),
+        "struct B b = {{ a }} must be rejected, got: {:#?}",
+        bad.diagnostics.items()
+    );
+
+    // Designator::Field, IndexRange, braced string, wide strings code units
+    let src = r#"
+struct S { int x; int y; };
+struct S s = { .y = 2, .x = 1 };
+int range_arr[] = { [1 ... 4] = 7 };
+char braced_str[] = { "hello" };
+_Static_assert(sizeof(range_arr) == 20, "range_arr has 5 ints");
+_Static_assert(sizeof(braced_str) == 6, "braced string length 6");
+_Static_assert(sizeof(L"hi") == 12, "L\"hi\" is 3 wchar_t (12 bytes on LP64)");
+_Static_assert(sizeof(L"\u00e9") == 8, "L\"é\" is 2 wchar_t (8 bytes)");
+_Static_assert(sizeof(u"hi") == 6, "u\"hi\" is 3 char16_t (6 bytes)");
+_Static_assert(sizeof(u"\U0001F600") == 6, "surrogate pair is 3 char16_t (6 bytes)");
+_Static_assert(sizeof(U"\U0001F600") == 8, "UTF-32 scalar is 2 char32_t (8 bytes)");
+"#;
+    let _ = check_ok(src, CStandard::Gnu11);
+}
+
+#[test]
+fn test_v2_c_sema_29_p1_13_choose_expr_and_generic_lvalue_const() {
+    let ok_src = r#"
+void f(void) {
+    int arr1[4];
+    int arr2[8];
+    _Static_assert(sizeof(__builtin_choose_expr(1, arr1, arr2)) == 16, "choose_expr keeps array type");
+    _Static_assert(sizeof(_Generic(0, int: arr1, default: arr2)) == 16, "_Generic keeps array type");
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let bad_choose = check_src(
+        "void f(void) { const int cx = 0; int cy = 1; __builtin_choose_expr(1, cx, cy) = 5; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&bad_choose).contains(&"E-C-TYPE"),
+        "assign to const via __builtin_choose_expr must error"
+    );
+
+    let bad_generic = check_src(
+        "void f(void) { const int cx = 0; _Generic(0, int: cx) = 5; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&bad_generic).contains(&"E-C-TYPE"),
+        "assign to const via _Generic must error"
+    );
+
+    let non_const = check_src(
+        "int f(int c) { return __builtin_choose_expr(c, 1, 2); }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&non_const).contains(&"E-C-CONST"),
+        "non-const cond in __builtin_choose_expr must emit E-C-CONST, got: {:?}",
+        error_codes(&non_const)
+    );
+}
+
+#[test]
+fn test_v2_c_sema_30_p1_14_gnu_void_extensions() {
+    let src = r#"
+void g(void);
+void f1(void) { return (void)0; }
+void f2(void) { return g(); }
+_Static_assert(sizeof(void) == 1, "GNU sizeof(void) == 1");
+"#;
+    let _ = check_ok(src, CStandard::Gnu11);
+    let _ = check_ok(src, CStandard::Gnu23);
+}
+
+#[test]
+fn test_v2_c_sema_31_p1_15_clzl_target_width() {
+    let src = "_Static_assert(__builtin_clzl(1UL) == EXPECTED, \"clzl\");";
+    let t64 = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let pp64 = preprocess(
+        "t64.c",
+        &src.replace("EXPECTED", "63"),
+        &PreprocConfig::new(t64, CStandard::Gnu11),
+        &MemoryHeaderProvider::default(),
+    );
+    let p64 = parse_preprocessed_owned(pp64.tokens, t64, CStandard::Gnu11);
+    let c64 = check_parsed(&p64, &CSemaConfig::new(t64, CStandard::Gnu11));
+    assert!(
+        !c64.diagnostics.has_errors(),
+        "{:#?}",
+        c64.diagnostics.items()
+    );
+
+    let t32 = TargetSpec::from_triple("wasm32-unknown-unknown").unwrap();
+    let pp32 = preprocess(
+        "t32.c",
+        &src.replace("EXPECTED", "31"),
+        &PreprocConfig::new(t32, CStandard::Gnu11),
+        &MemoryHeaderProvider::default(),
+    );
+    let p32 = parse_preprocessed_owned(pp32.tokens, t32, CStandard::Gnu11);
+    let c32 = check_parsed(&p32, &CSemaConfig::new(t32, CStandard::Gnu11));
+    assert!(
+        !c32.diagnostics.has_errors(),
+        "{:#?}",
+        c32.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_c_sema_32_p1_16_used_and_block_extern_no_unused_warning() {
+    let src = r#"
+void f(void) {
+    static int tbl[] __attribute__((used)) = { 1 };
+    extern int ext;
+}
+"#;
+    let unit = check_ok(src, CStandard::Gnu11);
+    assert!(
+        warning_codes(&unit).is_empty(),
+        "expected no unused warnings, got: {:#?}",
+        unit.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_c_sema_33_p1_17_pragma_pack_bitfield_storage_unit_bounds() {
+    let src = r#"
+#pragma pack(push, 2)
+struct BF { char a; int b : 4; };
+#pragma pack(pop)
+_Static_assert(sizeof(struct BF) == 2, "pack(2) bitfield struct size");
+"#;
+    let unit = check_ok(src, CStandard::Gnu11);
+    let rid = unit.record_id(0).expect("BF");
+    let rec = unit.types.record(rid);
+    assert_eq!(rec.size, 2);
+    let fb = rec
+        .fields
+        .iter()
+        .find(|f| f.name.as_deref() == Some("b"))
+        .unwrap();
+    let su = fb.storage_unit_bytes.expect("bitfield storage_unit_bytes");
+    assert!(
+        fb.byte_offset + su <= rec.size && su <= 2,
+        "bitfield storage_unit_bytes OOB: byte_offset={}, su={}, size={}",
+        fb.byte_offset,
+        su,
+        rec.size
+    );
+}
+
+#[test]
+fn test_v2_c_sema_34_p1_18_to_20_elvis_compat_bitint() {
+    let src = r#"
+void f(void) {
+    int arr[4];
+    _Static_assert(_Generic(arr ?: 0, int *: 1, default: 0) == 1, "elvis decays array");
+}
+_Static_assert(__builtin_types_compatible_p(const int[4], int[4]) == 1, "const array compat");
+_Static_assert((unsigned _BitInt(3))255 == 7, "unsigned _BitInt(3) mask");
+"#;
+    let _ = check_ok(src, CStandard::Gnu23);
+}
+
+#[test]
+fn test_v2_c_sema_35_p2_quick_fixes() {
+    // P2 #23: ({ label: 42; }) returns INT
+    let u23 = check_ok(
+        "int f(void) { int x = ({ label: 42; }); return x; } _Static_assert(_Generic(({ label: 42; }), int: 1, default: 0) == 1, \"\");",
+        CStandard::Gnu11,
+    );
+    let _ = u23;
+
+    // P2 #28: __builtin_offsetof rejects bitfield
+    let u28 = check_src(
+        "struct BF { int a : 3; }; _Static_assert(__builtin_offsetof(struct BF, a) == 0, \"\");",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&u28).contains(&"E-C-TYPE"),
+        "__builtin_offsetof on bitfield must fail with E-C-TYPE, got: {:#?}",
+        u28.diagnostics.items()
+    );
+
+    // P2 #31: arr++ rejected
+    let u31 = check_src("void f(void) { int arr[4]; arr++; }", CStandard::C11);
+    assert!(
+        error_codes(&u31).contains(&"E-C-TYPE"),
+        "arr++ must be rejected with E-C-TYPE, got: {:#?}",
+        u31.diagnostics.items()
+    );
+
+    // P2 #32: '\\xff' == -1 on signed-char target
+    let _ = check_ok(
+        "_Static_assert('\\xff' == -1, \"signed char\");",
+        CStandard::C11,
     );
 }

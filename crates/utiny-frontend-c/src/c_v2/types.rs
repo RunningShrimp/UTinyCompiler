@@ -625,6 +625,17 @@ impl CTypeArena {
 
         let total_bytes = bit_pos.div_ceil(8);
         let size = align_up(total_bytes, max_align).unwrap_or(total_bytes);
+        // Ensure no bitfield's storage unit extends past the record end (e.g. under `#pragma pack`).
+        for f in &mut fields {
+            if let Some(w) = f.bit_width {
+                let bo = u64::from(f.bit_offset.unwrap_or(0));
+                let span_bytes = (bo + u64::from(w)).div_ceil(8).max(1);
+                let avail = size.saturating_sub(f.byte_offset).max(span_bytes);
+                if let Some(su) = f.storage_unit_bytes.as_mut() {
+                    *su = (*su).min(avail).max(span_bytes);
+                }
+            }
+        }
         (fields, size, max_align, has_flex)
     }
 
@@ -685,8 +696,9 @@ impl CTypeArena {
                 bit_offset: inp.bit_width.map(|_| 0),
                 bit_width: inp.bit_width,
                 storage_unit_bytes: inp.bit_width.map(|w| {
-                    let span = u64::from(w).div_ceil(8);
-                    self.sizeof(inp.ty).unwrap_or(1).max(span).max(1)
+                    let span = u64::from(w).div_ceil(8).max(1);
+                    let avail = size.max(span);
+                    self.sizeof(inp.ty).unwrap_or(1).max(span).min(avail)
                 }),
             })
             .collect();
@@ -860,6 +872,19 @@ impl CTypeArena {
                 | CTypeKind::BitInt { .. }
                 | CTypeKind::Enum(_)
         )
+    }
+
+    /// Exact value bit width of an integer, `_Bool`, enum, or `_BitInt` type (clamped to `1..=128`).
+    pub fn int_bit_width(&self, id: TypeId) -> u32 {
+        match self.get(id).kind {
+            CTypeKind::Bool => 1,
+            CTypeKind::BitInt { bits, .. } => bits.clamp(1, 128),
+            CTypeKind::Enum(eid) => self
+                .enums
+                .get(eid.0 as usize)
+                .map_or(32, |e| self.int_bit_width(e.underlying)),
+            _ => (self.sizeof(id).unwrap_or(8).min(16) * 8) as u32,
+        }
     }
 
     pub fn is_signed_int(&self, id: TypeId) -> bool {

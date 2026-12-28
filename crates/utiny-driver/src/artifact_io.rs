@@ -304,15 +304,16 @@ impl Session {
             compile_any_with_session_extern(self, input, &mut cache, &ssa_cfg)
                 .map_err(DiagnosticReport::from)?;
         let reuse = cache.reuse;
-        // AC-NATIVE-07: emit the suppressible W-NATIVE-SAFETY-DISABLED warning when
-        // the user explicitly disables deterministic safety traps. Under
+        // AC-NATIVE-07: `--safety-checks off` is accepted for CLI compatibility
+        // and emits the suppressible W-NATIVE-SAFETY-DISABLED warning; native
+        // LLVM lowering does not toggle software trap instrumentation. Under
         // --deny-warnings, upgrade to an error and abort before building/publishing
         // any native artifact (TEST-V2-DENY-WARN-01).
         if !request.safety_checks {
             let mut w = Diagnostic::project_config(
                 "W-NATIVE-SAFETY-DISABLED",
-                "deterministic runtime safety checks are disabled for this native build",
-                "div-by-zero / overflow / bounds / null / shift / cast traps are suppressed; re-enable with `--safety-checks on` (default) for deterministic trap behavior",
+                "`--safety-checks off` is accepted for CLI compatibility, but native LLVM lowering does not toggle software trap instrumentation",
+                "omit `--safety-checks off` or pass `--safety-checks on` to clear this warning (upgraded to an error under `--deny-warnings`); use `--sanitize undefined,address` for runtime UB/bounds checks on native builds",
             );
             if self.deny_warnings {
                 w.severity = "error".to_owned();
@@ -412,7 +413,14 @@ impl Session {
                         })?;
                     warnings.extend(unit.warnings);
                 }
-                let artifact_bytes = std::fs::read(output).unwrap_or_default();
+                let artifact_bytes = fs::read(output).map_err(|e| {
+                    DiagnosticReport::from(CommandError::Failed(file_error(
+                        "E-NATIVE-WRITE",
+                        "read",
+                        output,
+                        e,
+                    )))
+                })?;
                 Ok(NativeBuildResult {
                     identity: NativeArtifactIdentity {
                         snapshot_id: compiled.snapshot_id().to_owned(),

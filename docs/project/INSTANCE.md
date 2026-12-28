@@ -20,7 +20,7 @@
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
 | **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–2 + Track 3A（8/8 C 语料）已合入 main（`7fc9099`）；Track 3B 方案 Alpha（3B.0–3B.5）在 `feat/v2-wave3-track3b-bridges` 完成** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`feat/v2-wave3-track3b-bridges`（基于 `origin/main` = `7fc9099`；3B.0–3B.4 已提交至 `de9187c`，3B.5 完成终局清理）。2026-12-28 实测：4 座薄原生桥接 `utiny-bridge-{rust,python,cpp,go}` + 独立 nightly 插件 `plugins/rustc_codegen_utiny`（`13/13` 通过）全部落地；已彻底删除 `utiny-frontend-{rust,python,cpp,cpreproc,go}`、`utiny-stdlib`、`utiny-backend`（含 `rt_{core,go,poly}.c`）、`utiny-ir/src/v2` 与 `utiny-frontend-kit` 3 个死模块。指标：`SRC_FILES = 94 ≤ 150`（较 `7fc9099` 的 `147` 锐减，`192,494 → 84,809` LOC，`-55.9%`），`SSA_INST_VARIANT_COUNT = 33 ≤ 35`，`Cargo.lock` 零第三方依赖变更；工作区全量测试 `125` suites、`945` passed / `0` failed / `0` ignored（`/tmp/utiny-3b5-tests.log`），`self-check.sh` 与布局契约全绿。
+现行分支：`feat/v2-wave3-track3b-bridges`（基于 `origin/main` = `7fc9099`；3B.0–3B.4 已提交至 `de9187c`，3B.5 完成终局清理并完成全分支审计 5 项 P2 打磨修复，尚未合入 `main`）。2026-12-28 实测：4 座薄原生桥接 `utiny-bridge-{rust,python,cpp,go}` + 独立 nightly 插件 `plugins/rustc_codegen_utiny`（`13/13` 通过，`/tmp/utiny-3b5-plugin.log`）全部落地；已彻底删除 `utiny-frontend-{rust,python,cpp,cpreproc,go}`、`utiny-stdlib`、`utiny-backend`（含 `rt_{core,go,poly}.c`）、`utiny-ir/src/v2` 与 `utiny-frontend-kit` 3 个死模块。指标：`SRC_FILES = 94 ≤ 150`（较 `7fc9099` 的 `147` 锐减，`192,494 → 84,809` LOC，`-55.9%`），`SSA_INST_VARIANT_COUNT = 33 ≤ 35`，`Cargo.lock` 零第三方依赖变更；工作区全量测试全绿（完整日志 `/tmp/utiny-3b5-polish-tests.log`），`self-check.sh` 与布局契约全绿。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 

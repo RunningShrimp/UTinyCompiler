@@ -23,10 +23,6 @@ pub struct Session {
     pub(crate) max_diagnostics: usize,
     pub(crate) deny_warnings: bool,
     custom_registry: Option<Arc<FrontendRegistry>>,
-    /// Permit native-external imports at link time (whole-program `extern_imports`,
-    /// AC-NATIVE-07). Set by `build_native_artifact` so `-L DIR -l LIB` native
-    /// library symbols survive whole-program linking.
-    pub(crate) native_extern: bool,
 }
 
 impl Default for Session {
@@ -39,7 +35,6 @@ impl Default for Session {
             max_diagnostics: DEFAULT_MAX_DIAGNOSTICS,
             deny_warnings: false,
             custom_registry: None,
-            native_extern: false,
         }
     }
 }
@@ -77,13 +72,6 @@ impl Session {
 
     pub fn with_deny_warnings(mut self, deny_warnings: bool) -> Self {
         self.deny_warnings = deny_warnings;
-        self
-    }
-
-    /// Permits native-external imports at link time (`-L DIR -l LIB` native library
-    /// symbols survive whole-program linking as `extern_imports`, AC-NATIVE-07).
-    pub fn with_native_extern(mut self, native_extern: bool) -> Self {
-        self.native_extern = native_extern;
         self
     }
 

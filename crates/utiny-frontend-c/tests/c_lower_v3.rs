@@ -4243,3 +4243,139 @@ int entry(void) {
         }
     }
 }
+
+#[test]
+fn test_v2_3a4_23_return_and_frame_address_builtins_lower() {
+    let src = r#"
+void *get_ret(void) {
+    return __builtin_return_address(0);
+}
+void *get_frame(void) {
+    return __builtin_frame_address(0);
+}
+void *get_extracted(void) {
+    return __builtin_extract_return_addr(__builtin_return_address(0));
+}
+unsigned long dyn_obj_max(const void *p) {
+    return __builtin_dynamic_object_size(p, 0);
+}
+unsigned long dyn_obj_zero(const void *p) {
+    return __builtin_dynamic_object_size(p, 2);
+}
+void *call_memchr(const void *p, int c, unsigned long n) {
+    return __builtin_memchr(p, c, n);
+}
+char *call_str_ops(char *dst, const char *src, unsigned long n) {
+    __builtin_strcpy(dst, src);
+    __builtin_strncpy(dst, src, n);
+    __builtin_strcat(dst, src);
+    return __builtin_strncat(dst, src, n);
+}
+void *call_alloca_uninit(unsigned long n) {
+    return __builtin_alloca_uninitialized(n);
+}
+"#;
+    let m = lower_src("test-3a4-23", "builtins_b23.c", src, CStandard::Gnu11);
+    let funcs = m.functions();
+    let find_fn = |name: &str| {
+        funcs
+            .iter()
+            .map(|(_, f)| f)
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("missing function {name}"))
+    };
+    let callee_name = |callee: utiny_ir::ssa::FuncId| -> &str {
+        funcs.get(callee.0).expect("callee exists").name.as_str()
+    };
+
+    for (fn_name, expected_intr) in [
+        ("get_ret", "llvm.returnaddress"),
+        ("get_frame", "llvm.frameaddress.p0"),
+        ("get_extracted", "llvm.returnaddress"),
+    ] {
+        let f = find_fn(fn_name);
+        let mut saw_call = false;
+        for (_, b) in f.blocks.iter() {
+            for n in &b.insts {
+                assert!(
+                    !matches!(n.inst, Inst::CallIndirect { .. }),
+                    "{fn_name} must not emit CallIndirect: {:?}",
+                    n.inst
+                );
+                assert!(
+                    !matches!(n.inst, Inst::IntToPtr { .. }),
+                    "{fn_name} must not emit IntToPtr: {:?}",
+                    n.inst
+                );
+                if let Inst::Call { callee, args } = &n.inst {
+                    if callee_name(*callee) == expected_intr {
+                        assert_eq!(args.len(), 1, "{expected_intr} expects 1 arg");
+                        let arg_is_zero = b.insts.iter().any(|an| {
+                            an.result == args[0]
+                                && matches!(
+                                    an.inst,
+                                    Inst::ConstInt {
+                                        ty: utiny_ir::ssa::SsaTypeTable::I32,
+                                        value: 0
+                                    }
+                                )
+                        });
+                        assert!(
+                            arg_is_zero,
+                            "{expected_intr} in {fn_name} must pass i32 0, got {:?}",
+                            b.insts
+                        );
+                        saw_call = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_call,
+            "expected Inst::Call to {expected_intr} in {fn_name}"
+        );
+    }
+
+    let check_const_ret = |fn_name: &str, expected: u128| {
+        let f = find_fn(fn_name);
+        let saw_const = f.blocks.iter().any(|(_, b)| {
+            b.insts
+                .iter()
+                .any(|n| matches!(n.inst, Inst::ConstInt { value, .. } if value == expected))
+        });
+        assert!(
+            saw_const,
+            "expected ConstInt {expected} in {fn_name}: {:?}",
+            dump_ssa_module(m.data())
+        );
+    };
+    check_const_ret("dyn_obj_max", u128::from(u64::MAX));
+    check_const_ret("dyn_obj_zero", 0);
+
+    let memchr_fn = find_fn("call_memchr");
+    assert!(
+        memchr_fn.blocks.iter().any(|(_, b)| b.insts.iter().any(|n| {
+            matches!(&n.inst, Inst::Call { callee, args } if callee_name(*callee) == "memchr" && args.len() == 3)
+        })),
+        "expected Call to memchr"
+    );
+
+    let str_fn = find_fn("call_str_ops");
+    for sym in ["strcpy", "strncpy", "strcat", "strncat"] {
+        assert!(
+            str_fn.blocks.iter().any(|(_, b)| b.insts.iter().any(|n| {
+                matches!(&n.inst, Inst::Call { callee, .. } if callee_name(*callee) == sym)
+            })),
+            "expected Call to {sym} in call_str_ops"
+        );
+    }
+
+    let alloca_fn = find_fn("call_alloca_uninit");
+    assert!(
+        alloca_fn.blocks.iter().any(|(_, b)| b
+            .insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::Alloca { .. }))),
+        "expected Inst::Alloca in call_alloca_uninit"
+    );
+}

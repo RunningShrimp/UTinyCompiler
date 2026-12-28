@@ -1079,6 +1079,11 @@ from_ovf:\n\
     }
 
     fn emit_declaration(&self, out: &mut String, func: &SsaFunction) -> DiagnosticResult<()> {
+        if func.name == "llvm.returnaddress" || func.name == "llvm.frameaddress.p0" {
+            let _ = writeln!(out, "declare ptr @{}(i32 immarg)", func.name);
+            let _ = writeln!(out);
+            return Ok(());
+        }
         let param_tys: Vec<TypeId> = func.params.iter().map(|p| p.ty).collect();
         let sig =
             self.classify_fn_sig(func.calling_conv, &param_tys, func.ret_ty, func.variadic)?;
@@ -1089,7 +1094,10 @@ from_ovf:\n\
         } else {
             ""
         };
-        let dso = if self.dso_local && func.linkage != Linkage::ExternWeak {
+        let dso = if self.dso_local
+            && func.linkage != Linkage::ExternWeak
+            && !func.name.starts_with("llvm.")
+        {
             "dso_local "
         } else {
             ""

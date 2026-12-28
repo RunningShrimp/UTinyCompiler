@@ -9504,7 +9504,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 self.terminate(Term::Trap(TrapCode::ExplicitTrap));
                 Some(void_rv(self))
             }
-            "__builtin_alloca" => {
+            "__builtin_alloca" | "__builtin_alloca_uninitialized" => {
                 let count = if let Some(a) = args.first() {
                     let rv = self.lower_expr_rvalue(a);
                     self.cast_int(rv.val, rv.ssa_ty, SsaTypeTable::I64, false, Some(&a.span))
@@ -9672,7 +9672,147 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ssa_ty: SsaTypeTable::I32,
                 })
             }
-            "__builtin_object_size" if !args.is_empty() => {
+            "__builtin_return_address" | "__builtin_frame_address" => {
+                let level = args
+                    .first()
+                    .and_then(|e| self.ml.eval_const_expr(e))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                let intr_name = if name == "__builtin_return_address" {
+                    "llvm.returnaddress"
+                } else {
+                    "llvm.frameaddress.p0"
+                };
+                let fid = self.ml.get_or_declare_func(
+                    intr_name,
+                    vec![SsaTypeTable::I32],
+                    SsaTypeTable::PTR,
+                    false,
+                );
+                let lvl = self.emit_const_int(SsaTypeTable::I32, u128::from(level), Some(span));
+                let v = self.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Call {
+                        callee: fid,
+                        args: vec![lvl],
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: v,
+                    c_ty: CTypeArena::VOID_PTR,
+                    ssa_ty: SsaTypeTable::PTR,
+                })
+            }
+            "__builtin_extract_return_addr" if !args.is_empty() => {
+                let rv = self.lower_expr_rvalue(&args[0]);
+                let val = self.ensure_ptr(rv, &args[0].span);
+                Some(RValue {
+                    val,
+                    c_ty: CTypeArena::VOID_PTR,
+                    ssa_ty: SsaTypeTable::PTR,
+                })
+            }
+            "__builtin_memchr" if args.len() >= 3 => {
+                let s_rv = self.lower_expr_rvalue(&args[0]);
+                let c_rv = self.lower_expr_rvalue(&args[1]);
+                let n_rv = self.lower_expr_rvalue(&args[2]);
+                let s_ptr = self.ensure_ptr(s_rv, &args[0].span);
+                let c_val = self.cast_int(
+                    c_rv.val,
+                    c_rv.ssa_ty,
+                    SsaTypeTable::I32,
+                    true,
+                    Some(&args[1].span),
+                );
+                let size_ty = self.ml.ptr_int_ty;
+                let n_val =
+                    self.cast_int(n_rv.val, n_rv.ssa_ty, size_ty, false, Some(&args[2].span));
+                let fid = self.ml.get_or_declare_func(
+                    "memchr",
+                    vec![SsaTypeTable::PTR, SsaTypeTable::I32, size_ty],
+                    SsaTypeTable::PTR,
+                    false,
+                );
+                let v = self.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Call {
+                        callee: fid,
+                        args: vec![s_ptr, c_val, n_val],
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: v,
+                    c_ty: CTypeArena::VOID_PTR,
+                    ssa_ty: SsaTypeTable::PTR,
+                })
+            }
+            "__builtin_strcpy" | "__builtin_strcat" if args.len() >= 2 => {
+                let lib_name = if name == "__builtin_strcpy" {
+                    "strcpy"
+                } else {
+                    "strcat"
+                };
+                let dst_rv = self.lower_expr_rvalue(&args[0]);
+                let src_rv = self.lower_expr_rvalue(&args[1]);
+                let dst_ptr = self.ensure_ptr(dst_rv, &args[0].span);
+                let src_ptr = self.ensure_ptr(src_rv, &args[1].span);
+                let fid = self.ml.get_or_declare_func(
+                    lib_name,
+                    vec![SsaTypeTable::PTR, SsaTypeTable::PTR],
+                    SsaTypeTable::PTR,
+                    false,
+                );
+                let v = self.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Call {
+                        callee: fid,
+                        args: vec![dst_ptr, src_ptr],
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: v,
+                    c_ty: res_c_ty,
+                    ssa_ty: SsaTypeTable::PTR,
+                })
+            }
+            "__builtin_strncpy" | "__builtin_strncat" if args.len() >= 3 => {
+                let lib_name = if name == "__builtin_strncpy" {
+                    "strncpy"
+                } else {
+                    "strncat"
+                };
+                let dst_rv = self.lower_expr_rvalue(&args[0]);
+                let src_rv = self.lower_expr_rvalue(&args[1]);
+                let n_rv = self.lower_expr_rvalue(&args[2]);
+                let dst_ptr = self.ensure_ptr(dst_rv, &args[0].span);
+                let src_ptr = self.ensure_ptr(src_rv, &args[1].span);
+                let size_ty = self.ml.ptr_int_ty;
+                let n_val =
+                    self.cast_int(n_rv.val, n_rv.ssa_ty, size_ty, false, Some(&args[2].span));
+                let fid = self.ml.get_or_declare_func(
+                    lib_name,
+                    vec![SsaTypeTable::PTR, SsaTypeTable::PTR, size_ty],
+                    SsaTypeTable::PTR,
+                    false,
+                );
+                let v = self.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Call {
+                        callee: fid,
+                        args: vec![dst_ptr, src_ptr, n_val],
+                    },
+                    Some(span),
+                );
+                Some(RValue {
+                    val: v,
+                    c_ty: res_c_ty,
+                    ssa_ty: SsaTypeTable::PTR,
+                })
+            }
+            "__builtin_object_size" | "__builtin_dynamic_object_size" if !args.is_empty() => {
                 let kind = args
                     .get(1)
                     .and_then(|e| self.ml.eval_const_expr(e))

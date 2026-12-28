@@ -5590,13 +5590,27 @@ impl<'a> Sema<'a> {
                 }
                 Some(CTypeArena::VOID)
             }
-            "__builtin_alloca" | "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memset" => {
+            "__builtin_alloca"
+            | "__builtin_alloca_uninitialized"
+            | "__builtin_memcpy"
+            | "__builtin_memmove"
+            | "__builtin_memset"
+            | "__builtin_return_address"
+            | "__builtin_frame_address"
+            | "__builtin_extract_return_addr"
+            | "__builtin_memchr" => {
                 for a in args {
                     let _ = self.check_expr_decayed(a);
                 }
                 Some(CTypeArena::VOID_PTR)
             }
-            "__builtin_strlen" | "__builtin_object_size" => {
+            "__builtin_strcpy" | "__builtin_strncpy" | "__builtin_strcat" | "__builtin_strncat" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(self.types.ptr_to(CTypeArena::CHAR))
+            }
+            "__builtin_strlen" | "__builtin_object_size" | "__builtin_dynamic_object_size" => {
                 for a in args {
                     let _ = self.check_expr_decayed(a);
                 }

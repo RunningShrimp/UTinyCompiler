@@ -3180,3 +3180,97 @@ int main(void) { return entry() == 42 ? 0 : 1; }
     let run = Command::new(&exe).output().expect("run demand_inline");
     assert_eq!(run.status.code(), Some(0));
 }
+
+#[test]
+fn test_v2_3a4_23_return_address_kfree_no_ub_native() {
+    let p = TempProject::new("3a4-23");
+    p.write(
+        "ret_addr.c",
+        r#"
+static unsigned long recorded_ip = 0;
+static volatile void *sink = (void *)0;
+
+__attribute__((noinline))
+static void record_ip(unsigned long ip, int *p) {
+    recorded_ip = ip;
+    (void)p;
+}
+
+__attribute__((noinline))
+void kfree_like(int *p) {
+    record_ip((unsigned long)__builtin_return_address(0), p);
+    *p = 123;
+}
+
+__attribute__((noinline))
+void *get_ret_ip(void) {
+    return __builtin_return_address(0);
+}
+
+__attribute__((noinline))
+void *get_frame_ip(void) {
+    return __builtin_frame_address(0);
+}
+
+__attribute__((noinline))
+void *extract_ip(void) {
+    return __builtin_extract_return_addr(__builtin_return_address(0));
+}
+
+__attribute__((noinline))
+static void *call_at_same_site(void *(*fn)(void)) {
+    void *r = fn();
+    sink = r;
+    return r;
+}
+
+int main(void) {
+    int val = 0;
+    kfree_like(&val);
+    if (val != 123) return 1;
+    if (recorded_ip == 0) return 2;
+    void *r1 = call_at_same_site(get_ret_ip);
+    void *r2 = call_at_same_site(extract_ip);
+    void *fp = get_frame_ip();
+    if (!r1) return 3;
+    if (!fp) return 4;
+    if (r2 != r1) return 5;
+    return 0;
+}
+"#,
+    );
+    let ir = emit_c_gnu11_llvm_ir(&p, "ret_addr.c", 2, None);
+    assert!(
+        ir.contains("declare ptr @llvm.returnaddress(i32 immarg)"),
+        "missing @llvm.returnaddress declaration:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare ptr @llvm.frameaddress.p0(i32 immarg)"),
+        "missing @llvm.frameaddress.p0 declaration:\n{ir}"
+    );
+    assert!(
+        !ir.contains("dso_local ptr @llvm.")
+            && !ir
+                .lines()
+                .any(|l| l.contains("declare ") && l.contains("dso_local") && l.contains("@llvm.")),
+        "llvm.* intrinsic declaration must not have dso_local:\n{ir}"
+    );
+    assert!(
+        !ir.contains("inttoptr i32 0 to ptr"),
+        "must not emit null indirect call via inttoptr i32 0 to ptr:\n{ir}"
+    );
+    verify_and_compile_ir_o2(&p, "ret_addr", &ir);
+    let obj = p.0.join("ret_addr.o");
+    let exe = p.0.join("ret_addr.bin");
+    let link = Command::new("clang")
+        .args([obj.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("link ret_addr");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run ret_addr");
+    assert_eq!(run.status.code(), Some(0), "ret_addr failed: {run:?}");
+}

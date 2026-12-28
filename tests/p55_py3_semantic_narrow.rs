@@ -42,7 +42,8 @@ impl Drop for TempProject {
     }
 }
 
-const MINIMAL_MAIN: &str = "def add(a, b):\n    return a + b\n\nprint(add(40, 2))\n";
+const MINIMAL_MAIN: &str =
+    "def add(a: int, b: int) -> int:\n    return a + b\n\nprint(add(40, 2))\n";
 
 fn setup(tag: &str, source: &str) -> (TempProject, ProjectInput) {
     let p = TempProject::new(tag);
@@ -76,6 +77,10 @@ fn narrow_01_prelude_helper_is_gone_and_static_bind_gate_stays() {
         )
         .expect("emit llvm-ir");
     let ir = fs::read_to_string(&ll).expect("read ir");
+    assert!(
+        ir.contains("define i64 @add"),
+        "expected non-vacuous typed IR function `define i64 @add`:\n{ir}"
+    );
     assert!(
         !ir.contains("__py_name_error"),
         "__py_name_error must not appear in SSA IR v3 output"

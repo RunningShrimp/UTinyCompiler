@@ -208,7 +208,7 @@ pub(crate) fn scan_python_imports(src: &str) -> Vec<ScannedImport> {
             let rest = &src[i..];
             if let Some(after) = rest.strip_prefix("import").filter(|r| is_ws_start(r)) {
                 let stmt_end = scan_logical_line_end(bytes, i);
-                let slice = strip_inline_comment(&src[i + 6..stmt_end]);
+                let slice = strip_py_comments(&src[i + 6..stmt_end]);
                 let _ = after;
                 for part in slice.split(',') {
                     let mod_name = part.split_whitespace().next().unwrap_or("").trim();
@@ -226,8 +226,8 @@ pub(crate) fn scan_python_imports(src: &str) -> Vec<ScannedImport> {
             if let Some(after) = rest.strip_prefix("from").filter(|r| is_ws_start(r)) {
                 let stmt_end = scan_logical_line_end(bytes, i);
                 let _ = after;
-                let stmt = strip_inline_comment(&src[i + 4..stmt_end]);
-                if let Some((lhs, rhs)) = stmt.split_once("import") {
+                let stmt = strip_py_comments(&src[i + 4..stmt_end]);
+                if let Some((lhs, rhs)) = split_import_kw(&stmt) {
                     let lhs = lhs.trim();
                     let level = lhs.chars().take_while(|&c| c == '.').count();
                     let mod_part = lhs[level..].trim();
@@ -329,8 +329,47 @@ fn scan_logical_line_end(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
-fn strip_inline_comment(s: &str) -> &str {
-    s.split('#').next().unwrap_or(s).trim()
+fn strip_py_comments(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            let end = skip_py_string(bytes, i);
+            out.push_str(&s[i..end]);
+            i = end;
+            continue;
+        }
+        let ch = s[i..].chars().next().expect("valid utf8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn split_import_kw(s: &str) -> Option<(&str, &str)> {
+    let kw = "import";
+    let bytes = s.as_bytes();
+    let mut offset = 0usize;
+    while let Some(rel) = s[offset..].find(kw) {
+        let pos = offset + rel;
+        let end = pos + kw.len();
+        let prev_ok = pos == 0 || matches!(bytes[pos - 1], b' ' | b'\t' | b'\r' | b'\n' | b'.');
+        let next_ok =
+            end < bytes.len() && matches!(bytes[end], b' ' | b'\t' | b'\r' | b'\n' | b'(');
+        if prev_ok && next_ok {
+            return Some((&s[..pos], &s[end..]));
+        }
+        offset = pos + 1;
+    }
+    None
 }
 
 pub(crate) fn resolve_workspace_import(

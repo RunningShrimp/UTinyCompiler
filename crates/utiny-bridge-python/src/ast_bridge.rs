@@ -30,7 +30,10 @@ def conv_const(v):
     if v is Ellipsis:
         return {"_c": "ellipsis"}
     if isinstance(v, int):
-        return {"_c": "int", "v": str(v)}
+        try:
+            return {"_c": "int", "v": str(v)}
+        except ValueError:
+            return {"_c": "bigint", "bits": v.bit_length()}
     if isinstance(v, float):
         return {"_c": "float", "v": repr(v)}
     if isinstance(v, str):
@@ -134,7 +137,7 @@ for root in sorted(ext_roots):
         continue
     try:
         specs[root] = importlib.util.find_spec(root) is not None
-    except (ImportError, ModuleNotFoundError, ValueError):
+    except (ImportError, ModuleNotFoundError, ValueError, OSError):
         specs[root] = False
 
 builtin_names = sorted(set(dir(builtins)) | {
@@ -570,15 +573,33 @@ pub fn parse_allowlisted_embed_ldflags(
     raw: &str,
     bag: &mut DiagnosticBag,
 ) -> Option<(Vec<String>, Vec<String>)> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, ' ' | '\t' | '\n' | '\r'))
+    {
+        bag.push_boxed(Diagnostic::project_config(
+            "E-PY-TOOLCHAIN",
+            "rejected control character in python3-config output",
+            "ensure `python3-config --ldflags --embed` emits clean linker flags",
+        ));
+        return None;
+    }
+    let is_unsafe_char = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                ';' | '|' | '&' | '`' | '$' | '(' | ')' | '<' | '>' | '\'' | '"'
+            )
+    };
+    let is_unsafe_path = |s: &str| {
+        s.is_empty()
+            || s.starts_with('-')
+            || s.chars().any(|c| is_unsafe_char(c) || c == ',' || c == '=')
+    };
     let mut libs = Vec::new();
     let mut args = Vec::new();
     for tok in raw.split_whitespace() {
-        if tok.bytes().any(|b| {
-            matches!(
-                b,
-                0 | b';' | b'|' | b'&' | b'`' | b'$' | b'(' | b')' | b'<' | b'>' | b'\'' | b'"'
-            )
-        }) {
+        if tok.chars().any(is_unsafe_char) {
             bag.push_boxed(Diagnostic::project_config(
                 "E-PY-TOOLCHAIN",
                 format!("rejected unsafe character in python3-config flag `{tok}`"),
@@ -588,6 +609,8 @@ pub fn parse_allowlisted_embed_ldflags(
         }
         if let Some(lib) = tok.strip_prefix("-l") {
             if lib.is_empty()
+                || lib.starts_with(['-', '.'])
+                || lib.contains("..")
                 || !lib
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'.'))
@@ -603,11 +626,11 @@ pub fn parse_allowlisted_embed_ldflags(
                 libs.push(lib.to_owned());
             }
         } else if let Some(dir) = tok.strip_prefix("-L") {
-            if dir.is_empty() {
+            if is_unsafe_path(dir) {
                 bag.push_boxed(Diagnostic::project_config(
                     "E-PY-TOOLCHAIN",
-                    "rejected empty `-L` flag from python3-config",
-                    "check python3-config output",
+                    format!("rejected invalid `-L` flag `{tok}` from python3-config"),
+                    "allowlist accepts only `-L<path>` without leading `-`, `,`, `=`, or control chars",
                 ));
                 return None;
             }
@@ -618,11 +641,11 @@ pub fn parse_allowlisted_embed_ldflags(
             .strip_prefix("-Wl,-rpath,")
             .or_else(|| tok.strip_prefix("-Wl,-rpath="))
         {
-            if rpath.is_empty() {
+            if is_unsafe_path(rpath) {
                 bag.push_boxed(Diagnostic::project_config(
                     "E-PY-TOOLCHAIN",
-                    format!("rejected empty rpath flag `{tok}` from python3-config"),
-                    "check python3-config output",
+                    format!("rejected invalid rpath flag `{tok}` from python3-config"),
+                    "allowlist accepts only `-Wl,-rpath[,=]<path>` without leading `-`, `,`, `=`, or control chars",
                 ));
                 return None;
             }
@@ -2600,7 +2623,7 @@ fn parse_type_annotation(ann: &Value) -> PyType {
 fn infer_expr_type(expr: &Value) -> PyType {
     match node_tag(expr) {
         "Constant" => match expr.pointer("/value/_c").and_then(Value::as_str) {
-            Some("int") => PyType::Int,
+            Some("int" | "bigint") => PyType::Int,
             Some("float") => PyType::Float,
             Some("bool") => PyType::Bool,
             Some("str") => PyType::Str,
@@ -2623,5 +2646,56 @@ fn infer_expr_type(expr: &Value) -> PyType {
             _ => PyType::Unknown,
         },
         _ => PyType::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use utiny_base::diagnostic::DiagnosticLimits;
+    use utiny_base::diagnostic_bag::DiagnosticBag;
+
+    use crate::ast_bridge::parse_allowlisted_embed_ldflags;
+
+    #[test]
+    fn p1_7_embed_ldflags_rejects_smuggling_and_accepts_clean_flags() {
+        let limits = DiagnosticLimits::default();
+        for bad in [
+            "-Wl,-rpath,/ok,--allow-shlib-undefined",
+            "-Wl,-rpath=/ok,--enable-new-dtags",
+            "-Wl,-rpath,-evil",
+            "-Wl,-rpath,/ok=bad",
+            "-L/ok,bad",
+            "-L--evil",
+            "-L/ok=bad",
+            "-l--evil",
+            "-l..",
+            "-l.hidden",
+            "-lfoo..bar",
+            "-L/ok\x07dir",
+            "-L/ok\x1bdir",
+            "-Wl,-rpath,/ok\x00bad",
+        ] {
+            let mut bag = DiagnosticBag::new(limits);
+            let res = parse_allowlisted_embed_ldflags(bad, &mut bag);
+            assert!(res.is_none(), "flag `{bad}` must be rejected");
+            assert!(
+                bag.has_errors(),
+                "flag `{bad}` must emit diagnostic on rejection"
+            );
+        }
+
+        let mut bag = DiagnosticBag::new(limits);
+        let good = "-L/opt/pyenv/versions/3.12.16/lib -lpython3.12 -ldl -Wl,-rpath,/opt/pyenv/versions/3.12.16/lib -lm";
+        let (libs, args) =
+            parse_allowlisted_embed_ldflags(good, &mut bag).expect("real flags must be accepted");
+        assert!(!bag.has_errors());
+        assert_eq!(libs, vec!["python3.12", "dl", "m"]);
+        assert_eq!(
+            args,
+            vec![
+                "-L/opt/pyenv/versions/3.12.16/lib",
+                "-Wl,-rpath,/opt/pyenv/versions/3.12.16/lib",
+            ]
+        );
     }
 }

@@ -41,7 +41,8 @@ impl Drop for TempProject {
     }
 }
 
-const MINIMAL_MAIN: &str = "def add(a, b):\n    return a + b\n\nprint(add(40, 2))\n";
+const MINIMAL_MAIN: &str =
+    "def add(a: int, b: int) -> int:\n    return a + b\n\nprint(add(40, 2))\n";
 
 fn setup(tag: &str) -> (TempProject, ProjectInput) {
     let p = TempProject::new(tag);
@@ -75,6 +76,10 @@ fn t01_minimal_program_has_zero_py_core_rt_bloat() {
         )
         .expect("emit llvm-ir");
     let ir = fs::read_to_string(&ll).expect("read llvm-ir");
+    assert!(
+        ir.contains("define i64 @add"),
+        "expected non-vacuous typed IR function `define i64 @add`:\n{ir}"
+    );
     assert!(
         !ir.contains("py_core_rt"),
         "unexpected py_core_rt bloat:\n{ir}"

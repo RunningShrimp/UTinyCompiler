@@ -9,9 +9,9 @@ use utiny_base::diagnostic::{Diagnostic, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_spi::spi::{BridgeBuildKind, BridgeCompileContext};
 use utiny_ir::ssa::{
-    BinOp, BlockId, CallingConv, FCmpPred, FpCastOp, FuncBuilder, FuncId, GlobalData, GlobalId,
-    GlobalInit, ICmpPred, Inst, Linkage, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable,
-    SymbolRef, Term, TypeId, UnaryOp, ValueId, Verified, verify_ssa,
+    BinOp, BlockId, CallingConv, FCmpPred, FpCastOp, FuncBuilder, FuncId, GepIndex, GlobalData,
+    GlobalId, GlobalInit, ICmpPred, Inst, Linkage, SsaModule, SsaModuleBuilder, SsaType,
+    SsaTypeTable, SymbolRef, Term, TypeId, UnaryOp, ValueId, Verified, verify_ssa,
 };
 
 use crate::ast_bridge::{ParsedPyModule, node_tag, query_embed_ldflags};
@@ -238,14 +238,15 @@ pub fn lower_python_module(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            if ctx.build_kind == BridgeBuildKind::SharedLib && name == format!("PyInit_{mod_name}")
+            if name.starts_with("__utiny_py")
+                || (ctx.build_kind == BridgeBuildKind::SharedLib && name.starts_with("PyInit_"))
             {
                 bag.push_boxed(Diagnostic::user_source_with_span(
                     "E-PY-ABI-UNSUPPORTED",
                     "link",
-                    format!("function `{name}` collides with the CPython module initializer"),
+                    format!("function `{name}` uses a reserved Python bridge symbol prefix"),
                     span,
-                    "rename the Python function so it does not collide with `PyInit_<module>`",
+                    "rename the Python function so it does not start with `__utiny_py` or `PyInit_`",
                 ));
                 continue;
             }
@@ -293,7 +294,7 @@ pub fn lower_python_module(
     }
 
     if fns.is_empty() && !strict_aot {
-        // Non-strict LlvmIr on pure dynamic script: emit minimal verified module without py_core_rt bloat.
+        // Non-strict LlvmIr on pure dynamic script: emit minimal verified module.
         let mut b = SsaModuleBuilder::new(&ctx.module.module_id, ctx.target_triple);
         b.set_source_file(&entry_path);
         return match verify_ssa(b.finish()) {
@@ -419,7 +420,7 @@ pub fn lower_python_module(
             lowerer.impl_ids.insert(f.name.clone(), id);
             lowerer.fn_spans.insert(id, f.span.clone());
 
-            let exp_link = export_linkage(&f.name, ctx.build_kind);
+            let exp_link = export_linkage(&f.name);
             if exp_link == Linkage::External {
                 let c_params: Vec<(&str, TypeId)> = f
                     .params
@@ -437,7 +438,7 @@ pub fn lower_python_module(
                 lowerer.export_ids.insert(f.name.clone(), eid);
             }
         } else {
-            let exp_link = export_linkage(&f.name, ctx.build_kind);
+            let exp_link = export_linkage(&f.name);
             let c_params: Vec<(&str, TypeId)> = f
                 .params
                 .iter()
@@ -591,10 +592,7 @@ fn is_valid_py_mod_name(s: &str) -> bool {
         && !s.starts_with("__utiny_")
 }
 
-fn export_linkage(name: &str, build_kind: BridgeBuildKind) -> Linkage {
-    if name == "main" && build_kind == BridgeBuildKind::SharedLib {
-        return Linkage::Internal;
-    }
+fn export_linkage(name: &str) -> Linkage {
     if name == "main"
         || name.starts_with("PyInit_")
         || C_KEYWORDS.contains(&name)
@@ -1108,10 +1106,11 @@ struct FuncEmitCtx<'a, 'b> {
     err_out: Option<ValueId>,
     fb: FuncBuilder,
     entry: BlockId,
+    body_bb: BlockId,
     cur: BlockId,
     terminated: bool,
     vars: BTreeMap<String, (ValueId, ScalarTy)>,
-    loops: Vec<(BlockId, BlockId)>,
+    loops: Vec<(BlockId, BlockId, bool)>,
     bag: &'a mut DiagnosticBag,
     had_error: bool,
 }
@@ -1181,6 +1180,7 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             err_out,
             fb,
             entry,
+            body_bb,
             cur: body_bb,
             terminated: false,
             vars,
@@ -1214,7 +1214,7 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             let ret = self.default_ret_val(self.fdef.ret);
             self.fb.terminate(self.cur, Term::Ret(ret));
         }
-        self.fb.terminate(self.entry, Term::Br(BlockId(1)));
+        self.fb.terminate(self.entry, Term::Br(self.body_bb));
         if self.had_error {
             return None;
         }
@@ -1279,7 +1279,7 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                     .and_then(|t| t.get("id"))
                     .and_then(Value::as_str)
                 {
-                    if nm != "_" {
+                    if nm != "_" && !self.vars.contains_key(nm) {
                         self.ensure_var(nm, ScalarTy::Int);
                     }
                 }
@@ -1465,8 +1465,11 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             "Compare" => Some(ScalarTy::Bool),
             "BoolOp" => {
                 let vs = expr.get("values").and_then(Value::as_array)?;
-                let first = self.infer_scalar_ty(vs.first()?)?;
-                Some(first)
+                let mut acc = self.infer_scalar_ty(vs.first()?)?;
+                for v in vs.iter().skip(1) {
+                    acc = promote_pair(acc, self.infer_scalar_ty(v)?);
+                }
+                Some(acc)
             }
             "IfExp" => {
                 let t = self.infer_scalar_ty(expr.get("body")?)?;
@@ -1492,6 +1495,17 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                 }
             }
             _ => None,
+        }
+    }
+
+    fn require_int_like(&mut self, val: ValueId, ty: ScalarTy, ctx: &str) -> Option<ValueId> {
+        match ty {
+            ScalarTy::Int => Some(val),
+            ScalarTy::Bool => self.coerce(val, ty, ScalarTy::Int),
+            other => {
+                self.fail_aot(format!("{ctx} requires `int` operand, got `{other:?}`"));
+                None
+            }
         }
     }
 
@@ -1563,7 +1577,7 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                     self.cur,
                     SsaTypeTable::I1,
                     Inst::FCmp {
-                        pred: FCmpPred::One,
+                        pred: FCmpPred::Une,
                         lhs: val,
                         rhs: z,
                     },
@@ -1603,6 +1617,18 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                     self.fail_aot(format!("variable `{nm}` must have scalar annotation"));
                     return;
                 };
+                if ty == ScalarTy::Void {
+                    if let Some(val_node) = stmt.get("value").filter(|v| !v.is_null()) {
+                        if let Some((_, vty)) = self.lower_expr(val_node) {
+                            if vty != ScalarTy::Void {
+                                self.fail_aot(format!(
+                                    "cannot assign non-`None` value of type `{vty:?}` to `{nm}: None`"
+                                ));
+                            }
+                        }
+                    }
+                    return;
+                }
                 let (slot, slot_ty) = self.ensure_var(nm, ty);
                 if let Some(val_node) = stmt.get("value").filter(|v| !v.is_null()) {
                     if let Some((v, vty)) = self.lower_expr(val_node) {
@@ -1666,6 +1692,16 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             }
             "Return" => {
                 if self.fdef.ret == ScalarTy::Void {
+                    if let Some(val_node) = stmt.get("value").filter(|v| !v.is_null()) {
+                        if let Some((_, vty)) = self.lower_expr(val_node) {
+                            if vty != ScalarTy::Void {
+                                self.fail_aot("non-`None` return value in `-> None` AOT function");
+                                return;
+                            }
+                        } else {
+                            return;
+                        }
+                    }
                     self.fb.terminate(self.cur, Term::Ret(None));
                 } else if let Some(val_node) = stmt.get("value").filter(|v| !v.is_null()) {
                     if let Some((v, vty)) = self.lower_expr(val_node) {
@@ -1740,7 +1776,8 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             "While" => {
                 let cond_bb = self.fb.new_block("while_cond");
                 let body_bb = self.fb.new_block("while_body");
-                let exit_bb = self.fb.new_block("while_exit");
+                let orelse_bb = self.fb.new_block("while_else");
+                let after_bb = self.fb.new_block("while_exit");
                 self.fb.terminate(self.cur, Term::Br(cond_bb));
 
                 self.cur = cond_bb;
@@ -1756,11 +1793,11 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                     Term::CondBr {
                         cond,
                         then_bb: body_bb,
-                        else_bb: exit_bb,
+                        else_bb: orelse_bb,
                     },
                 );
 
-                self.loops.push((cond_bb, exit_bb));
+                self.loops.push((cond_bb, after_bb, false));
                 self.cur = body_bb;
                 self.terminated = false;
                 if let Some(body) = stmt.get("body").and_then(Value::as_array) {
@@ -1774,21 +1811,43 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                 if !self.terminated {
                     self.fb.terminate(self.cur, Term::Br(cond_bb));
                 }
-                self.loops.pop();
-                self.cur = exit_bb;
+                let saw_break = self.loops.pop().is_some_and(|(_, _, b)| b);
+
+                self.cur = orelse_bb;
                 self.terminated = false;
+                if let Some(orelse) = stmt.get("orelse").and_then(Value::as_array) {
+                    for s in orelse {
+                        if self.terminated || self.had_error {
+                            break;
+                        }
+                        self.lower_stmt(s);
+                    }
+                }
+                let mut orelse_cont = false;
+                if !self.terminated {
+                    self.fb.terminate(self.cur, Term::Br(after_bb));
+                    orelse_cont = true;
+                }
+                if orelse_cont || saw_break {
+                    self.cur = after_bb;
+                    self.terminated = false;
+                } else {
+                    self.fb.terminate(after_bb, Term::Unreachable);
+                    self.terminated = true;
+                }
             }
             "For" => self.lower_for_range(stmt),
             "Break" => {
-                let Some(&(_, exit_bb)) = self.loops.last() else {
+                let Some(&mut (_, exit_bb, ref mut saw_break)) = self.loops.last_mut() else {
                     self.fail_aot("`break` outside loop");
                     return;
                 };
+                *saw_break = true;
                 self.fb.terminate(self.cur, Term::Br(exit_bb));
                 self.terminated = true;
             }
             "Continue" => {
-                let Some(&(cont_bb, _)) = self.loops.last() else {
+                let Some(&(cont_bb, _, _)) = self.loops.last() else {
                     self.fail_aot("`continue` outside loop");
                     return;
                 };
@@ -1826,6 +1885,19 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             self.fail_aot("AOT `for` loop supports only `range(...)`");
             return;
         }
+        let user_slot = if target_nm == "_" {
+            None
+        } else if let Some(&(slot, slot_ty)) = self.vars.get(target_nm) {
+            if slot_ty != ScalarTy::Int {
+                self.fail_aot(format!(
+                    "loop variable `{target_nm}` conflicts with existing non-int variable type `{slot_ty:?}`"
+                ));
+                return;
+            }
+            Some(slot)
+        } else {
+            Some(self.ensure_var(target_nm, ScalarTy::Int).0)
+        };
         let args = iter
             .get("args")
             .and_then(Value::as_array)
@@ -1837,7 +1909,7 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                 let Some((sv, st)) = self.lower_expr(&args[0]) else {
                     return;
                 };
-                let Some(stop) = self.coerce(sv, st, ScalarTy::Int) else {
+                let Some(stop) = self.require_int_like(sv, st, "`range()`") else {
                     return;
                 };
                 let one = self.const_i64_val(1);
@@ -1847,13 +1919,13 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                 let Some((av, at)) = self.lower_expr(&args[0]) else {
                     return;
                 };
-                let Some(start) = self.coerce(av, at, ScalarTy::Int) else {
+                let Some(start) = self.require_int_like(av, at, "`range()`") else {
                     return;
                 };
                 let Some((bv, bt)) = self.lower_expr(&args[1]) else {
                     return;
                 };
-                let Some(stop) = self.coerce(bv, bt, ScalarTy::Int) else {
+                let Some(stop) = self.require_int_like(bv, bt, "`range()`") else {
                     return;
                 };
                 let one = self.const_i64_val(1);
@@ -1863,19 +1935,19 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                 let Some((av, at)) = self.lower_expr(&args[0]) else {
                     return;
                 };
-                let Some(start) = self.coerce(av, at, ScalarTy::Int) else {
+                let Some(start) = self.require_int_like(av, at, "`range()`") else {
                     return;
                 };
                 let Some((bv, bt)) = self.lower_expr(&args[1]) else {
                     return;
                 };
-                let Some(stop) = self.coerce(bv, bt, ScalarTy::Int) else {
+                let Some(stop) = self.require_int_like(bv, bt, "`range()`") else {
                     return;
                 };
                 let Some((cv, ct)) = self.lower_expr(&args[2]) else {
                     return;
                 };
-                let Some(step) = self.coerce(cv, ct, ScalarTy::Int) else {
+                let Some(step) = self.require_int_like(cv, ct, "`range()`") else {
                     return;
                 };
                 (start, stop, step, Some(&args[2]))
@@ -1902,62 +1974,104 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             }
         }
 
-        let i_slot = if target_nm == "_" {
-            self.fb.alloca(self.entry, SsaTypeTable::I64, 8)
-        } else {
-            self.ensure_var(target_nm, ScalarTy::Int).0
-        };
-        let stop_slot = self.fb.alloca(self.entry, SsaTypeTable::I64, 8);
-        let step_slot = self.fb.alloca(self.entry, SsaTypeTable::I64, 8);
-        self.store_var(i_slot, start_v, ScalarTy::Int);
-        self.store_var(stop_slot, stop_v, ScalarTy::Int);
-        self.store_var(step_slot, step_v, ScalarTy::Int);
-
-        let cond_bb = self.fb.new_block("for_cond");
-        let body_bb = self.fb.new_block("for_body");
-        let step_bb = self.fb.new_block("for_step");
-        let exit_bb = self.fb.new_block("for_exit");
-        self.fb.terminate(self.cur, Term::Br(cond_bb));
-
-        self.cur = cond_bb;
-        let iv = self.load_var(i_slot, ScalarTy::Int);
-        let stv = self.load_var(stop_slot, ScalarTy::Int);
-        let spv = self.load_var(step_slot, ScalarTy::Int);
+        // Compute exact unsigned 64-bit remaining iteration count so signed
+        // wrap-around and `step == i64::MIN` can never overflow or loop forever.
         let z = self.const_i64_val(0);
+        let one = self.const_i64_val(1);
         let step_pos = self.fb.emit(
             self.cur,
             SsaTypeTable::I1,
             Inst::ICmp {
                 pred: ICmpPred::Sgt,
-                lhs: spv,
+                lhs: step_v,
                 rhs: z,
             },
         );
-        let lt_stop = self.fb.emit(
+        let has_pos = self.fb.emit(
             self.cur,
             SsaTypeTable::I1,
             Inst::ICmp {
                 pred: ICmpPred::Slt,
-                lhs: iv,
-                rhs: stv,
+                lhs: start_v,
+                rhs: stop_v,
             },
         );
-        let gt_stop = self.fb.emit(
+        let has_neg = self.fb.emit(
             self.cur,
             SsaTypeTable::I1,
             Inst::ICmp {
                 pred: ICmpPred::Sgt,
-                lhs: iv,
-                rhs: stv,
+                lhs: start_v,
+                rhs: stop_v,
             },
         );
-        let cont_cond = self.fb.emit(
+        let has_iter = self.fb.emit(
             self.cur,
             SsaTypeTable::I1,
             Inst::Select {
                 cond: step_pos,
-                then_val: lt_stop,
-                else_val: gt_stop,
+                then_val: has_pos,
+                else_val: has_neg,
+            },
+        );
+        let span_pos = self.emit_ibin(BinOp::Sub, stop_v, start_v);
+        let span_neg = self.emit_ibin(BinOp::Sub, start_v, stop_v);
+        let span = self.fb.emit(
+            self.cur,
+            SsaTypeTable::I64,
+            Inst::Select {
+                cond: step_pos,
+                then_val: span_pos,
+                else_val: span_neg,
+            },
+        );
+        let neg_step = self.emit_ibin(BinOp::Sub, z, step_v);
+        let abs_step = self.fb.emit(
+            self.cur,
+            SsaTypeTable::I64,
+            Inst::Select {
+                cond: step_pos,
+                then_val: step_v,
+                else_val: neg_step,
+            },
+        );
+        let span_m1 = self.emit_ibin(BinOp::Sub, span, one);
+        let q = self.emit_ibin(BinOp::UDiv, span_m1, abs_step);
+        let count = self.emit_ibin(BinOp::Add, q, one);
+        let rem_init = self.fb.emit(
+            self.cur,
+            SsaTypeTable::I64,
+            Inst::Select {
+                cond: has_iter,
+                then_val: count,
+                else_val: z,
+            },
+        );
+
+        let cur_slot = self.fb.alloca(self.entry, SsaTypeTable::I64, 8);
+        let rem_slot = self.fb.alloca(self.entry, SsaTypeTable::I64, 8);
+        let step_slot = self.fb.alloca(self.entry, SsaTypeTable::I64, 8);
+        self.store_var(cur_slot, start_v, ScalarTy::Int);
+        self.store_var(rem_slot, rem_init, ScalarTy::Int);
+        self.store_var(step_slot, step_v, ScalarTy::Int);
+
+        let cond_bb = self.fb.new_block("for_cond");
+        let body_bb = self.fb.new_block("for_body");
+        let step_bb = self.fb.new_block("for_step");
+        let orelse_bb = self.fb.new_block("for_else");
+        let after_bb = self.fb.new_block("for_exit");
+        self.fb.terminate(self.cur, Term::Br(cond_bb));
+
+        self.cur = cond_bb;
+        let rem_v = self.load_var(rem_slot, ScalarTy::Int);
+        let z_cond = self.const_i64_val(0);
+        let cont_cond = self.fb.emit(
+            self.cur,
+            SsaTypeTable::I1,
+            Inst::ICmp {
+                pred: ICmpPred::Ne,
+                lhs: rem_v,
+                rhs: z_cond,
             },
         );
         self.fb.terminate(
@@ -1965,13 +2079,17 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             Term::CondBr {
                 cond: cont_cond,
                 then_bb: body_bb,
-                else_bb: exit_bb,
+                else_bb: orelse_bb,
             },
         );
 
-        self.loops.push((step_bb, exit_bb));
+        self.loops.push((step_bb, after_bb, false));
         self.cur = body_bb;
         self.terminated = false;
+        if let Some(uslot) = user_slot {
+            let cur_i = self.load_var(cur_slot, ScalarTy::Int);
+            self.store_var(uslot, cur_i, ScalarTy::Int);
+        }
         if let Some(body) = stmt.get("body").and_then(Value::as_array) {
             for s in body {
                 if self.terminated || self.had_error {
@@ -1983,25 +2101,41 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
         if !self.terminated {
             self.fb.terminate(self.cur, Term::Br(step_bb));
         }
-        self.loops.pop();
+        let saw_break = self.loops.pop().is_some_and(|(_, _, b)| b);
 
         self.cur = step_bb;
-        let cur_i = self.load_var(i_slot, ScalarTy::Int);
+        let cur_rem = self.load_var(rem_slot, ScalarTy::Int);
+        let c1 = self.const_i64_val(1);
+        let next_rem = self.emit_ibin(BinOp::Sub, cur_rem, c1);
+        self.store_var(rem_slot, next_rem, ScalarTy::Int);
+        let cur_i = self.load_var(cur_slot, ScalarTy::Int);
         let cur_step = self.load_var(step_slot, ScalarTy::Int);
-        let next_i = self.fb.emit(
-            self.cur,
-            SsaTypeTable::I64,
-            Inst::BinOp {
-                op: BinOp::Add,
-                lhs: cur_i,
-                rhs: cur_step,
-            },
-        );
-        self.store_var(i_slot, next_i, ScalarTy::Int);
+        let next_i = self.emit_ibin(BinOp::Add, cur_i, cur_step);
+        self.store_var(cur_slot, next_i, ScalarTy::Int);
         self.fb.terminate(self.cur, Term::Br(cond_bb));
 
-        self.cur = exit_bb;
+        self.cur = orelse_bb;
         self.terminated = false;
+        if let Some(orelse) = stmt.get("orelse").and_then(Value::as_array) {
+            for s in orelse {
+                if self.terminated || self.had_error {
+                    break;
+                }
+                self.lower_stmt(s);
+            }
+        }
+        let mut orelse_cont = false;
+        if !self.terminated {
+            self.fb.terminate(self.cur, Term::Br(after_bb));
+            orelse_cont = true;
+        }
+        if orelse_cont || saw_break {
+            self.cur = after_bb;
+            self.terminated = false;
+        } else {
+            self.fb.terminate(after_bb, Term::Unreachable);
+            self.terminated = true;
+        }
     }
 
     fn lower_expr(&mut self, expr: &Value) -> Option<(ValueId, ScalarTy)> {
@@ -2062,6 +2196,17 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             }
             "UnaryOp" => {
                 let op = expr.get("op").map(node_tag)?;
+                if op == "USub" {
+                    if let Some(operand) = expr.get("operand") {
+                        if node_tag(operand) == "Constant"
+                            && operand.pointer("/value/_c").and_then(Value::as_str) == Some("int")
+                            && operand.pointer("/value/v").and_then(Value::as_str)
+                                == Some("9223372036854775808")
+                        {
+                            return Some((self.const_i64_val(i64::MIN), ScalarTy::Int));
+                        }
+                    }
+                }
                 let (v, ty) = self.lower_expr(expr.get("operand")?)?;
                 match op {
                     "Not" => {
@@ -2119,7 +2264,7 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                         }
                     }
                     "Invert" => {
-                        let iv = self.coerce(v, ty, ScalarTy::Int)?;
+                        let iv = self.require_int_like(v, ty, "bitwise `~`")?;
                         let res = self.fb.emit(
                             self.cur,
                             SsaTypeTable::I64,
@@ -2232,6 +2377,37 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             if lt == ScalarTy::Float || rt == ScalarTy::Float || neg_int_lit {
                 let lf = self.coerce(lv, lt, ScalarTy::Float)?;
                 let rf = self.coerce(rv, rt, ScalarTy::Float)?;
+                if !r_node.is_some_and(|n| const_i64(n).is_some_and(|k| k >= 0)) {
+                    let z = self.zero_val(self.cur, ScalarTy::Float);
+                    let base_z = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::FCmp {
+                            pred: FCmpPred::Oeq,
+                            lhs: lf,
+                            rhs: z,
+                        },
+                    );
+                    let exp_neg = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::FCmp {
+                            pred: FCmpPred::Olt,
+                            lhs: rf,
+                            rhs: z,
+                        },
+                    );
+                    let is_bad = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::And,
+                            lhs: base_z,
+                            rhs: exp_neg,
+                        },
+                    );
+                    self.emit_guard_err(is_bad, ERR_ZERO_DIV);
+                }
                 let pow_fn = self.lowerer.ensure_pow(self.data);
                 let res = self.fb.emit(
                     self.cur,
@@ -2262,8 +2438,8 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
         }
 
         if matches!(op, "BitAnd" | "BitOr" | "BitXor" | "LShift" | "RShift") {
-            let li = self.coerce(lv, lt, ScalarTy::Int)?;
-            let ri = self.coerce(rv, rt, ScalarTy::Int)?;
+            let li = self.require_int_like(lv, lt, &format!("operator `{op}`"))?;
+            let ri = self.require_int_like(rv, rt, &format!("operator `{op}`"))?;
             return match op {
                 "BitAnd" => Some((self.emit_ibin(BinOp::And, li, ri), ScalarTy::Int)),
                 "BitOr" => Some((self.emit_ibin(BinOp::Or, li, ri), ScalarTy::Int)),
@@ -2633,19 +2809,22 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
         if vals.is_empty() {
             return None;
         }
-        let first_ty = self.infer_scalar_ty(&vals[0]).unwrap_or(ScalarTy::Bool);
-        let res_slot = self
-            .fb
-            .alloca(self.entry, first_ty.to_ssa(), first_ty.align());
+        let mut res_ty = self.infer_scalar_ty(&vals[0]).unwrap_or(ScalarTy::Bool);
+        for v in &vals[1..] {
+            if let Some(vt) = self.infer_scalar_ty(v) {
+                res_ty = promote_pair(res_ty, vt);
+            }
+        }
+        let res_slot = self.fb.alloca(self.entry, res_ty.to_ssa(), res_ty.align());
         let done_bb = self.fb.new_block("boolop_done");
 
         let (v0, t0) = self.lower_expr(&vals[0])?;
-        let c0 = self.coerce(v0, t0, first_ty)?;
-        self.store_var(res_slot, c0, first_ty);
+        let c0 = self.coerce(v0, t0, res_ty)?;
+        self.store_var(res_slot, c0, res_ty);
 
-        let mut cur_val = c0;
+        let mut cur_raw = (v0, t0);
         for rhs in &vals[1..] {
-            let bval = self.coerce(cur_val, first_ty, ScalarTy::Bool)?;
+            let bval = self.coerce(cur_raw.0, cur_raw.1, ScalarTy::Bool)?;
             let next_bb = self.fb.new_block("boolop_rhs");
             let (then_bb, else_bb) = if is_and {
                 (next_bb, done_bb)
@@ -2662,13 +2841,13 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             );
             self.cur = next_bb;
             let (rv, rt) = self.lower_expr(rhs)?;
-            let rc = self.coerce(rv, rt, first_ty)?;
-            self.store_var(res_slot, rc, first_ty);
-            cur_val = rc;
+            let rc = self.coerce(rv, rt, res_ty)?;
+            self.store_var(res_slot, rc, res_ty);
+            cur_raw = (rv, rt);
         }
         self.fb.terminate(self.cur, Term::Br(done_bb));
         self.cur = done_bb;
-        Some((self.load_var(res_slot, first_ty), first_ty))
+        Some((self.load_var(res_slot, res_ty), res_ty))
     }
 
     fn lower_compare(&mut self, expr: &Value) -> Option<(ValueId, ScalarTy)> {
@@ -2869,8 +3048,8 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                             SsaTypeTable::I1,
                             Inst::FCmp {
                                 pred: if is_min { FCmpPred::Olt } else { FCmpPred::Ogt },
-                                lhs: lv,
-                                rhs: rv,
+                                lhs: rv,
+                                rhs: lv,
                             },
                         )
                     } else {
@@ -2879,8 +3058,8 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                             SsaTypeTable::I1,
                             Inst::ICmp {
                                 pred: if is_min { ICmpPred::Slt } else { ICmpPred::Sgt },
-                                lhs: lv,
-                                rhs: rv,
+                                lhs: rv,
+                                rhs: lv,
                             },
                         )
                     };
@@ -2889,8 +3068,8 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                         ty.to_ssa(),
                         Inst::Select {
                             cond,
-                            then_val: lv,
-                            else_val: rv,
+                            then_val: rv,
+                            else_val: lv,
                         },
                     );
                     acc = (sel, ty);
@@ -3795,7 +3974,6 @@ class _UTinyFinder(importlib.abc.MetaPathFinder):
         return spec
 
 sys.meta_path.insert(0, _UTinyFinder())
-sys.argv = [_UTINY_ENTRY]
 _utiny_main = types.ModuleType("__main__")
 _utiny_main.__file__ = _UTINY_ENTRY
 _utiny_main.__package__ = ""
@@ -3806,6 +3984,10 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
 
     let mut script_bytes = bootstrap.into_bytes();
     script_bytes.push(0);
+    let mut argv_key_bytes = b"argv".to_vec();
+    argv_key_bytes.push(0);
+    let mut entry_bytes = entry_path.as_bytes().to_vec();
+    entry_bytes.push(0);
 
     let mut b = SsaModuleBuilder::new(module_id, target_triple);
     b.set_source_file(entry_path);
@@ -3823,10 +4005,74 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
         init: GlobalInit::Bytes(script_bytes),
         span: None,
     });
+    let argv_key_ty = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: argv_key_bytes.len() as u64,
+    });
+    let argv_key_gid = b.add_global(GlobalData {
+        name: "__utiny_py_argv_key".to_owned(),
+        ty: argv_key_ty,
+        linkage: Linkage::Internal,
+        is_const: true,
+        align: 1,
+        section: None,
+        init: GlobalInit::Bytes(argv_key_bytes),
+        span: None,
+    });
+    let entry_arr_ty = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: entry_bytes.len() as u64,
+    });
+    let entry_gid = b.add_global(GlobalData {
+        name: "__utiny_py_entry_path".to_owned(),
+        ty: entry_arr_ty,
+        linkage: Linkage::Internal,
+        is_const: true,
+        align: 1,
+        section: None,
+        init: GlobalInit::Bytes(entry_bytes),
+        span: None,
+    });
+
     let py_init = b.declare_function(
         "Py_InitializeEx",
         CallingConv::C,
         vec![SsaTypeTable::I32],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let py_list_new = b.declare_function(
+        "PyList_New",
+        CallingConv::C,
+        vec![SsaTypeTable::I64],
+        SsaTypeTable::PTR,
+        false,
+    );
+    let py_decode_fs = b.declare_function(
+        "PyUnicode_DecodeFSDefault",
+        CallingConv::C,
+        vec![SsaTypeTable::PTR],
+        SsaTypeTable::PTR,
+        false,
+    );
+    let py_list_append = b.declare_function(
+        "PyList_Append",
+        CallingConv::C,
+        vec![SsaTypeTable::PTR, SsaTypeTable::PTR],
+        SsaTypeTable::I32,
+        false,
+    );
+    let py_sys_set = b.declare_function(
+        "PySys_SetObject",
+        CallingConv::C,
+        vec![SsaTypeTable::PTR, SsaTypeTable::PTR],
+        SsaTypeTable::I32,
+        false,
+    );
+    let py_decref = b.declare_function(
+        "Py_DecRef",
+        CallingConv::C,
+        vec![SsaTypeTable::PTR],
         SsaTypeTable::VOID,
         false,
     );
@@ -3854,7 +4100,22 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
         false,
     );
     let entry = fb.new_block("entry");
+    let check_argc = fb.new_block("check_argc");
+    let argv_fallback = fb.new_block("argv_fallback");
+    let fallback_append = fb.new_block("fallback_append");
+    let argv_cond = fb.new_block("argv_cond");
+    let argv_body = fb.new_block("argv_body");
+    let argv_append = fb.new_block("argv_append");
+    let argv_next = fb.new_block("argv_next");
+    let set_argv = fb.new_block("set_argv");
+    let run_boot = fb.new_block("run_boot");
+    let decref_list_err = fb.new_block("decref_list_err");
+    let fin_err = fb.new_block("fin_err");
     fb.set_entry(entry);
+
+    let argc = fb.param_value(0);
+    let argv = fb.param_value(1);
+    let i_slot = fb.alloca(entry, SsaTypeTable::I32, 4);
     let z = fb.emit(
         entry,
         SsaTypeTable::I32,
@@ -3871,23 +4132,334 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
             value: 1,
         },
     );
+    let z64 = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 0,
+        },
+    );
+    let null_ptr = fb.emit(entry, SsaTypeTable::PTR, Inst::ConstNull);
+    fb.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::Store {
+            ptr: i_slot,
+            val: z,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
     fb.emit(
         entry,
         SsaTypeTable::VOID,
         Inst::Call {
             callee: py_init,
-            args: vec![z],
+            args: vec![one],
         },
     );
-    let bptr = fb.emit(
+    let argv_list = fb.emit(
         entry,
+        SsaTypeTable::PTR,
+        Inst::Call {
+            callee: py_list_new,
+            args: vec![z64],
+        },
+    );
+    let list_ok = fb.emit(
+        entry,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Ne,
+            lhs: argv_list,
+            rhs: null_ptr,
+        },
+    );
+    fb.terminate(
+        entry,
+        Term::CondBr {
+            cond: list_ok,
+            then_bb: check_argc,
+            else_bb: fin_err,
+        },
+    );
+
+    let has_argc = fb.emit(
+        check_argc,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Sgt,
+            lhs: argc,
+            rhs: z,
+        },
+    );
+    fb.terminate(
+        check_argc,
+        Term::CondBr {
+            cond: has_argc,
+            then_bb: argv_cond,
+            else_bb: argv_fallback,
+        },
+    );
+
+    let ep = fb.emit(
+        argv_fallback,
+        SsaTypeTable::PTR,
+        Inst::ConstAddr {
+            sym: SymbolRef::Global(entry_gid),
+        },
+    );
+    let py_e = fb.emit(
+        argv_fallback,
+        SsaTypeTable::PTR,
+        Inst::Call {
+            callee: py_decode_fs,
+            args: vec![ep],
+        },
+    );
+    let e_ok = fb.emit(
+        argv_fallback,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Ne,
+            lhs: py_e,
+            rhs: null_ptr,
+        },
+    );
+    fb.terminate(
+        argv_fallback,
+        Term::CondBr {
+            cond: e_ok,
+            then_bb: fallback_append,
+            else_bb: decref_list_err,
+        },
+    );
+
+    let fb_arc = fb.emit(
+        fallback_append,
+        SsaTypeTable::I32,
+        Inst::Call {
+            callee: py_list_append,
+            args: vec![argv_list, py_e],
+        },
+    );
+    fb.emit(
+        fallback_append,
+        SsaTypeTable::VOID,
+        Inst::Call {
+            callee: py_decref,
+            args: vec![py_e],
+        },
+    );
+    let fb_arc_ok = fb.emit(
+        fallback_append,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Eq,
+            lhs: fb_arc,
+            rhs: z,
+        },
+    );
+    fb.terminate(
+        fallback_append,
+        Term::CondBr {
+            cond: fb_arc_ok,
+            then_bb: set_argv,
+            else_bb: decref_list_err,
+        },
+    );
+
+    let cur_i = fb.emit(
+        argv_cond,
+        SsaTypeTable::I32,
+        Inst::Load {
+            ptr: i_slot,
+            ty: SsaTypeTable::I32,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let more = fb.emit(
+        argv_cond,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Slt,
+            lhs: cur_i,
+            rhs: argc,
+        },
+    );
+    fb.terminate(
+        argv_cond,
+        Term::CondBr {
+            cond: more,
+            then_bb: argv_body,
+            else_bb: set_argv,
+        },
+    );
+
+    let idx64 = fb.emit(
+        argv_body,
+        SsaTypeTable::I64,
+        Inst::SExt {
+            val: cur_i,
+            to: SsaTypeTable::I64,
+        },
+    );
+    let elem_ptr = fb.emit(
+        argv_body,
+        SsaTypeTable::PTR,
+        Inst::Gep {
+            base: argv,
+            base_ty: SsaTypeTable::PTR,
+            indices: vec![GepIndex::Elem(idx64)],
+        },
+    );
+    let cstr = fb.emit(
+        argv_body,
+        SsaTypeTable::PTR,
+        Inst::Load {
+            ptr: elem_ptr,
+            ty: SsaTypeTable::PTR,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let py_s = fb.emit(
+        argv_body,
+        SsaTypeTable::PTR,
+        Inst::Call {
+            callee: py_decode_fs,
+            args: vec![cstr],
+        },
+    );
+    let s_ok = fb.emit(
+        argv_body,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Ne,
+            lhs: py_s,
+            rhs: null_ptr,
+        },
+    );
+    fb.terminate(
+        argv_body,
+        Term::CondBr {
+            cond: s_ok,
+            then_bb: argv_append,
+            else_bb: decref_list_err,
+        },
+    );
+
+    let arc = fb.emit(
+        argv_append,
+        SsaTypeTable::I32,
+        Inst::Call {
+            callee: py_list_append,
+            args: vec![argv_list, py_s],
+        },
+    );
+    fb.emit(
+        argv_append,
+        SsaTypeTable::VOID,
+        Inst::Call {
+            callee: py_decref,
+            args: vec![py_s],
+        },
+    );
+    let arc_ok = fb.emit(
+        argv_append,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Eq,
+            lhs: arc,
+            rhs: z,
+        },
+    );
+    fb.terminate(
+        argv_append,
+        Term::CondBr {
+            cond: arc_ok,
+            then_bb: argv_next,
+            else_bb: decref_list_err,
+        },
+    );
+
+    let next_i = fb.emit(
+        argv_next,
+        SsaTypeTable::I32,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: cur_i,
+            rhs: one,
+        },
+    );
+    fb.emit(
+        argv_next,
+        SsaTypeTable::VOID,
+        Inst::Store {
+            ptr: i_slot,
+            val: next_i,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    fb.terminate(argv_next, Term::Br(argv_cond));
+
+    let key_ptr = fb.emit(
+        set_argv,
+        SsaTypeTable::PTR,
+        Inst::ConstAddr {
+            sym: SymbolRef::Global(argv_key_gid),
+        },
+    );
+    let set_rc = fb.emit(
+        set_argv,
+        SsaTypeTable::I32,
+        Inst::Call {
+            callee: py_sys_set,
+            args: vec![key_ptr, argv_list],
+        },
+    );
+    fb.emit(
+        set_argv,
+        SsaTypeTable::VOID,
+        Inst::Call {
+            callee: py_decref,
+            args: vec![argv_list],
+        },
+    );
+    let set_ok = fb.emit(
+        set_argv,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Eq,
+            lhs: set_rc,
+            rhs: z,
+        },
+    );
+    fb.terminate(
+        set_argv,
+        Term::CondBr {
+            cond: set_ok,
+            then_bb: run_boot,
+            else_bb: fin_err,
+        },
+    );
+
+    let bptr = fb.emit(
+        run_boot,
         SsaTypeTable::PTR,
         Inst::ConstAddr {
             sym: SymbolRef::Global(boot_gid),
         },
     );
     let rc = fb.emit(
-        entry,
+        run_boot,
         SsaTypeTable::I32,
         Inst::Call {
             callee: py_run,
@@ -3895,7 +4467,7 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
         },
     );
     let frc = fb.emit(
-        entry,
+        run_boot,
         SsaTypeTable::I32,
         Inst::Call {
             callee: py_fin,
@@ -3903,7 +4475,7 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
         },
     );
     let rc_bad = fb.emit(
-        entry,
+        run_boot,
         SsaTypeTable::I1,
         Inst::ICmp {
             pred: ICmpPred::Ne,
@@ -3912,7 +4484,7 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
         },
     );
     let frc_bad = fb.emit(
-        entry,
+        run_boot,
         SsaTypeTable::I1,
         Inst::ICmp {
             pred: ICmpPred::Ne,
@@ -3921,7 +4493,7 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
         },
     );
     let any_bad = fb.emit(
-        entry,
+        run_boot,
         SsaTypeTable::I1,
         Inst::BinOp {
             op: BinOp::Or,
@@ -3930,7 +4502,7 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
         },
     );
     let exit_code = fb.emit(
-        entry,
+        run_boot,
         SsaTypeTable::I32,
         Inst::Select {
             cond: any_bad,
@@ -3938,7 +4510,27 @@ exec(compile(_UTINY_SRCS[_UTINY_ENTRY], _UTINY_ENTRY, "exec"), _utiny_main.__dic
             else_val: z,
         },
     );
-    fb.terminate(entry, Term::Ret(Some(exit_code)));
+    fb.terminate(run_boot, Term::Ret(Some(exit_code)));
+
+    fb.emit(
+        decref_list_err,
+        SsaTypeTable::VOID,
+        Inst::Call {
+            callee: py_decref,
+            args: vec![argv_list],
+        },
+    );
+    fb.terminate(decref_list_err, Term::Br(fin_err));
+
+    fb.emit(
+        fin_err,
+        SsaTypeTable::I32,
+        Inst::Call {
+            callee: py_fin,
+            args: Vec::new(),
+        },
+    );
+    fb.terminate(fin_err, Term::Ret(Some(one)));
     b.finish_function(fb);
 
     match verify_ssa(b.finish()) {

@@ -1093,3 +1093,377 @@ fn test_v2_bridge_py_08_pure_compiler_cli_contract() {
     let run = Command::new(&exe).output().expect("run built exe");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "123\n");
 }
+
+#[test]
+fn test_v2_bridge_py_09_audit_regressions() {
+    let sess = Session::new();
+    let ext = py_ext_suffix();
+
+    // --- P0-1: non-int existing loop variable must fail closed (zero misaligned store/load) ---
+    for (tag, src) in [
+        (
+            "p0-bool-loop",
+            "def bad(i: bool) -> int:\n    for i in range(5):\n        pass\n    return i\n",
+        ),
+        (
+            "p0-float-loop",
+            "def bad() -> int:\n    i: float = 1.5\n    for i in range(3):\n        pass\n    return int(i)\n",
+        ),
+        (
+            "p0-bool-empty-loop",
+            "def bad() -> int:\n    i: bool = True\n    for i in range(0):\n        pass\n    return 1 if i else 0\n",
+        ),
+    ] {
+        let p = TempProject::new(tag);
+        p.write("m.py", src);
+        let input = load_input(&p, &py_manifest(&["m.py"]));
+        let out = p.path(&format!("m{ext}"));
+        let err = sess
+            .build_native_artifact(
+                &input,
+                &out,
+                &build_req(EmitKind::SharedLib, false, 0, &p.path("c")),
+            )
+            .expect_err("non-int existing loop variable must fail");
+        assert!(
+            err.diagnostics
+                .iter()
+                .any(|d| d.code == "E-PY-AOT-UNSUPPORTED"),
+            "{tag} expected E-PY-AOT-UNSUPPORTED, got {err:#?}"
+        );
+        assert!(!out.exists());
+    }
+
+    // --- P1-6: reserved `__utiny_py*` and `PyInit_*` prefixes rejected with E-PY-ABI-UNSUPPORTED ---
+}
+
+#[test]
+fn test_v2_bridge_py_10_reserved_prefixes_and_int_only_ops() {
+    let sess = Session::new();
+    let ext = py_ext_suffix();
+
+    for (tag, src) in [
+        (
+            "p1-6-impl-prefix",
+            "def __utiny_py_impl_foo(x: int) -> int:\n    return x\n",
+        ),
+        (
+            "p1-6-wrap-prefix",
+            "def __utiny_pywrap_bar(x: int) -> int:\n    return x\n",
+        ),
+        (
+            "p1-6-pyinit-other",
+            "def PyInit_other() -> int:\n    return 1\n",
+        ),
+    ] {
+        let p = TempProject::new(tag);
+        p.write("demo.py", src);
+        let input = load_input(&p, &py_manifest(&["demo.py"]));
+        let out = p.path(&format!("demo{ext}"));
+        let err = sess
+            .build_native_artifact(
+                &input,
+                &out,
+                &build_req(EmitKind::SharedLib, false, 0, &p.path("c")),
+            )
+            .expect_err("reserved prefix must fail");
+        assert!(
+            err.diagnostics
+                .iter()
+                .any(|d| d.code == "E-PY-ABI-UNSUPPORTED"),
+            "{tag} expected E-PY-ABI-UNSUPPORTED, got {err:#?}"
+        );
+        assert!(!out.exists());
+    }
+
+    // --- P2-5: float/non-int implicit coercion rejected in range(), shifts, bitwise ---
+    for (tag, src) in [
+        (
+            "p2-5-range-flt",
+            "def bad(x: float) -> int:\n    s: int = 0\n    for i in range(x):\n        s += i\n    return s\n",
+        ),
+        (
+            "p2-5-lshift-flt",
+            "def bad(x: float) -> int:\n    return x << 1\n",
+        ),
+        (
+            "p2-5-bitand-flt",
+            "def bad(x: float) -> int:\n    return x & 1\n",
+        ),
+        (
+            "p2-5-invert-flt",
+            "def bad(x: float) -> int:\n    return ~x\n",
+        ),
+    ] {
+        let p = TempProject::new(tag);
+        p.write("m.py", src);
+        let input = load_input(&p, &py_manifest(&["m.py"]));
+        let out = p.path(&format!("m{ext}"));
+        let err = sess
+            .build_native_artifact(
+                &input,
+                &out,
+                &build_req(EmitKind::SharedLib, false, 0, &p.path("c")),
+            )
+            .expect_err("float in int-only op must fail");
+        assert!(
+            err.diagnostics
+                .iter()
+                .any(|d| d.code == "E-PY-AOT-UNSUPPORTED"),
+            "{tag} expected E-PY-AOT-UNSUPPORTED, got {err:#?}"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[test]
+fn test_v2_bridge_py_11_aot_semantics_parity() {
+    let sess = Session::new();
+    let ext = py_ext_suffix();
+
+    // --- Combined AOT cdylib runtime parity for P1-1, P1-2, P1-3, P1-4, P2-1, P2-2, P2-3, P2-4 ---
+    let p_aot = TempProject::new("audit-aot");
+    let aot_src = r#"def while_else_norm(n: int) -> int:
+    i: int = 0
+    while i < n:
+        i += 1
+    else:
+        return i + 100
+    return -1
+
+def while_else_break(n: int, stop: int) -> int:
+    i: int = 0
+    res: int = 0
+    while i < n:
+        if i == stop:
+            res = i
+            break
+        i += 1
+    else:
+        res = 999
+    return res
+
+def for_else_norm(n: int) -> int:
+    acc: int = 0
+    for i in range(n):
+        acc += i
+    else:
+        acc += 1000
+    return acc
+
+def for_else_break(n: int, stop: int) -> int:
+    last: int = -1
+    for i in range(n):
+        last = i
+        if i == stop:
+            break
+    else:
+        last = 999
+    return last
+
+def for_post_val_step(stop: int, step: int) -> int:
+    i: int = 99
+    for i in range(0, stop, step):
+        pass
+    return i
+
+def for_empty_keeps_prior() -> int:
+    i: int = 99
+    for i in range(0):
+        pass
+    return i
+
+def for_overflow_pos() -> int:
+    s: int = 0
+    last: int = 0
+    for i in range(9223372036854775805, 9223372036854775807, 5):
+        s += 1
+        last = i
+    return last - 9223372036854775800 + s * 10
+
+def for_overflow_neg_min_step() -> int:
+    s: int = 0
+    last: int = 0
+    for i in range(9223372036854775807, -9223372036854775808, -9223372036854775808):
+        s += 1
+        last = i
+    return s * 100 + last
+
+def boolop_true_and_int(a: bool, b: int) -> int:
+    return a and b
+
+def boolop_false_or_int(a: bool, b: int) -> int:
+    return a or b
+
+def boolop_int_or_flt(a: int, b: float) -> float:
+    return a or b
+
+def boolop_bool_and_flt(a: bool, b: float) -> float:
+    return a and b
+
+def flt_truthy(x: float) -> bool:
+    return bool(x)
+
+def ann_none() -> int:
+    x: None = None
+    return 7
+
+def ret_none_helper() -> None:
+    return None
+
+def ret_none_calls_side() -> None:
+    return ret_none_helper()
+
+def flt_pow(a: float, b: float) -> float:
+    return a ** b
+
+def flt_min(a: float, b: float) -> float:
+    return min(a, b)
+
+def flt_max(a: float, b: float) -> float:
+    return max(a, b)
+
+def i64_min_lit() -> int:
+    return -9223372036854775808
+"#;
+    p_aot.write("audit_mod.py", aot_src);
+    let in_aot = load_input(&p_aot, &py_manifest(&["audit_mod.py"]));
+    let so_aot = p_aot.path(&format!("audit_mod{ext}"));
+    sess.build_native_artifact(
+        &in_aot,
+        &so_aot,
+        &build_req(EmitKind::SharedLib, false, 2, &p_aot.path("c")),
+    )
+    .expect("build audit_mod cdylib");
+
+    let script = r#"
+import importlib.util, math, sys
+so_path, py_path = sys.argv[1], sys.argv[2]
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+nat = load("audit_mod", so_path)
+ref = load("audit_ref", py_path)
+
+assert nat.while_else_norm(5) == ref.while_else_norm(5) == 105
+assert nat.while_else_break(5, 3) == ref.while_else_break(5, 3) == 3
+assert nat.while_else_break(5, 9) == ref.while_else_break(5, 9) == 999
+assert nat.for_else_norm(5) == ref.for_else_norm(5) == 1010
+assert nat.for_else_break(5, 2) == ref.for_else_break(5, 2) == 2
+assert nat.for_else_break(5, 9) == ref.for_else_break(5, 9) == 999
+assert nat.for_post_val_step(5, 1) == ref.for_post_val_step(5, 1) == 4
+assert nat.for_post_val_step(10, 3) == ref.for_post_val_step(10, 3) == 9
+assert nat.for_empty_keeps_prior() == ref.for_empty_keeps_prior() == 99
+assert nat.for_overflow_pos() == ref.for_overflow_pos() == 15
+assert nat.for_overflow_neg_min_step() == ref.for_overflow_neg_min_step() == 199
+assert nat.boolop_true_and_int(True, 42) == 42
+assert nat.boolop_false_or_int(False, 42) == 42
+assert math.isclose(nat.boolop_int_or_flt(0, 3.5), 3.5)
+assert math.isclose(nat.boolop_bool_and_flt(True, 0.5), 0.5)
+nan = float("nan")
+assert nat.flt_truthy(nan) is True
+assert nat.flt_truthy(0.0) is False
+assert nat.ann_none() == 7
+assert nat.ret_none_calls_side() is None
+assert math.isnan(nat.flt_min(nan, 1.0))
+assert nat.flt_min(1.0, nan) == 1.0
+assert math.isnan(nat.flt_max(nan, 1.0))
+assert nat.flt_max(1.0, nan) == 1.0
+assert nat.i64_min_lit() == -(1 << 63)
+try:
+    nat.flt_pow(0.0, -1.0)
+    raise AssertionError("expected ZeroDivisionError for 0.0 ** -1.0")
+except ZeroDivisionError:
+    pass
+print("AUDIT_AOT_OK")
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&so_aot)
+        .arg(p_aot.path("audit_mod.py"))
+        .output()
+        .expect("run audit_mod differential");
+    assert!(
+        out.status.success(),
+        "audit_mod diff failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("AUDIT_AOT_OK"));
+}
+
+#[test]
+fn test_v2_bridge_py_12_argv_discovery_and_bigint() {
+    let sess = Session::new();
+
+    // --- P1-5: standalone exe forwards sys.argv[1:] and preserves sys.exit(42) ---
+    let p_exe = TempProject::new("p1-5-argv");
+    p_exe.write(
+        "main.py",
+        "import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(42)\n",
+    );
+    let in_exe = load_input(&p_exe, &py_manifest(&["main.py"]));
+    let exe_bin = p_exe.path("argv_app.bin");
+    sess.build_native_artifact(
+        &in_exe,
+        &exe_bin,
+        &build_req(EmitKind::Executable, false, 0, &p_exe.path("c")),
+    )
+    .expect("build argv_app");
+    let run_exe = Command::new(&exe_bin)
+        .args(["alpha", "beta gamma", "123"])
+        .output()
+        .expect("run argv_app");
+    assert_eq!(
+        run_exe.status.code(),
+        Some(42),
+        "must preserve sys.exit(42)"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_exe.stdout),
+        "[\"alpha\", \"beta gamma\", \"123\"]\n"
+    );
+
+    // --- P2-10: WorkspaceDiscoverer handles `from importlib import util` and multiline `#` comments ---
+    let p_disc = TempProject::new("p2-10-disc");
+    p_disc.write("pkg/__init__.py", "");
+    p_disc.write("pkg/alpha.py", "X = 1\n");
+    p_disc.write("pkg/beta.py", "Y = 2\n");
+    p_disc.write(
+        "main.py",
+        "from importlib import util\nfrom pkg import (\n    alpha,  # first comment\n    beta,   # second comment\n)\nprint(util, alpha.X, beta.Y)\n",
+    );
+    let in_disc = load_input(
+        &p_disc,
+        &py_manifest(&["pkg/__init__.py", "pkg/alpha.py", "pkg/beta.py", "main.py"]),
+    );
+    let graph = sess.graph(&in_disc).expect("graph for P2-10");
+    assert!(
+        graph.nodes.iter().any(|n| n.id == "py_import:importlib"),
+        "expected py_import:importlib node, got: {:?}",
+        graph.nodes
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| e.from == "file:main.py" && e.to == "file:pkg/__init__.py"),
+        "expected edge main.py -> pkg/__init__.py with multiline comment, got: {:?}",
+        graph.edges
+    );
+
+    // --- P2-12: >4300-digit hex int literal does not crash AST bridge ---
+    let p_big = TempProject::new("p2-12-bigint");
+    let big_src = format!("BIG = 0x{}\nprint(BIG.bit_length())\n", "f".repeat(4000));
+    p_big.write("main.py", &big_src);
+    let in_big = load_input(&p_big, &py_manifest(&["main.py"]));
+    let chk_big = sess.check(&in_big);
+    assert!(
+        chk_big.ok,
+        ">4300-digit hex int literal must not crash AST bridge: {:#?}",
+        chk_big.diagnostics
+    );
+}

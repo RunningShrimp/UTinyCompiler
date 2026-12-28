@@ -340,10 +340,10 @@
   - C11/C23/GNU11（Track 3A 已完结）直通 `SsaModule<Verified>`。
   - Python 强类型热路径 AOT（`utiny-bridge-python`）：Python AST → `SsaModule<Verified>` → `.cpython-312-*.so`，对接宿主 CPython 运行真实 `FastAPI` / `Starlette` / `Pydantic v2` / `Uvicorn`。
   - 独立 nightly 插件 `plugins/rustc_codegen_utiny`（实现 `rustc_codegen_ssa::CodegenBackend`，将 MIR 降级至 `SsaModule<Verified>` → `utiny-backend-llvm`；分阶段验收 `no_std` → `core` → `serde`；置于根 workspace `members` 之外以保持主 workspace 稳定工具链 Rust 1.85）。
-- **Tier 2（LLVM-18 Bitcode / 跨语言 LTO 狭腰）**：
+- **Tier 2（LLVM-18 IR / 跨语言 LTO 狭腰（文本 .ll 经 llvm-link + opt））**：
   - `utiny-backend-llvm` 支持 `--lto`（`llvm-link` + `opt`），打通 C（SSA v3）↔ C++20（`clang++ 18.1.3`）↔ Python-AOT（SSA v3）跨语言内联、常量折叠与死代码消除。
 - **Tier 3（统一增量图 + 强 ABI 狭腰）**：
-  - `utiny-db` + `utiny.abi.v1` 跨语言签名/符号/可见性校验 + `utiny_abi.h` + `rustc` 级结构化诊断映射，经 `utiny-bridge-{rust,python,cpp,go}`（`CompilationMode::NativeBridge` + `UpstreamBridge`）统一接入。
+  - 同行 `ModularSsaV3` 单元使用 `utiny-db` 增量缓存；`NativeBridge` 单元按各桥接里程碑逐步接入缓存。跨语言边界统一经 `utiny.abi.v1` 签名/符号/可见性校验 + `utiny_abi.h` + `rustc` 级结构化诊断映射，经 `utiny-bridge-{rust,python,cpp,go}`（`CompilationMode::NativeBridge` + `UpstreamBridge`）接入。
 - **里程碑与退役顺序（退役全部 66 个旧 IR v2 前端文件 / ~128K LOC）**：
   - **3B.0（当前）**：桥接 SPI（`CompilationMode::NativeBridge` / `UpstreamBridge`）、跨语言 `--lto`、对象/静态库狭腰链接（`LinkInput`）、跨边界 ABI 契约校验。
   - **3B.1（Rust）**：`utiny-bridge-rust`（stable `rustc`）+ `plugins/rustc_codegen_utiny`（nightly MIR → SSA v3 双轨）。

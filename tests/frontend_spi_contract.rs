@@ -745,6 +745,7 @@ fn bridge_func(
         ret: ret.map(|(k, c)| bridge_ty(k, c)),
         is_exported,
         is_hidden,
+        is_weak: false,
         source: None,
     }
 }
@@ -1332,4 +1333,671 @@ fn test_v2_bridge_spi_03_missing_upstream_bridge_reports_e_spi_mode() {
         "expected E-SPI-MODE, got: {:#?}",
         out.diagnostics
     );
+}
+
+// TEST-V2-BRIDGE-SPI-04: preserves repeatable link args/libs in module order, rejects
+// LinkedBinary for --emit obj, and rejects mismatched SSA target triples.
+#[test]
+fn test_v2_bridge_spi_04_preserves_repeatable_link_args_and_libs() {
+    use utiny_backend::spi::EmitKind;
+    use utiny_compiler::driver::artifact_io::NativeBuildRequest;
+    use utiny_compiler::utiny_frontends::spi::{
+        BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,
+    };
+    use utiny_ir::ssa::{CallingConv, Linkage, SsaModuleBuilder, SsaTypeTable, Term, verify_ssa};
+
+    let triple = host_triple();
+    let proj = TempProject::new("bridge-spi-04");
+    proj.write("m1.br", "m1\n");
+    proj.write("m2.br", "m2\n");
+    let manifest = proj.write(
+        "project.json",
+        r#"{"language_profile":"bridge-flags/0.1","target":"native","modules":[{"id":"m1","files":["m1.br"]},{"id":"m2","files":["m2.br"]}]}"#,
+    );
+
+    let args_log = proj.path("linker_args.log");
+    let fake_linker = proj.write(
+        "fake_linker.sh",
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then\n\
+               echo \"clang version 18.1.3\"\n\
+               exit 0\n\
+             fi\n\
+             : > '{log}'\n\
+             out=\"\"\n\
+             prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               printf '%s\\n' \"$a\" >> '{log}'\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n\
+               prev=\"$a\"\n\
+             done\n\
+             if [ -n \"$out\" ]; then printf 'fake-exe' > \"$out\"; fi\n\
+             exit 0\n",
+            log = args_log.display()
+        ),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&fake_linker).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_linker, perms).expect("chmod");
+    }
+
+    let mut reg = FrontendRegistry::builtin_copy();
+    reg.register(Arc::new(TestBridgeFrontend {
+        profile: "bridge-flags/0.1",
+        handler: Arc::new(|ctx| {
+            let (extra_link_args, extra_link_libs) = if ctx.module.module_id == "m1" {
+                (
+                    vec![
+                        "-Wl,--whole-archive".to_owned(),
+                        "a.a".to_owned(),
+                        "-Wl,--no-whole-archive".to_owned(),
+                    ],
+                    vec!["foo".to_owned(), "bar".to_owned()],
+                )
+            } else {
+                (
+                    vec![
+                        "-Wl,--whole-archive".to_owned(),
+                        "b.a".to_owned(),
+                        "-Wl,--no-whole-archive".to_owned(),
+                    ],
+                    vec!["foo".to_owned()],
+                )
+            };
+            BridgeCompileOutput {
+                module_id: ctx.module.module_id.clone(),
+                source_digest: "s".to_owned(),
+                interface_digest: "i".to_owned(),
+                ssa_modules: Vec::new(),
+                artifacts: vec![BridgeArtifact::ObjectFile {
+                    name: format!("{}.o", ctx.module.module_id),
+                    bytes: b"obj".to_vec(),
+                }],
+                abi_surface: BridgeAbiSurface::default(),
+                extra_link_libs,
+                extra_link_args,
+                diagnostics: DiagnosticBag::new(ctx.limits),
+            }
+        }),
+    }))
+    .expect("register bridge-flags");
+    let reg = Arc::new(reg);
+    let input = ProjectInput::from_manifest_file_with_registry(&manifest, &reg).expect("load");
+    let out_bin = proj.path("out_exe");
+    Session::new()
+        .with_registry(reg)
+        .build_native_artifact(
+            &input,
+            &out_bin,
+            &NativeBuildRequest {
+                emit: EmitKind::Executable,
+                target_triple: Some(triple.to_owned()),
+                linker_override: Some(fake_linker),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("build with repeatable flags");
+
+    let logged: Vec<String> = fs::read_to_string(&args_log)
+        .expect("read args log")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let expected_extra = [
+        "-Wl,--whole-archive",
+        "a.a",
+        "-Wl,--no-whole-archive",
+        "-Wl,--whole-archive",
+        "b.a",
+        "-Wl,--no-whole-archive",
+    ];
+    let has_exact_extra = logged.windows(expected_extra.len()).any(|w| {
+        w.iter()
+            .map(String::as_str)
+            .eq(expected_extra.iter().copied())
+    });
+    assert!(
+        has_exact_extra,
+        "repeatable extra_link_args were dropped or reordered: {logged:?}"
+    );
+    let libs: Vec<&str> = logged
+        .iter()
+        .filter(|a| a.starts_with("-l") && *a != "-lm")
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        libs,
+        vec!["-lfoo", "-lbar", "-lfoo"],
+        "repeated extra_link_libs must be preserved verbatim in module order: {logged:?}"
+    );
+
+    // LinkedBinary must be rejected for --emit obj.
+    let single_manifest = proj.write(
+        "single.json",
+        r#"{"language_profile":"bridge-bin-obj/0.1","target":"native","modules":[{"id":"m1","files":["m1.br"]}]}"#,
+    );
+    let mut reg_obj = FrontendRegistry::builtin_copy();
+    reg_obj
+        .register(Arc::new(TestBridgeFrontend {
+            profile: "bridge-bin-obj/0.1",
+            handler: Arc::new(|ctx| BridgeCompileOutput {
+                module_id: ctx.module.module_id.clone(),
+                source_digest: "s".to_owned(),
+                interface_digest: "i".to_owned(),
+                ssa_modules: Vec::new(),
+                artifacts: vec![BridgeArtifact::LinkedBinary {
+                    bytes: b"exe".to_vec(),
+                }],
+                abi_surface: BridgeAbiSurface::default(),
+                extra_link_libs: Vec::new(),
+                extra_link_args: Vec::new(),
+                diagnostics: DiagnosticBag::new(ctx.limits),
+            }),
+        }))
+        .expect("register bridge-bin-obj");
+    let reg_obj = Arc::new(reg_obj);
+    let single_in =
+        ProjectInput::from_manifest_file_with_registry(&single_manifest, &reg_obj).expect("load");
+    let bad_obj = proj.path("should_not_exist.o");
+    let err = Session::new()
+        .with_registry(reg_obj)
+        .build_native_artifact(
+            &single_in,
+            &bad_obj,
+            &NativeBuildRequest {
+                emit: EmitKind::Object,
+                target_triple: Some(triple.to_owned()),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect_err("LinkedBinary with --emit obj must fail");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-NATIVE-EMIT-UNSUPPORTED"),
+        "got: {:#?}",
+        err.diagnostics
+    );
+    assert!(!bad_obj.exists());
+
+    // Mismatched SSA module target triple must fail with E-ABI-TARGET-UNSUPPORTED.
+    let other_triple = if triple == "aarch64-unknown-linux-gnu" {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        "aarch64-unknown-linux-gnu"
+    };
+    let mut b = SsaModuleBuilder::new("wrong_target_mod", other_triple);
+    let mut f = b.begin_function(
+        "wrong_fn",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    let zero = f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 0,
+        },
+    );
+    f.terminate(entry, Term::Ret(Some(zero)));
+    b.finish_function(f);
+    let wrong_mod = verify_ssa(b.finish()).expect("verify wrong-target module");
+    let wrong_manifest = proj.write(
+        "wrong_target.json",
+        r#"{"language_profile":"bridge-target/0.1","target":"native","modules":[{"id":"m1","files":["m1.br"]}]}"#,
+    );
+    let mut reg_tgt = FrontendRegistry::builtin_copy();
+    reg_tgt
+        .register(Arc::new(TestBridgeFrontend {
+            profile: "bridge-target/0.1",
+            handler: Arc::new(move |ctx| BridgeCompileOutput {
+                module_id: ctx.module.module_id.clone(),
+                source_digest: "s".to_owned(),
+                interface_digest: "i".to_owned(),
+                ssa_modules: vec![wrong_mod.clone()],
+                artifacts: Vec::new(),
+                abi_surface: BridgeAbiSurface::default(),
+                extra_link_libs: Vec::new(),
+                extra_link_args: Vec::new(),
+                diagnostics: DiagnosticBag::new(ctx.limits),
+            }),
+        }))
+        .expect("register bridge-target");
+    let reg_tgt = Arc::new(reg_tgt);
+    let wrong_in =
+        ProjectInput::from_manifest_file_with_registry(&wrong_manifest, &reg_tgt).expect("load");
+    let bad_ll = proj.path("should_not_exist_target.ll");
+    let err = Session::new()
+        .with_registry(reg_tgt)
+        .build_native_artifact(
+            &wrong_in,
+            &bad_ll,
+            &NativeBuildRequest {
+                emit: EmitKind::LlvmIr,
+                target_triple: Some(triple.to_owned()),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect_err("mismatched SSA target triple must fail");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-TARGET-UNSUPPORTED"),
+        "got: {:#?}",
+        err.diagnostics
+    );
+    assert!(!bad_ll.exists());
+}
+
+// TEST-V2-BRIDGE-SPI-05: C SSA SymbolAlias participates in bridge collision and signature checks;
+// hidden aliases do not collide.
+#[test]
+fn test_v2_bridge_spi_05_ssa_symbol_alias_collision_and_signature_check() {
+    use utiny_backend::spi::EmitKind;
+    use utiny_compiler::driver::artifact_io::NativeBuildRequest;
+    use utiny_compiler::utiny_frontends::spi::{
+        BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,
+    };
+
+    let triple = host_triple();
+    let proj = TempProject::new("bridge-spi-05");
+    proj.write(
+        "alias.c",
+        "int real_fn(int x) { return x + 1; }\n\
+         int pub_alias(int x) __attribute__((alias(\"real_fn\")));\n\
+         int hid_alias(int x) __attribute__((visibility(\"hidden\"), alias(\"real_fn\")));\n",
+    );
+    proj.write("b.br", "// bridge\n");
+    let manifest = proj.write(
+        "mix.json",
+        &format!(
+            r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c","target":"native","target_triple":"{triple}","stdlib":false,"modules":[{{"id":"cmod","language_profile":"c","files":["alias.c"]}},{{"id":"bmod","language_profile":"bridge-alias/0.1","files":["b.br"]}}]}}"#
+        ),
+    );
+    let dummy_ir = format!("target triple = \"{triple}\"\ndefine i32 @b_dummy() {{ ret i32 0 }}\n");
+    let run_case =
+        |tag: &str,
+         exports: Vec<utiny_compiler::utiny_frontends::spi::BridgeAbiFunc>,
+         imports: Vec<utiny_compiler::utiny_frontends::spi::BridgeAbiFunc>| {
+            let mut reg = FrontendRegistry::builtin_copy();
+            let ir = dummy_ir.clone();
+            reg.register(Arc::new(TestBridgeFrontend {
+                profile: "bridge-alias/0.1",
+                handler: Arc::new(move |ctx| BridgeCompileOutput {
+                    module_id: ctx.module.module_id.clone(),
+                    source_digest: "s".to_owned(),
+                    interface_digest: "i".to_owned(),
+                    ssa_modules: Vec::new(),
+                    artifacts: vec![BridgeArtifact::Llvm18Ir {
+                        module_id: "bmod".to_owned(),
+                        ir_text: ir.clone(),
+                    }],
+                    abi_surface: BridgeAbiSurface {
+                        module_id: ctx.module.module_id.clone(),
+                        language_profile: "bridge-alias/0.1".to_owned(),
+                        exports: exports.clone(),
+                        imports: imports.clone(),
+                        has_entry_main: false,
+                    },
+                    extra_link_libs: Vec::new(),
+                    extra_link_args: Vec::new(),
+                    diagnostics: DiagnosticBag::new(ctx.limits),
+                }),
+            }))
+            .expect("register bridge-alias");
+            let reg = Arc::new(reg);
+            let input =
+                ProjectInput::from_manifest_file_with_registry(&manifest, &reg).expect("load");
+            let out_path = proj.path(&format!("alias_{tag}.ll"));
+            let res = Session::new().with_registry(reg).build_native_artifact(
+                &input,
+                &out_path,
+                &NativeBuildRequest {
+                    emit: EmitKind::LlvmIr,
+                    target_triple: Some(triple.to_owned()),
+                    ..NativeBuildRequest::default()
+                },
+            );
+            (res, out_path)
+        };
+
+    // a. Strong bridge export colliding with non-hidden SSA alias -> E-ABI-SYMBOL-COLLISION.
+    let (res, out) = run_case(
+        "collide",
+        vec![bridge_func(
+            "pub_alias",
+            vec![("i32", "int32_t")],
+            Some(("i32", "int32_t")),
+            true,
+            false,
+        )],
+        vec![],
+    );
+    let report = res.expect_err("colliding alias must fail");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-SYMBOL-COLLISION"),
+        "expected E-ABI-SYMBOL-COLLISION for pub_alias, got: {:#?}",
+        report.diagnostics
+    );
+    assert!(!out.exists());
+
+    // b. Bridge import of SSA alias with mismatched signature -> E-ABI-SIGNATURE-MISMATCH.
+    let (res, out) = run_case(
+        "sig",
+        vec![],
+        vec![bridge_func(
+            "pub_alias",
+            vec![("i64", "int64_t")],
+            Some(("i32", "int32_t")),
+            false,
+            false,
+        )],
+    );
+    let report = res.expect_err("mismatched alias import must fail");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-SIGNATURE-MISMATCH"),
+        "expected E-ABI-SIGNATURE-MISMATCH for pub_alias, got: {:#?}",
+        report.diagnostics
+    );
+    assert!(!out.exists());
+
+    // c. Hidden SSA alias must NOT collide with bridge export.
+    let (res, out) = run_case(
+        "hidden_ok",
+        vec![bridge_func(
+            "hid_alias",
+            vec![("i32", "int32_t")],
+            Some(("i32", "int32_t")),
+            true,
+            false,
+        )],
+        vec![],
+    );
+    assert!(
+        res.is_ok(),
+        "hidden alias must not collide: {:?}",
+        res.err().map(|e| e.diagnostics)
+    );
+    assert!(out.exists());
+}
+
+// TEST-V2-BRIDGE-SPI-06: weak SSA definitions may be overridden by strong bridge exports;
+// strong collisions fail; E-ABI-SYMBOL-RESERVED carries link stage and primary span.
+#[test]
+fn test_v2_bridge_spi_06_weak_ssa_definition_overridden_by_strong_bridge_export() {
+    use std::process::Command;
+    use utiny_backend::spi::EmitKind;
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_compiler::driver::artifact_io::NativeBuildRequest;
+    use utiny_compiler::utiny_frontends::spi::{
+        BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,
+    };
+
+    let triple = host_triple();
+    let proj = TempProject::new("bridge-spi-06");
+    proj.write(
+        "hooks.c",
+        "__attribute__((weak)) int weak_hook(int x) { return x; }\n\
+         int strong_fn(int x) { return x + 10; }\n\
+         int strong_global = 7;\n\
+         int main(void) { return weak_hook(32) + strong_fn(0) - 10 + (strong_global - 7); }\n",
+    );
+    proj.write("b.br", "// bridge\n");
+    let manifest = proj.write(
+        "mix.json",
+        &format!(
+            r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c","target":"native","target_triple":"{triple}","stdlib":false,"modules":[{{"id":"cmod","language_profile":"c","files":["hooks.c"]}},{{"id":"bmod","language_profile":"bridge-weak/0.1","files":["b.br"]}}]}}"#
+        ),
+    );
+    let override_ir = format!(
+        "target triple = \"{triple}\"\n\
+         define i32 @weak_hook(i32 %x) {{\n  %r = add i32 %x, 10\n  ret i32 %r\n}}\n"
+    );
+
+    let make_reg =
+        |ir: String, exports: Vec<utiny_compiler::utiny_frontends::spi::BridgeAbiFunc>| {
+            let mut reg = FrontendRegistry::builtin_copy();
+            reg.register(Arc::new(TestBridgeFrontend {
+                profile: "bridge-weak/0.1",
+                handler: Arc::new(move |ctx| BridgeCompileOutput {
+                    module_id: ctx.module.module_id.clone(),
+                    source_digest: "s".to_owned(),
+                    interface_digest: "i".to_owned(),
+                    ssa_modules: Vec::new(),
+                    artifacts: vec![BridgeArtifact::Llvm18Ir {
+                        module_id: "bmod".to_owned(),
+                        ir_text: ir.clone(),
+                    }],
+                    abi_surface: BridgeAbiSurface {
+                        module_id: ctx.module.module_id.clone(),
+                        language_profile: "bridge-weak/0.1".to_owned(),
+                        exports: exports.clone(),
+                        imports: Vec::new(),
+                        has_entry_main: false,
+                    },
+                    extra_link_libs: Vec::new(),
+                    extra_link_args: Vec::new(),
+                    diagnostics: DiagnosticBag::new(ctx.limits),
+                }),
+            }))
+            .expect("register bridge-weak");
+            Arc::new(reg)
+        };
+
+    // a. Strong bridge export overrides weak SSA definition -> check AND build succeed.
+    let reg_strong = make_reg(
+        override_ir,
+        vec![bridge_func(
+            "weak_hook",
+            vec![("i32", "int32_t")],
+            Some(("i32", "int32_t")),
+            true,
+            false,
+        )],
+    );
+    let input =
+        ProjectInput::from_manifest_file_with_registry(&manifest, &reg_strong).expect("load");
+    let session = Session::new().with_registry(reg_strong);
+    let chk = session.check(&input);
+    assert!(
+        chk.ok,
+        "strong bridge override of weak SSA def must pass check: {:#?}",
+        chk.diagnostics
+    );
+    let out_exe = proj.path("weak_override_exe");
+    session
+        .build_native_artifact(
+            &input,
+            &out_exe,
+            &NativeBuildRequest {
+                emit: EmitKind::Executable,
+                target_triple: Some(triple.to_owned()),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("strong bridge override of weak SSA def must build");
+    assert_eq!(Command::new(&out_exe).status().unwrap().code(), Some(42));
+
+    // b. Weak bridge export (is_weak: true) coexisting with weak SSA def must succeed.
+    let mut weak_bridge_fn = bridge_func(
+        "weak_hook",
+        vec![("i32", "int32_t")],
+        Some(("i32", "int32_t")),
+        true,
+        false,
+    );
+    weak_bridge_fn.is_weak = true;
+    let weak_ir = format!(
+        "target triple = \"{triple}\"\n\
+         define weak i32 @weak_hook(i32 %x) {{\n  %r = add i32 %x, 5\n  ret i32 %r\n}}\n"
+    );
+    let reg_weak = make_reg(weak_ir, vec![weak_bridge_fn]);
+    let in_weak =
+        ProjectInput::from_manifest_file_with_registry(&manifest, &reg_weak).expect("load");
+    let weak_session = Session::new().with_registry(reg_weak);
+    let chk_weak = weak_session.check(&in_weak);
+    assert!(
+        chk_weak.ok,
+        "weak bridge + weak SSA def must coexist: {:#?}",
+        chk_weak.diagnostics
+    );
+    let out_weak_exe = proj.path("weak_coexist_exe");
+    weak_session
+        .build_native_artifact(
+            &in_weak,
+            &out_weak_exe,
+            &NativeBuildRequest {
+                emit: EmitKind::Executable,
+                target_triple: Some(triple.to_owned()),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("weak bridge + weak SSA def must build");
+    assert!(out_weak_exe.exists());
+
+    // c. Strong bridge vs strong SSA function collision.
+    let dummy_ir = format!("target triple = \"{triple}\"\ndefine i32 @ok_fn() {{ ret i32 0 }}\n");
+    let reg_fn_col = make_reg(
+        dummy_ir.clone(),
+        vec![bridge_func(
+            "strong_fn",
+            vec![("i32", "int32_t")],
+            Some(("i32", "int32_t")),
+            true,
+            false,
+        )],
+    );
+    let in_fn =
+        ProjectInput::from_manifest_file_with_registry(&manifest, &reg_fn_col).expect("load");
+    let out_fn = proj.path("should_not_exist_fn.ll");
+    let err = Session::new()
+        .with_registry(reg_fn_col)
+        .build_native_artifact(
+            &in_fn,
+            &out_fn,
+            &NativeBuildRequest {
+                emit: EmitKind::LlvmIr,
+                target_triple: Some(triple.to_owned()),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect_err("strong fn collision must fail");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-SYMBOL-COLLISION")
+    );
+    assert!(!out_fn.exists());
+
+    // Strong bridge vs strong SSA global collision.
+    let reg_g_col = make_reg(
+        dummy_ir.clone(),
+        vec![bridge_func("strong_global", vec![], None, true, false)],
+    );
+    let in_g = ProjectInput::from_manifest_file_with_registry(&manifest, &reg_g_col).expect("load");
+    let out_g = proj.path("should_not_exist_g.ll");
+    let err = Session::new()
+        .with_registry(reg_g_col)
+        .build_native_artifact(
+            &in_g,
+            &out_g,
+            &NativeBuildRequest {
+                emit: EmitKind::LlvmIr,
+                target_triple: Some(triple.to_owned()),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect_err("strong global collision must fail");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-SYMBOL-COLLISION")
+    );
+    assert!(!out_g.exists());
+
+    // E-ABI-SYMBOL-RESERVED must report stage == "link" and preserve primary span.
+    let mut reserved_fn = bridge_func("utiny_reserved_test", vec![], None, true, false);
+    reserved_fn.source = Some(SourceSpan {
+        file: "b.br".to_owned(),
+        start: 0,
+        end: 5,
+    });
+    let reg_res = make_reg(dummy_ir.clone(), vec![reserved_fn]);
+    let in_res = ProjectInput::from_manifest_file_with_registry(&manifest, &reg_res).expect("load");
+    let chk_res = Session::new().with_registry(reg_res).check(&in_res);
+    let rdiag = chk_res
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E-ABI-SYMBOL-RESERVED")
+        .expect("E-ABI-SYMBOL-RESERVED diagnostic");
+    assert_eq!(rdiag.stage, "link", "expected stage=link, got: {rdiag:#?}");
+    assert!(
+        rdiag.primary.is_some(),
+        "expected primary span to be preserved, got: {rdiag:#?}"
+    );
+
+    // ABI manifest trims param keys and escapes JSON strings cleanly.
+    let pure_manifest = proj.write(
+        "manifest_escape.json",
+        r#"{"language_profile":"bridge-esc/0.1","target":"native","modules":[{"id":"bmod","files":["b.br"]}]}"#,
+    );
+    let mut reg_esc = FrontendRegistry::builtin_copy();
+    reg_esc
+        .register(Arc::new(TestBridgeFrontend {
+            profile: "bridge-esc/0.1",
+            handler: Arc::new(move |ctx| BridgeCompileOutput {
+                module_id: ctx.module.module_id.clone(),
+                source_digest: "s".to_owned(),
+                interface_digest: "i".to_owned(),
+                ssa_modules: Vec::new(),
+                artifacts: vec![BridgeArtifact::Llvm18Ir {
+                    module_id: "bmod".to_owned(),
+                    ir_text: dummy_ir.clone(),
+                }],
+                abi_surface: BridgeAbiSurface {
+                    module_id: ctx.module.module_id.clone(),
+                    language_profile: "bridge-esc/0.1".to_owned(),
+                    exports: vec![bridge_func(
+                        "esc_sym",
+                        vec![(" \"i32\" ", "int32_t")],
+                        Some((" i64 ", "int64_t")),
+                        true,
+                        false,
+                    )],
+                    imports: Vec::new(),
+                    has_entry_main: false,
+                },
+                extra_link_libs: Vec::new(),
+                extra_link_args: Vec::new(),
+                diagnostics: DiagnosticBag::new(ctx.limits),
+            }),
+        }))
+        .expect("register bridge-esc");
+    let reg_esc = Arc::new(reg_esc);
+    let esc_in =
+        ProjectInput::from_manifest_file_with_registry(&pure_manifest, &reg_esc).expect("load");
+    let manifest_json = Session::new()
+        .with_registry(reg_esc)
+        .abi_manifest(&esc_in)
+        .expect("abi manifest");
+    let parsed: serde_json::Value = serde_json::from_str(&manifest_json).expect("valid JSON");
+    assert_eq!(parsed["symbols"][0]["symbol"], "esc_sym");
+    assert_eq!(parsed["symbols"][0]["params"][0], "\"i32\"");
+    assert_eq!(parsed["symbols"][0]["results"][0], "i64");
 }

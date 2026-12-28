@@ -380,7 +380,12 @@ impl HostToolchain {
         let linked_ir = if ir_modules.len() == 1 {
             ir_modules[0].to_owned()
         } else {
-            let llvm_link = resolve_lto_tool(&self.llvm_link_override, &self.cc_path, "llvm-link")?;
+            let llvm_link = resolve_lto_tool(
+                &self.llvm_link_override,
+                &self.cc_path,
+                &self.cc_version,
+                "llvm-link",
+            )?;
             let files: Vec<(String, &[u8])> = ir_modules
                 .iter()
                 .enumerate()
@@ -436,7 +441,7 @@ impl HostToolchain {
         if opt_level == 0 {
             return Ok(linked_ir);
         }
-        let opt = resolve_lto_tool(&self.opt_override, &self.cc_path, "opt")?;
+        let opt = resolve_lto_tool(&self.opt_override, &self.cc_path, &self.cc_version, "opt")?;
         let opt_flag = format!("-O{}", opt_level.min(MAX_OPT_LEVEL));
         let out = self.port.run(&ToolchainCmd {
             program: opt.clone(),
@@ -950,7 +955,7 @@ fn sanitize_staged_name(idx: usize, raw: &str, ext: &str) -> String {
     while cleaned.contains("..") {
         cleaned = cleaned.replace("..", "_");
     }
-    let cleaned = cleaned.trim_start_matches('.').to_owned();
+    let cleaned = cleaned.trim_matches('.').to_owned();
     let stem = if cleaned.is_empty() {
         "input".to_owned()
     } else {
@@ -964,10 +969,35 @@ fn sanitize_staged_name(idx: usize, raw: &str, ext: &str) -> String {
     format!("{idx}_{final_name}")
 }
 
+fn parse_major_version(cc_version: &str) -> Option<String> {
+    let lower = cc_version.to_ascii_lowercase();
+    let pos = lower.find("version ")?;
+    let rest = lower[pos + "version ".len()..].trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
 fn resolve_lto_tool(
     override_path: &Option<PathBuf>,
     cc_path: &Path,
+    cc_version: &str,
     tool: &str,
+) -> DiagnosticResult<PathBuf> {
+    resolve_lto_tool_with_path(
+        override_path,
+        cc_path,
+        cc_version,
+        tool,
+        env::var_os("PATH").as_deref(),
+    )
+}
+
+fn resolve_lto_tool_with_path(
+    override_path: &Option<PathBuf>,
+    cc_path: &Path,
+    cc_version: &str,
+    tool: &str,
+    path_var: Option<&std::ffi::OsStr>,
 ) -> DiagnosticResult<PathBuf> {
     if let Some(explicit) = override_path {
         return Ok(explicit.clone());
@@ -979,23 +1009,29 @@ fn resolve_lto_tool(
     let ver_suffix = cc_name
         .rsplit_once('-')
         .map(|(_, sfx)| sfx)
-        .filter(|sfx| !sfx.is_empty() && sfx.chars().all(|c| c.is_ascii_digit() || c == '.'));
+        .filter(|sfx| !sfx.is_empty() && sfx.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .map(str::to_owned)
+        .or_else(|| parse_major_version(cc_version));
     let mut candidate_names = Vec::with_capacity(2);
     if let Some(ver) = ver_suffix {
         candidate_names.push(format!("{tool}-{ver}"));
     }
     candidate_names.push(tool.to_owned());
-    if let Some(parent) = cc_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        for name in &candidate_names {
-            let cand = parent.join(name);
+    let parent = cc_path.parent().filter(|p| !p.as_os_str().is_empty());
+    for name in &candidate_names {
+        if let Some(dir) = parent {
+            let cand = dir.join(name);
             if is_executable_file(&cand) {
                 return Ok(cand);
             }
         }
-    }
-    for name in &candidate_names {
-        if let Some(found) = which_in_path(Path::new(name)) {
-            return Ok(found);
+        if let Some(pv) = path_var {
+            for dir in env::split_paths(pv) {
+                let cand = dir.join(name);
+                if is_executable_file(&cand) {
+                    return Ok(cand);
+                }
+            }
         }
     }
     Err(backend_config_error(
@@ -1250,4 +1286,128 @@ fn clip_stderr(bytes: &[u8]) -> String {
         .chars()
         .take(STDERR_CLIP_CHARS)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use utiny_abi::TargetSpec;
+    use utiny_base::diagnostic::DiagnosticResult;
+
+    use crate::toolchain::{
+        HostToolchain, ToolchainCmd, ToolchainOutput, ToolchainPort, sanitize_staged_name,
+    };
+
+    #[test]
+    fn test_v2_lto_sanitize_staged_name_eliminates_dotdot_and_specials() {
+        let cases = [
+            ("foo...", ".o"),
+            ("foo..", ".o"),
+            ("...", ".o"),
+            ("dir\\sub\\bar.o", ".o"),
+            ("bad\0name", ".o"),
+            ("", ".a"),
+            ("../../../etc/passwd", ".a"),
+        ];
+        for (raw, ext) in cases {
+            let sanitized = sanitize_staged_name(0, raw, ext);
+            assert!(
+                !sanitized.contains(".."),
+                "raw={raw:?} ext={ext:?} produced literal '..': {sanitized:?}"
+            );
+            assert!(
+                !sanitized.contains('\\') && !sanitized.contains('/') && !sanitized.contains('\0'),
+                "raw={raw:?} ext={ext:?} leaked path/null char: {sanitized:?}"
+            );
+            assert!(
+                sanitized.ends_with(ext),
+                "raw={raw:?} ext={ext:?} missing ext: {sanitized:?}"
+            );
+        }
+        assert_eq!(sanitize_staged_name(3, "", ".o"), "3_input.o");
+        assert_eq!(sanitize_staged_name(0, "foo...", ".o"), "0_foo_.o");
+    }
+
+    #[test]
+    fn test_v2_lto_resolve_tool_falls_back_to_cc_version_major() {
+        struct CapturePort(Arc<Mutex<Vec<PathBuf>>>);
+        impl ToolchainPort for CapturePort {
+            fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput> {
+                self.0.lock().unwrap().push(cmd.program.clone());
+                Ok(ToolchainOutput {
+                    exit_code: 0,
+                    stdout: b"; linked\n".to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("utiny-lto-ver-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let make_exec = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\nexit 0\n").expect("write stub");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).unwrap();
+            }
+            p
+        };
+        let cc = make_exec("clang");
+        let expected_link = make_exec("llvm-link-18");
+        let _unsuffixed_link = make_exec("llvm-link");
+        let expected_opt = make_exec("opt-18");
+        let _unsuffixed_opt = make_exec("opt");
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let tc = HostToolchain::new(
+            cc.clone(),
+            cc.clone(),
+            true,
+            true,
+            "clang version 18.1.3 (1ubuntu1)".to_owned(),
+            TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap(),
+            None,
+            Arc::new(CapturePort(calls.clone())),
+        );
+        let res = tc.link_and_optimize_llvm_ir(&["; a\n", "; b\n"], 2);
+        assert!(res.is_ok(), "lto link+opt failed: {res:?}");
+        let got = calls.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![expected_link, expected_opt],
+            "expected cc_version major fallback to select llvm-link-18 & opt-18"
+        );
+
+        // PATH {tool}-18 must win over unsuffixed sibling {tool}.
+        let path_dir = dir.join("path_bin");
+        std::fs::create_dir_all(&path_dir).expect("mkdir path_bin");
+        let path_link = path_dir.join("llvm-link-18");
+        std::fs::write(&path_link, "#!/bin/sh\nexit 0\n").expect("write path stub");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path_link).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path_link, perms).unwrap();
+        }
+        std::fs::remove_file(dir.join("llvm-link-18")).expect("remove sibling llvm-link-18");
+        let resolved = crate::toolchain::resolve_lto_tool_with_path(
+            &None,
+            &cc,
+            "clang version 18.1.3",
+            "llvm-link",
+            Some(path_dir.as_os_str()),
+        )
+        .expect("resolve via PATH major version");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(resolved, path_link);
+    }
 }

@@ -746,14 +746,49 @@ fn check_bridge_abi_contract(
     abi_surfaces: &[utiny_frontends::spi::BridgeAbiSurface],
     bag: &mut DiagnosticBag,
 ) {
+    use std::collections::BTreeSet;
     use utiny_base::diagnostic::{RelatedSpan, SourceSpan};
-    use utiny_ir::ssa::{Linkage, SymbolRef, SymbolVisibility};
+    use utiny_ir::ssa::{Linkage, SsaFunction, SsaModuleData, SymbolRef, SymbolVisibility};
+
+    struct PublicDef<'a> {
+        module_id: &'a str,
+        source: Option<&'a SourceSpan>,
+        is_weak: bool,
+    }
 
     struct SigInfo<'a> {
         module_id: &'a str,
         params: Vec<String>,
         ret: Option<String>,
         source: Option<&'a SourceSpan>,
+    }
+
+    fn resolve_alias_func(data: &SsaModuleData, target: SymbolRef) -> Option<&SsaFunction> {
+        let mut cur = target;
+        let mut visited = BTreeSet::new();
+        loop {
+            match cur {
+                SymbolRef::Global(_) => return None,
+                SymbolRef::Func(fid) => {
+                    let func = data.function(fid)?;
+                    if !func.is_declaration {
+                        return Some(func);
+                    }
+                    let alias = data.aliases.iter().find(|a| a.name == func.name)?;
+                    if !visited.insert(alias.name.as_str()) {
+                        return None;
+                    }
+                    cur = alias.target;
+                }
+            }
+        }
+    }
+
+    fn should_replace_ssa_def(prev: Option<&PublicDef<'_>>, new_is_weak: bool) -> bool {
+        match prev {
+            None => true,
+            Some(existing) => existing.is_weak && !new_is_weak,
+        }
     }
 
     let normalize_ret = |ret: Option<&str>| -> Option<String> {
@@ -770,8 +805,8 @@ fn check_bridge_abi_contract(
         })
     };
 
-    // Seed public definitions from verified SSA modules (functions and globals, excluding Hidden).
-    let mut public_defs: BTreeMap<&str, (&str, Option<&SourceSpan>)> = BTreeMap::new();
+    // Seed public definitions from verified SSA modules (functions, globals, and aliases, excluding Hidden).
+    let mut public_defs: BTreeMap<&str, PublicDef<'_>> = BTreeMap::new();
     let mut ssa_func_defs: BTreeMap<&str, SigInfo<'_>> = BTreeMap::new();
     for sm in ssa_modules {
         let data = sm.data();
@@ -785,27 +820,34 @@ fn check_bridge_abi_contract(
             {
                 continue;
             }
-            let params: Vec<String> = func
-                .params
-                .iter()
-                .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
-                .collect();
-            let ret = normalize_ret(Some(
-                crate::abi_manifest::ssa_type_key(tt, func.ret_ty).as_str(),
-            ));
-            public_defs.insert(
-                func.name.as_str(),
-                (data.module_id.as_str(), func.span.as_ref()),
-            );
-            ssa_func_defs.insert(
-                func.name.as_str(),
-                SigInfo {
-                    module_id: data.module_id.as_str(),
-                    params,
-                    ret,
-                    source: func.span.as_ref(),
-                },
-            );
+            let is_weak = func.linkage == Linkage::Weak;
+            if should_replace_ssa_def(public_defs.get(func.name.as_str()), is_weak) {
+                let params: Vec<String> = func
+                    .params
+                    .iter()
+                    .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
+                    .collect();
+                let ret = normalize_ret(Some(
+                    crate::abi_manifest::ssa_type_key(tt, func.ret_ty).as_str(),
+                ));
+                public_defs.insert(
+                    func.name.as_str(),
+                    PublicDef {
+                        module_id: data.module_id.as_str(),
+                        source: func.span.as_ref(),
+                        is_weak,
+                    },
+                );
+                ssa_func_defs.insert(
+                    func.name.as_str(),
+                    SigInfo {
+                        module_id: data.module_id.as_str(),
+                        params,
+                        ret,
+                        source: func.span.as_ref(),
+                    },
+                );
+            }
         }
         for (raw_id, global) in data.globals.iter() {
             if matches!(global.init, utiny_ir::ssa::GlobalInit::Extern)
@@ -818,10 +860,58 @@ fn check_bridge_abi_contract(
             {
                 continue;
             }
-            public_defs.insert(
-                global.name.as_str(),
-                (data.module_id.as_str(), global.span.as_ref()),
-            );
+            let is_weak = global.linkage == Linkage::Weak;
+            if should_replace_ssa_def(public_defs.get(global.name.as_str()), is_weak) {
+                public_defs.insert(
+                    global.name.as_str(),
+                    PublicDef {
+                        module_id: data.module_id.as_str(),
+                        source: global.span.as_ref(),
+                        is_weak,
+                    },
+                );
+                ssa_func_defs.remove(global.name.as_str());
+            }
+        }
+        for alias in &data.aliases {
+            if !matches!(alias.linkage, Linkage::External | Linkage::Weak) {
+                continue;
+            }
+            if data.alias_visibility(&alias.name) == SymbolVisibility::Hidden {
+                continue;
+            }
+            let is_weak = alias.linkage == Linkage::Weak;
+            if should_replace_ssa_def(public_defs.get(alias.name.as_str()), is_weak) {
+                public_defs.insert(
+                    alias.name.as_str(),
+                    PublicDef {
+                        module_id: data.module_id.as_str(),
+                        source: alias.span.as_ref(),
+                        is_weak,
+                    },
+                );
+                if let Some(target_fn) = resolve_alias_func(data, alias.target) {
+                    let params: Vec<String> = target_fn
+                        .params
+                        .iter()
+                        .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
+                        .collect();
+                    let ret = normalize_ret(Some(
+                        crate::abi_manifest::ssa_type_key(tt, target_fn.ret_ty).as_str(),
+                    ));
+                    ssa_func_defs.insert(
+                        alias.name.as_str(),
+                        SigInfo {
+                            module_id: data.module_id.as_str(),
+                            params,
+                            ret,
+                            source: alias.span.as_ref().or(target_fn.span.as_ref()),
+                        },
+                    );
+                } else {
+                    ssa_func_defs.remove(alias.name.as_str());
+                }
+            }
         }
     }
 
@@ -847,45 +937,61 @@ fn check_bridge_abi_contract(
                 continue;
             }
             if let Some(prefix) = utiny_abi::reserved_export_prefix(&exp.symbol) {
-                bag.push_boxed(Diagnostic::project_config(
+                let mut diag = Diagnostic::project_config(
                     "E-ABI-SYMBOL-RESERVED",
                     format!(
                         "exported symbol {:?} in module {:?} uses reserved prefix {:?} (ABI-SYM-02)",
                         exp.symbol, surface.module_id, prefix
                     ),
                     "rename the export or mark internal compiler helpers hidden",
-                ));
-                continue;
-            }
-            if let Some(&(prev_mod, prev_span)) = public_defs.get(exp.symbol.as_str()) {
-                let mut diag = Diagnostic::project_config(
-                    "E-ABI-SYMBOL-COLLISION",
-                    format!(
-                        "public export symbol {:?} is defined in both module {:?} and module {:?} (ABI-SYM-06)",
-                        exp.symbol, prev_mod, surface.module_id
-                    ),
-                    "ensure every default-visible C ABI export is defined exactly once",
                 );
                 diag.stage = "link".to_owned();
-                diag.primary = Some(Box::new(primary));
-                if let Some(src) = prev_span {
-                    diag.related.push(RelatedSpan::new(
-                        src.file.clone(),
-                        src.start,
-                        src.end,
-                        format!(
-                            "previous definition of {:?} in module {:?}",
-                            exp.symbol, prev_mod
-                        ),
-                    ));
-                }
+                diag.primary = exp.source.clone().map(Box::new);
                 bag.push_boxed(diag);
                 continue;
             }
+            if let Some(prev) = public_defs.get(exp.symbol.as_str()) {
+                match (prev.is_weak, exp.is_weak) {
+                    (false, false) => {
+                        let mut diag = Diagnostic::project_config(
+                            "E-ABI-SYMBOL-COLLISION",
+                            format!(
+                                "public export symbol {:?} is defined in both module {:?} and module {:?} (ABI-SYM-06)",
+                                exp.symbol, prev.module_id, surface.module_id
+                            ),
+                            "ensure every default-visible C ABI export is defined exactly once",
+                        );
+                        diag.stage = "link".to_owned();
+                        diag.primary = Some(Box::new(primary));
+                        if let Some(src) = prev.source {
+                            diag.related.push(RelatedSpan::new(
+                                src.file.clone(),
+                                src.start,
+                                src.end,
+                                format!(
+                                    "previous definition of {:?} in module {:?}",
+                                    exp.symbol, prev.module_id
+                                ),
+                            ));
+                        }
+                        bag.push_boxed(diag);
+                        continue;
+                    }
+                    // Strong existing winner or weak+weak coexistence: keep existing entry.
+                    (false, true) | (true, true) => continue,
+                    // Strong bridge export overrides previous weak definition.
+                    (true, false) => {}
+                }
+            }
             public_defs.insert(
                 exp.symbol.as_str(),
-                (surface.module_id.as_str(), exp.source.as_ref()),
+                PublicDef {
+                    module_id: surface.module_id.as_str(),
+                    source: exp.source.as_ref(),
+                    is_weak: exp.is_weak,
+                },
             );
+            ssa_func_defs.remove(exp.symbol.as_str());
             bridge_exports.insert(
                 exp.symbol.as_str(),
                 SigInfo {

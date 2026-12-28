@@ -5616,3 +5616,67 @@ fn test_v2_link_input_01_links_object_and_static_archive_in_order() {
     );
     assert!(args.iter().any(|a| a == "-Wl,--gc-sections"));
 }
+
+// TEST-V2-LINK-INPUT-02: Darwin link orders objects before archives without GNU --start-group/--end-group.
+#[test]
+fn test_v2_link_input_02_darwin_orders_objects_before_archives_without_group() {
+    use utiny_backend_llvm::toolchain::LinkInput;
+
+    let tmp = TempDir::new("link-input-02-darwin");
+    let port = RecordingPort::default();
+    let darwin_tc = HostToolchain::new(
+        PathBuf::from("/fake/clang"),
+        PathBuf::from("/fake/clang"),
+        true,
+        true,
+        "Apple clang version 15.0.0".to_owned(),
+        TargetSpec::from_triple(DARWIN).unwrap(),
+        None,
+        Arc::new(port.clone()),
+    );
+    let out_path = tmp.path("darwin_bin");
+    darwin_tc
+        .link_executable_inputs(
+            &[
+                LinkInput::Archive {
+                    name: "liba.a".to_owned(),
+                    bytes: b"a".to_vec(),
+                },
+                LinkInput::Archive {
+                    name: "libb.a".to_owned(),
+                    bytes: b"b".to_vec(),
+                },
+                LinkInput::Object {
+                    name: "main.o".to_owned(),
+                    bytes: b"o".to_vec(),
+                },
+            ],
+            &out_path,
+            &LinkOpts::default(),
+        )
+        .expect("darwin mock link_executable_inputs");
+    let cmds = port.cmds.lock().unwrap();
+    let args: Vec<String> = cmds[0]
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    let obj_idx = args
+        .iter()
+        .position(|a| a.ends_with("_main.o"))
+        .expect("main.o");
+    let liba_idx = args
+        .iter()
+        .position(|a| a.ends_with("_liba.a"))
+        .expect("liba.a");
+    let libb_idx = args
+        .iter()
+        .position(|a| a.ends_with("_libb.a"))
+        .expect("libb.a");
+    assert!(obj_idx < liba_idx && liba_idx < libb_idx, "args: {args:?}");
+    assert!(
+        args.iter()
+            .all(|a| a != "-Wl,--start-group" && a != "-Wl,--end-group"),
+        "Darwin must not emit GNU --start-group/--end-group: {args:?}"
+    );
+}

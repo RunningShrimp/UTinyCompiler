@@ -286,6 +286,8 @@ pub struct BridgeAbiFunc {
     pub ret: Option<BridgeAbiType>,
     pub is_exported: bool,
     pub is_hidden: bool,
+    #[serde(default)]
+    pub is_weak: bool,
     pub source: Option<SourceSpan>,
 }
 

@@ -674,7 +674,14 @@ impl Session {
                     &mut warnings,
                     &sources,
                 )?;
-                let artifact_bytes = std::fs::read(output).unwrap_or_default();
+                let artifact_bytes = fs::read(output).map_err(|e| {
+                    DiagnosticReport::from(CommandError::Failed(file_error(
+                        "E-NATIVE-WRITE",
+                        "read",
+                        output,
+                        e,
+                    )))
+                })?;
                 Ok(NativeBuildResult {
                     identity: NativeArtifactIdentity {
                         snapshot_id: compiled.snapshot_id().to_owned(),
@@ -749,12 +756,17 @@ fn publish_with_mode(path: &Path, bytes: &[u8], executable: bool) -> Result<(), 
     Ok(())
 }
 
-fn push_unique(dst: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
-    for item in items {
-        if !dst.contains(&item) {
-            dst.push(item);
-        }
+fn collect_bridge_link_flags(
+    request_libs: &[String],
+    bridges: &[utiny_frontends::spi::BridgeCompileOutput],
+) -> (Vec<String>, Vec<String>) {
+    let mut link_libs = request_libs.to_vec();
+    let mut extra_args = Vec::new();
+    for br in bridges {
+        link_libs.extend(br.extra_link_libs.iter().cloned());
+        extra_args.extend(br.extra_link_args.iter().cloned());
     }
+    (link_libs, extra_args)
 }
 
 fn bag_report(
@@ -796,18 +808,29 @@ fn publish_bridge_artifact(
     use utiny_frontends::spi::BridgeArtifact;
 
     let llvm_emit = map_emit_kind(request.emit);
-    let mut link_libs = request.link_libs.clone();
-    let mut extra_args = Vec::new();
+    let (link_libs, extra_args) = collect_bridge_link_flags(&request.link_libs, bridges);
     let mut artifacts: Vec<&BridgeArtifact> = Vec::new();
     for br in bridges {
-        push_unique(&mut link_libs, br.extra_link_libs.iter().cloned());
-        push_unique(&mut extra_args, br.extra_link_args.iter().cloned());
         artifacts.extend(br.artifacts.iter());
     }
     let eff_target = request
         .target_triple
         .clone()
         .or_else(|| ssa.map(|m| m.target_triple().to_owned()));
+    if let (Some(m), Some(req_triple)) = (ssa, eff_target.as_deref()) {
+        if m.target_triple() != req_triple {
+            return Err(DiagnosticReport::from(CommandError::Failed(
+                Diagnostic::project_config(
+                    "E-ABI-TARGET-UNSUPPORTED",
+                    format!(
+                        "SSA module target triple `{}` does not match requested target `{req_triple}`",
+                        m.target_triple()
+                    ),
+                    "configure the project manifest and --target-triple with the same target triple",
+                ),
+            )));
+        }
+    }
     let emit_opts = EmitOpts {
         debug: request.debug,
         opt_level: request.opt_level,
@@ -881,6 +904,15 @@ fn publish_bridge_artifact(
     // Case 2: single pre-linked binary from a pure bridge module.
     if ssa.is_none() && artifacts.len() == 1 {
         if let BridgeArtifact::LinkedBinary { bytes } = artifacts[0] {
+            if !matches!(
+                llvm_emit,
+                EmitKind::Executable | EmitKind::SharedLib | EmitKind::StaticLib
+            ) {
+                return Err(emit_unsupported(
+                    "BridgeArtifact::LinkedBinary cannot be published for --emit llvm-ir or --emit obj",
+                    "use --emit exe, cdylib, or staticlib for pre-linked bridge outputs",
+                ));
+            }
             return publish_with_mode(output, bytes, llvm_emit == EmitKind::Executable);
         }
     }
@@ -1109,5 +1141,57 @@ fn map_bridge_build_kind(
         utiny_backend::spi::EmitKind::Executable => {
             utiny_frontends::spi::BridgeBuildKind::Executable
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use utiny_base::DiagnosticBag;
+    use utiny_frontends::spi::{BridgeAbiSurface, BridgeCompileOutput};
+
+    use crate::artifact_io::collect_bridge_link_flags;
+
+    fn empty_bridge(module_id: &str, libs: &[&str], args: &[&str]) -> BridgeCompileOutput {
+        BridgeCompileOutput {
+            module_id: module_id.to_owned(),
+            source_digest: String::new(),
+            interface_digest: String::new(),
+            ssa_modules: Vec::new(),
+            artifacts: Vec::new(),
+            abi_surface: BridgeAbiSurface::default(),
+            extra_link_libs: libs.iter().map(|s| (*s).to_owned()).collect(),
+            extra_link_args: args.iter().map(|s| (*s).to_owned()).collect(),
+            diagnostics: DiagnosticBag::default(),
+        }
+    }
+
+    #[test]
+    fn test_v2_bridge_collect_link_flags_preserves_order_and_repeats() {
+        let req_libs = vec!["req1".to_owned(), "req2".to_owned()];
+        let bridges = vec![
+            empty_bridge(
+                "m1",
+                &["foo", "bar"],
+                &["-Wl,--whole-archive", "a.a", "-Wl,--no-whole-archive"],
+            ),
+            empty_bridge(
+                "m2",
+                &["foo", "req1"],
+                &["-Wl,--whole-archive", "b.a", "-Wl,--no-whole-archive"],
+            ),
+        ];
+        let (libs, args) = collect_bridge_link_flags(&req_libs, &bridges);
+        assert_eq!(libs, vec!["req1", "req2", "foo", "bar", "foo", "req1"]);
+        assert_eq!(
+            args,
+            vec![
+                "-Wl,--whole-archive",
+                "a.a",
+                "-Wl,--no-whole-archive",
+                "-Wl,--whole-archive",
+                "b.a",
+                "-Wl,--no-whole-archive",
+            ]
+        );
     }
 }

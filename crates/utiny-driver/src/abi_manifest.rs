@@ -118,7 +118,7 @@ fn emit_ssa_and_bridge_abi_manifest(
             if !exp.is_exported || exp.is_hidden {
                 continue;
             }
-            let params: Vec<String> = exp.params.iter().map(|p| p.key.clone()).collect();
+            let params: Vec<String> = exp.params.iter().map(|p| p.key.trim().to_owned()).collect();
             let results = match exp.ret.as_ref().map(|r| r.key.trim()) {
                 None | Some("") | Some("void") => Vec::new(),
                 Some(key) => vec![key.to_owned()],
@@ -140,23 +140,23 @@ fn emit_ssa_and_bridge_abi_manifest(
         let params_json = entry
             .params
             .iter()
-            .map(|p| format!("\"{p}\""))
+            .map(|p| serde_json::to_string(p).expect("string JSON serialization"))
             .collect::<Vec<_>>()
             .join(", ");
         let results_json = entry
             .results
             .iter()
-            .map(|r| format!("\"{r}\""))
+            .map(|r| serde_json::to_string(r).expect("string JSON serialization"))
             .collect::<Vec<_>>()
             .join(", ");
+        let symbol_json = serde_json::to_string(&entry.symbol).expect("symbol JSON serialization");
+        let digest_json =
+            serde_json::to_string(&entry.layout_digest).expect("digest JSON serialization");
         out.push_str("    {\n");
-        out.push_str(&format!("      \"symbol\": \"{}\",\n", entry.symbol));
+        out.push_str(&format!("      \"symbol\": {symbol_json},\n"));
         out.push_str(&format!("      \"params\": [{params_json}],\n"));
         out.push_str(&format!("      \"results\": [{results_json}],\n"));
-        out.push_str(&format!(
-            "      \"layout_digest\": \"{}\"\n",
-            entry.layout_digest
-        ));
+        out.push_str(&format!("      \"layout_digest\": {digest_json}\n"));
         out.push_str(if idx + 1 == entries.len() {
             "    }\n"
         } else {

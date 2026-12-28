@@ -534,13 +534,25 @@ impl<'a> ModuleEmitter<'a> {
             GlobalInit::Float { ty: fty, bits } => {
                 format_float_const(&self.data.types, *fty, *bits)
             }
-            GlobalInit::SymbolAddr(sym) => self.sym_name(*sym),
+            GlobalInit::SymbolAddr(sym) => {
+                let name = self.sym_name(*sym);
+                if let Some(bits) = self.data.types.int_bits(ty) {
+                    format!("ptrtoint (ptr {name} to i{bits})")
+                } else {
+                    name
+                }
+            }
             GlobalInit::SymbolOffset { sym, offset } => {
                 let name = self.sym_name(*sym);
-                if *offset == 0 {
+                let ptr_expr = if *offset == 0 {
                     name
                 } else {
                     format!("getelementptr (i8, ptr {name}, i64 {offset})")
+                };
+                if let Some(bits) = self.data.types.int_bits(ty) {
+                    format!("ptrtoint (ptr {ptr_expr} to i{bits})")
+                } else {
+                    ptr_expr
                 }
             }
             GlobalInit::Aggregate(items) => match self.data.types.get(ty) {

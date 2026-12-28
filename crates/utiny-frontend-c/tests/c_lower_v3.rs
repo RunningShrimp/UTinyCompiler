@@ -4425,3 +4425,159 @@ int read_exp(void) {
     assert_eq!(func_vis("def_fn"), SymbolVisibility::Hidden);
     assert_eq!(m.alias_visibility("aliased_fn"), SymbolVisibility::Hidden);
 }
+
+#[test]
+fn test_v2_3a4_25_ptr_to_int_global_init_and_fam_struct_init() {
+    // TEST-V2-3A4-25: ptr-to-int constant global initializers (plain, struct, byte-buffer fallback,
+    // pointer-from-int-arith) and GNU flexible array member static global initializers.
+    let src = r#"
+extern char __brk_base[];
+extern char __end_init_task[];
+extern unsigned long init_stack[2048];
+
+unsigned long brk = (unsigned long)__brk_base;
+
+struct task_plain {
+    unsigned long sp;
+    unsigned long top;
+};
+struct task_plain plain_t = {
+    .sp = (unsigned long)&__end_init_task - 168,
+    .top = (unsigned long)&init_stack + sizeof(init_stack),
+};
+
+struct task_bf {
+    unsigned int flag : 1;
+    unsigned long sp;
+    unsigned long top;
+};
+struct task_bf bf_t = {
+    .flag = 1,
+    .sp = (unsigned long)&__end_init_task - 168,
+    .top = (unsigned long)&init_stack + sizeof(init_stack),
+};
+
+void *p = (void *)((unsigned long)&__end_init_task - 16);
+
+struct upid {
+    int nr;
+    void *ns;
+};
+struct pid {
+    int cnt;
+    struct upid numbers[];
+};
+struct pid pid_inst = {
+    .cnt = 1,
+    .numbers = {
+        { .nr = 0, .ns = &brk },
+    },
+};
+
+struct mm_bf {
+    unsigned int locked : 1;
+    unsigned long cpu_bitmap[];
+};
+struct mm_bf mm_inst = {
+    .locked = 1,
+    .cpu_bitmap = { [0 ... 0] = 0UL },
+};
+"#;
+    let t = target();
+    let m = lower_src_for_target("test-3a4-25", "b25.c", src, CStandard::Gnu11, t);
+    let global_id = |name: &str| {
+        m.globals()
+            .iter()
+            .find(|(_, g)| g.name == name)
+            .map(|(id, _)| utiny_ir::ssa::GlobalId(id))
+            .unwrap_or_else(|| panic!("missing global {name}"))
+    };
+    let brk_id = global_id("brk");
+    let brk_base_id = global_id("__brk_base");
+    let end_task_id = global_id("__end_init_task");
+    let init_stack_id = global_id("init_stack");
+
+    assert_eq!(
+        find_global(&m, "brk").init,
+        GlobalInit::SymbolAddr(SymbolRef::Global(brk_base_id)),
+        "brk = (unsigned long)__brk_base must lower to SymbolAddr"
+    );
+
+    let plain_t = find_global(&m, "plain_t");
+    let GlobalInit::Aggregate(plain_items) = &plain_t.init else {
+        panic!("expected Aggregate for plain_t, got {:?}", plain_t.init);
+    };
+    assert_eq!(
+        plain_items.first(),
+        Some(&GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(end_task_id),
+            offset: -168,
+        }),
+        "plain_t.sp must preserve SymbolOffset -168"
+    );
+    assert_eq!(
+        plain_items.get(1),
+        Some(&GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(init_stack_id),
+            offset: 16384,
+        }),
+        "plain_t.top must preserve SymbolOffset 16384"
+    );
+
+    let bf_t = find_global(&m, "bf_t");
+    let GlobalInit::Aggregate(bf_items) = &bf_t.init else {
+        panic!("expected Aggregate for bf_t, got {:?}", bf_t.init);
+    };
+    assert!(
+        bf_items.contains(&GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(end_task_id),
+            offset: -168,
+        }),
+        "bf_t (byte-buffer fallback) must preserve SymbolOffset -168, got {bf_items:?}"
+    );
+    assert!(
+        bf_items.contains(&GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(init_stack_id),
+            offset: 16384,
+        }),
+        "bf_t (byte-buffer fallback) must preserve SymbolOffset 16384, got {bf_items:?}"
+    );
+
+    assert_eq!(
+        find_global(&m, "p").init,
+        GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(end_task_id),
+            offset: -16,
+        },
+        "p = (void *)((unsigned long)&__end_init_task - 16) must lower to SymbolOffset -16"
+    );
+
+    let pid_inst = find_global(&m, "pid_inst");
+    assert_eq!(
+        m.types().size_of(&t, pid_inst.ty),
+        Some(24),
+        "pid_inst must have SSA size 24 (8 + 16), got {:?} (ty={:?})",
+        m.types().size_of(&t, pid_inst.ty),
+        m.types().get(pid_inst.ty)
+    );
+    fn contains_sym_addr(init: &GlobalInit, target: SymbolRef) -> bool {
+        match init {
+            GlobalInit::SymbolAddr(s) => *s == target,
+            GlobalInit::Aggregate(items) => items.iter().any(|it| contains_sym_addr(it, target)),
+            _ => false,
+        }
+    }
+    assert!(
+        contains_sym_addr(&pid_inst.init, SymbolRef::Global(brk_id)),
+        "pid_inst must preserve &brk SymbolAddr, got {:?}",
+        pid_inst.init
+    );
+
+    let mm_inst = find_global(&m, "mm_inst");
+    assert_eq!(
+        m.types().size_of(&t, mm_inst.ty),
+        Some(16),
+        "mm_inst (bitfield + 1-element FAM) must have SSA size 16 (8 + 8), got {:?}",
+        m.types().size_of(&t, mm_inst.ty)
+    );
+}

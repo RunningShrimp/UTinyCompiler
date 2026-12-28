@@ -1536,9 +1536,10 @@ impl<'a> ModuleLowerer<'a> {
         }
         match (kind, init) {
             (CTypeKind::Array { elem, len }, Initializer::List(items, _)) => {
-                let n = len
-                    .map(|l| l as usize)
-                    .unwrap_or_else(|| self.compute_global_array_len(items, elem));
+                let n = match len {
+                    Some(l) if l > 0 => l as usize,
+                    _ => self.compute_global_array_len(items, elem),
+                };
                 let elem_ssa = self.lower_value_type(elem);
                 let mut slots: Vec<GlobalInit> = vec![GlobalInit::ZeroInit; n];
                 let mut slot_tys: Vec<SsaTypeId> = vec![elem_ssa; n];
@@ -1737,6 +1738,11 @@ impl<'a> ModuleLowerer<'a> {
                                 },
                             );
                         }
+                        if bits == u16::from(self.config.target.pointer_width) * 8
+                            && let Some((sym, off)) = self.try_resolve_global_sym_offset(e)
+                        {
+                            return (ssa_ty, Self::symbol_addr_or_offset(sym, off));
+                        }
                     }
                     (ssa_ty, GlobalInit::ZeroInit)
                 } else if self.type_cache.is_float(ssa_ty) {
@@ -1897,23 +1903,39 @@ impl<'a> ModuleLowerer<'a> {
                 cur_off = foff;
             }
             let expected_sz = self.c_sizeof(rec.fields[pos].ty);
-            if foff.saturating_add(expected_sz as usize) > total_sz {
+            let is_fam = pos + 1 == rec.fields.len()
+                && matches!(
+                    self.checked.types.get(rec.fields[pos].ty).kind,
+                    CTypeKind::Array {
+                        len: None | Some(0),
+                        ..
+                    }
+                );
+            if !is_fam && foff.saturating_add(expected_sz as usize) > total_sz {
                 return None;
             }
             let lowered_sz = self.type_cache.size_of(&self.config.target, ft);
-            if let Some(lsz) = lowered_sz
+            if !is_fam
+                && let Some(lsz) = lowered_sz
                 && lsz > expected_sz
             {
                 return None;
             }
             if matches!(fi, GlobalInit::ZeroInit) {
-                let zero_ty = self.intern_type(SsaType::Array {
-                    elem: SsaTypeTable::I8,
-                    len: expected_sz,
-                });
-                packed_fields.push(zero_ty);
-                packed_inits.push(GlobalInit::ZeroInit);
-                cur_off += expected_sz as usize;
+                let zsz = if is_fam {
+                    lowered_sz.unwrap_or(expected_sz)
+                } else {
+                    expected_sz
+                };
+                if zsz > 0 {
+                    let zero_ty = self.intern_type(SsaType::Array {
+                        elem: SsaTypeTable::I8,
+                        len: zsz,
+                    });
+                    packed_fields.push(zero_ty);
+                    packed_inits.push(GlobalInit::ZeroInit);
+                    cur_off += zsz as usize;
+                }
             } else {
                 let actual_sz = lowered_sz.unwrap_or(expected_sz);
                 packed_fields.push(ft);
@@ -2203,7 +2225,7 @@ impl<'a> ModuleLowerer<'a> {
         off: usize,
         desigs: &[Designator],
         init: &Initializer,
-        buf: &mut [u8],
+        buf: &mut Vec<u8>,
         relocs: &mut BTreeMap<usize, GlobalInit>,
     ) {
         let Some((first, rest)) = desigs.split_first() else {
@@ -2245,8 +2267,13 @@ impl<'a> ModuleLowerer<'a> {
                     .eval_const_expr(idx_e)
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0) as usize;
-                if elem_sz > 0 && len.is_none_or(|l| (idx as u64) < l) {
+                let is_fam = len.is_none() || len == Some(0);
+                if elem_sz > 0 && (is_fam || len.is_none_or(|l| (idx as u64) < l)) {
                     let eoff = off + idx.saturating_mul(elem_sz);
+                    let needed = eoff.saturating_add(elem_sz);
+                    if is_fam && needed > buf.len() {
+                        buf.resize(needed, 0);
+                    }
                     if eoff < buf.len() {
                         self.fill_global_designator_bytes(elem, eoff, rest, init, buf, relocs);
                     }
@@ -2262,10 +2289,18 @@ impl<'a> ModuleLowerer<'a> {
                     .eval_const_expr(hi_e)
                     .and_then(|v| v.as_u64())
                     .unwrap_or(lo as u64) as usize;
-                let max_k = len.map(|l| l as usize).unwrap_or(hi.saturating_add(1));
+                let is_fam = len.is_none() || len == Some(0);
+                let max_k = match len {
+                    Some(l) if l > 0 => l as usize,
+                    _ => hi.saturating_add(1),
+                };
                 if elem_sz > 0 {
                     for k in lo..=hi.min(max_k.saturating_sub(1)) {
                         let eoff = off + k.saturating_mul(elem_sz);
+                        let needed = eoff.saturating_add(elem_sz);
+                        if is_fam && needed > buf.len() {
+                            buf.resize(needed, 0);
+                        }
                         if eoff >= buf.len() {
                             break;
                         }
@@ -2282,7 +2317,7 @@ impl<'a> ModuleLowerer<'a> {
         f: &crate::c_v2::types::FieldInfo,
         off: usize,
         init: &Initializer,
-        buf: &mut [u8],
+        buf: &mut Vec<u8>,
         relocs: &mut BTreeMap<usize, GlobalInit>,
     ) {
         let big_endian = self.config.target.endianness == "big";
@@ -2314,7 +2349,7 @@ impl<'a> ModuleLowerer<'a> {
         c_ty: CTypeId,
         off: usize,
         init: &Initializer,
-        buf: &mut [u8],
+        buf: &mut Vec<u8>,
         relocs: &mut BTreeMap<usize, GlobalInit>,
     ) {
         let big_endian = self.config.target.endianness == "big";
@@ -2402,6 +2437,12 @@ impl<'a> ModuleLowerer<'a> {
                         &self.checked.types,
                         big_endian,
                     );
+                } else if self.checked.types.is_int(c_ty)
+                    && self.c_sizeof(c_ty) as usize == ptr_w
+                    && let Some((sym, sym_off)) = self.try_resolve_global_sym_offset(e)
+                {
+                    relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
+                    relocs.insert(off, Self::symbol_addr_or_offset(sym, sym_off));
                 }
             }
             _ => {}
@@ -2413,7 +2454,7 @@ impl<'a> ModuleLowerer<'a> {
         rid: RecordId,
         base_off: usize,
         items: &[InitItem],
-        buf: &mut [u8],
+        buf: &mut Vec<u8>,
         relocs: &mut BTreeMap<usize, GlobalInit>,
     ) {
         let rec = self.checked.types.record(rid).clone();
@@ -2479,7 +2520,7 @@ impl<'a> ModuleLowerer<'a> {
         len: Option<u64>,
         base_off: usize,
         init: &Initializer,
-        buf: &mut [u8],
+        buf: &mut Vec<u8>,
         relocs: &mut BTreeMap<usize, GlobalInit>,
     ) {
         let big_endian = self.config.target.endianness == "big";
@@ -2488,6 +2529,7 @@ impl<'a> ModuleLowerer<'a> {
         if elem_sz == 0 {
             return;
         }
+        let is_fam = len.is_none() || len == Some(0);
         let elem_kind = self.checked.types.get(elem).kind.clone();
         if matches!(
             elem_kind,
@@ -2504,9 +2546,16 @@ impl<'a> ModuleLowerer<'a> {
                     let (bytes, prefix) = concat_string_lits(parts);
                     let encoded =
                         encode_c_string_bytes(&bytes, prefix, &self.checked.types, big_endian);
-                    let max_bytes = len
-                        .map(|l| (l as usize).saturating_mul(elem_sz))
-                        .unwrap_or_else(|| buf.len().saturating_sub(base_off));
+                    if is_fam {
+                        let needed = base_off.saturating_add(encoded.len());
+                        if needed > buf.len() {
+                            buf.resize(needed, 0);
+                        }
+                    }
+                    let max_bytes = match len {
+                        Some(l) if l > 0 => (l as usize).saturating_mul(elem_sz),
+                        _ => buf.len().saturating_sub(base_off),
+                    };
                     let end = (base_off + max_bytes).min(buf.len());
                     relocs.retain(|&roff, _| roff + ptr_w <= base_off || end <= roff);
                     let copy_len = encoded.len().min(end.saturating_sub(base_off));
@@ -2518,9 +2567,16 @@ impl<'a> ModuleLowerer<'a> {
         let Initializer::List(items, _) = init else {
             return;
         };
-        let n = len
-            .map(|l| l as usize)
-            .unwrap_or_else(|| self.compute_global_array_len(items, elem));
+        let n = match len {
+            Some(l) if l > 0 => l as usize,
+            _ => self.compute_global_array_len(items, elem),
+        };
+        if is_fam {
+            let needed = base_off.saturating_add(n.saturating_mul(elem_sz));
+            if needed > buf.len() {
+                buf.resize(needed, 0);
+            }
+        }
         let mut cursor = 0usize;
         for item in items {
             let (start, end) = if !item.designators.is_empty() {
@@ -2797,6 +2853,152 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn try_resolve_global_addr(&mut self, e: &Expr) -> Option<(SymbolRef, i64)> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.try_resolve_global_addr(inner),
+            ExprKind::Ident(_) => self.resolve_expr_sym_ref(e).map(|sym| (sym, 0)),
+            ExprKind::Member(obj, field) => {
+                let (sym, base_off) = self.try_resolve_global_addr(obj)?;
+                let rid = self.c_is_record(self.checked.expr_type(obj.expr_id))?;
+                let found = self.checked.types.lookup_field(rid, field)?;
+                let off = i128::from(base_off)
+                    .checked_add(i128::from(found.byte_offset))
+                    .and_then(|v| i64::try_from(v).ok())?;
+                Some((sym, off))
+            }
+            ExprKind::PtrMember(obj, field) => {
+                let (sym, base_off) = self.try_resolve_global_sym_offset(obj)?;
+                let (elem_ty, _) =
+                    self.ptr_or_array_elem_ty(self.checked.expr_type(obj.expr_id))?;
+                let rid = self.c_is_record(elem_ty)?;
+                let found = self.checked.types.lookup_field(rid, field)?;
+                let off = i128::from(base_off)
+                    .checked_add(i128::from(found.byte_offset))
+                    .and_then(|v| i64::try_from(v).ok())?;
+                Some((sym, off))
+            }
+            ExprKind::Index(obj, idx) => {
+                let obj_ty = self.checked.expr_type(obj.expr_id);
+                let idx_ty = self.checked.expr_type(idx.expr_id);
+                let (base_expr, idx_expr, elem_ty, is_array) =
+                    if let Some((elem, is_arr)) = self.ptr_or_array_elem_ty(obj_ty) {
+                        (obj.as_ref(), idx.as_ref(), elem, is_arr)
+                    } else if let Some((elem, is_arr)) = self.ptr_or_array_elem_ty(idx_ty) {
+                        (idx.as_ref(), obj.as_ref(), elem, is_arr)
+                    } else {
+                        return None;
+                    };
+                let (sym, base_off) = if is_array {
+                    self.try_resolve_global_addr(base_expr)?
+                } else {
+                    self.try_resolve_global_sym_offset(base_expr)?
+                };
+                let idx_val = self.eval_const_expr(idx_expr).and_then(|v| v.as_i128())?;
+                let stride = self.global_elem_stride(elem_ty);
+                if stride == 0 {
+                    return None;
+                }
+                let delta = idx_val.checked_mul(i128::from(stride))?;
+                let off = i128::from(base_off)
+                    .checked_add(delta)
+                    .and_then(|v| i64::try_from(v).ok())?;
+                Some((sym, off))
+            }
+            ExprKind::Unary(UnaryOp::Deref, ptr) => self.try_resolve_global_sym_offset(ptr),
+            _ => None,
+        }
+    }
+
+    fn try_resolve_global_sym_offset(&mut self, e: &Expr) -> Option<(SymbolRef, i64)> {
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
+                self.try_resolve_global_sym_offset(inner)
+            }
+            ExprKind::Str(parts) => {
+                let (bytes, prefix) = concat_string_lits(parts);
+                let gid = self.intern_string_literal(&bytes, prefix);
+                Some((SymbolRef::Global(gid), 0))
+            }
+            ExprKind::Unary(UnaryOp::AddrOf, inner) => self.try_resolve_global_addr(inner),
+            ExprKind::Ident(_) => {
+                let ty = self.checked.expr_type(e.expr_id);
+                if matches!(
+                    self.checked.types.get(ty).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Func { .. }
+                ) {
+                    self.resolve_expr_sym_ref(e).map(|sym| (sym, 0))
+                } else {
+                    None
+                }
+            }
+            ExprKind::Member(..) | ExprKind::PtrMember(..) | ExprKind::Index(..) => {
+                let ty = self.checked.expr_type(e.expr_id);
+                if matches!(self.checked.types.get(ty).kind, CTypeKind::Array { .. }) {
+                    self.try_resolve_global_addr(e)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), lhs, rhs) => {
+                let lhs_ty = self.checked.expr_type(lhs.expr_id);
+                let rhs_ty = self.checked.expr_type(rhs.expr_id);
+                // Case 1 & 2: pointer/array arithmetic scaled by element stride.
+                let ptr_case = if let Some((elem, _)) = self.ptr_or_array_elem_ty(lhs_ty) {
+                    Some((lhs.as_ref(), rhs.as_ref(), elem, *op == BinaryOp::Sub))
+                } else if *op == BinaryOp::Add
+                    && let Some((elem, _)) = self.ptr_or_array_elem_ty(rhs_ty)
+                {
+                    Some((rhs.as_ref(), lhs.as_ref(), elem, false))
+                } else {
+                    None
+                };
+                if let Some((ptr_expr, int_expr, elem_ty, is_sub)) = ptr_case {
+                    let raw_idx = self.eval_const_expr(int_expr).and_then(|v| v.as_i128())?;
+                    let (sym, base_off) = self.try_resolve_global_sym_offset(ptr_expr)?;
+                    let signed_idx = if is_sub {
+                        raw_idx.checked_neg()?
+                    } else {
+                        raw_idx
+                    };
+                    let stride = self.global_elem_stride(elem_ty);
+                    if stride == 0 {
+                        return None;
+                    }
+                    let delta = signed_idx.checked_mul(i128::from(stride))?;
+                    let off = i128::from(base_off)
+                        .checked_add(delta)
+                        .and_then(|v| i64::try_from(v).ok())?;
+                    return Some((sym, off));
+                }
+                // Case 3: byte-level integer arithmetic on a cast symbol address (stride = 1).
+                if let Some(raw_rhs) = self.eval_const_expr(rhs).and_then(|v| v.as_i128())
+                    && let Some((sym, base_off)) = self.try_resolve_global_sym_offset(lhs)
+                {
+                    let delta = if *op == BinaryOp::Sub {
+                        raw_rhs.checked_neg()?
+                    } else {
+                        raw_rhs
+                    };
+                    let off = i128::from(base_off)
+                        .checked_add(delta)
+                        .and_then(|v| i64::try_from(v).ok())?;
+                    return Some((sym, off));
+                }
+                if *op == BinaryOp::Add
+                    && let Some(raw_lhs) = self.eval_const_expr(lhs).and_then(|v| v.as_i128())
+                    && let Some((sym, base_off)) = self.try_resolve_global_sym_offset(rhs)
+                {
+                    let off = i128::from(base_off)
+                        .checked_add(raw_lhs)
+                        .and_then(|v| i64::try_from(v).ok())?;
+                    return Some((sym, off));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     fn resolve_global_ptr_offset(&mut self, e: &Expr) -> Result<(SymbolRef, i64), ()> {
         match &e.kind {
             ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
@@ -2843,6 +3045,9 @@ impl<'a> ModuleLowerer<'a> {
                     {
                         (rhs.as_ref(), lhs.as_ref(), elem, false)
                     } else {
+                        if let Some((sym, off)) = self.try_resolve_global_sym_offset(e) {
+                            return Ok((sym, off));
+                        }
                         self.emit_global_init_error(
                             "unsupported pointer arithmetic in global initializer",
                             &e.span,

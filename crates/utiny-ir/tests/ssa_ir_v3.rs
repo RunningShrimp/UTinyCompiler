@@ -2694,3 +2694,114 @@ fn test_v2_3a4_24_symbol_visibility_verify_serde_and_link() {
         codes(&e_oob)
     );
 }
+
+#[test]
+fn test_v2_3a4_25_int_global_symbol_addr_and_offset_verify() {
+    // TEST-V2-3A4-25: Pointer-width integer globals/struct fields accept SymbolAddr/SymbolOffset,
+    // while non-pointer-width integers (i32 on x86_64) are rejected with E-SSA-GLOBAL.
+    let mut b = SsaModuleBuilder::new("int-sym-ok", X86_64);
+    let target_g = b.add_global(GlobalData {
+        name: "target_sym".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    b.add_global(GlobalData {
+        name: "addr_as_i64".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::SymbolAddr(SymbolRef::Global(target_g)),
+        span: None,
+    });
+    let st = b.intern_type(SsaType::Struct {
+        name: Some("IntReloc".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+    b.add_global(GlobalData {
+        name: "struct_as_i64".to_owned(),
+        ty: st,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::Aggregate(vec![
+            GlobalInit::SymbolOffset {
+                sym: SymbolRef::Global(target_g),
+                offset: -168,
+            },
+            GlobalInit::SymbolOffset {
+                sym: SymbolRef::Global(target_g),
+                offset: 16384,
+            },
+        ]),
+        span: None,
+    });
+    verify_ssa(b.finish()).expect("I64 SymbolAddr/SymbolOffset on x86_64 must pass verify_ssa");
+
+    let mut bad = SsaModuleBuilder::new("int-sym-bad-i32", X86_64);
+    let bad_t = bad.add_global(GlobalData {
+        name: "target_sym".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    bad.add_global(GlobalData {
+        name: "addr_as_i32".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::SymbolAddr(SymbolRef::Global(bad_t)),
+        span: None,
+    });
+    let err = verify_ssa(bad.finish()).expect_err("I32 SymbolAddr on x86_64 must fail verify_ssa");
+    assert!(
+        codes(&err).contains(&"E-SSA-GLOBAL"),
+        "expected E-SSA-GLOBAL, got {:?}",
+        codes(&err)
+    );
+    let mut bad2 = SsaModuleBuilder::new("int-sym-off-bad-i32", X86_64);
+    let bad_t2 = bad2.add_global(GlobalData {
+        name: "target_sym".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    bad2.add_global(GlobalData {
+        name: "off_as_i32".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::SymbolOffset {
+            sym: SymbolRef::Global(bad_t2),
+            offset: 8,
+        },
+        span: None,
+    });
+    let err2 =
+        verify_ssa(bad2.finish()).expect_err("I32 SymbolOffset on x86_64 must fail verify_ssa");
+    assert!(
+        codes(&err2).contains(&"E-SSA-GLOBAL"),
+        "expected E-SSA-GLOBAL, got {:?}",
+        codes(&err2)
+    );
+}

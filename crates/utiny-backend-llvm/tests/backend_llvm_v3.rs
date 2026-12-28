@@ -4729,3 +4729,134 @@ fn test_v2_3a4_24_hidden_pie_zero_got_relocs() {
         "expected HIDDEN and PROTECTED ELF symbol visibilities, got:\n{syms}"
     );
 }
+
+#[test]
+fn test_v2_3a4_25_ptrtoint_global_init_relocs() {
+    // TEST-V2-3A4-25: Pointer-width integer globals initialized with SymbolAddr/SymbolOffset
+    // emit ptrtoint constant expressions and exact R_X86_64_64 relocations under -mcmodel=kernel.
+    let tmp = TempDir::new("3a4-25-ptrtoint");
+    let mut b = SsaModuleBuilder::new("ptrtoint_b25", X86_64);
+    let brk_base = b.add_global(GlobalData {
+        name: "__brk_base".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    let end_task = b.add_global(GlobalData {
+        name: "__end_init_task".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    let init_stack = b.add_global(GlobalData {
+        name: "init_stack".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    b.add_global(GlobalData {
+        name: "_brk_start".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::SymbolAddr(SymbolRef::Global(brk_base)),
+        span: None,
+    });
+    let st = b.intern_type(SsaType::Struct {
+        name: Some("KernelTask".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+    b.add_global(GlobalData {
+        name: "task_ptrs".to_owned(),
+        ty: st,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::Aggregate(vec![
+            GlobalInit::SymbolOffset {
+                sym: SymbolRef::Global(end_task),
+                offset: -168,
+            },
+            GlobalInit::SymbolOffset {
+                sym: SymbolRef::Global(init_stack),
+                offset: 16384,
+            },
+        ]),
+        span: None,
+    });
+    let verified = verify_ssa(b.finish()).expect("verify ptrtoint_b25");
+    let flags = vec!["-mcmodel=kernel".to_owned(), "-fno-PIE".to_owned()];
+    let emitted = LlvmSsaEmitter
+        .emit(
+            &verified,
+            &EmitOpts {
+                codegen_flags: flags.clone(),
+                ..EmitOpts::default()
+            },
+        )
+        .expect("emit ptrtoint_b25 IR");
+    let ir = &emitted.llvm_ir;
+    assert!(
+        ir.contains("ptrtoint (ptr @__brk_base to i64)"),
+        "expected ptrtoint for __brk_base, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("ptrtoint (ptr getelementptr (i8, ptr @__end_init_task, i64 -168) to i64)"),
+        "expected ptrtoint GEP -168 for __end_init_task, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("ptrtoint (ptr getelementptr (i8, ptr @init_stack, i64 16384) to i64)"),
+        "expected ptrtoint GEP 16384 for init_stack, got:\n{ir}"
+    );
+
+    let tc = host_toolchain(X86_64);
+    let obj_bytes = tc
+        .compile_ir_to_object(
+            ir,
+            &CompileObjectOpts {
+                opt_level: 2,
+                pic: false,
+                codegen_flags: flags,
+                ..CompileObjectOpts::default()
+            },
+        )
+        .expect("compile ptrtoint_b25 obj");
+    let obj_path = tmp.path("ptrtoint_b25.o");
+    fs::write(&obj_path, &obj_bytes).expect("write ptrtoint_b25.o");
+    let relocs = String::from_utf8_lossy(
+        &Command::new("llvm-readobj")
+            .args(["-r", obj_path.to_str().unwrap()])
+            .output()
+            .expect("llvm-readobj -r")
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        relocs.contains("R_X86_64_64 __brk_base 0x0"),
+        "missing __brk_base 0x0 reloc:\n{relocs}"
+    );
+    assert!(
+        relocs.contains("R_X86_64_64 __end_init_task 0xFFFFFFFFFFFFFF58"),
+        "missing __end_init_task -0xa8 reloc:\n{relocs}"
+    );
+    assert!(
+        relocs.contains("R_X86_64_64 init_stack 0x4000"),
+        "missing init_stack 0x4000 reloc:\n{relocs}"
+    );
+}

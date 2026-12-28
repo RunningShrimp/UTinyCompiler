@@ -538,7 +538,11 @@ fn verify_global_init(
                 SymbolRef::Func(fid) => data.functions.get(fid.0).is_some(),
                 SymbolRef::Global(gid) => data.globals.get(gid.0).is_some(),
             };
-            if !data.types.is_ptr(expected_ty) || !valid {
+            let ty_ok = data.types.is_ptr(expected_ty)
+                || TargetSpec::from_triple(&data.target_triple).is_some_and(|t| {
+                    data.types.int_bits(expected_ty) == Some(u16::from(t.pointer_width) * 8)
+                });
+            if !ty_ok || !valid {
                 err(
                     bag,
                     "E-SSA-GLOBAL",
@@ -546,7 +550,7 @@ fn verify_global_init(
                         "global `{}`: invalid SymbolAddr/SymbolOffset initializer or type",
                         g.name
                     ),
-                    "use Ptr type and an in-bounds symbol",
+                    "use Ptr or pointer-width integer type and an in-bounds symbol",
                 );
             }
         }

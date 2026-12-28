@@ -251,6 +251,7 @@ pub struct WorkspaceSnapshot {
     pub short_wchar: bool,
     pub undefs: Vec<String>,
     pub codegen_flags: Vec<String>,
+    pub root_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

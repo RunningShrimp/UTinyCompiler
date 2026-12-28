@@ -10,13 +10,13 @@ use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_base::diagnostic_explain::ExplainRule;
 use utiny_base::workspace_model::ProfileDescriptor;
 
+pub use utiny_bridge_rust::{Rust2024Frontend, RustBridgeFrontend, RustFrontend};
 pub use utiny_frontend_c::adapters::{
     C11NativeFrontend, C11V2Frontend, C11V3Frontend, C23V4Frontend, CFrontend,
 };
 pub use utiny_frontend_cpp::{Cpp20Frontend, CppFrontend};
 pub use utiny_frontend_go::adapters::{Go1V2Frontend, Go1V3Frontend, Go127V4Frontend, GoFrontend};
 pub use utiny_frontend_python::{Py3Frontend, PythonFrontend};
-pub use utiny_frontend_rust::{Rust2024Frontend, RustFrontend};
 use utiny_frontend_spi::profiles::{GO1_PROFILE, canonical_profile};
 use utiny_frontend_spi::spi::LanguageFrontend;
 
@@ -109,7 +109,7 @@ impl FrontendRegistry {
             Arc::new(CppFrontend),
             Arc::new(GoFrontend),
             Arc::new(PythonFrontend),
-            Arc::new(RustFrontend),
+            Arc::new(RustBridgeFrontend),
         ];
         for frontend in builtins {
             reg.register(frontend)

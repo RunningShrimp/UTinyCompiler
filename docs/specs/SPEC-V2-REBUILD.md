@@ -343,7 +343,7 @@
 - **Tier 2（LLVM-18 IR / 跨语言 LTO 狭腰（文本 .ll 经 llvm-link + opt））**：
   - `utiny-backend-llvm` 支持 `--lto`（`llvm-link` + `opt`），打通 C（SSA v3）↔ C++20（`clang++ 18.1.3`）↔ Python-AOT（SSA v3）跨语言内联、常量折叠与死代码消除。
 - **Tier 3（统一增量图 + 强 ABI 狭腰）**：
-  - 同行 `ModularSsaV3` 单元使用 `utiny-db` 增量缓存；`NativeBridge` 单元按各桥接里程碑逐步接入缓存。跨语言边界统一经 `utiny.abi.v1` 签名/符号/可见性校验 + `utiny_abi.h` + `rustc` 级结构化诊断映射，经 `utiny-bridge-{rust,python,cpp,go}`（`CompilationMode::NativeBridge` + `UpstreamBridge`）接入。
+  - 当前 `ModularSsaV3` 单元使用 `utiny-db` 增量缓存；`NativeBridge` 单元按各桥接里程碑逐步接入缓存。跨语言边界统一经 `utiny.abi.v1` 签名/符号/可见性校验 + `utiny_abi.h` + `rustc` 级结构化诊断映射，经 `utiny-bridge-{rust,python,cpp,go}`（`CompilationMode::NativeBridge` + `UpstreamBridge`）接入。
 - **里程碑与退役顺序（退役全部 66 个旧 IR v2 前端文件 / ~128K LOC）**：
   - **3B.0（当前）**：桥接 SPI（`CompilationMode::NativeBridge` / `UpstreamBridge`）、跨语言 `--lto`、对象/静态库狭腰链接（`LinkInput`）、跨边界 ABI 契约校验。
   - **3B.1（Rust）**：`utiny-bridge-rust`（stable `rustc`）+ `plugins/rustc_codegen_utiny`（nightly MIR → SSA v3 双轨）。

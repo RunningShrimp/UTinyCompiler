@@ -95,7 +95,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     assert_eq!(original_ids, sorted_ids);
 
     // Descriptors & compilation modes via SPI for all registered profiles.
-    const PARALLEL_PROFILES: &[&str] = &["c", "cpp", "go", "python"];
+    const PARALLEL_PROFILES: &[&str] = &["c", "cpp", "go", "python", "rust"];
     for profile in builtin.profiles() {
         let fe = builtin.get(profile).expect("profile registered");
         let desc = fe.descriptor();

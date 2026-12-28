@@ -319,6 +319,7 @@ pub struct BridgeCompileContext<'a> {
     pub snapshot_id: &'a str,
     pub dep_interfaces: &'a BTreeMap<String, String>,
     pub shared_state: Option<&'a (dyn Any + Send + Sync)>,
+    pub is_mixed: bool,
     pub limits: DiagnosticLimits,
 }
 

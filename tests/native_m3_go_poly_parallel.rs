@@ -862,12 +862,21 @@ fn probe_exit(x: i32) {
             files: vec!["main.rs".to_owned()],
         },
     );
-    let outcome = Session::new()
-        .build(&input)
-        .expect("rust2024 frontend build must succeed");
-    let native = native_build_run(&p, &outcome);
+    let exe = p.0.join("rc_test.bin");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join(".cache")),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("rust bridge native build must succeed");
+    let run = std::process::Command::new(&exe)
+        .output()
+        .expect("run rc test binary");
     assert_eq!(
-        native.exit_code, 0,
+        run.status.code(),
+        Some(0),
         "Rc lifecycle must run cleanly (21+2=23 -> 230+1=231 % 64 = 39)"
     );
 }

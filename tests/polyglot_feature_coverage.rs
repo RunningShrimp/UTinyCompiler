@@ -66,6 +66,29 @@ fn build_and_run(
     );
     let sess = Session::new();
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    if profile == "rust2024/0.1" || profile == "rust" {
+        let exe = p.0.join("bridge_app.bin");
+        let req = utiny_compiler::driver::artifact_io::NativeBuildRequest {
+            emit: utiny_backend::spi::EmitKind::Executable,
+            cache_dir: Some(p.0.join(".cache")),
+            ..utiny_compiler::driver::artifact_io::NativeBuildRequest::default()
+        };
+        sess.build_native_artifact(&input, &exe, &req)
+            .unwrap_or_else(|e| panic!("bridge build failed for {tag}:\n{e:#?}"));
+        let r = std::process::Command::new(&exe)
+            .output()
+            .unwrap_or_else(|e| panic!("bridge run failed for {tag}: {e}"));
+        assert!(
+            r.status.success(),
+            "bridge binary exited with {:?} for {tag}: {}",
+            r.status,
+            String::from_utf8_lossy(&r.stderr)
+        );
+        return (
+            String::from_utf8(r.stdout).expect("utf8 stdout"),
+            String::from_utf8(r.stderr).expect("utf8 stderr"),
+        );
+    }
     let built = sess
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}:\n{e:#?}"));
@@ -795,7 +818,7 @@ fn test_polyglot_diagnostics_sweep() {
         (
             "rust2024/0.1",
             "src/main.rs",
-            "fn f() -> &i32 { let y = 3; &y } fn main() {}",
+            "fn f<'a>() -> &'a i32 { let y = 3; &y } fn main() {}",
             "E-RUST-DANGLING-BORROW",
         ),
         (
@@ -807,14 +830,14 @@ fn test_polyglot_diagnostics_sweep() {
         (
             "rust2024/0.1",
             "src/main.rs",
-            "use std::fs;\nfn main() {}",
-            "E-RUST-UNSUPPORTED",
+            "fn main() { let a = String::from(\"x\"); let b = a; let _ = (a.len(), b.len()); }",
+            "E-RUST-USE-AFTER-MOVE",
         ),
         (
             "rust2024/0.1",
             "src/main.rs",
-            "fn main() { unsafe { let a = 1; } }",
-            "E-RUST-UNSUPPORTED",
+            "trait T { fn f(&self); } struct S; fn go<X: T>(x: &X) { x.f(); } fn main() { go(&S); }",
+            "E-RUST-TRAIT-BOUND",
         ),
         (
             "cpp20/0.1",

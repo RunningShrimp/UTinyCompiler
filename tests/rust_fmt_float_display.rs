@@ -5,10 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "common/native_oracle.rs"]
-mod native_oracle;
 use utiny_base::workspace_model::{Manifest, TARGET_NATIVE};
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{ProjectInput, Session};
 use utiny_frontends::profiles::RUST2024_PROFILE;
 
 struct TempProject(PathBuf);
@@ -53,17 +51,21 @@ impl Drop for TempProject {
 }
 
 fn build_stdout(tag: &str, src: &str) -> String {
-    let (_p, input) = TempProject::single_file(tag, src);
-    let session = Session::new();
-    let built = session
-        .build(&input)
-        .unwrap_or_else(|e| panic!("build failed for {tag}: {:#?}", e.diagnostics));
-    let CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
+    let (p, input) = TempProject::single_file(tag, src);
+    let exe = p.0.join("app.bin");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join(".cache")),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
     };
-    let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
-        .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
-    String::from_utf8(res.stdout).expect("utf8 stdout")
+    Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .unwrap_or_else(|e| panic!("build failed for {tag}: {:#?}", e.diagnostics));
+    let out = std::process::Command::new(&exe)
+        .output()
+        .unwrap_or_else(|e| panic!("run failed for {tag}: {e}"));
+    assert!(out.status.success(), "binary exited with {:?}", out.status);
+    String::from_utf8(out.stdout).expect("utf8 stdout")
 }
 
 // R2-04: Display `{}` of f64/f32 prints the value, not "<value>".

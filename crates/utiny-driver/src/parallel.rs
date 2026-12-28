@@ -1472,6 +1472,7 @@ pub(crate) fn compile_native_bridge_group(
     ws: &WorkspaceSnapshot,
     profile: &str,
     ssa_cfg: &SsaBuildConfig,
+    is_mixed: bool,
     limits: DiagnosticLimits,
 ) -> (
     Vec<SsaModule<Verified>>,
@@ -1513,6 +1514,7 @@ pub(crate) fn compile_native_bridge_group(
             snapshot_id: &ws.snapshot.id,
             dep_interfaces: &dep_interfaces,
             shared_state: shared_state.as_deref(),
+            is_mixed,
             limits,
         };
         let out = bridge.compile_bridge(&ctx);
@@ -1628,6 +1630,7 @@ pub(crate) fn compile_mixed_modular_parallel(
                         &group_ws,
                         profile,
                         ssa_cfg,
+                        true,
                         limits,
                     );
                     ssa_modules.extend(b_ssa);
@@ -1740,6 +1743,7 @@ fn group_workspace(ws: &WorkspaceSnapshot, modules: &[ModuleSnapshot]) -> Worksp
         short_wchar: ws.short_wchar,
         undefs: ws.undefs.clone(),
         codegen_flags: ws.codegen_flags.clone(),
+        root_dir: ws.root_dir.clone(),
     }
 }
 

@@ -273,6 +273,7 @@ pub(crate) fn analyze_workspace_bag(
                     ws,
                     profile,
                     ssa_cfg,
+                    false,
                     limits,
                 )
             };

@@ -1,13 +1,12 @@
-//! Recon for `rust2024/0.1` prelude pruning (successor to TEST-PY3-DCE).
-//! The `__prelude__/std.rs` file is injected unconditionally
-//! (`compile_rust_project_fn.rs` L43), so even `fn main() { let x = 1; }`
-//! carries its full lowered function set in the IR.
+//! Verifies `utiny-bridge-rust` injects zero fake `__prelude__` functions.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use utiny_backend::spi::EmitKind;
 use utiny_compiler::{ProjectInput, Session};
+use utiny_driver::artifact_io::NativeBuildRequest;
 
 struct TempProject(PathBuf);
 
@@ -40,8 +39,9 @@ impl Drop for TempProject {
     }
 }
 
-fn build_minimal(tag: &str, src: &str) -> utiny_compiler::driver::BuildOutcome {
-    let p = TempProject::new(tag);
+#[test]
+fn t01_minimal_program_carries_no_prelude_functions() {
+    let p = TempProject::new("count");
     p.write(
         "project.json",
         r#"{
@@ -50,31 +50,29 @@ fn build_minimal(tag: &str, src: &str) -> utiny_compiler::driver::BuildOutcome {
   "files": ["main.rs"]
 }"#,
     );
-    p.write("main.rs", src);
-    let sess = Session::new();
+    p.write("main.rs", "fn main() { let _x = 1; }\n");
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("load manifest");
-    sess.build(&input).expect("build minimal rust program")
-}
-
-/// Regression sentinel (TEST-RUST-PRELUDE): the 2026-12-07 lowering-matrix
-/// note claimed `rust2024/0.1` embeds the 9-function prelude unconditionally.
-/// The live compiler no longer does — a minimal program lowers to `main`
-/// alone. This test pins that property so a prelude regression cannot slip
-/// back in unnoticed.
-#[test]
-fn t01_minimal_program_carries_no_prelude_functions() {
-    let built = build_minimal("count", "fn main() { let x = 1; }\n");
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
+    let ll = p.path("main.ll");
+    let req = NativeBuildRequest {
+        emit: EmitKind::LlvmIr,
+        cache_dir: Some(p.path(".cache")),
+        ..NativeBuildRequest::default()
     };
-    let fns = &ir.program().functions;
+    Session::new()
+        .build_native_artifact(&input, &ll, &req)
+        .expect("llvm-ir emit via rustc bridge must succeed");
+    let ir_text = fs::read_to_string(&ll).expect("read emitted llvm ir");
     assert!(
-        fns.len() <= 2,
-        "minimal rust2024 program should not embed prelude functions, got {}",
-        fns.len()
+        !ir_text.contains("__prelude__") && !ir_text.contains("utiny_prelude"),
+        "fake prelude leaked into emitted LLVM IR"
     );
+    let bridge_manifest = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/utiny-bridge-rust/Cargo.toml"
+    ))
+    .expect("read bridge manifest");
     assert!(
-        fns.iter().all(|f| !f.name.contains("prelude")),
-        "prelude-named function leaked into minimal program IR"
+        !bridge_manifest.contains("utiny-stdlib"),
+        "utiny-bridge-rust must not depend on utiny-stdlib"
     );
 }

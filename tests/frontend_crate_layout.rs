@@ -45,13 +45,8 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
         ],
     ),
     (
-        "utiny-frontend-rust",
-        &[
-            "utiny-abi",
-            "utiny-frontend-spi",
-            "utiny-stdlib",
-            "utiny-frontend-kit",
-        ],
+        "utiny-bridge-rust",
+        &["serde_json", "utiny-abi", "utiny-frontend-spi"],
     ),
 ];
 

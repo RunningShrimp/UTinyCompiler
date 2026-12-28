@@ -1,12 +1,4 @@
-//! P3.2c: mixed Rust + C modular workspaces.
-//!
-//! The rust2024 frontend previously only offered a whole-project pipeline, so a
-//! rust module could not join a mixed workspace (the mixed engine rejects any
-//! profile whose frontend is not ModularV2 with E-ABI-MIXED-UNSUPPORTED,
-//! ABI-BOUND-16). This test pins the ModularV2 unit path: a self-contained
-//! rust crate compiles into a utiny.abi.v1 module whose pub fns become public
-//! exports (plain symbol names per SPEC-ABI-001 11.2), private fns stay
-//! hidden, and a C main drives the rust module through the native linker.
+//! Mixed Rust + UTiny-C workspaces over `utiny.abi.v1` and `CompilationMode::NativeBridge`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -19,8 +11,6 @@ use utiny_compiler::ProjectInput;
 use utiny_driver::Session;
 use utiny_driver::artifact_io::NativeBuildRequest;
 
-// The container gate runs on aarch64-linux too: the triple must match the
-// actual host or clang resolves the wrong multiarch sysroot headers.
 const HOST_TRIPLE: &str = match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
     (true, true) => "aarch64-apple-darwin",
     (false, true) => "aarch64-unknown-linux-gnu",
@@ -33,14 +23,18 @@ const RUST_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":
 const PURE_RUST_MODULES: &str =
     r#"[{"id":"solo","language_profile":"rust2024/0.1","files":["src/main.rs"]}]"#;
 
-const PRIVATE_MODULES: &str = RUST_MODULES;
-
-const RUST_LIB_RS: &str = r#"pub fn rust_checksum(value: i32) -> i32 {
+const RUST_LIB_RS: &str = r#"#[unsafe(no_mangle)]
+pub extern "C" fn rust_checksum(value: i32) -> i32 {
     value * 2 + 1
 }
 "#;
 
-const RUST_PRIVATE_LIB_RS: &str = r#"fn rust_checksum(value: i32) -> i32 {
+const RUST_PRIVATE_LIB_RS: &str = r#"#[unsafe(no_mangle)]
+extern "C" fn rust_checksum(value: i32) -> i32 {
+    value * 2 + 1
+}
+
+pub fn unannotated_checksum(value: i32) -> i32 {
     value * 2 + 1
 }
 "#;
@@ -55,13 +49,46 @@ int main(void) {
 }
 "#;
 
-const RUST_PURE_MAIN_RS: &str = r#"fn main() {
-    let x = 6;
-    let y = x * 7;
+const RUST_MISMATCH_C: &str = r#"extern double rust_checksum(int value);
+
+int main(void) {
+    return (int)rust_checksum(20);
 }
 "#;
 
-/// The builtin frontend registry self-registers every profile on first use.
+const RUST_BIDIR_LIB_RS: &str = r#"unsafe extern "C" {
+    fn c_helper(x: i32) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_compute(value: i32) -> i32 {
+    let doubled = value * 2;
+    let from_c = unsafe { c_helper(doubled) };
+    from_c + 3
+}
+"#;
+
+const RUST_BIDIR_MAIN_C: &str = r#"extern int rust_compute(int value);
+
+int c_helper(int x) {
+    return x + 10;
+}
+
+int main(void) {
+    if (rust_compute(15) != 43) {
+        return 1;
+    }
+    return 0;
+}
+"#;
+
+const RUST_PURE_MAIN_RS: &str = r#"fn main() {
+    let x = 6;
+    let y = x * 7;
+    println!("{y}");
+}
+"#;
+
 fn ensure_profiles() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -128,21 +155,20 @@ fn test_abi_mixed_rust_01_builds_and_runs_c_main_with_rust_module() {
     let out = Session::new().check(&input);
     assert!(
         out.ok,
-        "rust module must compile as a ModularV2 unit; diagnostics: {:?}",
+        "rust bridge module must check cleanly; diagnostics: {:?}",
         out.diagnostics
             .iter()
             .map(|d| format!("{} {}", d.code, d.message))
             .collect::<Vec<_>>()
     );
     let exe = p.path("app.bin");
-    let session = Session::new();
     let request = NativeBuildRequest {
         emit: EmitKind::Executable,
         target_triple: Some(HOST_TRIPLE.to_owned()),
         cache_dir: Some(p.path(".cache")),
         ..NativeBuildRequest::default()
     };
-    session
+    Session::new()
         .build_native_artifact(&input, &exe, &request)
         .expect("mixed C + rust native build must succeed");
     let run = Command::new(&exe).output().expect("run mixed C + rust exe");
@@ -155,7 +181,7 @@ fn test_abi_mixed_rust_01_builds_and_runs_c_main_with_rust_module() {
 }
 
 #[test]
-fn test_abi_mixed_rust_02_pure_rust_workspace_still_checks() {
+fn test_abi_mixed_rust_02_pure_rust_workspace_checks_builds_and_runs() {
     ensure_profiles();
     let p = TempProject::new(
         "02",
@@ -166,12 +192,25 @@ fn test_abi_mixed_rust_02_pure_rust_workspace_still_checks() {
     let out = Session::new().check(&input);
     assert!(
         out.ok,
-        "a pure rust workspace must keep compiling; diagnostics: {:?}",
+        "pure rust workspace must check cleanly; diagnostics: {:?}",
         out.diagnostics
             .iter()
             .map(|d| format!("{} {}", d.code, d.message))
             .collect::<Vec<_>>()
     );
+    let exe = p.path("solo.bin");
+    let request = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        target_triple: Some(HOST_TRIPLE.to_owned()),
+        cache_dir: Some(p.path(".cache")),
+        ..NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &exe, &request)
+        .expect("pure rust native build must succeed");
+    let run = Command::new(&exe).output().expect("run pure rust exe");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
 }
 
 #[test]
@@ -179,31 +218,185 @@ fn test_abi_mixed_rust_03_private_fn_is_not_exported() {
     ensure_profiles();
     let p = TempProject::new(
         "03",
-        &manifest(PRIVATE_MODULES, "native", Some(HOST_TRIPLE), "app"),
+        &manifest(RUST_MODULES, "native", Some(HOST_TRIPLE), "app"),
         &[
             ("src/lib.rs", RUST_PRIVATE_LIB_RS),
             ("src/main.c", RUST_MAIN_C),
         ],
     );
     let input = p.load();
-    let session = Session::new();
-    let exe = p.path("app.bin");
+    let header = Session::new()
+        .abi_header(&input)
+        .expect("abi_header must succeed");
+    assert!(
+        !header.contains("rust_checksum"),
+        "private fn must not appear in ABI header:\n{header}"
+    );
+    assert!(
+        !header.contains("unannotated_checksum"),
+        "unannotated pub fn must not appear in ABI header:\n{header}"
+    );
+
+    // Also verify missing pub/extern C export causes link failure.
+    let p2 = TempProject::new(
+        "03b",
+        &manifest(RUST_MODULES, "native", Some(HOST_TRIPLE), "app"),
+        &[
+            (
+                "src/lib.rs",
+                "fn rust_checksum(value: i32) -> i32 { value * 2 + 1 }\n",
+            ),
+            ("src/main.c", RUST_MAIN_C),
+        ],
+    );
+    let exe = p2.path("app.bin");
+    let request = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        target_triple: Some(HOST_TRIPLE.to_owned()),
+        cache_dir: Some(p2.path(".cache")),
+        ..NativeBuildRequest::default()
+    };
+    let err = Session::new()
+        .build_native_artifact(&p2.load(), &exe, &request)
+        .expect_err("private rust fn must not satisfy C extern");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("E-LINK-UNRESOLVED-SYMBOL")
+            || text.contains("E-ABI-SYMBOL-NOT-EXPORTED")
+            || (text.contains("E-NATIVE-LINKER-FAILED") && text.contains("rust_checksum")),
+        "linker must report missing export rust_checksum, got: {text}"
+    );
+    assert!(!exe.exists(), "failed link must not publish output binary");
+}
+
+#[test]
+fn test_abi_mixed_rust_04_bidirectional_c_calls_rust_calls_c() {
+    ensure_profiles();
+    let p = TempProject::new(
+        "04",
+        &manifest(RUST_MODULES, "native", Some(HOST_TRIPLE), "app"),
+        &[
+            ("src/lib.rs", RUST_BIDIR_LIB_RS),
+            ("src/main.c", RUST_BIDIR_MAIN_C),
+        ],
+    );
+    let input = p.load();
+    let out = Session::new().check(&input);
+    assert!(
+        out.ok,
+        "bidirectional C <-> Rust check failed: {:?}",
+        out.diagnostics
+            .iter()
+            .map(|d| format!("{} {}", d.code, d.message))
+            .collect::<Vec<_>>()
+    );
+    let exe = p.path("bidir.bin");
     let request = NativeBuildRequest {
         emit: EmitKind::Executable,
         target_triple: Some(HOST_TRIPLE.to_owned()),
         cache_dir: Some(p.path(".cache")),
         ..NativeBuildRequest::default()
     };
-    let err = session
+    Session::new()
         .build_native_artifact(&input, &exe, &request)
-        .expect_err("a private rust fn must not satisfy the C extern");
-    let text = format!("{:?}", err);
-    // The unresolved extern surfaces either as a structured link diagnostic or
-    // as the native linker failure carrying the undefined symbol.
+        .expect("bidirectional C <-> Rust build must succeed");
+    let run = Command::new(&exe).output().expect("run bidir exe");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "expected rust_compute(15) == c_helper(30)+3 == 43; stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn test_abi_mixed_rust_05_signature_mismatch_and_abi_header_dump() {
+    ensure_profiles();
+    let p_ok = TempProject::new(
+        "05-ok",
+        &manifest(RUST_MODULES, "native", Some(HOST_TRIPLE), "app"),
+        &[("src/lib.rs", RUST_LIB_RS), ("src/main.c", RUST_MAIN_C)],
+    );
+    let ok_input = p_ok.load();
+    let hdr = Session::new()
+        .abi_header(&ok_input)
+        .expect("abi header must succeed");
     assert!(
-        text.contains("E-LINK-UNRESOLVED-SYMBOL")
-            || text.contains("E-ABI-SYMBOL-NOT-EXPORTED")
-            || (text.contains("E-NATIVE-LINKER-FAILED") && text.contains("rust_checksum")),
-        "linker must report the missing export, got: {text}"
+        hdr.contains("int32_t rust_checksum(int32_t"),
+        "expected rust_checksum prototype in utiny_abi.h:\n{hdr}"
+    );
+    let dump = Session::new()
+        .abi_manifest(&ok_input)
+        .expect("abi dump must succeed");
+    let val: serde_json::Value = serde_json::from_str(&dump).expect("valid ABI manifest JSON");
+    assert_eq!(val["abi"], "utiny.abi.v1");
+    let sym = val["symbols"]
+        .as_array()
+        .expect("symbols array")
+        .iter()
+        .find(|s| s["symbol"] == "rust_checksum")
+        .expect("rust_checksum in abi dump");
+    assert_eq!(sym["params"], serde_json::json!(["i32"]));
+    assert_eq!(sym["results"], serde_json::json!(["i32"]));
+
+    let p_bad = TempProject::new(
+        "05-bad",
+        &manifest(RUST_MODULES, "native", Some(HOST_TRIPLE), "app"),
+        &[("src/lib.rs", RUST_LIB_RS), ("src/main.c", RUST_MISMATCH_C)],
+    );
+    let bad_input = p_bad.load();
+    let exe = p_bad.path("mismatch.bin");
+    let request = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        target_triple: Some(HOST_TRIPLE.to_owned()),
+        cache_dir: Some(p_bad.path(".cache")),
+        ..NativeBuildRequest::default()
+    };
+    let err = Session::new()
+        .build_native_artifact(&bad_input, &exe, &request)
+        .expect_err("signature mismatch must be rejected statically");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-SIGNATURE-MISMATCH"),
+        "expected E-ABI-SIGNATURE-MISMATCH, got: {:#?}",
+        err.diagnostics
+    );
+    assert!(
+        !exe.exists(),
+        "signature mismatch must not publish any output file"
+    );
+}
+
+#[test]
+fn test_abi_mixed_rust_06_mixed_lto_rejects_llvm_version_skew() {
+    ensure_profiles();
+    let p = TempProject::new(
+        "06-lto",
+        &manifest(RUST_MODULES, "native", Some(HOST_TRIPLE), "app"),
+        &[("src/lib.rs", RUST_LIB_RS), ("src/main.c", RUST_MAIN_C)],
+    );
+    let input = p.load();
+    let exe = p.path("lto.bin");
+    let request = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        target_triple: Some(HOST_TRIPLE.to_owned()),
+        cache_dir: Some(p.path(".cache")),
+        lto: true,
+        ..NativeBuildRequest::default()
+    };
+    let err = Session::new()
+        .build_native_artifact(&input, &exe, &request)
+        .expect_err("mixed C + Rust --lto must fail cleanly on LLVM skew");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-NATIVE-TOOLCHAIN-FAILED"),
+        "expected E-NATIVE-TOOLCHAIN-FAILED, got: {:#?}",
+        err.diagnostics
+    );
+    assert!(
+        !exe.exists(),
+        "rejected mixed LTO must not publish any output file"
     );
 }

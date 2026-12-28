@@ -434,6 +434,11 @@ pub(crate) fn capture_workspace_with_registry(
             short_wchar: false,
             undefs: Vec::new(),
             codegen_flags: Vec::new(),
+            root_dir: input
+                .root
+                .canonicalize()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
         });
     };
 
@@ -636,6 +641,7 @@ pub(crate) fn capture_workspace_with_registry(
         short_wchar: cfg.short_wchar,
         undefs: cfg.undefs.clone(),
         codegen_flags: cfg.codegen_flags.clone(),
+        root_dir: Some(canon_root.to_string_lossy().into_owned()),
     })
 }
 
@@ -2554,6 +2560,14 @@ fn validate_language_standard(profile: &str, std_flag: &str) -> DiagnosticResult
                 "E-PROJECT-MANIFEST",
                 format!("unsupported `--std {std_flag}` for language profile `{profile}`"),
                 "supported Go standards are `go1.22`, `go122`, `go1.27`, or `go127`",
+            )),
+        },
+        "rust" => match std_flag {
+            "2024" | "2021" | "2018" | "rust2024" | "rust2021" => Ok(()),
+            _ => Err(Diagnostic::project_config(
+                "E-PROJECT-MANIFEST",
+                format!("unsupported `--std {std_flag}` for language profile `{profile}`"),
+                "supported Rust editions are `2024`, `2021`, `2018`, `rust2024`, or `rust2021`",
             )),
         },
         _ => Err(Diagnostic::project_config(

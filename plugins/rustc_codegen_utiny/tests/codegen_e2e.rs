@@ -378,7 +378,14 @@ pub extern "C" fn rust_quad(x: i32) -> i32 {
     let rust_build = run_rustc_utiny(
         &rust_src,
         &rust_obj,
-        &["--crate-type=lib", "--emit=obj", "-C", "codegen-units=1"],
+        &[
+            "--crate-type=lib",
+            "--emit=obj",
+            "-C",
+            "codegen-units=1",
+            "-C",
+            "overflow-checks=off",
+        ],
         Some(&ir_dir),
     );
     assert!(
@@ -566,6 +573,622 @@ fn main() {
         utiny_build.status.success(),
         "utiny rustc backend failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&utiny_build.stdout),
+        String::from_utf8_lossy(&utiny_build.stderr)
+    );
+
+    let stock_run = Command::new(&stock_bin).output().expect("run stock");
+    let utiny_run = Command::new(&utiny_bin).output().expect("run utiny");
+    assert_eq!(stock_run.status.code(), Some(0));
+    assert_eq!(utiny_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.stdout,
+        stock_run.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&stock_run.stdout),
+        String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}
+
+fn run_with_timeout(bin: &Path, timeout_secs: u64) -> Result<Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(bin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child
+            .try_wait()
+            .map_err(|e| format!("try_wait {}: {e}", bin.display()))?
+        {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "binary {} timed out after {timeout_secs}s (possible infinite loop)",
+                    bin.display()
+                ));
+            }
+            None => std::thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    if let Some(mut s) = child.stdout.take() {
+        let _ = s.read_to_end(&mut stdout);
+    }
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_end(&mut stderr);
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn run_rustc_utiny_raw(src: &Path, out: &Path, args: &[&str]) -> Output {
+    let so = plugin_so_path();
+    Command::new("rustc")
+        .args(["+nightly", "--edition=2024"])
+        .arg(format!("-Zcodegen-backend={}", so.display()))
+        .args(args)
+        .arg(src)
+        .arg("-o")
+        .arg(out)
+        .output()
+        .expect("spawn rustc +nightly with utiny backend")
+}
+
+#[test]
+fn test_cg_p0_known_bools_loop_and_diamond() {
+    let tmp = TempDir::new("p0-known-bools");
+    let src = tmp.write(
+        "p0_bools.rs",
+        r#"use std::hint::black_box;
+
+#[inline(never)]
+fn loop_test() -> i32 {
+    let mut done = false;
+    let mut n = 0;
+    while !done {
+        n += 1;
+        if n == black_box(5) {
+            done = true;
+        }
+        if n > 1000 {
+            return -1;
+        }
+    }
+    n
+}
+
+#[inline(never)]
+fn pick(flag: bool) -> i32 {
+    let x;
+    if flag {
+        x = false;
+    } else {
+        x = true;
+    }
+    if x { 10 } else { 20 }
+}
+
+#[inline(never)]
+fn indirect_write() -> bool {
+    let mut b = false;
+    let p: *mut bool = &mut b;
+    unsafe {
+        *black_box(p) = true;
+    }
+    b
+}
+
+fn main() {
+    let n = loop_test();
+    let p1 = pick(black_box(true));
+    let p2 = pick(black_box(false));
+    let iw = indirect_write();
+    assert!(iw, "indirect write to bool lost");
+    println!("n={n} p1={p1} p2={p2} iw={iw}");
+}
+"#,
+    );
+
+    let stock_bin = tmp.path("p0_bools_stock");
+    let utiny_bin = tmp.path("p0_bools_utiny");
+
+    let stock_build = run_rustc_stock(&src, &stock_bin, &[]);
+    assert!(
+        stock_build.status.success(),
+        "stock rustc failed:\n{}",
+        String::from_utf8_lossy(&stock_build.stderr)
+    );
+    let utiny_build = run_rustc_utiny(&src, &utiny_bin, &[], None);
+    assert!(
+        utiny_build.status.success(),
+        "utiny build failed:\n{}",
+        String::from_utf8_lossy(&utiny_build.stderr)
+    );
+
+    let stock_run = run_with_timeout(&stock_bin, 5).expect("run stock");
+    let utiny_run = run_with_timeout(&utiny_bin, 5).expect("run utiny");
+    assert_eq!(stock_run.status.code(), Some(0));
+    assert_eq!(utiny_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.stdout,
+        stock_run.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&stock_run.stdout),
+        String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}
+
+#[test]
+fn test_cg_p0_panic_unwind_rejected() {
+    let tmp = TempDir::new("p0-panic-unwind");
+    let src = tmp.write("p0_unwind.rs", "fn main() {}\n");
+    let out = tmp.path("p0_unwind_bin");
+
+    // Deliberately omit `-C panic=abort` so rustc uses default `panic=unwind`.
+    let build = run_rustc_utiny_raw(&src, &out, &[]);
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        !build.status.success(),
+        "expected non-zero exit when compiling with default panic=unwind, stdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&build.stdout)
+    );
+    assert!(
+        stderr.contains("-C panic=abort"),
+        "expected diagnostic mentioning `-C panic=abort`, got:\n{stderr}"
+    );
+    assert!(
+        !out.exists(),
+        "expected ZERO output binary when panic=unwind is rejected, found {}",
+        out.display()
+    );
+}
+
+#[test]
+fn test_cg_p1_simd_external_boundary_rejected() {
+    let tmp = TempDir::new("p1-simd-boundary");
+    let extern_src = tmp.write(
+        "simd_extern.rs",
+        r#"#![feature(repr_simd)]
+#[repr(simd)]
+#[derive(Copy, Clone)]
+pub struct U32x4([u32; 4]);
+
+unsafe extern "C" {
+    fn ext_simd(x: U32x4) -> U32x4;
+}
+
+pub fn call_ext(x: U32x4) -> U32x4 {
+    unsafe { ext_simd(x) }
+}
+"#,
+    );
+    let extern_out = tmp.path("libsimd_extern.rlib");
+    let extern_build = run_rustc_utiny(&extern_src, &extern_out, &["--crate-type=lib"], None);
+    assert!(
+        !extern_build.status.success(),
+        "expected extern \"C\" SIMD boundary to be rejected, stderr:\n{}",
+        String::from_utf8_lossy(&extern_build.stderr)
+    );
+
+    let fnptr_src = tmp.write(
+        "simd_fnptr.rs",
+        r#"#![feature(repr_simd)]
+#[repr(simd)]
+#[derive(Copy, Clone)]
+pub struct U32x4([u32; 4]);
+
+pub fn call_fnptr(f: fn(U32x4) -> U32x4, x: U32x4) -> U32x4 {
+    f(x)
+}
+"#,
+    );
+    let fnptr_out = tmp.path("libsimd_fnptr.rlib");
+    let fnptr_build = run_rustc_utiny(&fnptr_src, &fnptr_out, &["--crate-type=lib"], None);
+    assert!(
+        !fnptr_build.status.success(),
+        "expected fn-ptr SIMD boundary to be rejected, stderr:\n{}",
+        String::from_utf8_lossy(&fnptr_build.stderr)
+    );
+}
+
+#[test]
+fn test_cg_p1_byval_sse_float_class_and_overaligned() {
+    let tmp = TempDir::new("p1-byval-abi");
+    let c_src = tmp.write(
+        "abi_helper.c",
+        r#"#include <stdint.h>
+#include <stddef.h>
+
+typedef struct {
+    double a;
+    double b;
+} PairF64;
+
+typedef struct __attribute__((aligned(32))) {
+    uint64_t vals[4];
+} Aligned32;
+
+double c_take_pair_after_7_f64(
+    double x0, double x1, double x2, double x3,
+    double x4, double x5, double x6,
+    PairF64 p
+) {
+    return x0 + x1 + x2 + x3 + x4 + x5 + x6 + p.a * 100.0 + p.b * 1000.0;
+}
+
+uint64_t c_check_aligned32(Aligned32 arg) {
+    uintptr_t addr = (uintptr_t)&arg;
+    uint64_t aligned_ok = (addr % 32u == 0u) ? 1u : 0u;
+    uint64_t sum = arg.vals[0] + arg.vals[1] * 2u + arg.vals[2] * 3u + arg.vals[3] * 4u;
+    return aligned_ok * 1000000u + sum;
+}
+"#,
+    );
+    let c_obj = tmp.path("abi_helper.o");
+    let cc_build = Command::new("cc")
+        .args(["-c", "-O2", "-fPIC"])
+        .arg(&c_src)
+        .arg("-o")
+        .arg(&c_obj)
+        .output()
+        .expect("compile C ABI helper");
+    assert!(
+        cc_build.status.success(),
+        "cc failed:\n{}",
+        String::from_utf8_lossy(&cc_build.stderr)
+    );
+
+    let rs_src = tmp.write(
+        "p1_byval.rs",
+        r#"use std::hint::black_box;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct PairF64 {
+    a: f64,
+    b: f64,
+}
+
+#[repr(C, align(32))]
+#[derive(Copy, Clone)]
+struct Aligned32 {
+    vals: [u64; 4],
+}
+
+unsafe extern "C" {
+    fn c_take_pair_after_7_f64(
+        x0: f64,
+        x1: f64,
+        x2: f64,
+        x3: f64,
+        x4: f64,
+        x5: f64,
+        x6: f64,
+        p: PairF64,
+    ) -> f64;
+    fn c_check_aligned32(arg: Aligned32) -> u64;
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_take_pair_after_7_f64(
+    x0: f64,
+    x1: f64,
+    x2: f64,
+    x3: f64,
+    x4: f64,
+    x5: f64,
+    x6: f64,
+    p: PairF64,
+) -> f64 {
+    x0 + x1 + x2 + x3 + x4 + x5 + x6 + p.a * 100.0 + p.b * 1000.0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_check_aligned32(arg: Aligned32) -> u64 {
+    let addr = (&arg as *const Aligned32) as usize;
+    let aligned_ok = if addr % 32 == 0 { 1u64 } else { 0u64 };
+    let sum = arg.vals[0] + arg.vals[1] * 2 + arg.vals[2] * 3 + arg.vals[3] * 4;
+    aligned_ok * 1_000_000 + sum
+}
+
+fn main() {
+    let p = black_box(PairF64 { a: 3.5, b: 7.25 });
+    let r_c = unsafe { c_take_pair_after_7_f64(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, p) };
+    let r_rs = rust_take_pair_after_7_f64(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, p);
+    let a = black_box(Aligned32 {
+        vals: [11, 22, 33, 44],
+    });
+    let a_c = unsafe { c_check_aligned32(a) };
+    let a_rs = rust_check_aligned32(a);
+    println!("r_c={r_c} r_rs={r_rs} a_c={a_c} a_rs={a_rs}");
+}
+"#,
+    );
+
+    let link_arg = format!("link-arg={}", c_obj.display());
+    let stock_bin = tmp.path("p1_byval_stock");
+    let utiny_bin = tmp.path("p1_byval_utiny");
+    let ir_dir = tmp.path("byval_ir");
+    fs::create_dir_all(&ir_dir).expect("create ir dir");
+
+    let stock_build = run_rustc_stock(&rs_src, &stock_bin, &["-C", &link_arg]);
+    assert!(
+        stock_build.status.success(),
+        "stock build failed:\n{}",
+        String::from_utf8_lossy(&stock_build.stderr)
+    );
+    let utiny_build = run_rustc_utiny(&rs_src, &utiny_bin, &["-C", &link_arg], Some(&ir_dir));
+    assert!(
+        utiny_build.status.success(),
+        "utiny build failed:\n{}",
+        String::from_utf8_lossy(&utiny_build.stderr)
+    );
+
+    let mut all_ll = String::new();
+    for entry in fs::read_dir(&ir_dir).expect("read ir dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) == Some("ll") {
+            all_ll.push_str(&fs::read_to_string(&path).expect("read ll"));
+        }
+    }
+    assert!(
+        all_ll.contains("byval({ double, double })"),
+        "expected PairF64 byval IR with double fields, got:\n{all_ll}"
+    );
+    assert!(
+        all_ll
+            .lines()
+            .any(|l| l.contains("byval(") && l.contains("align 32")),
+        "expected Aligned32 byval IR with align 32, got:\n{all_ll}"
+    );
+
+    let stock_run = Command::new(&stock_bin).output().expect("run stock");
+    let utiny_run = Command::new(&utiny_bin).output().expect("run utiny");
+    assert_eq!(stock_run.status.code(), Some(0));
+    assert_eq!(utiny_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.stdout,
+        stock_run.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&stock_run.stdout),
+        String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}
+
+#[test]
+fn test_cg_p1_float_to_int_saturating() {
+    let tmp = TempDir::new("p1-float-to-int");
+    let src = tmp.write(
+        "p1_f2i.rs",
+        r#"use std::hint::black_box;
+
+macro_rules! dump_all {
+    ($label:expr, $x:expr) => {{
+        let v = black_box($x);
+        println!(
+            "{}: i8={} u8={} i32={} u32={} i64={} u64={} i128={} u128={}",
+            $label,
+            v as i8,
+            v as u8,
+            v as i32,
+            v as u32,
+            v as i64,
+            v as u64,
+            v as i128,
+            v as u128
+        );
+    }};
+}
+
+fn main() {
+    let f32_cases: [(&str, f32); 14] = [
+        ("f32_nan", f32::NAN),
+        ("f32_inf", f32::INFINITY),
+        ("f32_ninf", f32::NEG_INFINITY),
+        ("f32_neg_huge", -1e30f32),
+        ("f32_pos_huge", 1e30f32),
+        ("f32_neg_zero", -0.0f32),
+        ("f32_127_9", 127.9f32),
+        ("f32_n128_0", -128.0f32),
+        ("f32_n128_9", -128.9f32),
+        ("f32_255_9", 255.9f32),
+        ("f32_u128_max_m", f32::from_bits(0x7eff_ffff)),
+        ("f32_max", f32::MAX),
+        ("f32_2p127", 170141183460469231731687303715884105728.0f32),
+        ("f32_n2p127", -170141183460469231731687303715884105728.0f32),
+    ];
+    for (name, val) in f32_cases {
+        dump_all!(name, val);
+    }
+
+    let f64_cases: [(&str, f64); 14] = [
+        ("f64_nan", f64::NAN),
+        ("f64_inf", f64::INFINITY),
+        ("f64_ninf", f64::NEG_INFINITY),
+        ("f64_neg_huge", -1e30f64),
+        ("f64_pos_huge", 1e30f64),
+        ("f64_neg_zero", -0.0f64),
+        ("f64_127_9", 127.9f64),
+        ("f64_n128_0", -128.0f64),
+        ("f64_n128_9", -128.9f64),
+        ("f64_255_9", 255.9f64),
+        ("f64_u128_hi", f64::from_bits(0x47ef_ffff_ffff_ffff)),
+        ("f64_max", f64::MAX),
+        ("f64_2p127", 170141183460469231731687303715884105728.0f64),
+        ("f64_n2p127", -170141183460469231731687303715884105728.0f64),
+    ];
+    for (name, val) in f64_cases {
+        dump_all!(name, val);
+    }
+}
+"#,
+    );
+
+    let stock_bin = tmp.path("p1_f2i_stock");
+    let utiny_bin = tmp.path("p1_f2i_utiny");
+
+    let stock_build = run_rustc_stock(&src, &stock_bin, &[]);
+    assert!(
+        stock_build.status.success(),
+        "stock build failed:\n{}",
+        String::from_utf8_lossy(&stock_build.stderr)
+    );
+    let utiny_build = run_rustc_utiny(&src, &utiny_bin, &[], None);
+    assert!(
+        utiny_build.status.success(),
+        "utiny build failed:\n{}",
+        String::from_utf8_lossy(&utiny_build.stderr)
+    );
+
+    let stock_run = Command::new(&stock_bin).output().expect("run stock");
+    let utiny_run = Command::new(&utiny_bin).output().expect("run utiny");
+    assert_eq!(stock_run.status.code(), Some(0));
+    assert_eq!(utiny_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.stdout,
+        stock_run.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&stock_run.stdout),
+        String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}
+
+#[test]
+fn test_cg_p1_int_to_f16_rejected_not_corrupted() {
+    let tmp = TempDir::new("p1-int-to-f16");
+    let src = tmp.write(
+        "p1_f16.rs",
+        r#"#![feature(f16)]
+#[unsafe(no_mangle)]
+pub fn bad(x: i32) -> f16 {
+    x as f16
+}
+"#,
+    );
+    let out = tmp.path("libp1_f16.rlib");
+    let build = run_rustc_utiny(&src, &out, &["--crate-type=lib"], None);
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        !build.status.success(),
+        "expected int -> f16 cast to be rejected with fatal diagnostic, stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("F16") || stderr.contains("f16"),
+        "expected fatal diagnostic mentioning f16/F16, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn test_cg_p1_assert_invokes_panic_handler() {
+    let tmp = TempDir::new("p1-assert-panic");
+    let src = tmp.write(
+        "p1_panic.rs",
+        r#"use std::hint::black_box;
+
+fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        println!("UTINY_PANIC_HOOK_FIRED: {info}");
+    }));
+    let arr = [10i32, 20, 30];
+    let v = arr[black_box(5)];
+    println!("unreachable={v}");
+}
+"#,
+    );
+    let utiny_bin = tmp.path("p1_panic_utiny");
+    let build = run_rustc_utiny(&src, &utiny_bin, &[], None);
+    assert!(
+        build.status.success(),
+        "utiny build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = run_with_timeout(&utiny_bin, 5).expect("run utiny");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        !run.status.success(),
+        "expected non-zero exit on OOB panic, got {:?}, output:\n{combined}",
+        run.status
+    );
+    assert!(
+        combined.contains("UTINY_PANIC_HOOK_FIRED"),
+        "expected panic hook output `UTINY_PANIC_HOOK_FIRED`, got:\n{combined}"
+    );
+    assert!(
+        combined.contains("index out of bounds"),
+        "expected `index out of bounds` panic message, got:\n{combined}"
+    );
+}
+
+#[test]
+fn test_cg_p2_typeid_any_and_arith_intrinsics() {
+    let tmp = TempDir::new("p2-typeid-arith");
+    let src = tmp.write(
+        "p2_misc.rs",
+        r#"#![feature(core_intrinsics, signed_bigint_helpers)]
+use std::any::{Any, TypeId};
+use std::hint::black_box;
+
+fn main() {
+    let t_i32 = TypeId::of::<i32>();
+    let t_str = TypeId::of::<String>();
+    println!("same_i32={} diff={}", t_i32 == TypeId::of::<i32>(), t_i32 != t_str);
+
+    let boxed: Box<dyn Any> = Box::new(String::from("utiny-any"));
+    let down = boxed.downcast_ref::<String>().map(|s| s.as_str());
+    let miss = boxed.downcast_ref::<i32>();
+    println!("down={down:?} miss={miss:?}");
+
+    let u64_c = black_box(u64::MAX).carrying_mul_add(black_box(u64::MAX), black_box(u64::MAX), black_box(u64::MAX));
+    let i64_c = black_box(i64::MIN).carrying_mul_add(black_box(-3i64), black_box(7i64), black_box(-5i64));
+    let u128_c = black_box(u128::MAX).carrying_mul_add(black_box(u128::MAX), black_box(u128::MAX), black_box(u128::MAX));
+    let i128_c = black_box(i128::MIN).carrying_mul_add(black_box(-3i128), black_box(7i128), black_box(-5i128));
+    println!("u64_c={u64_c:?} i64_c={i64_c:?} u128_c={u128_c:?} i128_c={i128_c:?}");
+
+    unsafe {
+        let a = black_box(0x1234_5678_9abc_def0u64);
+        let b = black_box(0xfedc_ba98_7654_3210u64);
+        let fl0 = core::intrinsics::unchecked_funnel_shl(a, b, black_box(0));
+        let fl12 = core::intrinsics::unchecked_funnel_shl(a, b, black_box(12));
+        let fr0 = core::intrinsics::unchecked_funnel_shr(a, b, black_box(0));
+        let fr12 = core::intrinsics::unchecked_funnel_shr(a, b, black_box(12));
+        println!("funnel={fl0:#x},{fl12:#x},{fr0:#x},{fr12:#x}");
+
+        let fa = core::intrinsics::fabs(black_box(-3.25f64));
+        let pf = core::intrinsics::powf(black_box(2.5f32), black_box(3.0f32));
+        println!("fabs={fa} powf={pf}");
+    }
+}
+"#,
+    );
+
+    let stock_bin = tmp.path("p2_misc_stock");
+    let utiny_bin = tmp.path("p2_misc_utiny");
+
+    let stock_build = run_rustc_stock(&src, &stock_bin, &[]);
+    assert!(
+        stock_build.status.success(),
+        "stock build failed:\n{}",
+        String::from_utf8_lossy(&stock_build.stderr)
+    );
+    let utiny_build = run_rustc_utiny(&src, &utiny_bin, &[], None);
+    assert!(
+        utiny_build.status.success(),
+        "utiny build failed:\n{}",
         String::from_utf8_lossy(&utiny_build.stderr)
     );
 

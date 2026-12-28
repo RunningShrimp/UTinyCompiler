@@ -517,9 +517,12 @@ impl<'a> ModuleEmitter<'a> {
                         )
                     })?;
                     let param_tys: Vec<TypeId> = target.params.iter().map(|p| p.ty).collect();
+                    let param_aligns: Vec<Option<u32>> =
+                        target.params.iter().map(|p| p.byval_align).collect();
                     let sig = self.classify_fn_sig(
                         target.calling_conv,
                         &param_tys,
+                        &param_aligns,
                         target.ret_ty,
                         target.variadic,
                     )?;
@@ -907,6 +910,7 @@ from_ovf:\n\
         &self,
         cc: CallingConv,
         params: &[TypeId],
+        param_aligns: &[Option<u32>],
         ret_ty: TypeId,
         variadic: bool,
     ) -> DiagnosticResult<FnAbiSig> {
@@ -928,9 +932,15 @@ from_ovf:\n\
         let mut rem_xmm: usize = 8;
         let is_sysv64 = use_c_abi && self.target.cc_id == CcId::Sysv64;
         let mut pabis = Vec::with_capacity(params.len());
-        for &pty in params {
+        for (idx, &pty) in params.iter().enumerate() {
+            let explicit_align = param_aligns.get(idx).copied().flatten();
             if use_c_abi && is_aggregate(&self.data.types, pty) {
-                pabis.push(self.classify_param_agg(pty, &mut rem_gpr, &mut rem_xmm)?);
+                pabis.push(self.classify_param_agg(
+                    pty,
+                    explicit_align,
+                    &mut rem_gpr,
+                    &mut rem_xmm,
+                )?);
             } else {
                 if is_sysv64 {
                     consume_sysv64_scalar(&self.data.types, pty, &mut rem_gpr, &mut rem_xmm);
@@ -952,6 +962,7 @@ from_ovf:\n\
     fn classify_param_agg(
         &self,
         ty: TypeId,
+        explicit_align: Option<u32>,
         rem_gpr: &mut usize,
         rem_xmm: &mut usize,
     ) -> DiagnosticResult<ParamAbi> {
@@ -962,6 +973,19 @@ from_ovf:\n\
                 "pass large or unsupported aggregates by pointer",
             )
         })?;
+        let agg_llvm = self.ty_str(ty);
+        let default_min_align = if self.target.is_wasm() { 4 } else { 8 };
+        let byval_align = layout
+            .align
+            .max(u64::from(explicit_align.unwrap_or(0)))
+            .max(default_min_align);
+        if explicit_align.is_some_and(|a| a > 16) {
+            return Ok(ParamAbi::Indirect {
+                agg_llvm,
+                byval: !matches!(self.target.cc_id, CcId::Aapcs64),
+                align: byval_align,
+            });
+        }
         let plan = classify_aggregate(&self.target, &layout).map_err(|e| {
             backend_codegen_error(
                 "E-ABI-CC-UNSUPPORTED",
@@ -969,7 +993,6 @@ from_ovf:\n\
                 "pass over-aligned aggregates by pointer",
             )
         })?;
-        let agg_llvm = self.ty_str(ty);
         let is_sysv64 = self.target.cc_id == CcId::Sysv64;
         Ok(match plan.mode {
             ArgPassMode::Empty => ParamAbi::Empty,
@@ -986,7 +1009,7 @@ from_ovf:\n\
                         return Ok(ParamAbi::Indirect {
                             agg_llvm,
                             byval: true,
-                            align: layout.align.max(8),
+                            align: byval_align,
                         });
                     }
                     *rem_gpr -= need_gpr;
@@ -1013,7 +1036,7 @@ from_ovf:\n\
                         return Ok(ParamAbi::Indirect {
                             agg_llvm,
                             byval: true,
-                            align: layout.align.max(8),
+                            align: byval_align,
                         });
                     }
                     *rem_gpr -= need_gpr;
@@ -1035,7 +1058,7 @@ from_ovf:\n\
             ArgPassMode::Indirect => ParamAbi::Indirect {
                 agg_llvm,
                 byval: !matches!(self.target.cc_id, CcId::Aapcs64),
-                align: layout.align.max(if self.target.is_wasm() { 4 } else { 8 }),
+                align: byval_align,
             },
         })
     }
@@ -1211,8 +1234,14 @@ from_ovf:\n\
             return Ok(());
         }
         let param_tys: Vec<TypeId> = func.params.iter().map(|p| p.ty).collect();
-        let sig =
-            self.classify_fn_sig(func.calling_conv, &param_tys, func.ret_ty, func.variadic)?;
+        let param_aligns: Vec<Option<u32>> = func.params.iter().map(|p| p.byval_align).collect();
+        let sig = self.classify_fn_sig(
+            func.calling_conv,
+            &param_tys,
+            &param_aligns,
+            func.ret_ty,
+            func.variadic,
+        )?;
         let ret = self.sig_ret_llvm(&sig);
         let params = self.sig_param_types_llvm(&sig, None).join(", ");
         let link = if func.linkage == Linkage::ExternWeak {
@@ -1272,8 +1301,14 @@ from_ovf:\n\
         func: &SsaFunction,
     ) -> DiagnosticResult<()> {
         let param_tys: Vec<TypeId> = func.params.iter().map(|p| p.ty).collect();
-        let sig =
-            self.classify_fn_sig(func.calling_conv, &param_tys, func.ret_ty, func.variadic)?;
+        let param_aligns: Vec<Option<u32>> = func.params.iter().map(|p| p.byval_align).collect();
+        let sig = self.classify_fn_sig(
+            func.calling_conv,
+            &param_tys,
+            &param_aligns,
+            func.ret_ty,
+            func.variadic,
+        )?;
         let raw_param_names: Vec<String> =
             (0..func.params.len()).map(|i| format!("%__p{i}")).collect();
         let ret = self.sig_ret_llvm(&sig);
@@ -1478,11 +1513,12 @@ from_ovf:\n\
                 ParamAbi::Empty => {
                     value_repr.insert(param.value, "zeroinitializer".to_owned());
                 }
-                ParamAbi::Indirect { .. } => {
+                ParamAbi::Indirect { align: p_align, .. } => {
                     let v = format!("%v{}", param.value.0);
+                    let eff_align = (*p_align).max(align);
                     let _ = writeln!(
                         entry_prologue,
-                        "  {v} = load {ssa_ty}, ptr {}, align {align}",
+                        "  {v} = load {ssa_ty}, ptr {}, align {eff_align}",
                         raw_param_names[idx]
                     );
                     value_repr.insert(param.value, v);
@@ -2073,9 +2109,12 @@ from_ovf:\n\
                     ));
                 };
                 let ptys: Vec<TypeId> = target_fn.params.iter().map(|p| p.ty).collect();
+                let paligns: Vec<Option<u32>> =
+                    target_fn.params.iter().map(|p| p.byval_align).collect();
                 let sig = self.classify_fn_sig(
                     target_fn.calling_conv,
                     &ptys,
+                    &paligns,
                     target_fn.ret_ty,
                     target_fn.variadic,
                 )?;
@@ -2107,7 +2146,7 @@ from_ovf:\n\
                         "ensure the module passed verify_ssa",
                     ));
                 };
-                let fn_sig = self.classify_fn_sig(CallingConv::C, params, *ret, *variadic)?;
+                let fn_sig = self.classify_fn_sig(CallingConv::C, params, &[], *ret, *variadic)?;
                 let callee_val = self.val_str(vals, *callee);
                 self.emit_call_site(
                     out,
@@ -2594,7 +2633,8 @@ from_ovf:\n\
                     dbg,
                 );
             } else if Self::uses_c_abi(cc) && is_aggregate(&self.data.types, arg_ty_id) {
-                let extra_abi = self.classify_param_agg(arg_ty_id, &mut rem_gpr, &mut rem_xmm)?;
+                let extra_abi =
+                    self.classify_param_agg(arg_ty_id, None, &mut rem_gpr, &mut rem_xmm)?;
                 self.emit_call_arg(
                     out,
                     allocas,

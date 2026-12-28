@@ -1,16 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_abi::{
-    BackendRepr, FieldsShape, Float, Primitive, Signedness, Size, TagEncoding, TyAndLayout,
-    Variants,
+    BackendRepr, FieldsShape, Primitive, Signedness, TagEncoding, TyAndLayout, Variants,
 };
+use rustc_attr_ir::LangItem;
 use rustc_middle::mir::interpret::Scalar as InterpScalar;
 use rustc_middle::mir::{
-    AggregateKind, BasicBlock, BinOp as MirBinOp, Body, CastKind, Const, ConstValue, Local,
-    Operand, Place, PlaceElem, Rvalue, StatementKind, TerminatorKind, UnOp,
+    AggregateKind, AssertKind, BasicBlock, BinOp as MirBinOp, Body, CastKind, Const, ConstValue,
+    InlineAsmOperand, Local, Operand, Place, PlaceElem, Rvalue, StatementKind, TerminatorKind,
+    UnOp,
 };
 use rustc_middle::ty::adjustment::PointerCoercion;
-use rustc_middle::ty::{Instance, InstanceKind, ShimKind, Ty, TyKind, TypingEnv};
+use rustc_middle::ty::{Instance, InstanceKind, ShimKind, Ty, TyCtxt, TyKind, TypingEnv};
+use rustc_span::Span;
 use utiny_ir::ssa::{
     Arena, BinOp, BlockId, FCmpPred, FpCastOp, FuncId, GepIndex, ICmpPred, Inst, InstNode,
     SsaBlock, SsaFunction, SsaParam, SsaType, SsaTypeTable, SymbolRef, Term, TrapCode, TypeId,
@@ -48,7 +50,8 @@ pub fn lower_function<'tcx>(cx: &mut ModuleCtx<'tcx>, instance: Instance<'tcx>, 
                 "rustc_codegen_utiny: failed to compute FnAbi for `{instance}`: {e:?}"
             ))
         });
-    let sig = lower_fn_abi(tcx, &mut cx.module, fn_abi).unwrap_or_else(|e| {
+    let allow_simd = cx.is_internal_simd_fn(instance);
+    let sig = lower_fn_abi(tcx, &mut cx.module, fn_abi, allow_simd).unwrap_or_else(|e| {
         tcx.dcx().fatal(format!(
             "rustc_codegen_utiny: unsupported FnAbi for `{instance}`: {e}"
         ))
@@ -73,6 +76,7 @@ pub fn lower_function<'tcx>(cx: &mut ModuleCtx<'tcx>, instance: Instance<'tcx>, 
                 name: format!("p{i}"),
                 ty,
                 value,
+                byval_align: sig.param_byval_aligns.get(i).copied().flatten(),
             }
         })
         .collect();
@@ -105,6 +109,7 @@ pub fn lower_function<'tcx>(cx: &mut ModuleCtx<'tcx>, instance: Instance<'tcx>, 
     };
 
     let reachable = compute_reachable_blocks(body);
+    let const_bools = compute_const_bool_locals(tcx, body, instance);
     let mut bb_map = BTreeMap::new();
     let mut func = func;
     for bb in &reachable {
@@ -126,7 +131,7 @@ pub fn lower_function<'tcx>(cx: &mut ModuleCtx<'tcx>, instance: Instance<'tcx>, 
         cur_bb: entry_bb,
         bb_map,
         locals: BTreeMap::new(),
-        known_bools: BTreeMap::new(),
+        const_bools,
         sret_ptr: None,
         caller_loc_param: None,
     };
@@ -136,7 +141,7 @@ pub fn lower_function<'tcx>(cx: &mut ModuleCtx<'tcx>, instance: Instance<'tcx>, 
     let start_bid = fx.bb_map[&rustc_middle::mir::START_BLOCK];
     fx.terminate(Term::Br(start_bid));
 
-    // Lower only blocks reachable after folding RuntimeChecks / ub_checks,
+    // Lower only blocks reachable after folding immutable const-bool locals / RuntimeChecks,
     // preventing dead precondition_check calls or orphan ValueDefs.
     let mut visited_mir = BTreeSet::new();
     let mut worklist = VecDeque::new();
@@ -149,7 +154,7 @@ pub fn lower_function<'tcx>(cx: &mut ModuleCtx<'tcx>, instance: Instance<'tcx>, 
         for stmt in &data.statements {
             fx.lower_statement(&stmt.kind);
         }
-        fx.lower_terminator(&data.terminator.kind);
+        fx.lower_terminator(&data.terminator.kind, data.terminator.source_info.span);
         // Enqueue MIR blocks targeted by the terminator we actually emitted!
         let mut live_bids = BTreeSet::new();
         let mut scan_q = VecDeque::new();
@@ -251,6 +256,186 @@ fn compute_reachable_blocks(body: &Body<'_>) -> Vec<BasicBlock> {
     order
 }
 
+fn compute_const_bool_locals<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    instance: Instance<'tcx>,
+) -> BTreeMap<Local, bool> {
+    let mut disqualified = BTreeSet::new();
+    let mut write_count: BTreeMap<Local, usize> = BTreeMap::new();
+    let mut candidate: BTreeMap<Local, bool> = BTreeMap::new();
+
+    for bb_data in body.basic_blocks.iter() {
+        for stmt in &bb_data.statements {
+            match &stmt.kind {
+                StatementKind::Assign(boxed) => {
+                    let (place, rvalue) = &**boxed;
+                    match rvalue {
+                        Rvalue::Ref(_, _, p) | Rvalue::RawPtr(_, p) | Rvalue::Reborrow(_, _, p) => {
+                            disqualified.insert(p.local);
+                        }
+                        _ => {}
+                    }
+                    let l = place.local;
+                    if !place.projection.is_empty() {
+                        disqualified.insert(l);
+                        continue;
+                    }
+                    let count = write_count.entry(l).or_insert(0);
+                    *count += 1;
+                    if *count > 1 {
+                        disqualified.insert(l);
+                        continue;
+                    }
+                    let val = match rvalue {
+                        Rvalue::Use(Operand::RuntimeChecks(rc), _) => Some(rc.value(tcx.sess)),
+                        Rvalue::Use(Operand::Constant(c), _) if c.const_.ty().is_bool() => {
+                            let inst_c = instance.instantiate_mir_and_normalize_erasing_regions(
+                                tcx,
+                                TypingEnv::fully_monomorphized(),
+                                rustc_middle::ty::EarlyBinder::bind(tcx, c.const_),
+                            );
+                            inst_c
+                                .eval(tcx, TypingEnv::fully_monomorphized(), body.span)
+                                .ok()
+                                .and_then(|cv| match cv {
+                                    ConstValue::Scalar(InterpScalar::Int(si))
+                                        if si.size().bytes() == 1 =>
+                                    {
+                                        Some(si.to_u8() != 0)
+                                    }
+                                    _ => None,
+                                })
+                        }
+                        _ => None,
+                    };
+                    if let Some(b) = val {
+                        candidate.insert(l, b);
+                    } else {
+                        disqualified.insert(l);
+                    }
+                }
+                StatementKind::SetDiscriminant { place, .. } => {
+                    disqualified.insert(place.local);
+                }
+                _ => {}
+            }
+        }
+        match &bb_data.terminator.kind {
+            TerminatorKind::Drop { place, .. } => {
+                disqualified.insert(place.local);
+            }
+            TerminatorKind::InlineAsm { operands, .. } => {
+                for op in operands {
+                    match op {
+                        InlineAsmOperand::Out { place: Some(p), .. }
+                        | InlineAsmOperand::InOut {
+                            out_place: Some(p), ..
+                        } => {
+                            disqualified.insert(p.local);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            TerminatorKind::Call {
+                func, destination, ..
+            } => {
+                let l = destination.local;
+                if !destination.projection.is_empty() {
+                    disqualified.insert(l);
+                    continue;
+                }
+                let count = write_count.entry(l).or_insert(0);
+                *count += 1;
+                if *count > 1 {
+                    disqualified.insert(l);
+                    continue;
+                }
+                let fn_ty = instance.instantiate_mir_and_normalize_erasing_regions(
+                    tcx,
+                    TypingEnv::fully_monomorphized(),
+                    rustc_middle::ty::EarlyBinder::bind(tcx, func.ty(body, tcx)),
+                );
+                let mut val = None;
+                if let TyKind::FnDef(def_id, generic_args) = fn_ty.kind() {
+                    let erased_args = tcx.instantiate_bound_regions_with_erased(generic_args);
+                    if let Ok(Some(inst)) = Instance::try_resolve(
+                        tcx,
+                        TypingEnv::fully_monomorphized(),
+                        def_id,
+                        erased_args,
+                    ) {
+                        match inst.def {
+                            InstanceKind::Intrinsic(_) => {
+                                match tcx.item_name(inst.def_id()).as_str() {
+                                    "needs_drop" => {
+                                        let ty = inst.args.type_at(0);
+                                        val = Some(
+                                            ty.needs_drop(tcx, TypingEnv::fully_monomorphized()),
+                                        );
+                                    }
+                                    "ub_checks" => val = Some(tcx.sess.ub_checks()),
+                                    "contract_checks" => val = Some(tcx.sess.contract_checks()),
+                                    "is_val_statically_known" => val = Some(false),
+                                    _ => {}
+                                }
+                            }
+                            _ => {
+                                let is_mem_needs_drop = tcx.item_name(def_id).as_str()
+                                    == "needs_drop"
+                                    && matches!(
+                                        tcx.crate_name(def_id.krate).as_str(),
+                                        "core" | "std"
+                                    );
+                                if is_mem_needs_drop
+                                    && tcx.def_path(def_id).data.len() == 2
+                                    && tcx.def_path(def_id).data[0]
+                                        .data
+                                        .get_opt_name()
+                                        .is_some_and(|s| s.as_str() == "mem")
+                                {
+                                    let ty = inst.args.type_at(0);
+                                    val =
+                                        Some(ty.needs_drop(tcx, TypingEnv::fully_monomorphized()));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(b) = val {
+                    candidate.insert(l, b);
+                } else {
+                    disqualified.insert(l);
+                }
+            }
+            TerminatorKind::Yield { resume_arg, .. } => {
+                disqualified.insert(resume_arg.local);
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for (local, val) in candidate {
+        if local.as_usize() <= body.arg_count || disqualified.contains(&local) {
+            continue;
+        }
+        if write_count.get(&local) != Some(&1) {
+            continue;
+        }
+        let decl_ty = instance.instantiate_mir_and_normalize_erasing_regions(
+            tcx,
+            TypingEnv::fully_monomorphized(),
+            rustc_middle::ty::EarlyBinder::bind(tcx, body.local_decls[local].ty),
+        );
+        if decl_ty.is_bool() {
+            out.insert(local, val);
+        }
+    }
+    out
+}
+
 pub struct FnCtx<'a, 'tcx> {
     pub cx: &'a mut ModuleCtx<'tcx>,
     pub instance: Instance<'tcx>,
@@ -261,7 +446,7 @@ pub struct FnCtx<'a, 'tcx> {
     pub cur_bb: BlockId,
     pub bb_map: BTreeMap<BasicBlock, BlockId>,
     pub locals: BTreeMap<Local, PlaceAddr<'tcx>>,
-    pub known_bools: BTreeMap<Local, bool>,
+    pub const_bools: BTreeMap<Local, bool>,
     pub sret_ptr: Option<ValueId>,
     pub caller_loc_param: Option<ValueId>,
 }
@@ -359,16 +544,6 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 value: mask_int(bits, value),
             },
         )
-    }
-
-    pub fn record_known_bool_dest(&mut self, dest: PlaceAddr<'tcx>, val: bool) {
-        if let Some((&dl, _)) = self
-            .locals
-            .iter()
-            .find(|(_, p)| p.ptr == dest.ptr && p.layout.ty.is_bool())
-        {
-            self.known_bools.insert(dl, val);
-        }
     }
 
     pub fn const_bool(&mut self, v: bool) -> ValueId {
@@ -678,10 +853,13 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
     }
 
     pub fn caller_location(&mut self) -> ValueId {
+        self.caller_location_at(self.body.span)
+    }
+
+    pub fn caller_location_at(&mut self, span: Span) -> ValueId {
         if let Some(p) = self.caller_loc_param {
             return p;
         }
-        let span = self.body.span;
         let cv = self.cx.tcx.span_as_caller_location(span);
         let layout = self.layout_of(self.cx.tcx.caller_location_ty());
         let tmp = self.temp_place(layout);
@@ -1089,10 +1267,10 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 self.write_const_value(tmp, val, layout);
                 tmp
             }
-            Operand::RuntimeChecks(_) => {
+            Operand::RuntimeChecks(rc) => {
                 let layout = self.layout_of(self.cx.tcx.types.bool);
                 let tmp = self.temp_place(layout);
-                let v = self.const_bool(false);
+                let v = self.const_bool(rc.value(self.cx.tcx.sess));
                 self.store_scalar(tmp, v);
                 tmp
             }
@@ -1356,49 +1534,6 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
         match stmt {
             StatementKind::Assign(boxed) => {
                 let (place, rvalue) = &**boxed;
-                if place.projection.is_empty() {
-                    let prev_self_bool = self.known_bools.remove(&place.local);
-                    if let Rvalue::UnaryOp(UnOp::Not, Operand::Copy(p) | Operand::Move(p)) = rvalue
-                    {
-                        if p.projection.is_empty() {
-                            let src_b = if p.local == place.local {
-                                prev_self_bool
-                            } else {
-                                self.known_bools.get(&p.local).copied()
-                            };
-                            if let Some(b) = src_b {
-                                self.known_bools.insert(place.local, !b);
-                            }
-                        }
-                    } else if let Rvalue::Use(op, _) = rvalue {
-                        match op {
-                            Operand::RuntimeChecks(_) => {
-                                self.known_bools.insert(place.local, false);
-                            }
-                            Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
-                                let src_b = if p.local == place.local {
-                                    prev_self_bool
-                                } else {
-                                    self.known_bools.get(&p.local).copied()
-                                };
-                                if let Some(b) = src_b {
-                                    self.known_bools.insert(place.local, b);
-                                }
-                            }
-                            Operand::Constant(c) if c.const_.ty().is_bool() => {
-                                let layout = self.operand_layout(op);
-                                if let ConstValue::Scalar(InterpScalar::Int(si)) =
-                                    self.eval_mir_const(c.const_, layout)
-                                {
-                                    if si.size().bytes() == 1 {
-                                        self.known_bools.insert(place.local, si.to_u8() != 0);
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
                 let dest = self.lower_place(place);
                 self.lower_rvalue(dest, rvalue);
             }
@@ -1550,9 +1685,6 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 self.cur_bb = done_bb;
             }
             Rvalue::Ref(_, _, place) | Rvalue::RawPtr(_, place) => {
-                if place.projection.is_empty() {
-                    self.known_bools.remove(&place.local);
-                }
                 let target = self.lower_place(place);
                 if target.layout.is_unsized() {
                     let meta = target.meta.unwrap_or_else(|| {
@@ -1780,9 +1912,12 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     src_layout.backend_repr,
                     BackendRepr::Scalar(s) if matches!(s.primitive(), Primitive::Int(_, Signedness::Signed))
                 );
-                let to = self
-                    .try_scalar_ssa_ty(dst_layout)
-                    .unwrap_or(SsaTypeTable::F64);
+                let to = self.try_scalar_ssa_ty(dst_layout).unwrap_or_else(|| {
+                    self.cx.tcx.dcx().fatal(format!(
+                        "rustc_codegen_utiny: unsupported IntToFloat target type `{}` in `{}`",
+                        dst_layout.ty, self.instance
+                    ))
+                });
                 let fop = if signed {
                     FpCastOp::SIToFp
                 } else {
@@ -1800,6 +1935,17 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             }
             CastKind::FloatToInt => {
                 let src = self.eval_operand_scalar(op);
+                let src_ty = self.value_ty(src);
+                let is_f32 = if src_ty == SsaTypeTable::F32 {
+                    true
+                } else if src_ty == SsaTypeTable::F64 {
+                    false
+                } else {
+                    self.cx.tcx.dcx().fatal(format!(
+                        "rustc_codegen_utiny: unsupported FloatToInt source type `{}` in `{}`",
+                        src_layout.ty, self.instance
+                    ));
+                };
                 let signed = matches!(
                     dst_layout.backend_repr,
                     BackendRepr::Scalar(s) if matches!(s.primitive(), Primitive::Int(_, Signedness::Signed))
@@ -1808,18 +1954,154 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     BackendRepr::Scalar(s) => scalar_int_bits(s.primitive(), self.cx.ptr_bits),
                     _ => dst_layout.size.bits() as u16,
                 };
+                if dst_bits == 0 || dst_bits > 128 {
+                    self.cx.tcx.dcx().fatal(format!(
+                        "rustc_codegen_utiny: unsupported FloatToInt target width {dst_bits} in `{}`",
+                        self.instance
+                    ));
+                }
                 let to = int_type(&mut self.cx.module, dst_bits);
+                let (min_bits, upper_bits) = if is_f32 {
+                    let pow2 = |exp: u32| -> u128 {
+                        if exp <= 127 {
+                            ((127 + exp) << 23) as u128
+                        } else {
+                            0x7f80_0000
+                        }
+                    };
+                    if signed {
+                        let p = pow2(u32::from(dst_bits - 1));
+                        ((1u128 << 31) | p, p)
+                    } else {
+                        (0, pow2(u32::from(dst_bits)))
+                    }
+                } else {
+                    let pow2 = |exp: u32| -> u128 {
+                        if exp <= 1023 {
+                            ((1023 + exp) as u128) << 52
+                        } else {
+                            0x7ff0_0000_0000_0000
+                        }
+                    };
+                    if signed {
+                        let p = pow2(u32::from(dst_bits - 1));
+                        ((1u128 << 63) | p, p)
+                    } else {
+                        (0, pow2(u32::from(dst_bits)))
+                    }
+                };
+                let (min_int_v, max_int_v) = if signed {
+                    (1u128 << (dst_bits - 1), (1u128 << (dst_bits - 1)) - 1)
+                } else {
+                    (0u128, mask_int(dst_bits, u128::MAX))
+                };
+                let min_f = self.emit(
+                    src_ty,
+                    Inst::ConstFloat {
+                        ty: src_ty,
+                        bits: min_bits,
+                    },
+                );
+                let upper_f = self.emit(
+                    src_ty,
+                    Inst::ConstFloat {
+                        ty: src_ty,
+                        bits: upper_bits,
+                    },
+                );
+                let zero_f = self.emit(
+                    src_ty,
+                    Inst::ConstFloat {
+                        ty: src_ty,
+                        bits: 0,
+                    },
+                );
+                let gt_min = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::FCmp {
+                        pred: FCmpPred::Ogt,
+                        lhs: src,
+                        rhs: min_f,
+                    },
+                );
+                let lt_upper = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::FCmp {
+                        pred: FCmpPred::Olt,
+                        lhs: src,
+                        rhs: upper_f,
+                    },
+                );
+                let in_range = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: BinOp::And,
+                        lhs: gt_min,
+                        rhs: lt_upper,
+                    },
+                );
+                let safe_f = self.emit(
+                    src_ty,
+                    Inst::Select {
+                        cond: in_range,
+                        then_val: src,
+                        else_val: zero_f,
+                    },
+                );
                 let fop = if signed {
                     FpCastOp::FpToSI
                 } else {
                     FpCastOp::FpToUI
                 };
-                let res = self.emit(
+                let conv = self.emit(
                     to,
                     Inst::FpCast {
                         op: fop,
-                        val: src,
+                        val: safe_f,
                         to,
+                    },
+                );
+                let is_high = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::FCmp {
+                        pred: FCmpPred::Oge,
+                        lhs: src,
+                        rhs: upper_f,
+                    },
+                );
+                let is_low = self.emit(
+                    SsaTypeTable::I1,
+                    Inst::FCmp {
+                        pred: FCmpPred::Ole,
+                        lhs: src,
+                        rhs: min_f,
+                    },
+                );
+                let zero_i = self.const_int(to, 0);
+                let min_i = self.const_int(to, min_int_v);
+                let max_i = self.const_int(to, max_int_v);
+                let sat_low = self.emit(
+                    to,
+                    Inst::Select {
+                        cond: is_low,
+                        then_val: min_i,
+                        else_val: zero_i,
+                    },
+                );
+                let sat_val = self.emit(
+                    to,
+                    Inst::Select {
+                        cond: is_high,
+                        then_val: max_i,
+                        else_val: sat_low,
+                    },
+                );
+                let res = self.emit(
+                    to,
+                    Inst::Select {
+                        cond: in_range,
+                        then_val: conv,
+                        else_val: sat_val,
                     },
                 );
                 self.store_scalar(dest, res);
@@ -1828,9 +2110,12 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 let src = self.eval_operand_scalar(op);
                 let from_bits = src_layout.size.bits();
                 let to_bits = dst_layout.size.bits();
-                let to = self
-                    .try_scalar_ssa_ty(dst_layout)
-                    .unwrap_or(SsaTypeTable::F64);
+                let to = self.try_scalar_ssa_ty(dst_layout).unwrap_or_else(|| {
+                    self.cx.tcx.dcx().fatal(format!(
+                        "rustc_codegen_utiny: unsupported FloatToFloat target type `{}` in `{}`",
+                        dst_layout.ty, self.instance
+                    ))
+                });
                 let res = if to_bits < from_bits {
                     self.emit(
                         to,
@@ -2551,7 +2836,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
         )
     }
 
-    fn lower_terminator(&mut self, term: &TerminatorKind<'tcx>) {
+    fn lower_terminator(&mut self, term: &TerminatorKind<'tcx>, span: Span) {
         match term {
             TerminatorKind::Goto { target, .. } => {
                 let bid = self.bb_map[target];
@@ -2559,9 +2844,9 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             }
             TerminatorKind::SwitchInt { discr, targets, .. } => {
                 let known_val = match discr {
-                    Operand::RuntimeChecks(_) => Some(0u128),
+                    Operand::RuntimeChecks(rc) => Some(u128::from(rc.value(self.cx.tcx.sess))),
                     Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
-                        self.known_bools.get(&p.local).map(|&b| u128::from(b))
+                        self.const_bools.get(&p.local).map(|&b| u128::from(b))
                     }
                     Operand::Constant(c) => {
                         let layout = self.operand_layout(discr);
@@ -2630,6 +2915,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             TerminatorKind::Assert {
                 cond,
                 expected,
+                msg,
                 target,
                 ..
             } => {
@@ -2651,11 +2937,37 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     });
                 }
                 self.cur_bb = fail_bb;
-                self.terminate_trap(TrapCode::ExplicitTrap);
+                self.emit_assert_panic(msg, span);
             }
             TerminatorKind::Drop { place, target, .. } => {
                 let p = self.lower_place(place);
-                if p.layout
+                if matches!(p.layout.ty.kind(), TyKind::Dynamic(..)) {
+                    let vtable_ptr = p.meta.unwrap_or_else(|| {
+                        self.cx.tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: dropping dyn trait `{}` without vtable metadata in `{}`",
+                            p.layout.ty, self.instance
+                        ))
+                    });
+                    let drop_fn = self.load_raw(
+                        vtable_ptr,
+                        SsaTypeTable::PTR,
+                        self.cx.ptr_bytes as u32,
+                        false,
+                        None,
+                    );
+                    let sig_ty = fn_type(
+                        &mut self.cx.module,
+                        vec![SsaTypeTable::PTR],
+                        SsaTypeTable::VOID,
+                        false,
+                    );
+                    self.emit_void(Inst::CallIndirect {
+                        callee: drop_fn,
+                        sig: sig_ty,
+                        args: vec![p.ptr],
+                    });
+                } else if p
+                    .layout
                     .ty
                     .needs_drop(self.cx.tcx, TypingEnv::fully_monomorphized())
                 {
@@ -2691,9 +3003,6 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             } => {
                 let dest_place = self.lower_place(destination);
                 let raw_args: Vec<Operand<'tcx>> = args.iter().map(|s| s.node.clone()).collect();
-                if destination.projection.is_empty() {
-                    self.known_bools.remove(&destination.local);
-                }
                 let returns = self.lower_call(func, &raw_args, dest_place);
                 if returns {
                     if let Some(t) = target {
@@ -2857,6 +3166,68 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
         )
     }
 
+    fn emit_assert_panic(&mut self, msg: &AssertKind<Operand<'tcx>>, span: Span) {
+        let tcx = self.cx.tcx;
+        let (lang_item, extra_ops): (LangItem, Vec<&Operand<'tcx>>) = match msg {
+            AssertKind::BoundsCheck { len, index } => {
+                (LangItem::PanicBoundsCheck, vec![index, len])
+            }
+            AssertKind::MisalignedPointerDereference { required, found } => (
+                LangItem::PanicMisalignedPointerDereference,
+                vec![required, found],
+            ),
+            AssertKind::NullPointerDereference => (LangItem::PanicNullPointerDereference, vec![]),
+            AssertKind::NullReferenceConstructed => {
+                (LangItem::PanicNullReferenceConstructed, vec![])
+            }
+            AssertKind::InvalidEnumConstruction(source) => {
+                (LangItem::PanicInvalidEnumConstruction, vec![source])
+            }
+            _ => (msg.panic_function(), vec![]),
+        };
+        let Some(def_id) = tcx.lang_items().get(lang_item) else {
+            self.terminate_trap(TrapCode::ExplicitTrap);
+            return;
+        };
+        let Ok(Some(inst)) = Instance::try_resolve(
+            tcx,
+            TypingEnv::fully_monomorphized(),
+            def_id,
+            rustc_middle::ty::GenericArgs::empty(),
+        ) else {
+            self.terminate_trap(TrapCode::ExplicitTrap);
+            return;
+        };
+        let Ok(fn_abi) = tcx.fn_abi_of_instance(
+            TypingEnv::fully_monomorphized()
+                .as_query_input((inst, rustc_middle::ty::List::empty())),
+        ) else {
+            self.terminate_trap(TrapCode::ExplicitTrap);
+            return;
+        };
+        let allow_simd = self.cx.is_internal_simd_fn(inst);
+        let sig = lower_fn_abi(tcx, &mut self.cx.module, fn_abi, allow_simd).unwrap_or_else(|e| {
+            tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: unsupported panic lang item ABI `{inst}`: {e}"
+            ))
+        });
+        let mut arg_places: Vec<PlaceAddr<'tcx>> = extra_ops
+            .into_iter()
+            .map(|op| self.eval_operand_to_place(op))
+            .collect();
+        if inst.def.requires_caller_location(tcx) && arg_places.len() + 1 == sig.arg_plans.len() {
+            let loc_ptr = self.caller_location_at(span);
+            let loc_layout = self.layout_of(tcx.caller_location_ty());
+            let loc_place = self.temp_place(loc_layout);
+            self.store_scalar(loc_place, loc_ptr);
+            arg_places.push(loc_place);
+        }
+        let never_dest = self.temp_place(self.layout_of(tcx.types.never));
+        let fid = self.cx.get_or_declare_instance(inst);
+        self.emit_abi_call(Some(fid), None, &sig, &arg_places, never_dest);
+        self.terminate(Term::Unreachable);
+    }
+
     pub fn call_fn_value_with_tuple(
         &mut self,
         fn_place: PlaceAddr<'tcx>,
@@ -2897,8 +3268,17 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 TypingEnv::fully_monomorphized()
                     .as_query_input((inst, rustc_middle::ty::List::empty())),
             )
-            .expect("fn_abi");
-        let sig = lower_fn_abi(tcx, &mut self.cx.module, fn_abi).expect("lower sig");
+            .unwrap_or_else(|e| {
+                tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: const_eval_select fn_abi failed for `{inst}`: {e:?}"
+                ))
+            });
+        let allow_simd = self.cx.is_internal_simd_fn(inst);
+        let sig = lower_fn_abi(tcx, &mut self.cx.module, fn_abi, allow_simd).unwrap_or_else(|e| {
+            tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: const_eval_select unsupported call ABI for `{inst}`: {e}"
+            ))
+        });
         let fid = self.cx.get_or_declare_instance(inst);
         self.emit_abi_call(Some(fid), None, &sig, &arg_places, dest);
     }
@@ -2930,22 +3310,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             match inst.def {
                 InstanceKind::Intrinsic(_) => {
                     let name = tcx.item_name(inst.def_id());
-                    let handled = lower_intrinsic(self, inst, name.as_str(), inst.args, args, dest);
-                    if handled
-                        && matches!(
-                            name.as_str(),
-                            "ub_checks" | "contract_checks" | "is_val_statically_known"
-                        )
-                    {
-                        if let Some((&dl, _)) = self
-                            .locals
-                            .iter()
-                            .find(|(_, p)| p.ptr == dest.ptr && p.layout.ty.is_bool())
-                        {
-                            self.known_bools.insert(dl, false);
-                        }
-                    }
-                    return handled;
+                    return lower_intrinsic(self, inst, name.as_str(), inst.args, args, dest);
                 }
                 InstanceKind::Virtual(_, idx) => {
                     vtable_slot = Some((inst, idx));
@@ -3018,7 +3383,8 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             ))
         });
 
-        let sig = lower_fn_abi(tcx, &mut self.cx.module, fn_abi).unwrap_or_else(|e| {
+        let allow_simd = direct_inst.is_some_and(|inst| self.cx.is_internal_simd_fn(inst));
+        let sig = lower_fn_abi(tcx, &mut self.cx.module, fn_abi, allow_simd).unwrap_or_else(|e| {
             tcx.dcx().fatal(format!(
                 "rustc_codegen_utiny: unsupported call ABI for `{fn_ty}`: {e}"
             ))
@@ -3430,9 +3796,4 @@ fn place_elem_ty_after_subslice<'tcx>(
         TyKind::Slice(elem) => Ty::new_slice(tcx, elem),
         _ => parent_ty,
     }
-}
-
-#[allow(dead_code)]
-fn _keep_imports_used() {
-    let _ = (Float::F32, Size::ZERO);
 }

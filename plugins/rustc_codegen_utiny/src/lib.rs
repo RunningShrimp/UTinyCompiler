@@ -13,6 +13,7 @@ extern crate rustc_metadata;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
+extern crate rustc_structures;
 extern crate rustc_symbol_mangling;
 extern crate rustc_target;
 
@@ -266,11 +267,16 @@ fn build_allocator_shim<'tcx>(
             "rustc_codegen_utiny: allocator shim failed verify_ssa: {bag:?}"
         ))
     });
+    let crate_name = tcx.crate_name(rustc_span::def_id::LOCAL_CRATE);
+    let crate_hash = tcx
+        .stable_crate_id(rustc_span::def_id::LOCAL_CRATE)
+        .as_u64();
+    let shim_cgu_name = format!("{crate_name}_{crate_hash:016x}_allocator_shim");
     Some(compile_verified_cgu(
         tcx.sess,
         toolchain,
         target_triple,
-        "allocator_shim",
+        &shim_cgu_name,
         &verified,
         outputs,
         ModuleKind::Allocator,
@@ -423,11 +429,13 @@ fn maybe_emit_entry_wrapper<'tcx>(
                 name: "argc".to_owned(),
                 ty: SsaTypeTable::I32,
                 value: argc_val,
+                byval_align: None,
             },
             utiny_ir::ssa::SsaParam {
                 name: "argv".to_owned(),
                 ty: SsaTypeTable::PTR,
                 value: argv_val,
+                byval_align: None,
             },
         ],
         ret_ty: SsaTypeTable::I32,
@@ -473,6 +481,12 @@ impl CodegenBackend for UtinyCodegenBackend {
     }
 
     fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
+        if tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort {
+            tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: only supports `-C panic=abort` (got panic strategy `{:?}`)",
+                tcx.sess.panic_strategy()
+            ));
+        }
         let target_spec = target_spec_from_sess(tcx.sess);
         let toolchain = HostToolchain::discover(
             ToolchainConfig {
@@ -490,12 +504,20 @@ impl CodegenBackend for UtinyCodegenBackend {
 
         let outputs = tcx.output_filenames(());
         let partitions = tcx.collect_and_partition_mono_items(());
+        let mut crate_defined_fns = std::collections::BTreeSet::new();
+        for cgu in partitions.codegen_units {
+            for (mono_item, _) in cgu.items_in_deterministic_order(tcx) {
+                if let MonoItem::Fn(instance) = mono_item {
+                    crate_defined_fns.insert(tcx.symbol_name(instance).name.to_owned());
+                }
+            }
+        }
         let mut modules = Vec::with_capacity(partitions.codegen_units.len());
 
         for cgu in partitions.codegen_units {
             let cgu_name = cgu.name().as_str().to_owned();
             let mb = SsaModuleBuilder::new(&cgu_name, target_spec.triple);
-            let mut cx = ModuleCtx::new(tcx, mb.finish());
+            let mut cx = ModuleCtx::new(tcx, mb.finish(), crate_defined_fns.clone());
 
             let items = cgu.items_in_deterministic_order(tcx);
             let mut fns_to_lower = Vec::new();

@@ -60,6 +60,8 @@ pub struct SsaParam {
     pub name: String,
     pub ty: TypeId,
     pub value: ValueId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byval_align: Option<u32>,
 }
 
 /// Origin of a defined SSA value inside a function.

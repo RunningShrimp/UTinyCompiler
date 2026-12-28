@@ -1,8 +1,9 @@
 use rustc_abi::{
-    BackendRepr, FieldsShape, Float, Integer, Primitive, Reg, RegKind, Scalar, Signedness, Size,
+    BackendRepr, FieldsShape, Float, Primitive, Reg, RegKind, Scalar, Signedness, Size,
     TagEncoding, TyAndLayout, Variants,
 };
-use rustc_middle::ty::{Ty, TyCtxt};
+use rustc_middle::ty::layout::LayoutCx;
+use rustc_middle::ty::{Ty, TyCtxt, TyKind, TypingEnv};
 use rustc_session::Session;
 use rustc_target::callconv::{ArgAbi, CastTarget, FnAbi, IndirectMode, PassMode};
 use utiny_abi::TargetSpec;
@@ -149,8 +150,7 @@ pub fn cast_target_types(
     Ok(fields)
 }
 
-/// Builds an aligned aggregate type representing a `byval` (`IndirectMode::OnStack`) argument.
-pub fn byval_agg_type(module: &mut SsaModule<Unverified>, size: u64, align: u64) -> TypeId {
+fn byval_fallback_array(module: &mut SsaModule<Unverified>, size: u64, align: u64) -> TypeId {
     let eff_align = align.clamp(1, 16);
     if size == 0 {
         return slot_array_type(module, 0);
@@ -167,6 +167,152 @@ pub fn byval_agg_type(module: &mut SsaModule<Unverified>, size: u64, align: u64)
     let elem = int_type(module, (chunk_bytes * 8) as u16);
     let len = size / chunk_bytes;
     module.types_mut().intern(SsaType::Array { elem, len })
+}
+
+fn mem_primitive_ssa_type(
+    module: &mut SsaModule<Unverified>,
+    prim: Primitive,
+    ptr_bits: u16,
+) -> Result<TypeId, String> {
+    match prim {
+        Primitive::Bool => Ok(SsaTypeTable::I8),
+        _ => primitive_ssa_type(module, prim, ptr_bits),
+    }
+}
+
+fn collect_byval_leaves<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    module: &mut SsaModule<Unverified>,
+    layout: TyAndLayout<'tcx, Ty<'tcx>>,
+    base_offset: u64,
+    ptr_bits: u16,
+    out: &mut Vec<(u64, u64, TypeId)>,
+) -> Result<bool, String> {
+    let total_size = layout.size.bytes();
+    if total_size == 0 {
+        return Ok(true);
+    }
+    match layout.backend_repr {
+        BackendRepr::Scalar(s) => {
+            let ty = mem_primitive_ssa_type(module, s.primitive(), ptr_bits)?;
+            out.push((base_offset, total_size, ty));
+            Ok(true)
+        }
+        BackendRepr::ScalarPair { a, b, b_offset } => {
+            let ta = mem_primitive_ssa_type(module, a.primitive(), ptr_bits)?;
+            let tb = mem_primitive_ssa_type(module, b.primitive(), ptr_bits)?;
+            let sa = a.size(&tcx).bytes();
+            let sb = b.size(&tcx).bytes();
+            out.push((base_offset, sa, ta));
+            out.push((base_offset + b_offset.bytes(), sb, tb));
+            Ok(true)
+        }
+        BackendRepr::SimdVector { .. } | BackendRepr::SimdScalableVector { .. } => Err(format!(
+            "unsupported SIMD field inside byval aggregate `{}`",
+            layout.ty
+        )),
+        BackendRepr::Memory { .. } => {
+            if matches!(layout.ty.kind(), TyKind::Adt(def, _) if def.is_union()) {
+                return Ok(false);
+            }
+            if !matches!(layout.variants, Variants::Single { .. }) {
+                return Ok(false);
+            }
+            match &layout.fields {
+                FieldsShape::Union(_) => Ok(false),
+                FieldsShape::Primitive => Ok(false),
+                FieldsShape::Array { .. } | FieldsShape::Arbitrary { .. } => {
+                    let layout_cx = LayoutCx::new(tcx, TypingEnv::fully_monomorphized());
+                    for i in 0..layout.fields.count() {
+                        let fl = layout.field(&layout_cx, i);
+                        if fl.size.bytes() == 0 {
+                            continue;
+                        }
+                        let off = base_offset + layout.fields.offset(i).bytes();
+                        if !collect_byval_leaves(tcx, module, fl, off, ptr_bits, out)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+            }
+        }
+    }
+}
+
+/// Builds a field-faithful aggregate type representing a `byval` (`IndirectMode::OnStack`)
+/// argument, preserving `F32`/`F64` fields and exact byte offsets/padding for ABI classification.
+pub fn byval_agg_type<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    module: &mut SsaModule<Unverified>,
+    layout: TyAndLayout<'tcx, Ty<'tcx>>,
+    ptr_bits: u16,
+) -> Result<TypeId, String> {
+    let total_size = layout.size.bytes();
+    let agg_align = layout.align.bytes();
+    if total_size == 0 {
+        return Ok(slot_array_type(module, 0));
+    }
+    let mut leaves = Vec::new();
+    let faithful = collect_byval_leaves(tcx, module, layout, 0, ptr_bits, &mut leaves)?;
+    if !faithful || leaves.is_empty() {
+        return Ok(byval_fallback_array(module, total_size, agg_align));
+    }
+    leaves.sort_by_key(|(off, sz, _)| (*off, *sz));
+    let mut cursor = 0u64;
+    let mut fields = Vec::new();
+    for &(off, sz, fty) in &leaves {
+        if off < cursor || off.saturating_add(sz) > total_size {
+            return Ok(byval_fallback_array(module, total_size, agg_align));
+        }
+        if off > cursor {
+            fields.push(slot_array_type(module, off - cursor));
+        }
+        fields.push(fty);
+        cursor = off + sz;
+    }
+    if total_size > cursor {
+        fields.push(slot_array_type(module, total_size - cursor));
+    }
+
+    let target = target_spec_from_sess(tcx.sess);
+    let mut packed = false;
+    let mut nat_cur = 0u64;
+    let mut max_align = 1u64;
+    for &fty in &fields {
+        let Some(f_size) = module.types().size_of(&target, fty) else {
+            packed = true;
+            break;
+        };
+        let Some(f_align) = module.types().align_of(&target, fty) else {
+            packed = true;
+            break;
+        };
+        let aligned = if f_align > 1 {
+            nat_cur.div_ceil(f_align) * f_align
+        } else {
+            nat_cur
+        };
+        if aligned != nat_cur {
+            packed = true;
+            break;
+        }
+        nat_cur = aligned + f_size;
+        max_align = max_align.max(f_align);
+    }
+    if !packed {
+        let nat_total = if max_align > 1 {
+            nat_cur.div_ceil(max_align) * max_align
+        } else {
+            nat_cur
+        };
+        if nat_total != total_size {
+            packed = true;
+        }
+    }
+    let st = struct_type(module, fields, packed);
+    debug_assert_eq!(module.types().size_of(&target, st), Some(total_size));
+    Ok(st)
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +342,7 @@ pub struct LoweredFnSig {
     pub has_sret: bool,
     pub arg_plans: Vec<AbiArgPlan>,
     pub param_tys: Vec<TypeId>,
+    pub param_byval_aligns: Vec<Option<u32>>,
     pub variadic: bool,
 }
 
@@ -203,11 +350,14 @@ pub fn lower_fn_abi<'tcx>(
     tcx: TyCtxt<'tcx>,
     module: &mut SsaModule<Unverified>,
     fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
+    allow_simd_indirect: bool,
 ) -> Result<LoweredFnSig, String> {
     let ptr_bits = tcx.data_layout.pointer_size().bits() as u16;
     let is_rust_abi = matches!(fn_abi.conv, rustc_abi::CanonAbi::Rust);
-    let ret_plan = classify_arg_abi(tcx, module, &fn_abi.ret, ptr_bits, true, is_rust_abi)?;
+    let allow_simd = is_rust_abi && allow_simd_indirect;
+    let ret_plan = classify_arg_abi(tcx, module, &fn_abi.ret, ptr_bits, true, allow_simd)?;
     let mut param_tys = Vec::new();
+    let mut param_byval_aligns = Vec::new();
     let mut has_sret = false;
     let ret_ty = match &ret_plan {
         AbiArgPlan::Ignore => SsaTypeTable::VOID,
@@ -223,6 +373,7 @@ pub fn lower_fn_abi<'tcx>(
         AbiArgPlan::IndirectPtr { .. } => {
             has_sret = true;
             param_tys.push(SsaTypeTable::PTR);
+            param_byval_aligns.push(None);
             SsaTypeTable::VOID
         }
         AbiArgPlan::IndirectByVal { .. } => {
@@ -232,13 +383,18 @@ pub fn lower_fn_abi<'tcx>(
 
     let mut arg_plans = Vec::with_capacity(fn_abi.args.len());
     for arg in &fn_abi.args {
-        let plan = classify_arg_abi(tcx, module, arg, ptr_bits, false, is_rust_abi)?;
+        let plan = classify_arg_abi(tcx, module, arg, ptr_bits, false, allow_simd)?;
         match &plan {
             AbiArgPlan::Ignore => {}
-            AbiArgPlan::Direct(ty) => param_tys.push(*ty),
+            AbiArgPlan::Direct(ty) => {
+                param_tys.push(*ty);
+                param_byval_aligns.push(None);
+            }
             AbiArgPlan::Pair(a, b) => {
                 param_tys.push(*a);
                 param_tys.push(*b);
+                param_byval_aligns.push(None);
+                param_byval_aligns.push(None);
             }
             AbiArgPlan::Cast {
                 fields,
@@ -246,17 +402,24 @@ pub fn lower_fn_abi<'tcx>(
             } => {
                 for _ in 0..*pad_i32_count {
                     param_tys.push(SsaTypeTable::I32);
+                    param_byval_aligns.push(None);
                 }
-                param_tys.extend_from_slice(fields);
+                for &fty in fields {
+                    param_tys.push(fty);
+                    param_byval_aligns.push(None);
+                }
             }
             AbiArgPlan::IndirectPtr { meta_ty, .. } => {
                 param_tys.push(SsaTypeTable::PTR);
+                param_byval_aligns.push(None);
                 if let Some(mty) = meta_ty {
                     param_tys.push(*mty);
+                    param_byval_aligns.push(None);
                 }
             }
-            AbiArgPlan::IndirectByVal { agg_ty, .. } => {
+            AbiArgPlan::IndirectByVal { agg_ty, align, .. } => {
                 param_tys.push(*agg_ty);
+                param_byval_aligns.push(Some(*align));
             }
         }
         arg_plans.push(plan);
@@ -268,6 +431,7 @@ pub fn lower_fn_abi<'tcx>(
         has_sret,
         arg_plans,
         param_tys,
+        param_byval_aligns,
         variadic: fn_abi.c_variadic,
     })
 }
@@ -278,7 +442,7 @@ fn classify_arg_abi<'tcx>(
     arg: &ArgAbi<'tcx, Ty<'tcx>>,
     ptr_bits: u16,
     is_ret: bool,
-    is_rust_abi: bool,
+    allow_simd_indirect: bool,
 ) -> Result<AbiArgPlan, String> {
     match arg.mode {
         PassMode::Ignore => Ok(AbiArgPlan::Ignore),
@@ -291,11 +455,17 @@ fn classify_arg_abi<'tcx>(
                         scalar_ssa_type(module, s, ptr_bits)?
                     }
                 }
-                BackendRepr::SimdVector { .. } if is_rust_abi => {
+                BackendRepr::SimdVector { .. } if allow_simd_indirect => {
                     return Ok(AbiArgPlan::IndirectPtr {
                         has_meta: false,
                         meta_ty: None,
                     });
+                }
+                BackendRepr::SimdVector { .. } => {
+                    return Err(format!(
+                        "SimdVector ABI boundary is only allowed for internal CanonAbi::Rust direct calls (`{}`)",
+                        arg.layout.ty
+                    ));
                 }
                 _ if arg.layout.size.bytes() == 0 => return Ok(AbiArgPlan::Ignore),
                 _ => {
@@ -322,6 +492,14 @@ fn classify_arg_abi<'tcx>(
             ref cast,
             pad_i32_count,
         } => {
+            if matches!(arg.layout.backend_repr, BackendRepr::SimdVector { .. })
+                && !allow_simd_indirect
+            {
+                return Err(format!(
+                    "SimdVector ABI boundary is only allowed for internal CanonAbi::Rust direct calls (`{}`)",
+                    arg.layout.ty
+                ));
+            }
             let fields = cast_target_types(module, cast)?;
             Ok(AbiArgPlan::Cast {
                 fields,
@@ -331,8 +509,8 @@ fn classify_arg_abi<'tcx>(
         PassMode::Indirect { mode, .. } => {
             if !is_ret && matches!(mode, IndirectMode::OnStack) {
                 let size = arg.layout.size.bytes();
-                let align = arg.layout.align.bytes().min(16) as u32;
-                let agg_ty = byval_agg_type(module, size, u64::from(align));
+                let align = is_valid_mem_align(arg.layout.align.bytes());
+                let agg_ty = byval_agg_type(tcx, module, arg.layout, ptr_bits)?;
                 Ok(AbiArgPlan::IndirectByVal {
                     agg_ty,
                     size,
@@ -431,17 +609,5 @@ pub fn discriminant_tag_info<'tcx>(
             Some((offset, tag.primitive(), tag_encoding.clone()))
         }
         Variants::Single { .. } | Variants::Empty => None,
-    }
-}
-
-#[allow(dead_code)]
-pub fn integer_from_bits(bits: u16) -> Option<Integer> {
-    match bits {
-        8 => Some(Integer::I8),
-        16 => Some(Integer::I16),
-        32 => Some(Integer::I32),
-        64 => Some(Integer::I64),
-        128 => Some(Integer::I128),
-        _ => None,
     }
 }

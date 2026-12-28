@@ -1,11 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_abi::HasDataLayout;
+use rustc_abi::{Endian, HasDataLayout};
 use rustc_attr_ir::Linkage as RustcLinkage;
 use rustc_middle::mir::interpret::{AllocId, ConstAllocation, GlobalAlloc};
 use rustc_middle::mono::MonoItem;
 use rustc_middle::ty::{Instance, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
+use rustc_structures::CrateType;
 use utiny_ir::ssa::{
     GlobalData, GlobalId, GlobalInit, Linkage, SsaModule, SsaTypeTable, SymbolRef,
     SymbolVisibility, TypeId, Unverified,
@@ -43,25 +44,64 @@ pub struct ModuleCtx<'tcx> {
     pub func_ids: BTreeMap<String, utiny_ir::ssa::FuncId>,
     pub global_ids: BTreeMap<String, GlobalId>,
     pub alloc_globals: BTreeMap<AllocId, GlobalId>,
+    pub typeid_globals: BTreeMap<u128, GlobalId>,
+    pub crate_defined_fns: BTreeSet<String>,
+    pub has_c_like_output: bool,
     pub alloc_seq: u64,
     pub ptr_bytes: u64,
     pub ptr_bits: u16,
 }
 
 impl<'tcx> ModuleCtx<'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, module: SsaModule<Unverified>) -> Self {
+    pub fn new(
+        tcx: TyCtxt<'tcx>,
+        module: SsaModule<Unverified>,
+        crate_defined_fns: BTreeSet<String>,
+    ) -> Self {
         let ptr_bytes = tcx.data_layout().pointer_size().bytes();
         let ptr_bits = (ptr_bytes * 8) as u16;
+        let has_c_like_output = tcx.crate_types().iter().any(|ct| {
+            matches!(
+                ct,
+                CrateType::Cdylib | CrateType::Dylib | CrateType::StaticLib
+            )
+        });
         Self {
             tcx,
             module,
             func_ids: BTreeMap::new(),
             global_ids: BTreeMap::new(),
             alloc_globals: BTreeMap::new(),
+            typeid_globals: BTreeMap::new(),
+            crate_defined_fns,
+            has_c_like_output,
             alloc_seq: 0,
             ptr_bytes,
             ptr_bits,
         }
+    }
+
+    /// Returns true only when `instance` is defined inside the current crate's CGUs
+    /// and is not an exported public boundary symbol of a `cdylib`/`dylib`/`staticlib`.
+    pub fn is_internal_simd_fn(&self, instance: Instance<'tcx>) -> bool {
+        let name = self.tcx.symbol_name(instance).name;
+        self.is_internal_simd_sym(name, instance)
+    }
+
+    pub fn is_internal_simd_sym(&self, name: &str, instance: Instance<'tcx>) -> bool {
+        if !self.crate_defined_fns.contains(name) {
+            return false;
+        }
+        if self.has_c_like_output {
+            let def_id = instance.def_id();
+            let attrs = self.tcx.codegen_fn_attrs(def_id);
+            let is_exported = (def_id.is_local() && self.tcx.is_reachable_non_generic(def_id))
+                || attrs.symbol_name.is_some();
+            if is_exported {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn mono_item_symbol(&self, item: &MonoItem<'tcx>) -> String {
@@ -98,11 +138,13 @@ impl<'tcx> ModuleCtx<'tcx> {
                     "rustc_codegen_utiny: failed to compute FnAbi for `{name}`: {e:?}"
                 ))
             });
-        let sig = lower_fn_abi(self.tcx, &mut self.module, fn_abi).unwrap_or_else(|e| {
-            self.tcx.dcx().fatal(format!(
-                "rustc_codegen_utiny: unsupported FnAbi for `{name}`: {e}"
-            ))
-        });
+        let allow_simd = self.is_internal_simd_sym(name, instance);
+        let sig =
+            lower_fn_abi(self.tcx, &mut self.module, fn_abi, allow_simd).unwrap_or_else(|e| {
+                self.tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: unsupported FnAbi for `{name}`: {e}"
+                ))
+            });
         let mut values = utiny_ir::ssa::Arena::new();
         let params = sig
             .param_tys
@@ -117,6 +159,7 @@ impl<'tcx> ModuleCtx<'tcx> {
                     name: format!("p{i}"),
                     ty,
                     value,
+                    byval_align: sig.param_byval_aligns.get(i).copied().flatten(),
                 }
             })
             .collect();
@@ -184,6 +227,7 @@ impl<'tcx> ModuleCtx<'tcx> {
                     name: format!("p{i}"),
                     ty,
                     value,
+                    byval_align: None,
                 }
             })
             .collect();
@@ -342,10 +386,32 @@ impl<'tcx> ModuleCtx<'tcx> {
                 let vtable_alloc_id = self.tcx.vtable_allocation((ty, principal));
                 self.resolve_global_alloc(vtable_alloc_id)
             }
-            GlobalAlloc::TypeId { .. } => {
-                self.tcx
-                    .dcx()
-                    .fatal("rustc_codegen_utiny: GlobalAlloc::TypeId is not yet supported");
+            GlobalAlloc::TypeId { ty } => {
+                let hash = self.tcx.type_id_hash(ty).as_u128();
+                if let Some(&gid) = self.typeid_globals.get(&hash) {
+                    return SymbolRef::Global(gid);
+                }
+                let bytes = match self.tcx.data_layout().endian {
+                    Endian::Little => hash.to_le_bytes(),
+                    Endian::Big => hash.to_be_bytes(),
+                };
+                let seq = self.alloc_seq;
+                self.alloc_seq += 1;
+                let name = format!("__utiny_typeid_{seq}");
+                let arr_ty = slot_array_type(&mut self.module, bytes.len() as u64);
+                let gid = GlobalId(self.module.globals_mut().alloc(GlobalData {
+                    name: name.clone(),
+                    ty: arr_ty,
+                    linkage: Linkage::Internal,
+                    is_const: true,
+                    align: 16,
+                    section: None,
+                    init: GlobalInit::Bytes(bytes.to_vec()),
+                    span: None,
+                }));
+                self.typeid_globals.insert(hash, gid);
+                self.global_ids.insert(name, gid);
+                SymbolRef::Global(gid)
             }
         }
     }

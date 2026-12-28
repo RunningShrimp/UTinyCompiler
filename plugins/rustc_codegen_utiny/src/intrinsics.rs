@@ -69,7 +69,6 @@ pub fn lower_intrinsic<'a, 'tcx>(
             let needs = ty.needs_drop(tcx, TypingEnv::fully_monomorphized());
             let c = fx.const_bool(needs);
             fx.store_scalar(dest, c);
-            fx.record_known_bool_dest(dest, needs);
             return true;
         }
         "variant_count" => {
@@ -127,10 +126,19 @@ pub fn lower_intrinsic<'a, 'tcx>(
             }
             return true;
         }
-        "is_val_statically_known" | "ub_checks" | "contract_checks" => {
+        "is_val_statically_known" => {
             let c = fx.const_bool(false);
             fx.store_scalar(dest, c);
-            fx.record_known_bool_dest(dest, false);
+            return true;
+        }
+        "ub_checks" => {
+            let c = fx.const_bool(tcx.sess.ub_checks());
+            fx.store_scalar(dest, c);
+            return true;
+        }
+        "contract_checks" => {
+            let c = fx.const_bool(tcx.sess.contract_checks());
+            fx.store_scalar(dest, c);
             return true;
         }
         "transmute" | "transmute_unchecked" => {
@@ -1418,10 +1426,11 @@ fn simd_int_elem_info<'tcx>(
     instance: Instance<'tcx>,
     name: &str,
     elem_ty: Ty<'tcx>,
+    ptr_bits: u16,
 ) -> (u16, u64) {
     let bits = match elem_ty.kind() {
-        TyKind::Int(i) => i.bit_width().unwrap_or(64),
-        TyKind::Uint(u) => u.bit_width().unwrap_or(64),
+        TyKind::Int(i) => i.bit_width().unwrap_or(u64::from(ptr_bits)),
+        TyKind::Uint(u) => u.bit_width().unwrap_or(u64::from(ptr_bits)),
         _ => tcx.dcx().fatal(format!(
             "rustc_codegen_utiny: unsupported non-integer element `{elem_ty}` in `{name}` (`{instance}`)"
         )),
@@ -1438,6 +1447,7 @@ fn lower_simd_intrinsic<'a, 'tcx>(
     dest: PlaceAddr<'tcx>,
 ) {
     let tcx = fx.cx.tcx;
+    let ptr_bits = fx.cx.ptr_bits;
     match name {
         "simd_splat" => {
             let (n, elem_ty) = dest.layout.ty.simd_size_and_type(tcx);
@@ -1501,8 +1511,9 @@ fn lower_simd_intrinsic<'a, 'tcx>(
             let b = fx.eval_operand_to_place(&args[1]);
             let (n, in_elem_ty) = a.layout.ty.simd_size_and_type(tcx);
             let (_, out_elem_ty) = dest.layout.ty.simd_size_and_type(tcx);
-            let (in_bits, in_bytes) = simd_int_elem_info(tcx, instance, name, in_elem_ty);
-            let (out_bits, out_bytes) = simd_int_elem_info(tcx, instance, name, out_elem_ty);
+            let (in_bits, in_bytes) = simd_int_elem_info(tcx, instance, name, in_elem_ty, ptr_bits);
+            let (out_bits, out_bytes) =
+                simd_int_elem_info(tcx, instance, name, out_elem_ty, ptr_bits);
             let in_ty = int_type(&mut fx.cx.module, in_bits);
             let out_ty = int_type(&mut fx.cx.module, out_bits);
             let pred = if name == "simd_eq" {
@@ -1540,7 +1551,7 @@ fn lower_simd_intrinsic<'a, 'tcx>(
         "simd_reduce_all" | "simd_reduce_any" => {
             let a = fx.eval_operand_to_place(&args[0]);
             let (n, elem_ty) = a.layout.ty.simd_size_and_type(tcx);
-            let (bits, elem_bytes) = simd_int_elem_info(tcx, instance, name, elem_ty);
+            let (bits, elem_bytes) = simd_int_elem_info(tcx, instance, name, elem_ty, ptr_bits);
             let elem_ty_ssa = int_type(&mut fx.cx.module, bits);
             let zero = fx.const_int(elem_ty_ssa, 0);
             let is_all = name == "simd_reduce_all";
@@ -1570,7 +1581,7 @@ fn lower_simd_intrinsic<'a, 'tcx>(
         "simd_bitmask" => {
             let a = fx.eval_operand_to_place(&args[0]);
             let (n, elem_ty) = a.layout.ty.simd_size_and_type(tcx);
-            let (bits, elem_bytes) = simd_int_elem_info(tcx, instance, name, elem_ty);
+            let (bits, elem_bytes) = simd_int_elem_info(tcx, instance, name, elem_ty, ptr_bits);
             let elem_ty_ssa = int_type(&mut fx.cx.module, bits);
             let (res_bits, _) = int_layout_info(dest.layout);
             let res_ty = int_type(&mut fx.cx.module, res_bits);
@@ -1627,17 +1638,30 @@ fn lower_simd_intrinsic<'a, 'tcx>(
             let elem_bytes = fx.layout_of(elem_ty).size.bytes();
             let usize_ty = fx.usize_ty();
             let in_len_val = fx.const_int(usize_ty, in_len as u128);
+            let two_in_len_val = fx.const_int(usize_ty, (in_len as u128) * 2);
             let elem_bytes_val = fx.const_int(usize_ty, elem_bytes as u128);
             for i in 0..out_len {
                 let pi = fx.gep_bytes(idx.ptr, i * 4);
                 let raw_i = fx.load_raw(pi, SsaTypeTable::I32, 1, false, None);
-                let lane_i = fx.emit(
-                    usize_ty,
-                    Inst::ZExt {
-                        val: raw_i,
-                        to: usize_ty,
+                let lane_i = fx.coerce_int(raw_i, ptr_bits, false);
+                let in_bounds = fx.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ult,
+                        lhs: lane_i,
+                        rhs: two_in_len_val,
                     },
                 );
+                let ok_bb = fx.new_block("shuffle_ok");
+                let oob_bb = fx.new_block("shuffle_oob");
+                fx.terminate(Term::CondBr {
+                    cond: in_bounds,
+                    then_bb: ok_bb,
+                    else_bb: oob_bb,
+                });
+                fx.cur_bb = oob_bb;
+                fx.terminate_trap(utiny_ir::ssa::TrapCode::ExplicitTrap);
+                fx.cur_bb = ok_bb;
                 let in_first = fx.emit(
                     SsaTypeTable::I1,
                     Inst::ICmp {
@@ -1975,9 +1999,12 @@ fn lower_float_intrinsic<'a, 'tcx>(
         | "fmul_algebraic" | "fdiv_fast" | "fdiv_algebraic" | "frem_fast" | "frem_algebraic" => {
             let lhs = fx.eval_operand_scalar(&args[0]);
             let rhs = fx.eval_operand_scalar(&args[1]);
-            let ty = fx
-                .try_scalar_ssa_ty(dest.layout)
-                .unwrap_or(SsaTypeTable::F64);
+            let ty = fx.try_scalar_ssa_ty(dest.layout).unwrap_or_else(|| {
+                fx.cx.tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: unsupported float intrinsic `{name}` for `{}`",
+                    dest.layout.ty
+                ))
+            });
             let op = match name {
                 "fadd_fast" | "fadd_algebraic" => BinOp::FAdd,
                 "fsub_fast" | "fsub_algebraic" => BinOp::FSub,

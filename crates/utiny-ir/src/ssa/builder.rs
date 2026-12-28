@@ -93,6 +93,7 @@ impl SsaModuleBuilder {
                     name: format!("p{i}"),
                     ty,
                     value,
+                    byval_align: None,
                 }
             })
             .collect();
@@ -136,6 +137,7 @@ impl SsaModuleBuilder {
                     name: pname.to_owned(),
                     ty,
                     value,
+                    byval_align: None,
                 }
             })
             .collect();

@@ -1230,3 +1230,100 @@ int main(void) {
     );
     assert_eq!(ret, 0);
 }
+
+#[test]
+fn test_v2_3a3_23_25_29_native_runtime() {
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+#include <stdarg.h>
+#include <stdint.h>
+
+struct s_ld { long double x; };
+struct s_d1 { double a; };
+struct s_d2 { double a, b; };
+struct s_id { int a; double b; };
+struct s_di { double a; int b; };
+
+static int va_check(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    struct s_ld sld = va_arg(ap, struct s_ld);
+    if (sld.x != (1.0L + 1.0e-18L)) return 1;
+    struct s_d1 sd1 = va_arg(ap, struct s_d1);
+    if (sd1.a != 3.5) return 2;
+    struct s_d2 sd2 = va_arg(ap, struct s_d2);
+    if (sd2.a != 1.25 || sd2.b != 2.75) return 3;
+    struct s_id sid = va_arg(ap, struct s_id);
+    if (sid.a != 42 || sid.b != 6.5) return 4;
+    struct s_di sdi = va_arg(ap, struct s_di);
+    if (sdi.a != 9.25 || sdi.b != 77) return 5;
+    va_end(ap);
+    return n - 5;
+}
+
+static int va_i128_check(long a0, long a1, long a2, long a3, long a4, long a5, long a6, ...) {
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    va_list ap;
+    va_start(ap, a6);
+    unsigned __int128 v = va_arg(ap, unsigned __int128);
+    long tail = va_arg(ap, long);
+    va_end(ap);
+    unsigned __int128 exp = ((unsigned __int128)0x0123456789abcdefULL << 64) | 0xfedcba9876543210ULL;
+    if (v != exp) return 10;
+    if (tail != 54321L) return 11;
+    return 0;
+}
+
+static long double g_a = 1.0L + 1.0e-18L;
+static long double g_b = (long double)(double)0.1L;
+static long double g_c = -1u;
+union ld_raw { long double x; unsigned char raw[16]; };
+static union ld_raw g_ldu = { .raw = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 }, .x = 1.0L + 1.0e-18L };
+
+static int g_target = 777;
+union U { void *p; struct { unsigned a : 8; } b; };
+static union U g_u = { .p = &g_target, .b = { .a = 0x55 } };
+union N { struct { int x; int y; } a; int arr[4]; };
+static union N g_n1 = { .a.y = 42 };
+static union N g_n2 = { .arr[2] = 99 };
+union SmallBig { char c[2]; long long big; };
+static union SmallBig g_sb[2] = { { .c = { 1, 2 } }, { .big = 0x0102030405060708LL } };
+
+int main(void) {
+    // TEST-V2-3A3-23
+    struct s_ld sld = { 1.0L + 1.0e-18L };
+    struct s_d1 sd1 = { 3.5 };
+    struct s_d2 sd2 = { 1.25, 2.75 };
+    struct s_id sid = { 42, 6.5 };
+    struct s_di sdi = { 9.25, 77 };
+    int rc = va_check(5, sld, sd1, sd2, sid, sdi);
+    if (rc != 0) return rc;
+    unsigned __int128 exp = ((unsigned __int128)0x0123456789abcdefULL << 64) | 0xfedcba9876543210ULL;
+    rc = va_i128_check(1, 2, 3, 4, 5, 6, 7, exp, 54321L);
+    if (rc != 0) return rc;
+
+    // TEST-V2-3A3-25
+    if (1.0L + 1.0e-18L == 1.0L) return 20;
+    if (!(1e-400L)) return 21;
+    if (1e400L == 1e500L) return 22;
+    if (g_a == 1.0L) return 23;
+    if (g_b != (long double)(double)0.1L) return 24;
+    if (g_c != 4294967295.0L) return 25;
+    if (g_ldu.x != (1.0L + 1.0e-18L)) return 26;
+    for (int i = 10; i < 16; i++) {
+        if (g_ldu.raw[i] != 0) return 27;
+    }
+
+    // TEST-V2-3A3-29
+    if (g_u.b.a != 0x55) return 30;
+    if (g_n1.a.y != 42) return 31;
+    if (g_n2.arr[2] != 99) return 32;
+    if (g_sb[0].c[0] != 1 || g_sb[0].c[1] != 2) return 33;
+    if (g_sb[1].big != 0x0102030405060708LL) return 34;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}

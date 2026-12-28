@@ -3081,3 +3081,242 @@ long double my_frexpl(long double x, int *e) {
         Some(&SsaType::Float(FloatKind::F80))
     );
 }
+
+#[test]
+fn test_v2_3a3_24_parse_dec_f80_zero_huge_exponent() {
+    let src = r#"
+long double z1 = 0e99999999999999999999L;
+long double z2 = 0.0e99999999999999999999L;
+long double z3 = 0.000e-99999999999999999999L;
+long double nz = -0.0e99999999999999999999L;
+"#;
+    let m = lower_src("test-3a3-24-f80-zero", "f80z.c", src, CStandard::Gnu11);
+    for (name, expected) in [
+        ("z1", 0u128),
+        ("z2", 0u128),
+        ("z3", 0u128),
+        ("nz", 0x8000_0000_0000_0000_0000u128),
+    ] {
+        let g = find_global(&m, name);
+        match g.init {
+            GlobalInit::Float { bits, .. } => {
+                assert_eq!(bits, expected, "global `{name}` bits mismatch");
+            }
+            GlobalInit::ZeroInit if expected == 0 => {}
+            ref other => panic!("unexpected init for `{name}`: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_v2_3a3_25_f80_const_fold_and_static_init_precision() {
+    let src = r#"
+extern void bad(void);
+extern void good(void);
+
+static long double a = 1.0L + 1.0e-18L;
+static long double b = (long double)(double)0.1L;
+static long double c = -1u;
+static struct { int tag; long double x; } g_s = { 7, 1.0L + 1.0e-18L };
+union U { long double x; unsigned char raw[16]; };
+static union U g_u = { .raw = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 }, .x = 1.0L + 1.0e-18L };
+
+void check(void) {
+    if (1.0L + 1.0e-18L == 1.0L) { bad(); } else { good(); }
+    if (1e-400L) { good(); }
+    if (1e400L == 1e500L) { bad(); } else { good(); }
+}
+"#;
+    let m = lower_src("test-3a3-25-f80-prec", "f80p.c", src, CStandard::Gnu11);
+    let one_bits = 0x3FFF_8000_0000_0000_0000u128;
+    let a = find_global(&m, "a");
+    match a.init {
+        GlobalInit::Float { bits, .. } => {
+            assert_ne!(bits, one_bits, "a must preserve >53-bit significand");
+        }
+        ref other => panic!("unexpected init for a: {other:?}"),
+    }
+    let b = find_global(&m, "b");
+    let expected_b = utiny_frontend_c::c_v2::f64_to_f80_bits(0.1_f64);
+    match b.init {
+        GlobalInit::Float { bits, .. } => {
+            assert_eq!(bits, expected_b, "b must round through f64 first");
+        }
+        ref other => panic!("unexpected init for b: {other:?}"),
+    }
+    let c = find_global(&m, "c");
+    let expected_c = utiny_frontend_c::c_v2::u128_to_f80_bits(4294967295u128);
+    match c.init {
+        GlobalInit::Float { bits, .. } => {
+            assert_eq!(bits, expected_c, "c (-1u) must be 4294967295.0L, not -1.0L");
+        }
+        ref other => panic!("unexpected init for c: {other:?}"),
+    }
+    let gu = find_global(&m, "g_u");
+    if let GlobalInit::Bytes(bytes) = &gu.init {
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(
+            &bytes[10..16],
+            &[0, 0, 0, 0, 0, 0],
+            "g_u padding bytes 10..16 must be zero"
+        );
+        let mut arr = [0u8; 16];
+        arr[..10].copy_from_slice(&bytes[..10]);
+        assert_ne!(
+            u128::from_le_bytes(arr),
+            one_bits,
+            "g_u must preserve 80-bit precision"
+        );
+    } else {
+        panic!("expected Bytes init for g_u, got {:?}", gu.init);
+    }
+    let gs = find_global(&m, "g_s");
+    assert_eq!(m.types().size_of(&target(), gs.ty), Some(32));
+
+    // Verify DCE did NOT eliminate good() calls or emit unconditional bad().
+    let ir = dump_ssa_module(m.data());
+    let check_fn = find_func(&m, "check");
+    let good_fn_id = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "good")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("good decl");
+    let mut good_calls = 0usize;
+    for (_, blk) in check_fn.blocks.iter() {
+        for node in &blk.insts {
+            if let Inst::Call { callee, .. } = &node.inst
+                && *callee == good_fn_id
+            {
+                good_calls += 1;
+            }
+        }
+    }
+    assert_eq!(
+        good_calls, 3,
+        "all 3 good() calls must remain (got {good_calls}):\n{ir}"
+    );
+}
+
+#[test]
+fn test_v2_3a3_28_single_char_x86_asm_constraints() {
+    let src = r#"
+long f_ea(long x) { long r; __asm__("" : "=r"(r) : "ea"(x)); return r; }
+long f_ed(long x) { long r; __asm__("" : "=r"(r) : "ed"(x)); return r; }
+long f_ka(long x) { long r; __asm__("" : "=r"(r) : "ka"(x)); return r; }
+long f_Ca(long x) { long r; __asm__("" : "=r"(r) : "Ca"(x)); return r; }
+double f_two_char(double x) {
+    double r;
+    __asm__("" : "=x"(r) : "Yz"(x));
+    __asm__("" : "=x"(r) : "Yi"(x));
+    __asm__("" : "=x"(r) : "Yk"(x));
+    __asm__("" : "=x"(r) : "Ym"(x));
+    __asm__("" : "=x"(r) : "Ws"(x));
+    __asm__("" : "=x"(r) : "Wa"(x));
+    return r;
+}
+"#;
+    let m = lower_src("test-3a3-28-asm-c", "asmc.c", src, CStandard::Gnu11);
+    let get_constraints = |fname: &str| -> Vec<String> {
+        let f = find_func(&m, fname);
+        let mut out = Vec::new();
+        for (_, blk) in f.blocks.iter() {
+            for node in &blk.insts {
+                if let Inst::InlineAsm(asm) = &node.inst {
+                    out.push(asm.constraints.clone());
+                }
+            }
+        }
+        out
+    };
+    assert!(
+        get_constraints("f_ea").iter().any(|c| c.contains("e{ax}")),
+        "ea -> e{{ax}}: {:?}",
+        get_constraints("f_ea")
+    );
+    assert!(
+        get_constraints("f_ed").iter().any(|c| c.contains("e{dx}")),
+        "ed -> e{{dx}}: {:?}",
+        get_constraints("f_ed")
+    );
+    assert!(
+        get_constraints("f_ka").iter().any(|c| c.contains("k{ax}")),
+        "ka -> k{{ax}}: {:?}",
+        get_constraints("f_ka")
+    );
+    assert!(
+        get_constraints("f_Ca").iter().any(|c| c.contains("C{ax}")),
+        "Ca -> C{{ax}}: {:?}",
+        get_constraints("f_Ca")
+    );
+    let two = get_constraints("f_two_char").join(" | ");
+    for pat in ["Yz", "Yi", "Yk", "Ym", "Ws", "Wa"] {
+        assert!(
+            two.contains(pat),
+            "2-char constraint `{pat}` must stay untouched: {two}"
+        );
+    }
+}
+
+#[test]
+fn test_v2_3a3_29_global_bitfield_union_nested_desig_and_array_pad() {
+    let src = r#"
+int g = 123;
+union U { void *p; struct { unsigned a : 8; } b; } u = { .p = &g, .b = { .a = 0x55 } };
+union N {
+    struct { int x; int y; } a;
+    int arr[4];
+};
+union N n1 = { .a.y = 42 };
+union N n2 = { .arr[2] = 99 };
+struct H { int a; short b; };
+struct H harr[2] = { { 1, 2 }, { 3, 4 } };
+// Heterogeneous array where element 0 is a compound struct with smaller lowered type than elem_sz (e.g. char[2] inside struct/union)
+union SmallBig { char c[2]; long long big; };
+union SmallBig sb[2] = { { .c = { 1, 2 } }, { .big = 0x0102030405060708LL } };
+struct PadMix { unsigned char x; unsigned int y : 4; int z; };
+struct PadMix pm = { 0x11, 0x5, 0x22334455 };
+"#;
+    let m = lower_src("test-3a3-29-glob", "glob.c", src, CStandard::Gnu11);
+    let gu = find_global(&m, "u");
+    match &gu.init {
+        GlobalInit::Bytes(b) => {
+            assert_eq!(b[0], 0x55, "u.b.a must be 0x55, got {b:?}");
+        }
+        other => panic!("u must have Bytes init with reloc cleared, got {other:?}"),
+    }
+    let gn1 = find_global(&m, "n1");
+    match &gn1.init {
+        GlobalInit::Bytes(b) => {
+            assert_eq!(
+                i32::from_le_bytes(b[4..8].try_into().unwrap()),
+                42,
+                "n1.a.y at offset 4 must be 42, got {b:?}"
+            );
+        }
+        other => panic!("n1 expected Bytes init, got {other:?}"),
+    }
+    let gn2 = find_global(&m, "n2");
+    match &gn2.init {
+        GlobalInit::Bytes(b) => {
+            assert_eq!(
+                i32::from_le_bytes(b[8..12].try_into().unwrap()),
+                99,
+                "n2.arr[2] at offset 8 must be 99, got {b:?}"
+            );
+        }
+        other => panic!("n2 expected Bytes init, got {other:?}"),
+    }
+    let gsb = find_global(&m, "sb");
+    assert_eq!(
+        m.types().size_of(&target(), gsb.ty),
+        Some(16),
+        "sb[2] must be 16 bytes (elem 0 padded to 8 bytes)"
+    );
+    let gpm = find_global(&m, "pm");
+    assert_eq!(
+        m.types().size_of(&target(), gpm.ty),
+        Some(8),
+        "pm size must be 8 bytes"
+    );
+}

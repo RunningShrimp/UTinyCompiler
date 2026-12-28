@@ -3577,3 +3577,433 @@ int main(void) {
         "f80 ABI runtime test failed"
     );
 }
+
+#[test]
+fn test_v2_3a3_23_sysv64_va_arg_abi_and_non_sysv() {
+    let tmp = TempDir::new("3a3-23-vaarg");
+    let mut b = SsaModuleBuilder::new("vaarg_abi_mod", X86_64);
+    let f64_ty = SsaTypeTable::F64;
+    let f80_ty = b.intern_type(SsaType::Float(utiny_ir::ssa::types::FloatKind::F80));
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let i128_ty = b.intern_type(SsaType::Int { bits: 128 });
+    let ptr_ty = SsaTypeTable::PTR;
+
+    let s_ld = b.intern_type(SsaType::Struct {
+        name: Some("s_ld".to_owned()),
+        fields: vec![f80_ty],
+        packed: false,
+    });
+    let s_d1 = b.intern_type(SsaType::Struct {
+        name: Some("s_d1".to_owned()),
+        fields: vec![f64_ty],
+        packed: false,
+    });
+    let s_d2 = b.intern_type(SsaType::Struct {
+        name: Some("s_d2".to_owned()),
+        fields: vec![f64_ty, f64_ty],
+        packed: false,
+    });
+    let s_id = b.intern_type(SsaType::Struct {
+        name: Some("s_id".to_owned()),
+        fields: vec![i32_ty, f64_ty],
+        packed: false,
+    });
+    let s_di = b.intern_type(SsaType::Struct {
+        name: Some("s_di".to_owned()),
+        fields: vec![f64_ty, i32_ty],
+        packed: false,
+    });
+    let va_list_arr = b.intern_type(SsaType::Array {
+        elem: i64_ty,
+        len: 3,
+    });
+
+    // Helper closure to build a variadic function taking `n` fixed i64s then reading `agg_ty`.
+    let add_va_fn = |b: &mut SsaModuleBuilder,
+                     name: &str,
+                     n_fixed: usize,
+                     arg_ty: utiny_ir::ssa::TypeId,
+                     out_ty: utiny_ir::ssa::TypeId,
+                     extract: Option<u32>| {
+        let params: Vec<(&str, utiny_ir::ssa::TypeId)> =
+            (0..n_fixed).map(|_| ("p", i64_ty)).collect();
+        let mut f = b.begin_function(
+            name,
+            Linkage::External,
+            CallingConv::C,
+            params,
+            out_ty,
+            true,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let ap = f.emit(
+            e,
+            ptr_ty,
+            utiny_ir::ssa::Inst::Alloca {
+                ty: va_list_arr,
+                count: None,
+                align: 8,
+            },
+        );
+        let _ = f.emit(
+            e,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::VaCtl {
+                op: utiny_ir::ssa::inst::VaOp::Start,
+                ap,
+                src: None,
+            },
+        );
+        let v = f.emit(e, arg_ty, utiny_ir::ssa::Inst::VaArg { ap, ty: arg_ty });
+        let ret = if let Some(idx) = extract {
+            f.emit(
+                e,
+                out_ty,
+                utiny_ir::ssa::Inst::ExtractValue {
+                    agg: v,
+                    agg_ty: arg_ty,
+                    indices: vec![idx],
+                },
+            )
+        } else {
+            v
+        };
+        let _ = f.emit(
+            e,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::VaCtl {
+                op: utiny_ir::ssa::inst::VaOp::End,
+                ap,
+                src: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(ret)));
+        b.finish_function(f);
+    };
+
+    add_va_fn(&mut b, "va_s_ld", 1, s_ld, f80_ty, Some(0));
+    add_va_fn(&mut b, "va_s_d1", 1, s_d1, f64_ty, Some(0));
+    add_va_fn(&mut b, "va_s_d2", 1, s_d2, f64_ty, Some(1));
+    add_va_fn(&mut b, "va_s_id", 1, s_id, f64_ty, Some(1));
+    add_va_fn(&mut b, "va_s_di", 1, s_di, f64_ty, Some(0));
+    add_va_fn(&mut b, "va_i128_odd", 7, i128_ty, i128_ty, None);
+
+    // Also test trailing i64 after __int128 on stack with odd prior stack args (6 GP regs + 1 stack i64).
+    {
+        let mut f = b.begin_function(
+            "va_i128_then_i64",
+            Linkage::External,
+            CallingConv::C,
+            vec![
+                ("a0", i64_ty),
+                ("a1", i64_ty),
+                ("a2", i64_ty),
+                ("a3", i64_ty),
+                ("a4", i64_ty),
+                ("a5", i64_ty),
+                ("a6", i64_ty),
+                ("out_lo", ptr_ty),
+                ("out_hi", ptr_ty),
+            ],
+            i64_ty,
+            true,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let ap = f.emit(
+            e,
+            ptr_ty,
+            utiny_ir::ssa::Inst::Alloca {
+                ty: va_list_arr,
+                count: None,
+                align: 8,
+            },
+        );
+        let _ = f.emit(
+            e,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::VaCtl {
+                op: utiny_ir::ssa::inst::VaOp::Start,
+                ap,
+                src: None,
+            },
+        );
+        let big = f.emit(e, i128_ty, utiny_ir::ssa::Inst::VaArg { ap, ty: i128_ty });
+        let lo = f.emit(
+            e,
+            i64_ty,
+            utiny_ir::ssa::Inst::Trunc {
+                val: big,
+                to: i64_ty,
+            },
+        );
+        let sh = f.emit(
+            e,
+            i128_ty,
+            utiny_ir::ssa::Inst::ConstInt {
+                ty: i128_ty,
+                value: 64,
+            },
+        );
+        let hi128 = f.emit(
+            e,
+            i128_ty,
+            utiny_ir::ssa::Inst::BinOp {
+                op: BinOp::LShr,
+                lhs: big,
+                rhs: sh,
+            },
+        );
+        let hi = f.emit(
+            e,
+            i64_ty,
+            utiny_ir::ssa::Inst::Trunc {
+                val: hi128,
+                to: i64_ty,
+            },
+        );
+        let out_lo = f.param_value(7);
+        let out_hi = f.param_value(8);
+        let _ = f.emit(
+            e,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Store {
+                ptr: out_lo,
+                val: lo,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let _ = f.emit(
+            e,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Store {
+                ptr: out_hi,
+                val: hi,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let copy_len = f.emit(
+            e,
+            i64_ty,
+            utiny_ir::ssa::Inst::ConstInt {
+                ty: i64_ty,
+                value: 0,
+            },
+        );
+        let _ = f.emit(
+            e,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Memcpy {
+                dst: out_lo,
+                src: out_hi,
+                len: copy_len,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        let tail = f.emit(e, i64_ty, utiny_ir::ssa::Inst::VaArg { ap, ty: i64_ty });
+        let _ = f.emit(
+            e,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::VaCtl {
+                op: utiny_ir::ssa::inst::VaOp::End,
+                ap,
+                src: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(tail)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("verify vaarg_abi_mod");
+    let ir = LlvmSsaEmitter
+        .emit(
+            &verified,
+            &EmitOpts {
+                target_triple: Some(X86_64.to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("emit x86_64 vaarg")
+        .llvm_ir;
+
+    assert_eq!(
+        ir.matches("declare void @llvm.memcpy.p0.p0.i64").count(),
+        1,
+        "must emit exactly one canonical llvm.memcpy.p0.p0.i64 declaration:\n{ir}"
+    );
+    assert!(
+        ir.contains("@__utiny_va_arg_x86_64_fp16"),
+        "expected SSE+SSE helper in IR:\n{ir}"
+    );
+    assert!(
+        ir.contains("@__utiny_va_arg_x86_64_gp_fp"),
+        "expected INT+SSE helper in IR:\n{ir}"
+    );
+    assert!(
+        ir.contains("@__utiny_va_arg_x86_64_fp_gp"),
+        "expected SSE+INT helper in IR:\n{ir}"
+    );
+    assert!(
+        ir.contains("alloca i128, align 16"),
+        "expected 16B-aligned i128 va_arg alloca:\n{ir}"
+    );
+
+    // Confirm struct { long double } reads overflow_arg_area (not agg16 / gp_offset).
+    let va_s_ld_ir = ir
+        .split("define ")
+        .find(|seg| seg.contains("@va_s_ld("))
+        .expect("va_s_ld def");
+    assert!(
+        !va_s_ld_ir.contains("__utiny_va_arg_x86_64_agg16")
+            && !va_s_ld_ir.contains("__utiny_va_arg_x86_64_gp")
+            && !va_s_ld_ir.contains("__utiny_va_arg_x86_64_fp"),
+        "struct {{ long double }} must read overflow_arg_area directly:\n{va_s_ld_ir}"
+    );
+
+    // Confirm non-SysV target (wasm32) does NOT emit SysV64 +8 va_list offsets or x86_64 helpers.
+    let mut bw = SsaModuleBuilder::new("vaarg_wasm", WASM32);
+    let wf64 = SsaTypeTable::F64;
+    let wi32 = SsaTypeTable::I32;
+    let wi128 = bw.intern_type(SsaType::Int { bits: 128 });
+    let ws_d2 = bw.intern_type(SsaType::Struct {
+        name: Some("ws_d2".to_owned()),
+        fields: vec![wf64, wf64],
+        packed: false,
+    });
+    let ws_id = bw.intern_type(SsaType::Struct {
+        name: Some("ws_id".to_owned()),
+        fields: vec![wi32, wf64],
+        packed: false,
+    });
+    let mut wf = bw.begin_function(
+        "w_va",
+        Linkage::External,
+        CallingConv::C,
+        vec![("n", wi32)],
+        wi32,
+        true,
+    );
+    let we = wf.new_block("entry");
+    wf.set_entry(we);
+    let wap = wf.emit(
+        we,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: SsaTypeTable::PTR,
+            count: None,
+            align: 4,
+        },
+    );
+    let _ = wf.emit(
+        we,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::VaCtl {
+            op: utiny_ir::ssa::inst::VaOp::Start,
+            ap: wap,
+            src: None,
+        },
+    );
+    let _ = wf.emit(we, ws_d2, utiny_ir::ssa::Inst::VaArg { ap: wap, ty: ws_d2 });
+    let _ = wf.emit(we, ws_id, utiny_ir::ssa::Inst::VaArg { ap: wap, ty: ws_id });
+    let _ = wf.emit(we, wi128, utiny_ir::ssa::Inst::VaArg { ap: wap, ty: wi128 });
+    let _ = wf.emit(
+        we,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::VaCtl {
+            op: utiny_ir::ssa::inst::VaOp::End,
+            ap: wap,
+            src: None,
+        },
+    );
+    let wz = wf.emit(
+        we,
+        wi32,
+        utiny_ir::ssa::Inst::ConstInt { ty: wi32, value: 0 },
+    );
+    wf.terminate(we, Term::Ret(Some(wz)));
+    bw.finish_function(wf);
+    let w_verified = verify_ssa(bw.finish()).expect("verify vaarg_wasm");
+    let w_ir = LlvmSsaEmitter
+        .emit(
+            &w_verified,
+            &EmitOpts {
+                target_triple: Some(WASM32.to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("emit wasm32 vaarg")
+        .llvm_ir;
+    assert!(
+        !w_ir.contains("__utiny_va_arg_x86_64") && !w_ir.contains("getelementptr i8, ptr"),
+        "wasm32 must NOT emit SysV64 va_list offsets or helpers:\n{w_ir}"
+    );
+
+    // Native runtime execution cross-checking against clang caller!
+    let ll_path = tmp.path("vaarg.ll");
+    let main_c = tmp.path("main.c");
+    fs::write(&ll_path, &ir).unwrap();
+    fs::write(
+        &main_c,
+        r#"
+#include <stdint.h>
+struct s_ld { long double x; };
+struct s_d1 { double a; };
+struct s_d2 { double a, b; };
+struct s_id { int a; double b; };
+struct s_di { double a; int b; };
+extern long double va_s_ld(long p, ...);
+extern double va_s_d1(long p, ...);
+extern double va_s_d2(long p, ...);
+extern double va_s_id(long p, ...);
+extern double va_s_di(long p, ...);
+extern long va_i128_then_i64(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long *out_lo, long *out_hi, ...);
+
+int main(void) {
+    struct s_ld sld = { 1.0L + 1.0e-18L };
+    if (va_s_ld(11L, sld) != sld.x) return 1;
+    struct s_d1 sd1 = { 3.25 };
+    if (va_s_d1(1L, sd1) != 3.25) return 2;
+    struct s_d2 sd2 = { 1.5, 2.75 };
+    if (va_s_d2(1L, sd2) != 2.75) return 3;
+    struct s_id sid = { 42, 6.5 };
+    if (va_s_id(1L, sid) != 6.5) return 4;
+    struct s_di sdi = { 9.25, 77 };
+    if (va_s_di(1L, sdi) != 9.25) return 5;
+    long lo = 0, hi = 0;
+    unsigned __int128 big = ((unsigned __int128)0x0123456789abcdefULL << 64) | 0xfedcba9876543210ULL;
+    // 6 GP regs (a0..a5), 3 stack args (a6, out_lo, out_hi) -> odd count! Next arg (__int128) must align to 16B.
+    long tail = va_i128_then_i64(1, 2, 3, 4, 5, 6, 7, &lo, &hi, big, 98765L);
+    if ((uint64_t)lo != 0xfedcba9876543210ULL) return 6;
+    if ((uint64_t)hi != 0x0123456789abcdefULL) return 7;
+    if (tail != 98765L) return 8;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = tmp.path("vaarg_exe");
+    let status = Command::new("clang")
+        .args([
+            "-static",
+            "-Wno-override-module",
+            ll_path.to_str().unwrap(),
+            main_c.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .status()
+        .expect("clang link vaarg_exe");
+    assert!(status.success(), "clang link failed for vaarg_exe");
+    assert_eq!(
+        Command::new(&exe).status().expect("run vaarg_exe").code(),
+        Some(0),
+        "SysV64 va_arg runtime test failed"
+    );
+}

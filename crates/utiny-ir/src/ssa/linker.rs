@@ -93,27 +93,28 @@ pub fn link_ssa_modules(
         type_maps.push(merge_types(&mut out.types, m.types()));
     }
 
-    // Reserve every non-internal name upfront so alpha-renamed Internal symbols can never collide.
-    let mut reserved_globals: BTreeSet<String> = modules
+    // Reserve every non-internal name upfront across globals, functions, and aliases
+    // (they share a single LLVM `@name` namespace) so alpha-renamed Internal symbols never collide.
+    let mut reserved_names: BTreeSet<String> = modules
         .iter()
         .flat_map(|m| m.globals().iter().map(|(_, g)| g))
         .filter(|g| g.linkage != Linkage::Internal)
         .map(|g| g.name.clone())
+        .chain(
+            modules
+                .iter()
+                .flat_map(|m| m.functions().iter().map(|(_, f)| f))
+                .filter(|f| f.linkage != Linkage::Internal)
+                .map(|f| f.name.clone()),
+        )
+        .chain(
+            modules
+                .iter()
+                .flat_map(|m| m.aliases().iter())
+                .filter(|a| a.linkage != Linkage::Internal)
+                .map(|a| a.name.clone()),
+        )
         .collect();
-    let mut reserved_funcs: BTreeSet<String> = modules
-        .iter()
-        .flat_map(|m| m.functions().iter().map(|(_, f)| f))
-        .filter(|f| f.linkage != Linkage::Internal)
-        .map(|f| f.name.clone())
-        .collect();
-    let mut reserved_aliases: BTreeSet<String> = modules
-        .iter()
-        .flat_map(|m| m.aliases().iter())
-        .filter(|a| a.linkage != Linkage::Internal)
-        .map(|a| a.name.clone())
-        .collect();
-    reserved_globals.extend(reserved_aliases.iter().cloned());
-    reserved_funcs.extend(reserved_aliases.iter().cloned());
 
     // Pass 1: allocate slots and pick exact winning (mod_idx, raw_id) entries.
     let mut global_maps: Vec<Vec<GlobalId>> = Vec::with_capacity(modules.len());
@@ -125,7 +126,7 @@ pub fn link_ssa_modules(
             let remapped_ty = type_maps[mod_idx][g.ty.0 as usize];
             let gid = if g.linkage == Linkage::Internal {
                 let mut cloned = g.clone();
-                cloned.name = fresh_internal_name(mod_idx, &g.name, &mut reserved_globals);
+                cloned.name = fresh_internal_name(mod_idx, &g.name, &mut reserved_names);
                 let id = GlobalId(out.globals.alloc(cloned));
                 global_owners.insert(id, (mod_idx, raw_gid));
                 id
@@ -162,7 +163,7 @@ pub fn link_ssa_modules(
             );
             let fid = if f.linkage == Linkage::Internal {
                 let mut cloned = f.clone();
-                cloned.name = fresh_internal_name(mod_idx, &f.name, &mut reserved_funcs);
+                cloned.name = fresh_internal_name(mod_idx, &f.name, &mut reserved_names);
                 let id = FuncId(out.functions.alloc(cloned));
                 func_owners.insert(id, (mod_idx, raw_fid));
                 id
@@ -221,6 +222,7 @@ pub fn link_ssa_modules(
 
     // Pass 3: merge and remap aliases against winning definitions.
     let mut alias_winners: BTreeMap<String, usize> = BTreeMap::new();
+    let mut overridden_targets: BTreeMap<SymbolRef, SymbolRef> = BTreeMap::new();
     for (mod_idx, m) in modules.iter().enumerate() {
         for alias in m.aliases() {
             let target = match alias.target {
@@ -228,7 +230,7 @@ pub fn link_ssa_modules(
                 SymbolRef::Global(gid) => SymbolRef::Global(global_maps[mod_idx][gid.0 as usize]),
             };
             if alias.linkage == Linkage::Internal {
-                let name = fresh_internal_name(mod_idx, &alias.name, &mut reserved_aliases);
+                let name = fresh_internal_name(mod_idx, &alias.name, &mut reserved_names);
                 out.aliases.push(SymbolAlias {
                     name,
                     target,
@@ -278,6 +280,7 @@ pub fn link_ssa_modules(
                         if let Some(g) = out.globals.get_mut(gw.slot.0) {
                             g.linkage = Linkage::ExternDecl;
                             g.init = GlobalInit::Extern;
+                            overridden_targets.insert(SymbolRef::Global(gw.slot), target);
                         }
                     }
                 }
@@ -307,6 +310,7 @@ pub fn link_ssa_modules(
                                 }
                             }
                             f.values = kept;
+                            overridden_targets.insert(SymbolRef::Func(fw.slot), target);
                         }
                     }
                 }
@@ -327,6 +331,20 @@ pub fn link_ssa_modules(
                     });
                 }
             }
+        }
+    }
+    if !overridden_targets.is_empty() {
+        for alias in &mut out.aliases {
+            let mut cur = alias.target;
+            let mut seen = BTreeSet::new();
+            seen.insert(cur);
+            while let Some(&next) = overridden_targets.get(&cur) {
+                if !seen.insert(next) {
+                    break;
+                }
+                cur = next;
+            }
+            alias.target = cur;
         }
     }
     if bag.has_errors() {

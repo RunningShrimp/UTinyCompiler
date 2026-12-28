@@ -278,6 +278,7 @@ enum BreakTarget {
     Loop {
         breaks: Option<BTreeSet<SymbolId>>,
         continues: Option<BTreeSet<SymbolId>>,
+        pure_writes: BTreeSet<SymbolId>,
     },
     Switch {
         entry: BTreeSet<SymbolId>,
@@ -326,7 +327,8 @@ struct Sema<'a> {
     addr_taken_locals: BTreeSet<SymbolId>,
     fn_pure_written_decls: BTreeSet<(u32, usize)>,
     fn_pure_written_or_addr_taken: BTreeSet<SymbolId>,
-    fn_has_goto_or_label: bool,
+    fn_has_goto: bool,
+    seen_label_in_fn: bool,
     label_goto_edges: BTreeMap<String, Vec<EdgeState>>,
     active_label_edges: Option<Vec<EdgeState>>,
     entering_after_terminated: bool,
@@ -494,7 +496,8 @@ impl<'a> Sema<'a> {
             addr_taken_locals: BTreeSet::new(),
             fn_pure_written_decls: BTreeSet::new(),
             fn_pure_written_or_addr_taken: BTreeSet::new(),
-            fn_has_goto_or_label: false,
+            fn_has_goto: false,
+            seen_label_in_fn: false,
             label_goto_edges: BTreeMap::new(),
             active_label_edges: None,
             entering_after_terminated: false,
@@ -2731,7 +2734,8 @@ impl<'a> Sema<'a> {
         let prev_addr_taken = std::mem::take(&mut self.addr_taken_locals);
         let prev_pure_written_decls = std::mem::take(&mut self.fn_pure_written_decls);
         let prev_pure_written_syms = std::mem::take(&mut self.fn_pure_written_or_addr_taken);
-        let prev_has_goto_or_label = std::mem::replace(&mut self.fn_has_goto_or_label, false);
+        let prev_has_goto = std::mem::replace(&mut self.fn_has_goto, false);
+        let prev_seen_label = std::mem::replace(&mut self.seen_label_in_fn, false);
         let prev_label_goto_edges = std::mem::take(&mut self.label_goto_edges);
         let prev_active_label_edges = std::mem::take(&mut self.active_label_edges);
         let prev_entering_term = self.entering_after_terminated;
@@ -3051,7 +3055,8 @@ impl<'a> Sema<'a> {
         self.addr_taken_locals = prev_addr_taken;
         self.fn_pure_written_decls = prev_pure_written_decls;
         self.fn_pure_written_or_addr_taken = prev_pure_written_syms;
-        self.fn_has_goto_or_label = prev_has_goto_or_label;
+        self.fn_has_goto = prev_has_goto;
+        self.seen_label_in_fn = prev_seen_label;
         self.label_goto_edges = prev_label_goto_edges;
         self.active_label_edges = prev_active_label_edges;
         self.entering_after_terminated = prev_entering_term;
@@ -3515,6 +3520,25 @@ impl<'a> Sema<'a> {
                     self.const_locals.remove(s);
                 }
                 self.active_label_edges = None;
+                let mut pure_writes = BTreeSet::new();
+                let mut shadowed = Vec::new();
+                self.collect_pure_written_syms_in_expr(cond, &mut shadowed, &mut pure_writes, 0);
+                if self.eval_const_bool(cond) != Some(false) || stmt_has_label(body) {
+                    self.collect_pure_written_syms_in_stmt(
+                        body,
+                        &mut shadowed,
+                        &mut pure_writes,
+                        0,
+                    );
+                }
+                let cond_via_goto = self.fn_has_goto && stmt_has_label(body);
+                if cond_via_goto {
+                    self.break_stack.push(BreakTarget::Loop {
+                        breaks: None,
+                        continues: None,
+                        pure_writes: std::mem::take(&mut pure_writes),
+                    });
+                }
                 let _ = self.check_expr_decayed(cond);
                 let before_init = self.initialized_locals.clone();
                 let before_null = self.null_ptr_locals.clone();
@@ -3525,10 +3549,13 @@ impl<'a> Sema<'a> {
                 }
                 // `while (1)` / `while (true)` is intentionally exempt from W-CONST-CONDITION.
                 self.loop_depth += 1;
-                self.break_stack.push(BreakTarget::Loop {
-                    breaks: None,
-                    continues: None,
-                });
+                if !cond_via_goto {
+                    self.break_stack.push(BreakTarget::Loop {
+                        breaks: None,
+                        continues: None,
+                        pure_writes,
+                    });
+                }
                 self.check_stmt(body, true);
                 let break_inits = match self.break_stack.pop() {
                     Some(BreakTarget::Loop { breaks, .. }) => breaks,
@@ -3554,10 +3581,15 @@ impl<'a> Sema<'a> {
                 }
                 self.active_label_edges = None;
                 let before_null = self.null_ptr_locals.clone();
+                let mut pure_writes = BTreeSet::new();
+                let mut shadowed = Vec::new();
+                self.collect_pure_written_syms_in_stmt(body, &mut shadowed, &mut pure_writes, 0);
+                self.collect_pure_written_syms_in_expr(cond, &mut shadowed, &mut pure_writes, 0);
                 self.loop_depth += 1;
                 self.break_stack.push(BreakTarget::Loop {
                     breaks: None,
                     continues: None,
+                    pure_writes,
                 });
                 self.check_stmt(body, true);
                 let _ = self.break_stack.pop();
@@ -3600,6 +3632,38 @@ impl<'a> Sema<'a> {
                 }
                 self.active_label_edges = None;
                 let before_null = self.null_ptr_locals.clone();
+                let mut pure_writes = BTreeSet::new();
+                let mut shadowed = Vec::new();
+                if let Some(c) = cond {
+                    self.collect_pure_written_syms_in_expr(c, &mut shadowed, &mut pure_writes, 0);
+                }
+                let cond_false = cond
+                    .as_ref()
+                    .is_some_and(|c| self.eval_const_bool(c) == Some(false));
+                if !cond_false || stmt_has_label(body) {
+                    self.collect_pure_written_syms_in_stmt(
+                        body,
+                        &mut shadowed,
+                        &mut pure_writes,
+                        0,
+                    );
+                    if let Some(s) = step {
+                        self.collect_pure_written_syms_in_expr(
+                            s,
+                            &mut shadowed,
+                            &mut pure_writes,
+                            0,
+                        );
+                    }
+                }
+                let cond_via_goto = self.fn_has_goto && stmt_has_label(body);
+                if cond_via_goto {
+                    self.break_stack.push(BreakTarget::Loop {
+                        breaks: None,
+                        continues: None,
+                        pure_writes: std::mem::take(&mut pure_writes),
+                    });
+                }
                 if let Some(c) = cond {
                     let _ = self.check_expr_decayed(c);
                     let mut body_non_null = BTreeSet::new();
@@ -3610,13 +3674,18 @@ impl<'a> Sema<'a> {
                 }
                 let after_cond_init = self.initialized_locals.clone();
                 self.loop_depth += 1;
-                self.break_stack.push(BreakTarget::Loop {
-                    breaks: None,
-                    continues: None,
-                });
+                if !cond_via_goto {
+                    self.break_stack.push(BreakTarget::Loop {
+                        breaks: None,
+                        continues: None,
+                        pure_writes,
+                    });
+                }
                 self.check_stmt(body, true);
                 let (break_inits, continue_inits) = match self.break_stack.pop() {
-                    Some(BreakTarget::Loop { breaks, continues }) => (breaks, continues),
+                    Some(BreakTarget::Loop {
+                        breaks, continues, ..
+                    }) => (breaks, continues),
                     _ => (None, None),
                 };
                 self.loop_depth -= 1;
@@ -3714,6 +3783,7 @@ impl<'a> Sema<'a> {
                 let _ = self.check_expr_decayed(e);
             }
             Stmt::Label(name, _, inner, _) => {
+                self.seen_label_in_fn = true;
                 let after_term = self.entering_after_terminated;
                 if let Some(mut edges) = self.label_goto_edges.get(name).cloned() {
                     if !after_term {
@@ -4424,12 +4494,15 @@ impl<'a> Sema<'a> {
                     && !self.poisoned_locals.contains(&sym_id)
                 {
                     let decl_span = sym.span.clone();
+                    let enclosing_loop_writes = self.break_stack.iter().any(|t| {
+                        matches!(t, BreakTarget::Loop { pure_writes, .. } if pure_writes.contains(&sym_id))
+                    });
+                    let can_reach_via_backedge =
+                        enclosing_loop_writes || (self.fn_has_goto && self.seen_label_in_fn);
                     let is_definite = !self.fn_pure_written_or_addr_taken.contains(&sym_id)
                         || (!self.written_locals.contains(&sym_id)
                             && !self.addr_taken_locals.contains(&sym_id)
-                            && self.loop_depth == 0
-                            && self.switch_depth == 0
-                            && !self.fn_has_goto_or_label);
+                            && !can_reach_via_backedge);
                     let mut diag = if is_definite || !self.config.standard.is_gnu() {
                         Diagnostic::user_source_with_span(
                             "E-CHECK-UNINIT-READ",
@@ -6543,6 +6616,9 @@ impl<'a> Sema<'a> {
         while let ExprKind::Paren(inner) = &c.kind {
             c = inner;
         }
+        if let Some(sym_id) = self.expr_symbols.get(c.expr_id).copied().flatten() {
+            return self.symbols[sym_id.0 as usize].is_noreturn;
+        }
         let is_builtin_noreturn = matches!(
             &c.kind,
             ExprKind::Ident(n)
@@ -6558,9 +6634,6 @@ impl<'a> Sema<'a> {
         );
         if is_builtin_noreturn {
             return true;
-        }
-        if let Some(sym_id) = self.expr_symbols.get(c.expr_id).copied().flatten() {
-            return self.symbols[sym_id.0 as usize].is_noreturn;
         }
         if let ExprKind::Ident(n) = &c.kind {
             if let Some(&sym_id) = self.sym_scopes.lookup(n) {
@@ -6696,23 +6769,345 @@ impl<'a> Sema<'a> {
         let mut scopes: ScopeStack<(u32, usize)> = ScopeStack::new();
         scopes.push();
         let mut pure_written = BTreeSet::new();
-        let mut has_goto_or_label = false;
-        Self::prescan_uninit_stmt(
-            body,
-            &mut scopes,
-            &mut pure_written,
-            &mut has_goto_or_label,
-            0,
-        );
+        let mut has_goto = false;
+        self.prescan_uninit_stmt(body, &mut scopes, &mut pure_written, &mut has_goto, 0);
         self.fn_pure_written_decls = pure_written;
-        self.fn_has_goto_or_label = has_goto_or_label;
+        self.fn_has_goto = has_goto;
+    }
+
+    fn collect_pure_written_syms_in_stmt(
+        &self,
+        stmt: &Stmt,
+        shadowed: &mut Vec<BTreeSet<String>>,
+        out: &mut BTreeSet<SymbolId>,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match stmt {
+            Stmt::Compound(items, _) => {
+                shadowed.push(BTreeSet::new());
+                let mut dead = false;
+                for item in items {
+                    match item {
+                        BlockItem::Decl(d) => {
+                            if !dead {
+                                self.collect_pure_written_syms_in_decl(d, shadowed, out, next);
+                            } else {
+                                self.record_shadowed_decl(d, shadowed);
+                            }
+                        }
+                        BlockItem::Stmt(s) => {
+                            if dead {
+                                if stmt_has_label_or_case(s) {
+                                    dead = false;
+                                } else {
+                                    continue;
+                                }
+                            }
+                            self.collect_pure_written_syms_in_stmt(s, shadowed, out, next);
+                            if self.stmt_ends_terminated(s) {
+                                dead = true;
+                            }
+                        }
+                        BlockItem::StaticAssert(_) => {}
+                    }
+                }
+                shadowed.pop();
+            }
+            Stmt::Decl(d) => self.collect_pure_written_syms_in_decl(d, shadowed, out, next),
+            Stmt::Expr(Some(e), _) | Stmt::Return(Some(e), _) | Stmt::GotoExpr(e, _) => {
+                self.collect_pure_written_syms_in_expr(e, shadowed, out, next);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.collect_pure_written_syms_in_expr(cond, shadowed, out, next);
+                match self.eval_const_bool(cond) {
+                    Some(true) => {
+                        self.collect_pure_written_syms_in_stmt(then_branch, shadowed, out, next);
+                        if let Some(el) = else_branch
+                            && stmt_has_label_or_case(el)
+                        {
+                            self.collect_pure_written_syms_in_stmt(el, shadowed, out, next);
+                        }
+                    }
+                    Some(false) => {
+                        if stmt_has_label_or_case(then_branch) {
+                            self.collect_pure_written_syms_in_stmt(
+                                then_branch,
+                                shadowed,
+                                out,
+                                next,
+                            );
+                        }
+                        if let Some(el) = else_branch {
+                            self.collect_pure_written_syms_in_stmt(el, shadowed, out, next);
+                        }
+                    }
+                    None => {
+                        self.collect_pure_written_syms_in_stmt(then_branch, shadowed, out, next);
+                        if let Some(el) = else_branch {
+                            self.collect_pure_written_syms_in_stmt(el, shadowed, out, next);
+                        }
+                    }
+                }
+            }
+            Stmt::Switch { cond, body, .. } => {
+                self.collect_pure_written_syms_in_expr(cond, shadowed, out, next);
+                self.collect_pure_written_syms_in_stmt(body, shadowed, out, next);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.collect_pure_written_syms_in_expr(cond, shadowed, out, next);
+                if self.eval_const_bool(cond) != Some(false) || stmt_has_label_or_case(body) {
+                    self.collect_pure_written_syms_in_stmt(body, shadowed, out, next);
+                }
+            }
+            Stmt::DoWhile { body, cond, .. } => {
+                self.collect_pure_written_syms_in_stmt(body, shadowed, out, next);
+                self.collect_pure_written_syms_in_expr(cond, shadowed, out, next);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                shadowed.push(BTreeSet::new());
+                if let Some(fi) = init {
+                    match &**fi {
+                        ForInit::Decl(d) => {
+                            self.collect_pure_written_syms_in_decl(d, shadowed, out, next);
+                        }
+                        ForInit::Expr(e) => {
+                            self.collect_pure_written_syms_in_expr(e, shadowed, out, next);
+                        }
+                    }
+                }
+                if let Some(c) = cond {
+                    self.collect_pure_written_syms_in_expr(c, shadowed, out, next);
+                }
+                let cond_false = cond
+                    .as_ref()
+                    .is_some_and(|c| self.eval_const_bool(c) == Some(false));
+                if !cond_false || stmt_has_label_or_case(body) {
+                    self.collect_pure_written_syms_in_stmt(body, shadowed, out, next);
+                    if let Some(st) = step {
+                        self.collect_pure_written_syms_in_expr(st, shadowed, out, next);
+                    }
+                }
+                shadowed.pop();
+            }
+            Stmt::Label(_, _, inner, _)
+            | Stmt::Case { stmt: inner, .. }
+            | Stmt::Default(inner, _) => {
+                self.collect_pure_written_syms_in_stmt(inner, shadowed, out, next);
+            }
+            Stmt::Asm(asm) => {
+                for op in &asm.outputs {
+                    if op.constraint.trim_start().starts_with('=') {
+                        self.record_pure_write_ident(&op.expr, shadowed, out);
+                    }
+                    self.collect_pure_written_syms_in_expr(&op.expr, shadowed, out, next);
+                }
+                for op in &asm.inputs {
+                    self.collect_pure_written_syms_in_expr(&op.expr, shadowed, out, next);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn record_shadowed_decl(&self, decl: &Declaration, shadowed: &mut [BTreeSet<String>]) {
+        let skip = decl
+            .specs
+            .storage
+            .iter()
+            .any(|sc| matches!(sc, StorageClass::Typedef | StorageClass::Extern));
+        if skip {
+            return;
+        }
+        if let Some(top) = shadowed.last_mut() {
+            for id_decl in &decl.declarators {
+                if let Some(name) = &id_decl.declarator.name {
+                    top.insert(name.clone());
+                }
+            }
+        }
+    }
+
+    fn collect_pure_written_syms_in_decl(
+        &self,
+        decl: &Declaration,
+        shadowed: &mut Vec<BTreeSet<String>>,
+        out: &mut BTreeSet<SymbolId>,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let skip = decl
+            .specs
+            .storage
+            .iter()
+            .any(|sc| matches!(sc, StorageClass::Typedef | StorageClass::Extern));
+        for id_decl in &decl.declarators {
+            if !skip
+                && let Some(name) = &id_decl.declarator.name
+                && let Some(top) = shadowed.last_mut()
+            {
+                top.insert(name.clone());
+            }
+            if let Some(init) = &id_decl.init {
+                self.collect_pure_written_syms_in_init(init, shadowed, out, depth + 1);
+            }
+        }
+    }
+
+    fn collect_pure_written_syms_in_init(
+        &self,
+        init: &Initializer,
+        shadowed: &mut Vec<BTreeSet<String>>,
+        out: &mut BTreeSet<SymbolId>,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        match init {
+            Initializer::Expr(e) => {
+                self.collect_pure_written_syms_in_expr(e, shadowed, out, depth + 1);
+            }
+            Initializer::List(items, _) => {
+                for item in items {
+                    self.collect_pure_written_syms_in_init(&item.init, shadowed, out, depth + 1);
+                }
+            }
+        }
+    }
+
+    fn record_pure_write_ident(
+        &self,
+        expr: &Expr,
+        shadowed: &[BTreeSet<String>],
+        out: &mut BTreeSet<SymbolId>,
+    ) {
+        let mut inner = expr;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        if let ExprKind::Ident(name) = &inner.kind
+            && !shadowed.iter().any(|s| s.contains(name))
+            && let Some(&sid) = self.sym_scopes.lookup(name)
+        {
+            out.insert(sid);
+        }
+    }
+
+    fn collect_pure_written_syms_in_expr(
+        &self,
+        expr: &Expr,
+        shadowed: &mut Vec<BTreeSet<String>>,
+        out: &mut BTreeSet<SymbolId>,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match &expr.kind {
+            ExprKind::SizeofExpr(_)
+            | ExprKind::SizeofType(_)
+            | ExprKind::AlignofExpr(_)
+            | ExprKind::AlignofType(_)
+            | ExprKind::TypesCompatibleP(_, _) => {}
+            ExprKind::Assign(AssignOp::Assign, lhs, rhs) => {
+                self.record_pure_write_ident(lhs, shadowed, out);
+                self.collect_pure_written_syms_in_expr(lhs, shadowed, out, next);
+                self.collect_pure_written_syms_in_expr(rhs, shadowed, out, next);
+            }
+            ExprKind::Unary(UnaryOp::AddrOf, sub) => {
+                self.record_pure_write_ident(sub, shadowed, out);
+                self.collect_pure_written_syms_in_expr(sub, shadowed, out, next);
+            }
+            ExprKind::Assign(_, lhs, rhs)
+            | ExprKind::Binary(_, lhs, rhs)
+            | ExprKind::Comma(lhs, rhs)
+            | ExprKind::Index(lhs, rhs) => {
+                self.collect_pure_written_syms_in_expr(lhs, shadowed, out, next);
+                self.collect_pure_written_syms_in_expr(rhs, shadowed, out, next);
+            }
+            ExprKind::Unary(_, sub)
+            | ExprKind::PostInc(sub)
+            | ExprKind::PostDec(sub)
+            | ExprKind::Paren(sub)
+            | ExprKind::Cast(_, sub)
+            | ExprKind::Member(sub, _)
+            | ExprKind::PtrMember(sub, _)
+            | ExprKind::VaArg(sub, _) => {
+                self.collect_pure_written_syms_in_expr(sub, shadowed, out, next);
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.collect_pure_written_syms_in_expr(cond, shadowed, out, next);
+                if let Some(t) = then_expr {
+                    self.collect_pure_written_syms_in_expr(t, shadowed, out, next);
+                }
+                self.collect_pure_written_syms_in_expr(else_expr, shadowed, out, next);
+            }
+            ExprKind::Call(callee, args) => {
+                self.collect_pure_written_syms_in_expr(callee, shadowed, out, next);
+                for a in args {
+                    self.collect_pure_written_syms_in_expr(a, shadowed, out, next);
+                }
+            }
+            ExprKind::Generic { assocs, .. } => {
+                for assoc in assocs {
+                    self.collect_pure_written_syms_in_expr(&assoc.expr, shadowed, out, next);
+                }
+            }
+            ExprKind::ChooseExpr(cond, a, b) => {
+                self.collect_pure_written_syms_in_expr(cond, shadowed, out, next);
+                self.collect_pure_written_syms_in_expr(a, shadowed, out, next);
+                self.collect_pure_written_syms_in_expr(b, shadowed, out, next);
+            }
+            ExprKind::CompoundLiteral(_, init) => {
+                self.collect_pure_written_syms_in_init(init, shadowed, out, next);
+            }
+            ExprKind::StmtExpr(items) => {
+                shadowed.push(BTreeSet::new());
+                for item in items {
+                    match item {
+                        BlockItem::Decl(d) => {
+                            self.collect_pure_written_syms_in_decl(d, shadowed, out, next);
+                        }
+                        BlockItem::Stmt(s) => {
+                            self.collect_pure_written_syms_in_stmt(s, shadowed, out, next);
+                        }
+                        BlockItem::StaticAssert(_) => {}
+                    }
+                }
+                shadowed.pop();
+            }
+            _ => {}
+        }
     }
 
     fn prescan_uninit_decl(
+        &self,
         decl: &Declaration,
         scopes: &mut ScopeStack<(u32, usize)>,
         out: &mut BTreeSet<(u32, usize)>,
-        has_goto_or_label: &mut bool,
+        has_goto: &mut bool,
         depth: usize,
     ) {
         if depth > MAX_SEMA_DEPTH {
@@ -6730,44 +7125,38 @@ impl<'a> Sema<'a> {
                 }
             }
             if let Some(init) = &id_decl.init {
-                Self::prescan_uninit_init(init, scopes, out, has_goto_or_label, depth + 1);
+                self.prescan_uninit_init(init, scopes, out, has_goto, depth + 1);
             }
         }
     }
 
     fn prescan_uninit_init(
+        &self,
         init: &Initializer,
         scopes: &mut ScopeStack<(u32, usize)>,
         out: &mut BTreeSet<(u32, usize)>,
-        has_goto_or_label: &mut bool,
+        has_goto: &mut bool,
         depth: usize,
     ) {
         if depth > MAX_SEMA_DEPTH {
             return;
         }
         match init {
-            Initializer::Expr(e) => {
-                Self::prescan_uninit_expr(e, scopes, out, has_goto_or_label, depth + 1)
-            }
+            Initializer::Expr(e) => self.prescan_uninit_expr(e, scopes, out, has_goto, depth + 1),
             Initializer::List(items, _) => {
                 for item in items {
-                    Self::prescan_uninit_init(
-                        &item.init,
-                        scopes,
-                        out,
-                        has_goto_or_label,
-                        depth + 1,
-                    );
+                    self.prescan_uninit_init(&item.init, scopes, out, has_goto, depth + 1);
                 }
             }
         }
     }
 
     fn prescan_uninit_stmt(
+        &self,
         stmt: &Stmt,
         scopes: &mut ScopeStack<(u32, usize)>,
         out: &mut BTreeSet<(u32, usize)>,
-        has_goto_or_label: &mut bool,
+        has_goto: &mut bool,
         depth: usize,
     ) {
         if depth > MAX_SEMA_DEPTH {
@@ -6777,22 +7166,46 @@ impl<'a> Sema<'a> {
         match stmt {
             Stmt::Compound(items, _) => {
                 scopes.push();
+                let mut dead = false;
                 for item in items {
                     match item {
                         BlockItem::Decl(d) => {
-                            Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next);
+                            if !dead {
+                                self.prescan_uninit_decl(d, scopes, out, has_goto, next);
+                            } else {
+                                let skip_scope = d.specs.storage.iter().any(|sc| {
+                                    matches!(sc, StorageClass::Typedef | StorageClass::Extern)
+                                });
+                                if !skip_scope {
+                                    for (idx, id_decl) in d.declarators.iter().enumerate() {
+                                        if let Some(name) = &id_decl.declarator.name {
+                                            scopes.define(name.clone(), (d.decl_id as u32, idx));
+                                        }
+                                    }
+                                }
+                            }
                         }
                         BlockItem::Stmt(s) => {
-                            Self::prescan_uninit_stmt(s, scopes, out, has_goto_or_label, next);
+                            if dead {
+                                if stmt_has_label_or_case(s) {
+                                    dead = false;
+                                } else {
+                                    continue;
+                                }
+                            }
+                            self.prescan_uninit_stmt(s, scopes, out, has_goto, next);
+                            if self.stmt_ends_terminated(s) {
+                                dead = true;
+                            }
                         }
                         BlockItem::StaticAssert(_) => {}
                     }
                 }
                 scopes.pop();
             }
-            Stmt::Decl(d) => Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next),
+            Stmt::Decl(d) => self.prescan_uninit_decl(d, scopes, out, has_goto, next),
             Stmt::Expr(Some(e), _) | Stmt::Return(Some(e), _) => {
-                Self::prescan_uninit_expr(e, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(e, scopes, out, has_goto, next);
             }
             Stmt::If {
                 cond,
@@ -6800,19 +7213,45 @@ impl<'a> Sema<'a> {
                 else_branch,
                 ..
             } => {
-                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
-                Self::prescan_uninit_stmt(then_branch, scopes, out, has_goto_or_label, next);
-                if let Some(el) = else_branch {
-                    Self::prescan_uninit_stmt(el, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(cond, scopes, out, has_goto, next);
+                match self.eval_const_bool(cond) {
+                    Some(true) => {
+                        self.prescan_uninit_stmt(then_branch, scopes, out, has_goto, next);
+                        if let Some(el) = else_branch
+                            && stmt_has_label_or_case(el)
+                        {
+                            self.prescan_uninit_stmt(el, scopes, out, has_goto, next);
+                        }
+                    }
+                    Some(false) => {
+                        if stmt_has_label_or_case(then_branch) {
+                            self.prescan_uninit_stmt(then_branch, scopes, out, has_goto, next);
+                        }
+                        if let Some(el) = else_branch {
+                            self.prescan_uninit_stmt(el, scopes, out, has_goto, next);
+                        }
+                    }
+                    None => {
+                        self.prescan_uninit_stmt(then_branch, scopes, out, has_goto, next);
+                        if let Some(el) = else_branch {
+                            self.prescan_uninit_stmt(el, scopes, out, has_goto, next);
+                        }
+                    }
                 }
             }
-            Stmt::Switch { cond, body, .. } | Stmt::While { cond, body, .. } => {
-                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
-                Self::prescan_uninit_stmt(body, scopes, out, has_goto_or_label, next);
+            Stmt::Switch { cond, body, .. } => {
+                self.prescan_uninit_expr(cond, scopes, out, has_goto, next);
+                self.prescan_uninit_stmt(body, scopes, out, has_goto, next);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.prescan_uninit_expr(cond, scopes, out, has_goto, next);
+                if self.eval_const_bool(cond) != Some(false) || stmt_has_label_or_case(body) {
+                    self.prescan_uninit_stmt(body, scopes, out, has_goto, next);
+                }
             }
             Stmt::DoWhile { body, cond, .. } => {
-                Self::prescan_uninit_stmt(body, scopes, out, has_goto_or_label, next);
-                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_stmt(body, scopes, out, has_goto, next);
+                self.prescan_uninit_expr(cond, scopes, out, has_goto, next);
             }
             Stmt::For {
                 init,
@@ -6825,35 +7264,39 @@ impl<'a> Sema<'a> {
                 if let Some(fi) = init {
                     match &**fi {
                         ForInit::Decl(d) => {
-                            Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next);
+                            self.prescan_uninit_decl(d, scopes, out, has_goto, next);
                         }
                         ForInit::Expr(e) => {
-                            Self::prescan_uninit_expr(e, scopes, out, has_goto_or_label, next);
+                            self.prescan_uninit_expr(e, scopes, out, has_goto, next);
                         }
                     }
                 }
                 if let Some(c) = cond {
-                    Self::prescan_uninit_expr(c, scopes, out, has_goto_or_label, next);
+                    self.prescan_uninit_expr(c, scopes, out, has_goto, next);
                 }
-                if let Some(st) = step {
-                    Self::prescan_uninit_expr(st, scopes, out, has_goto_or_label, next);
+                let cond_false = cond
+                    .as_ref()
+                    .is_some_and(|c| self.eval_const_bool(c) == Some(false));
+                if !cond_false || stmt_has_label_or_case(body) {
+                    if let Some(st) = step {
+                        self.prescan_uninit_expr(st, scopes, out, has_goto, next);
+                    }
+                    self.prescan_uninit_stmt(body, scopes, out, has_goto, next);
                 }
-                Self::prescan_uninit_stmt(body, scopes, out, has_goto_or_label, next);
                 scopes.pop();
             }
             Stmt::Label(_, _, inner, _) => {
-                *has_goto_or_label = true;
-                Self::prescan_uninit_stmt(inner, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_stmt(inner, scopes, out, has_goto, next);
             }
             Stmt::Goto(..) | Stmt::GotoExpr(..) => {
-                *has_goto_or_label = true;
+                *has_goto = true;
             }
             Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
-                Self::prescan_uninit_stmt(inner, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_stmt(inner, scopes, out, has_goto, next);
             }
             Stmt::Asm(asm) => {
                 if asm.is_goto {
-                    *has_goto_or_label = true;
+                    *has_goto = true;
                 }
                 for op in &asm.outputs {
                     if op.constraint.trim_start().starts_with('=') {
@@ -6867,10 +7310,10 @@ impl<'a> Sema<'a> {
                             }
                         }
                     }
-                    Self::prescan_uninit_expr(&op.expr, scopes, out, has_goto_or_label, next);
+                    self.prescan_uninit_expr(&op.expr, scopes, out, has_goto, next);
                 }
                 for op in &asm.inputs {
-                    Self::prescan_uninit_expr(&op.expr, scopes, out, has_goto_or_label, next);
+                    self.prescan_uninit_expr(&op.expr, scopes, out, has_goto, next);
                 }
             }
             _ => {}
@@ -6878,10 +7321,11 @@ impl<'a> Sema<'a> {
     }
 
     fn prescan_uninit_expr(
+        &self,
         expr: &Expr,
         scopes: &mut ScopeStack<(u32, usize)>,
         out: &mut BTreeSet<(u32, usize)>,
-        has_goto_or_label: &mut bool,
+        has_goto: &mut bool,
         depth: usize,
     ) {
         if depth > MAX_SEMA_DEPTH {
@@ -6904,15 +7348,15 @@ impl<'a> Sema<'a> {
                         out.insert(key);
                     }
                 }
-                Self::prescan_uninit_expr(lhs, scopes, out, has_goto_or_label, next);
-                Self::prescan_uninit_expr(rhs, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(lhs, scopes, out, has_goto, next);
+                self.prescan_uninit_expr(rhs, scopes, out, has_goto, next);
             }
             ExprKind::Assign(_, lhs, rhs)
             | ExprKind::Binary(_, lhs, rhs)
             | ExprKind::Comma(lhs, rhs)
             | ExprKind::Index(lhs, rhs) => {
-                Self::prescan_uninit_expr(lhs, scopes, out, has_goto_or_label, next);
-                Self::prescan_uninit_expr(rhs, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(lhs, scopes, out, has_goto, next);
+                self.prescan_uninit_expr(rhs, scopes, out, has_goto, next);
             }
             ExprKind::Unary(UnaryOp::AddrOf, sub) => {
                 let mut inner = sub.as_ref();
@@ -6924,7 +7368,7 @@ impl<'a> Sema<'a> {
                         out.insert(key);
                     }
                 }
-                Self::prescan_uninit_expr(sub, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(sub, scopes, out, has_goto, next);
             }
             ExprKind::Unary(_, sub)
             | ExprKind::PostInc(sub)
@@ -6934,47 +7378,47 @@ impl<'a> Sema<'a> {
             | ExprKind::Member(sub, _)
             | ExprKind::PtrMember(sub, _)
             | ExprKind::VaArg(sub, _) => {
-                Self::prescan_uninit_expr(sub, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(sub, scopes, out, has_goto, next);
             }
             ExprKind::Conditional {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(cond, scopes, out, has_goto, next);
                 if let Some(t) = then_expr {
-                    Self::prescan_uninit_expr(t, scopes, out, has_goto_or_label, next);
+                    self.prescan_uninit_expr(t, scopes, out, has_goto, next);
                 }
-                Self::prescan_uninit_expr(else_expr, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(else_expr, scopes, out, has_goto, next);
             }
             ExprKind::Call(callee, args) => {
-                Self::prescan_uninit_expr(callee, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(callee, scopes, out, has_goto, next);
                 for a in args {
-                    Self::prescan_uninit_expr(a, scopes, out, has_goto_or_label, next);
+                    self.prescan_uninit_expr(a, scopes, out, has_goto, next);
                 }
             }
             ExprKind::Generic { assocs, .. } => {
                 for assoc in assocs {
-                    Self::prescan_uninit_expr(&assoc.expr, scopes, out, has_goto_or_label, next);
+                    self.prescan_uninit_expr(&assoc.expr, scopes, out, has_goto, next);
                 }
             }
             ExprKind::ChooseExpr(cond, a, b) => {
-                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
-                Self::prescan_uninit_expr(a, scopes, out, has_goto_or_label, next);
-                Self::prescan_uninit_expr(b, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_expr(cond, scopes, out, has_goto, next);
+                self.prescan_uninit_expr(a, scopes, out, has_goto, next);
+                self.prescan_uninit_expr(b, scopes, out, has_goto, next);
             }
             ExprKind::CompoundLiteral(_, init) => {
-                Self::prescan_uninit_init(init, scopes, out, has_goto_or_label, next);
+                self.prescan_uninit_init(init, scopes, out, has_goto, next);
             }
             ExprKind::StmtExpr(items) => {
                 scopes.push();
                 for item in items {
                     match item {
                         BlockItem::Decl(d) => {
-                            Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next);
+                            self.prescan_uninit_decl(d, scopes, out, has_goto, next);
                         }
                         BlockItem::Stmt(s) => {
-                            Self::prescan_uninit_stmt(s, scopes, out, has_goto_or_label, next);
+                            self.prescan_uninit_stmt(s, scopes, out, has_goto, next);
                         }
                         BlockItem::StaticAssert(_) => {}
                     }
@@ -7351,9 +7795,37 @@ fn stmt_has_continue(stmt: &Stmt) -> bool {
     }
 }
 
+fn stmt_has_label_or_case(stmt: &Stmt) -> bool {
+    fn inner(stmt: &Stmt, depth: usize) -> bool {
+        if depth > MAX_SEMA_DEPTH {
+            return false;
+        }
+        let next = depth + 1;
+        match stmt {
+            Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..) => true,
+            Stmt::Compound(items, _) => items.iter().any(|item| match item {
+                BlockItem::Stmt(s) => inner(s, next),
+                _ => false,
+            }),
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => inner(then_branch, next) || else_branch.as_deref().is_some_and(|e| inner(e, next)),
+            Stmt::Switch { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::For { body, .. } => inner(body, next),
+            _ => false,
+        }
+    }
+    inner(stmt, 0)
+}
+
 fn stmt_has_goto(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Goto(..) | Stmt::GotoExpr(..) => true,
+        Stmt::Asm(asm) if asm.is_goto => true,
         Stmt::Compound(items, _) => items.iter().any(|item| match item {
             BlockItem::Stmt(s) => stmt_has_goto(s),
             _ => false,

@@ -2656,3 +2656,97 @@ fn test_v2_3a3_14_definite_vs_maybe_uninit_policy() {
         );
     }
 }
+
+#[test]
+fn test_v2_3a3_26_asm_goto_missing_return() {
+    let cases = [
+        (
+            "for_inf_asm_goto",
+            r#"int f(void) { for (;;) { __asm__ goto ("" : : : : done); } done: ; }"#,
+        ),
+        (
+            "do_while_0_asm_goto",
+            r#"int g(void) { do { __asm__ goto ("" : : : : done); return 1; } while (0); done: ; }"#,
+        ),
+    ];
+    for (name, src) in cases {
+        let res = check_src(src, CStandard::Gnu11);
+        assert!(
+            error_codes(&res).contains(&"E-CHECK-MISSING-RETURN"),
+            "{name} must emit E-CHECK-MISSING-RETURN, got errors={:?} warns={:?}",
+            error_codes(&res),
+            warning_codes(&res)
+        );
+    }
+}
+
+#[test]
+fn test_v2_3a3_27_definite_vs_maybe_uninit_soundness() {
+    let definite_counterexamples = [
+        (
+            "dead if(0) write + label",
+            "int f(void) { int x; if (0) x = 1; label: ; return x; }",
+        ),
+        (
+            "if(1) return before label write",
+            "int f(void) { int x; if (1) return x; label: x = 1; return x; }",
+        ),
+        (
+            "switch case return before default write",
+            "int f(int n) { int x; switch (n) { case 0: return x; default: x = 1; return x; } }",
+        ),
+        (
+            "for loop return before post-loop write",
+            "int g(void) { int x; for (int i = 0; i < 1; i++) return x; x = 1; return x; }",
+        ),
+        (
+            "while cond read before body write without goto",
+            "int h(void) { int x; while (x) { x = 1; } return x; }",
+        ),
+    ];
+    for (label, src) in definite_counterexamples {
+        let gnu11 = check_src(src, CStandard::Gnu11);
+        assert!(
+            error_codes(&gnu11).contains(&"E-CHECK-UNINIT-READ"),
+            "counterexample `{label}` under Gnu11 must emit hard error E-CHECK-UNINIT-READ, got errors={:?} warns={:?}",
+            error_codes(&gnu11),
+            warning_codes(&gnu11)
+        );
+    }
+
+    let genuine_maybe = [
+        (
+            "tr.c loop backedge",
+            "int f(int n) { int x; for (int i = 0; i < n; i++) { if (i > 0) return x; x = i; } return 0; }",
+        ),
+        (
+            "aio.c conditional write",
+            "int f(int c) { int err; if (c) { err = 1; goto out; } out: return err; }",
+        ),
+        (
+            "expm1.c branch",
+            "int f(int k) { int y; if (k) y = 2; if (k) return y; return 0; }",
+        ),
+        (
+            "busybox less.c goto into while body",
+            "int f(int n) { int s; goto start; while (s == 0) { n--; start: s = (n <= 0); } return n; }",
+        ),
+    ];
+    for (label, src) in genuine_maybe {
+        let c11 = check_src(src, CStandard::C11);
+        assert!(
+            error_codes(&c11).contains(&"E-CHECK-UNINIT-READ"),
+            "`{label}` under C11 must emit E-CHECK-UNINIT-READ, got errors={:?} warns={:?}",
+            error_codes(&c11),
+            warning_codes(&c11)
+        );
+        let gnu11 = check_src(src, CStandard::Gnu11);
+        assert!(
+            !error_codes(&gnu11).contains(&"E-CHECK-UNINIT-READ")
+                && warning_codes(&gnu11).contains(&"W-CHECK-MAYBE-UNINIT"),
+            "`{label}` under Gnu11 must emit W-CHECK-MAYBE-UNINIT only, got errors={:?} warns={:?}",
+            error_codes(&gnu11),
+            warning_codes(&gnu11)
+        );
+    }
+}

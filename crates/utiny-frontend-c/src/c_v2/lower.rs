@@ -462,7 +462,7 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn va_list_decays_to_ptr(&self) -> bool {
-        self.config.target.is_linux() && self.config.target.arch == "x86_64"
+        self.config.target.cc_id.as_str() == "sysv64"
     }
 
     fn lower_func_sig_with_c(
@@ -1305,12 +1305,31 @@ impl<'a> ModuleLowerer<'a> {
                         i += 1;
                     }
                 }
-                self.finalize_global_array_slots(elem, elem_ssa, slot_tys, slots)
+                match self.finalize_global_array_slots(elem, elem_ssa, slot_tys, slots) {
+                    Some(res) => res,
+                    None => {
+                        let total = n.saturating_mul(self.c_sizeof(elem) as usize);
+                        let mut buf = vec![0u8; total];
+                        let mut relocs: BTreeMap<usize, GlobalInit> = BTreeMap::new();
+                        self.fill_global_array_bytes(
+                            elem,
+                            Some(n as u64),
+                            0,
+                            init,
+                            &mut buf,
+                            &mut relocs,
+                        );
+                        self.finalize_global_bytes_with_relocs(buf, relocs)
+                    }
+                }
             }
             (CTypeKind::Record(rid), Initializer::List(items, _)) => {
                 let rec = self.checked.types.record(rid).clone();
                 if let Some(SsaType::Struct { fields, .. }) = self.type_cache.get(ssa_ty).cloned() {
-                    if fields.len() == rec.fields.len() {
+                    if fields.len() == rec.fields.len()
+                        && rec.kind != RecordKind::Union
+                        && !rec.fields.iter().any(|f| f.bit_width.is_some())
+                    {
                         let mut slot_inits: Vec<GlobalInit> =
                             vec![GlobalInit::ZeroInit; fields.len()];
                         let mut slot_tys: Vec<SsaTypeId> = fields.clone();
@@ -1363,12 +1382,14 @@ impl<'a> ModuleLowerer<'a> {
                             }
                             cursor += 1;
                         }
-                        return self.finalize_global_record_slots(
+                        if let Some(res) = self.finalize_global_record_slots(
                             &rec, ssa_ty, &fields, slot_tys, slot_inits,
-                        );
+                        ) {
+                            return res;
+                        }
                     }
                 }
-                // P0 #11: fallback byte buffer for unions/bitfields/packed records WITH pointer reloc tracking.
+                // Fallback byte buffer for unions/bitfields/packed/overlapping records WITH pointer reloc tracking.
                 let mut buf = vec![0u8; rec.size as usize];
                 let mut relocs: BTreeMap<usize, GlobalInit> = BTreeMap::new();
                 self.fill_global_record_bytes(rid, 0, items, &mut buf, &mut relocs);
@@ -1440,8 +1461,8 @@ impl<'a> ModuleLowerer<'a> {
         elem: CTypeId,
         elem_ssa: SsaTypeId,
         mut slot_tys: Vec<SsaTypeId>,
-        slots: Vec<GlobalInit>,
-    ) -> (SsaTypeId, GlobalInit) {
+        mut slots: Vec<GlobalInit>,
+    ) -> Option<(SsaTypeId, GlobalInit)> {
         if elem_ssa == SsaTypeTable::I8
             && slot_tys.iter().all(|&t| t == elem_ssa)
             && slots
@@ -1459,19 +1480,25 @@ impl<'a> ModuleLowerer<'a> {
                 elem: SsaTypeTable::I8,
                 len: bytes.len() as u64,
             });
-            return (ty, GlobalInit::Bytes(bytes));
+            return Some((ty, GlobalInit::Bytes(bytes)));
         }
         if slot_tys.iter().all(|&t| t == elem_ssa) {
             let ty = self.intern_type(SsaType::Array {
                 elem: elem_ssa,
                 len: slots.len() as u64,
             });
-            return (ty, GlobalInit::Aggregate(slots));
+            return Some((ty, GlobalInit::Aggregate(slots)));
         }
+        let elem_sz = self.c_sizeof(elem);
         let mut non_zero_ty: Option<SsaTypeId> = None;
         let mut uniform_non_zero = true;
         for (&st, si) in slot_tys.iter().zip(slots.iter()) {
             if !matches!(si, GlobalInit::ZeroInit) {
+                if let Some(sz) = self.type_cache.size_of(&self.config.target, st)
+                    && sz > elem_sz
+                {
+                    return None;
+                }
                 match non_zero_ty {
                     None => non_zero_ty = Some(st),
                     Some(prev) if prev != st => {
@@ -1482,7 +1509,6 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
         }
-        let elem_sz = self.c_sizeof(elem);
         if uniform_non_zero {
             if let Some(eff_ty) = non_zero_ty {
                 if self.type_cache.size_of(&self.config.target, eff_ty) == Some(elem_sz) {
@@ -1490,16 +1516,34 @@ impl<'a> ModuleLowerer<'a> {
                         elem: eff_ty,
                         len: slots.len() as u64,
                     });
-                    return (ty, GlobalInit::Aggregate(slots));
+                    return Some((ty, GlobalInit::Aggregate(slots)));
                 }
             }
         }
-        for (st, si) in slot_tys.iter_mut().zip(slots.iter()) {
+        for (st, si) in slot_tys.iter_mut().zip(slots.iter_mut()) {
             if matches!(si, GlobalInit::ZeroInit) {
                 *st = self.intern_type(SsaType::Array {
                     elem: SsaTypeTable::I8,
                     len: elem_sz,
                 });
+            } else if let Some(sz) = self.type_cache.size_of(&self.config.target, *st) {
+                if sz > elem_sz {
+                    return None;
+                }
+                if sz < elem_sz {
+                    let pad_ty = self.intern_type(SsaType::Array {
+                        elem: SsaTypeTable::I8,
+                        len: elem_sz - sz,
+                    });
+                    let orig_ty = *st;
+                    let orig_init = std::mem::replace(si, GlobalInit::ZeroInit);
+                    *st = self.intern_type(SsaType::Struct {
+                        name: None,
+                        fields: vec![orig_ty, pad_ty],
+                        packed: true,
+                    });
+                    *si = GlobalInit::Aggregate(vec![orig_init, GlobalInit::ZeroInit]);
+                }
             }
         }
         let ty = self.intern_type(SsaType::Struct {
@@ -1507,7 +1551,7 @@ impl<'a> ModuleLowerer<'a> {
             fields: slot_tys,
             packed: true,
         });
-        (ty, GlobalInit::Aggregate(slots))
+        Some((ty, GlobalInit::Aggregate(slots)))
     }
 
     fn finalize_global_record_slots(
@@ -1517,15 +1561,19 @@ impl<'a> ModuleLowerer<'a> {
         orig_fields: &[SsaTypeId],
         slot_tys: Vec<SsaTypeId>,
         slot_inits: Vec<GlobalInit>,
-    ) -> (SsaTypeId, GlobalInit) {
+    ) -> Option<(SsaTypeId, GlobalInit)> {
         if slot_tys == orig_fields {
-            return (ssa_ty, GlobalInit::Aggregate(slot_inits));
+            return Some((ssa_ty, GlobalInit::Aggregate(slot_inits)));
         }
+        let total_sz = rec.size as usize;
         let mut packed_fields = Vec::new();
         let mut packed_inits = Vec::new();
         let mut cur_off = 0usize;
         for (pos, (ft, fi)) in slot_tys.into_iter().zip(slot_inits).enumerate() {
             let foff = rec.fields[pos].byte_offset as usize;
+            if foff < cur_off {
+                return None;
+            }
             if foff > cur_off {
                 let pad_ty = self.intern_type(SsaType::Array {
                     elem: SsaTypeTable::I8,
@@ -1535,25 +1583,40 @@ impl<'a> ModuleLowerer<'a> {
                 packed_inits.push(GlobalInit::ZeroInit);
                 cur_off = foff;
             }
-            let f_sz = self
-                .type_cache
-                .size_of(&self.config.target, ft)
-                .unwrap_or_else(|| self.c_sizeof(rec.fields[pos].ty));
-            let eff_ft = if matches!(fi, GlobalInit::ZeroInit)
-                && self.type_cache.size_of(&self.config.target, ft) != Some(f_sz)
+            let expected_sz = self.c_sizeof(rec.fields[pos].ty);
+            if foff.saturating_add(expected_sz as usize) > total_sz {
+                return None;
+            }
+            let lowered_sz = self.type_cache.size_of(&self.config.target, ft);
+            if let Some(lsz) = lowered_sz
+                && lsz > expected_sz
             {
-                self.intern_type(SsaType::Array {
+                return None;
+            }
+            if matches!(fi, GlobalInit::ZeroInit) {
+                let zero_ty = self.intern_type(SsaType::Array {
                     elem: SsaTypeTable::I8,
-                    len: f_sz,
-                })
+                    len: expected_sz,
+                });
+                packed_fields.push(zero_ty);
+                packed_inits.push(GlobalInit::ZeroInit);
+                cur_off += expected_sz as usize;
             } else {
-                ft
-            };
-            packed_fields.push(eff_ft);
-            packed_inits.push(fi);
-            cur_off += f_sz as usize;
+                let actual_sz = lowered_sz.unwrap_or(expected_sz);
+                packed_fields.push(ft);
+                packed_inits.push(fi);
+                cur_off += actual_sz as usize;
+                if actual_sz < expected_sz {
+                    let pad_ty = self.intern_type(SsaType::Array {
+                        elem: SsaTypeTable::I8,
+                        len: expected_sz - actual_sz,
+                    });
+                    packed_fields.push(pad_ty);
+                    packed_inits.push(GlobalInit::ZeroInit);
+                    cur_off += (expected_sz - actual_sz) as usize;
+                }
+            }
         }
-        let total_sz = rec.size as usize;
         if cur_off < total_sz {
             let pad_ty = self.intern_type(SsaType::Array {
                 elem: SsaTypeTable::I8,
@@ -1567,7 +1630,7 @@ impl<'a> ModuleLowerer<'a> {
             fields: packed_fields,
             packed: true,
         });
-        (packed_ty, GlobalInit::Aggregate(packed_inits))
+        Some((packed_ty, GlobalInit::Aggregate(packed_inits)))
     }
 
     fn apply_global_designators(
@@ -1707,6 +1770,7 @@ impl<'a> ModuleLowerer<'a> {
                     self.checked.types.get(elem).kind,
                     CTypeKind::Array { .. } | CTypeKind::Record(_)
                 );
+                let start_idx = *idx;
                 let mut slots = vec![GlobalInit::ZeroInit; n];
                 let mut slot_tys = vec![elem_ssa; n];
                 for k in 0..n {
@@ -1724,12 +1788,38 @@ impl<'a> ModuleLowerer<'a> {
                     slot_tys[k] = st;
                     slots[k] = si;
                 }
-                self.finalize_global_array_slots(elem, elem_ssa, slot_tys, slots)
+                match self.finalize_global_array_slots(elem, elem_ssa, slot_tys, slots) {
+                    Some(res) => res,
+                    None => {
+                        let total = n.saturating_mul(self.c_sizeof(elem) as usize);
+                        let mut buf = vec![0u8; total];
+                        let mut relocs: BTreeMap<usize, GlobalInit> = BTreeMap::new();
+                        if start_idx < *idx {
+                            let list = Initializer::List(
+                                items[start_idx..*idx].to_vec(),
+                                items[start_idx].span.clone(),
+                            );
+                            self.fill_global_array_bytes(
+                                elem,
+                                Some(n as u64),
+                                0,
+                                &list,
+                                &mut buf,
+                                &mut relocs,
+                            );
+                        }
+                        self.finalize_global_bytes_with_relocs(buf, relocs)
+                    }
+                }
             }
             CTypeKind::Record(rid) => {
                 let rec = self.checked.types.record(rid).clone();
                 if let Some(SsaType::Struct { fields, .. }) = self.type_cache.get(ssa_ty).cloned() {
-                    if fields.len() == rec.fields.len() {
+                    if fields.len() == rec.fields.len()
+                        && rec.kind != RecordKind::Union
+                        && !rec.fields.iter().any(|f| f.bit_width.is_some())
+                    {
+                        let start_idx = *idx;
                         let mut slots = vec![GlobalInit::ZeroInit; fields.len()];
                         let mut slot_tys = fields.clone();
                         for (pos, f) in rec.fields.iter().enumerate() {
@@ -1753,8 +1843,21 @@ impl<'a> ModuleLowerer<'a> {
                             slot_tys[pos] = ft;
                             slots[pos] = fi;
                         }
-                        return self
-                            .finalize_global_record_slots(&rec, ssa_ty, &fields, slot_tys, slots);
+                        if let Some(res) = self
+                            .finalize_global_record_slots(&rec, ssa_ty, &fields, slot_tys, slots)
+                        {
+                            return res;
+                        }
+                        let mut buf = vec![0u8; rec.size as usize];
+                        let mut relocs: BTreeMap<usize, GlobalInit> = BTreeMap::new();
+                        self.fill_global_record_bytes(
+                            rid,
+                            0,
+                            &items[start_idx..*idx],
+                            &mut buf,
+                            &mut relocs,
+                        );
+                        return self.finalize_global_bytes_with_relocs(buf, relocs);
                     }
                 }
                 let res = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init);
@@ -1769,6 +1872,185 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn fill_global_designator_bytes(
+        &mut self,
+        c_ty: CTypeId,
+        off: usize,
+        desigs: &[Designator],
+        init: &Initializer,
+        buf: &mut [u8],
+        relocs: &mut BTreeMap<usize, GlobalInit>,
+    ) {
+        let Some((first, rest)) = desigs.split_first() else {
+            self.fill_global_value_bytes(c_ty, off, init, buf, relocs);
+            return;
+        };
+        match (self.checked.types.get(c_ty).kind.clone(), first) {
+            (CTypeKind::Record(rid), Designator::Field(fname, _)) => {
+                let rec = self.checked.types.record(rid).clone();
+                if let Some(f) = rec
+                    .fields
+                    .iter()
+                    .find(|f| f.name.as_deref() == Some(fname.as_str()))
+                    .cloned()
+                {
+                    let foff = off + f.byte_offset as usize;
+                    if rest.is_empty() {
+                        self.fill_global_field_bytes(&f, foff, init, buf, relocs);
+                    } else {
+                        self.fill_global_designator_bytes(f.ty, foff, rest, init, buf, relocs);
+                    }
+                }
+            }
+            (CTypeKind::Array { elem, len }, Designator::Index(idx_e, _)) => {
+                let elem_sz = self.c_sizeof(elem) as usize;
+                let idx = self
+                    .eval_const_expr(idx_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                if elem_sz > 0 && len.is_none_or(|l| (idx as u64) < l) {
+                    let eoff = off + idx.saturating_mul(elem_sz);
+                    if eoff < buf.len() {
+                        self.fill_global_designator_bytes(elem, eoff, rest, init, buf, relocs);
+                    }
+                }
+            }
+            (CTypeKind::Array { elem, len }, Designator::IndexRange(lo_e, hi_e, _)) => {
+                let elem_sz = self.c_sizeof(elem) as usize;
+                let lo = self
+                    .eval_const_expr(lo_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let hi = self
+                    .eval_const_expr(hi_e)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(lo as u64) as usize;
+                let max_k = len.map(|l| l as usize).unwrap_or(hi.saturating_add(1));
+                if elem_sz > 0 {
+                    for k in lo..=hi.min(max_k.saturating_sub(1)) {
+                        let eoff = off + k.saturating_mul(elem_sz);
+                        if eoff >= buf.len() {
+                            break;
+                        }
+                        self.fill_global_designator_bytes(elem, eoff, rest, init, buf, relocs);
+                    }
+                }
+            }
+            _ => self.fill_global_value_bytes(c_ty, off, init, buf, relocs),
+        }
+    }
+
+    fn fill_global_field_bytes(
+        &mut self,
+        f: &crate::c_v2::types::FieldInfo,
+        off: usize,
+        init: &Initializer,
+        buf: &mut [u8],
+        relocs: &mut BTreeMap<usize, GlobalInit>,
+    ) {
+        let big_endian = self.config.target.endianness == "big";
+        let ptr_w = usize::from(self.config.target.pointer_width).max(4);
+        if let Some(bw) = f.bit_width {
+            if let Initializer::Expr(e) = init {
+                if let Some(cv) = self.eval_const_expr(e) {
+                    let bit_off = f.bit_offset.unwrap_or(0) as usize;
+                    let byte_start = off + bit_off / 8;
+                    let byte_end = off + (bit_off + bw as usize).div_ceil(8);
+                    relocs.retain(|&roff, _| roff + ptr_w <= byte_start || byte_end <= roff);
+                    write_bitfield_const(
+                        buf,
+                        off,
+                        f.bit_offset.unwrap_or(0),
+                        bw,
+                        cv.as_u128().unwrap_or(0),
+                        big_endian,
+                    );
+                }
+            }
+        } else {
+            self.fill_global_value_bytes(f.ty, off, init, buf, relocs);
+        }
+    }
+
+    fn fill_global_value_bytes(
+        &mut self,
+        c_ty: CTypeId,
+        off: usize,
+        init: &Initializer,
+        buf: &mut [u8],
+        relocs: &mut BTreeMap<usize, GlobalInit>,
+    ) {
+        let big_endian = self.config.target.endianness == "big";
+        let ptr_w = usize::from(self.config.target.pointer_width).max(4);
+        let kind = self.checked.types.get(c_ty).kind.clone();
+        match (kind, init) {
+            (CTypeKind::Ptr(_), Initializer::Expr(e)) => {
+                let gi = self.lower_global_ptr_init(e);
+                // Clear overlapping relocs (e.g. union overwriting another pointer).
+                relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
+                if matches!(
+                    gi,
+                    GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
+                ) {
+                    relocs.insert(off, gi);
+                } else if let Some(cv) = self.eval_const_expr(e) {
+                    write_scalar_const_bytes(
+                        buf,
+                        off,
+                        ptr_w,
+                        c_ty,
+                        cv,
+                        &self.checked.types,
+                        big_endian,
+                    );
+                }
+            }
+            (CTypeKind::Record(sub_rid), Initializer::List(sub_items, _)) => {
+                self.fill_global_record_bytes(sub_rid, off, sub_items, buf, relocs);
+            }
+            (CTypeKind::Array { elem, len }, sub_init) => {
+                self.fill_global_array_bytes(elem, len, off, sub_init, buf, relocs);
+            }
+            (CTypeKind::LongDouble, Initializer::Expr(e)) if self.uses_f80() => {
+                let sz = self.c_sizeof(c_ty) as usize;
+                let end = (off + sz).min(buf.len());
+                relocs.retain(|&roff, _| roff + ptr_w <= off || end <= roff);
+                if off < end {
+                    buf[off..end].fill(0);
+                }
+                if let Some(bits) = self.eval_f80_bits(e) {
+                    let copy = sz.min(10).min(end.saturating_sub(off));
+                    if copy > 0 {
+                        let le = bits.to_le_bytes();
+                        if big_endian {
+                            for i in 0..copy {
+                                buf[off + i] = le[9 - i];
+                            }
+                        } else {
+                            buf[off..off + copy].copy_from_slice(&le[..copy]);
+                        }
+                    }
+                }
+            }
+            (_, Initializer::Expr(e)) => {
+                if let Some(cv) = self.eval_const_expr(e) {
+                    let sz = self.c_sizeof(c_ty) as usize;
+                    relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
+                    write_scalar_const_bytes(
+                        buf,
+                        off,
+                        sz,
+                        c_ty,
+                        cv,
+                        &self.checked.types,
+                        big_endian,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn fill_global_record_bytes(
         &mut self,
         rid: RecordId,
@@ -1778,8 +2060,6 @@ impl<'a> ModuleLowerer<'a> {
         relocs: &mut BTreeMap<usize, GlobalInit>,
     ) {
         let rec = self.checked.types.record(rid).clone();
-        let big_endian = self.config.target.endianness == "big";
-        let ptr_w = usize::from(self.config.target.pointer_width).max(4);
         let mut cursor = 0usize;
         for item in items {
             if let Some(Designator::Field(fname, _)) = item.designators.first() {
@@ -1793,78 +2073,17 @@ impl<'a> ModuleLowerer<'a> {
             }
             if let Some(f) = rec.fields.get(cursor) {
                 let off = base_off + f.byte_offset as usize;
-                let f_kind = self.checked.types.get(f.ty).kind.clone();
-                if let Some(bw) = f.bit_width {
-                    if let Initializer::Expr(e) = &item.init {
-                        if let Some(cv) = self.eval_const_expr(e) {
-                            write_bitfield_const(
-                                buf,
-                                off,
-                                f.bit_offset.unwrap_or(0),
-                                bw,
-                                cv.as_u128().unwrap_or(0),
-                                big_endian,
-                            );
-                        }
-                    }
-                } else if matches!(f_kind, CTypeKind::Ptr(_)) {
-                    if let Initializer::Expr(e) = &item.init {
-                        let gi = self.lower_global_ptr_init(e);
-                        // Clear overlapping relocs (e.g. union overwriting another pointer).
-                        relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
-                        if matches!(
-                            gi,
-                            GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
-                        ) {
-                            relocs.insert(off, gi);
-                        } else if let Some(cv) = self.eval_const_expr(e) {
-                            write_scalar_const_bytes(
-                                buf,
-                                off,
-                                ptr_w,
-                                f.ty,
-                                cv,
-                                &self.checked.types,
-                                big_endian,
-                            );
-                        }
-                    }
-                } else if let (CTypeKind::Record(sub_rid), Initializer::List(sub_items, _)) =
-                    (f_kind.clone(), &item.init)
-                {
-                    self.fill_global_record_bytes(sub_rid, off, sub_items, buf, relocs);
-                } else if let CTypeKind::Array { elem, len } = f_kind {
-                    self.fill_global_array_bytes(elem, len, off, &item.init, buf, relocs);
-                } else if let Initializer::Expr(e) = &item.init {
-                    if self.uses_f80() && matches!(f_kind, CTypeKind::LongDouble) {
-                        if let Some(bits) = self.eval_f80_bits(e) {
-                            let sz = self.c_sizeof(f.ty) as usize;
-                            relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
-                            let copy = sz.min(10).min(buf.len().saturating_sub(off));
-                            if copy > 0 {
-                                let le = bits.to_le_bytes();
-                                if big_endian {
-                                    for i in 0..copy {
-                                        buf[off + i] = le[9 - i];
-                                    }
-                                } else {
-                                    buf[off..off + copy].copy_from_slice(&le[..copy]);
-                                }
-                            }
-                        }
-                    } else if let Some(cv) = self.eval_const_expr(e) {
-                        let sz = self.c_sizeof(f.ty) as usize;
-                        relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
-                        write_scalar_const_bytes(
-                            buf,
-                            off,
-                            sz,
-                            f.ty,
-                            cv,
-                            &self.checked.types,
-                            big_endian,
-                        );
-                    }
+                if item.designators.len() > 1 {
+                    self.fill_global_designator_bytes(
+                        f.ty,
+                        off,
+                        &item.designators[1..],
+                        &item.init,
+                        buf,
+                        relocs,
+                    );
+                } else {
+                    self.fill_global_field_bytes(f, off, &item.init, buf, relocs);
                 }
             }
             cursor += 1;
@@ -1932,65 +2151,17 @@ impl<'a> ModuleLowerer<'a> {
                 if off >= buf.len() {
                     break;
                 }
-                match (&elem_kind, &item.init) {
-                    (CTypeKind::Record(sub_rid), Initializer::List(sub_items, _)) => {
-                        self.fill_global_record_bytes(*sub_rid, off, sub_items, buf, relocs);
-                    }
-                    (CTypeKind::Array { elem: se, len: sl }, sub_init) => {
-                        self.fill_global_array_bytes(*se, *sl, off, sub_init, buf, relocs);
-                    }
-                    (CTypeKind::Ptr(_), Initializer::Expr(e)) => {
-                        let gi = self.lower_global_ptr_init(e);
-                        relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
-                        if matches!(
-                            gi,
-                            GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
-                        ) {
-                            relocs.insert(off, gi);
-                        } else if let Some(cv) = self.eval_const_expr(e) {
-                            write_scalar_const_bytes(
-                                buf,
-                                off,
-                                ptr_w,
-                                elem,
-                                cv,
-                                &self.checked.types,
-                                big_endian,
-                            );
-                        }
-                    }
-                    (_, Initializer::Expr(e)) => {
-                        if self.uses_f80() && matches!(elem_kind, CTypeKind::LongDouble) {
-                            if let Some(bits) = self.eval_f80_bits(e) {
-                                relocs.retain(|&roff, _| {
-                                    roff + ptr_w <= off || off + elem_sz <= roff
-                                });
-                                let copy = elem_sz.min(10).min(buf.len().saturating_sub(off));
-                                if copy > 0 {
-                                    let le = bits.to_le_bytes();
-                                    if big_endian {
-                                        for i in 0..copy {
-                                            buf[off + i] = le[9 - i];
-                                        }
-                                    } else {
-                                        buf[off..off + copy].copy_from_slice(&le[..copy]);
-                                    }
-                                }
-                            }
-                        } else if let Some(cv) = self.eval_const_expr(e) {
-                            relocs.retain(|&roff, _| roff + ptr_w <= off || off + elem_sz <= roff);
-                            write_scalar_const_bytes(
-                                buf,
-                                off,
-                                elem_sz,
-                                elem,
-                                cv,
-                                &self.checked.types,
-                                big_endian,
-                            );
-                        }
-                    }
-                    _ => {}
+                if item.designators.len() > 1 {
+                    self.fill_global_designator_bytes(
+                        elem,
+                        off,
+                        &item.designators[1..],
+                        &item.init,
+                        buf,
+                        relocs,
+                    );
+                } else {
+                    self.fill_global_value_bytes(elem, off, &item.init, buf, relocs);
                 }
             }
             cursor = end.saturating_add(1);
@@ -2416,6 +2587,64 @@ impl<'a> ModuleLowerer<'a> {
         self.eval_f80_bits_depth(e, 0)
     }
 
+    fn eval_f64_for_f80_depth(&self, e: &Expr, depth: usize) -> Option<f64> {
+        if depth > 128 {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Paren(inner) => self.eval_f64_for_f80_depth(inner, depth + 1),
+            ExprKind::Cast(tn, inner) => {
+                let dst = self.checked.type_name_type(tn.type_name_id);
+                let src = self.checked.expr_type(inner.expr_id);
+                if matches!(self.checked.types.get(dst).kind, CTypeKind::Double) {
+                    if matches!(self.checked.types.get(src).kind, CTypeKind::LongDouble) {
+                        return self
+                            .eval_f80_bits_depth(inner, depth + 1)
+                            .map(crate::c_v2::f80_to_f64);
+                    }
+                    if matches!(self.checked.types.get(src).kind, CTypeKind::Float) {
+                        return self.eval_f32_for_f80_depth(inner, depth + 1).map(f64::from);
+                    }
+                }
+                self.eval_const_expr_depth(e, depth).map(|v| v.as_f64())
+            }
+            _ => self.eval_const_expr_depth(e, depth).map(|v| v.as_f64()),
+        }
+    }
+
+    fn eval_f32_for_f80_depth(&self, e: &Expr, depth: usize) -> Option<f32> {
+        if depth > 128 {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Paren(inner) => self.eval_f32_for_f80_depth(inner, depth + 1),
+            ExprKind::Cast(tn, inner) => {
+                let dst = self.checked.type_name_type(tn.type_name_id);
+                let src = self.checked.expr_type(inner.expr_id);
+                if matches!(self.checked.types.get(dst).kind, CTypeKind::Float)
+                    && matches!(self.checked.types.get(src).kind, CTypeKind::LongDouble)
+                {
+                    return self
+                        .eval_f80_bits_depth(inner, depth + 1)
+                        .map(crate::c_v2::f80_to_f32);
+                }
+                self.eval_const_expr_depth(e, depth)
+                    .map(|v| v.as_f64() as f32)
+            }
+            _ => self
+                .eval_const_expr_depth(e, depth)
+                .map(|v| v.as_f64() as f32),
+        }
+    }
+
+    fn const_val_to_f80_bits(cv: ConstVal) -> u128 {
+        match cv {
+            ConstVal::UInt(u) => crate::c_v2::u128_to_f80_bits(u),
+            ConstVal::Int(i) => crate::c_v2::i128_to_f80_bits(i),
+            ConstVal::Float(f) => crate::c_v2::f64_to_f80_bits(f),
+        }
+    }
+
     fn eval_f80_bits_depth(&self, e: &Expr, depth: usize) -> Option<u128> {
         if depth > 128 {
             return None;
@@ -2424,6 +2653,8 @@ impl<'a> ModuleLowerer<'a> {
             ExprKind::Paren(inner) => self.eval_f80_bits_depth(inner, depth + 1),
             ExprKind::Float(f) => Some(if f.suffix == FloatSuffix::LongDouble {
                 f.f80_bits
+            } else if matches!(f.suffix, FloatSuffix::Float | FloatSuffix::Float32) {
+                crate::c_v2::f64_to_f80_bits(f64::from(f.value as f32))
             } else {
                 crate::c_v2::f64_to_f80_bits(f.value)
             }),
@@ -2432,23 +2663,105 @@ impl<'a> ModuleLowerer<'a> {
             } else {
                 crate::c_v2::i128_to_f80_bits(lit.value as i128)
             }),
-            ExprKind::Unary(UnaryOp::Plus, inner) => self.eval_f80_bits_depth(inner, depth + 1),
+            ExprKind::Unary(UnaryOp::Plus, inner) => {
+                if self
+                    .checked
+                    .types
+                    .is_float(self.checked.expr_type(inner.expr_id))
+                {
+                    self.eval_f80_bits_depth(inner, depth + 1)
+                } else {
+                    self.eval_const_expr_depth(e, depth)
+                        .map(Self::const_val_to_f80_bits)
+                }
+            }
             ExprKind::Unary(UnaryOp::Minus, inner) => {
-                Some(self.eval_f80_bits_depth(inner, depth + 1)? ^ (1u128 << 79))
+                if self
+                    .checked
+                    .types
+                    .is_float(self.checked.expr_type(inner.expr_id))
+                {
+                    Some(self.eval_f80_bits_depth(inner, depth + 1)? ^ (1u128 << 79))
+                } else {
+                    self.eval_const_expr_depth(e, depth)
+                        .map(Self::const_val_to_f80_bits)
+                }
             }
             ExprKind::Cast(tn, inner) => {
                 let dst = self.checked.type_name_type(tn.type_name_id);
-                if matches!(self.checked.types.get(dst).kind, CTypeKind::LongDouble) {
-                    self.eval_f80_bits_depth(inner, depth + 1)
-                } else {
-                    Some(crate::c_v2::f64_to_f80_bits(
-                        self.eval_const_expr_depth(e, depth)?.as_f64(),
-                    ))
+                let src = self.checked.expr_type(inner.expr_id);
+                match self.checked.types.get(dst).kind {
+                    CTypeKind::LongDouble => match self.checked.types.get(src).kind {
+                        CTypeKind::LongDouble => self.eval_f80_bits_depth(inner, depth + 1),
+                        CTypeKind::Double => self
+                            .eval_f64_for_f80_depth(inner, depth + 1)
+                            .map(crate::c_v2::f64_to_f80_bits),
+                        CTypeKind::Float => self
+                            .eval_f32_for_f80_depth(inner, depth + 1)
+                            .map(|f| crate::c_v2::f64_to_f80_bits(f64::from(f))),
+                        _ => self
+                            .eval_const_expr_depth(inner, depth + 1)
+                            .map(Self::const_val_to_f80_bits),
+                    },
+                    CTypeKind::Double => self
+                        .eval_f64_for_f80_depth(e, depth)
+                        .map(crate::c_v2::f64_to_f80_bits),
+                    CTypeKind::Float => self
+                        .eval_f32_for_f80_depth(e, depth)
+                        .map(|f| crate::c_v2::f64_to_f80_bits(f64::from(f))),
+                    _ => self
+                        .eval_const_expr_depth(e, depth)
+                        .map(Self::const_val_to_f80_bits),
                 }
             }
-            _ => Some(crate::c_v2::f64_to_f80_bits(
-                self.eval_const_expr_depth(e, depth)?.as_f64(),
-            )),
+            ExprKind::Binary(
+                op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+                l,
+                r,
+            ) if matches!(
+                self.checked
+                    .types
+                    .get(self.checked.expr_type(e.expr_id))
+                    .kind,
+                CTypeKind::LongDouble
+            ) || matches!(
+                self.checked
+                    .types
+                    .get(self.checked.expr_type(l.expr_id))
+                    .kind,
+                CTypeKind::LongDouble
+            ) || matches!(
+                self.checked
+                    .types
+                    .get(self.checked.expr_type(r.expr_id))
+                    .kind,
+                CTypeKind::LongDouble
+            ) =>
+            {
+                let lv = self.eval_f80_bits_depth(l, depth + 1)?;
+                let rv = self.eval_f80_bits_depth(r, depth + 1)?;
+                Some(match op {
+                    BinaryOp::Add => crate::c_v2::f80_add(lv, rv),
+                    BinaryOp::Sub => crate::c_v2::f80_sub(lv, rv),
+                    BinaryOp::Mul => crate::c_v2::f80_mul(lv, rv),
+                    BinaryOp::Div => crate::c_v2::f80_div(lv, rv),
+                    _ => unreachable!(),
+                })
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                if self.eval_const_bool_depth(cond, depth + 1)? {
+                    self.eval_f80_bits_depth(then_expr.as_deref().unwrap_or(cond), depth + 1)
+                } else {
+                    self.eval_f80_bits_depth(else_expr, depth + 1)
+                }
+            }
+            _ => self
+                .eval_const_expr_depth(e, depth)
+                .map(Self::const_val_to_f80_bits),
         }
     }
 
@@ -2466,6 +2779,9 @@ impl<'a> ModuleLowerer<'a> {
         }
         match &e.kind {
             ExprKind::Paren(inner) => self.eval_const_bool_depth(inner, depth + 1),
+            ExprKind::Float(f) if self.uses_f80() && f.suffix == FloatSuffix::LongDouble => {
+                Some((f.f80_bits & ((1u128 << 79) - 1)) != 0)
+            }
             ExprKind::Unary(UnaryOp::LogNot, inner) => {
                 self.eval_const_bool_depth(inner, depth + 1).map(|b| !b)
             }
@@ -2564,6 +2880,17 @@ impl<'a> ModuleLowerer<'a> {
         if depth > 128 {
             return None;
         }
+        if self.uses_f80()
+            && matches!(
+                self.checked
+                    .types
+                    .get(self.checked.expr_type(e.expr_id))
+                    .kind,
+                CTypeKind::LongDouble
+            )
+        {
+            return None;
+        }
         let next = depth + 1;
         match &e.kind {
             ExprKind::Paren(inner) => self.eval_const_expr_depth(inner, next),
@@ -2575,7 +2902,13 @@ impl<'a> ModuleLowerer<'a> {
             ExprKind::Char(ch) => Some(ConstVal::Int(i128::from(ch.value))),
             ExprKind::Bool(b) => Some(ConstVal::Int(i128::from(*b))),
             ExprKind::Nullptr => Some(ConstVal::UInt(0)),
-            ExprKind::Float(f) => Some(ConstVal::Float(f.value)),
+            ExprKind::Float(f) => {
+                if self.uses_f80() && f.suffix == FloatSuffix::LongDouble {
+                    None
+                } else {
+                    Some(ConstVal::Float(f.value))
+                }
+            }
             ExprKind::SizeofType(tn) => {
                 let ty = self.checked.type_name_type(tn.type_name_id);
                 let sz = self.checked.types.sizeof(ty)?;
@@ -10863,7 +11196,7 @@ fn apply_local_asm_reg(constraint: &str, reg: Option<&str>) -> String {
 
 /// Translates GCC x86_64 fixed register constraints to LLVM `{reg}` syntax
 /// while preserving prefix modifiers (`=`, `+`, `&`, `%`, `*`, `#`, `?`, `!`),
-/// `{...}` register specs, and 2-char `Y*`/`W*`/`C*`/`k*`/`e*` x86 constraints.
+/// `{...}` register specs, and 2-char `Y*`/`W*` x86 constraints.
 fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
     if arch != "x86_64" {
         return constraint.to_owned();
@@ -10890,7 +11223,7 @@ fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
                         }
                     }
                 }
-                'Y' | 'W' | 'C' | 'k' | 'e' => {
+                'Y' | 'W' => {
                     out.push(ch);
                     if let Some(next) = chars.next() {
                         out.push(next);
@@ -11200,6 +11533,20 @@ fn expr_has_target_label_depth(expr: &Expr, depth: usize) -> bool {
                 || args.iter().any(|a| expr_has_target_label_depth(a, next))
         }
         ExprKind::CompoundLiteral(_, init) => init_has_target_label_depth(init, next),
+        ExprKind::Generic {
+            controlling,
+            assocs,
+        } => {
+            expr_has_target_label_depth(controlling, next)
+                || assocs
+                    .iter()
+                    .any(|a| expr_has_target_label_depth(&a.expr, next))
+        }
+        ExprKind::ChooseExpr(cond, a, b) => {
+            expr_has_target_label_depth(cond, next)
+                || expr_has_target_label_depth(a, next)
+                || expr_has_target_label_depth(b, next)
+        }
         _ => false,
     }
 }

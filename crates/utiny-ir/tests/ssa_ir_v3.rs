@@ -2129,3 +2129,180 @@ fn test_v2_3a3_20_f80_ssa_type_layout_constants_casts_and_dump() {
     let err2 = verify_ssa(bad2.finish()).expect_err("BitCast f80->i128 must fail verification");
     assert!(codes(&err2).contains(&"E-SSA-TYPE"));
 }
+
+#[test]
+fn test_v2_3a3_30_linker_alias_override_forwarding_and_collision() {
+    // 1. TU 0 defines weak global `wg` + external alias `ag -> wg`, and weak func `wf` + external alias `af -> wf`.
+    //    TU 1 defines strong external alias `wg -> real_g` and `wf -> real_f`.
+    let mut b0 = SsaModuleBuilder::new("tu0", X86_64);
+    let wg0 = b0.add_global(GlobalData {
+        name: "wg".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Weak,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+        span: None,
+    });
+    b0.add_alias(SymbolAlias {
+        name: "ag".to_owned(),
+        target: SymbolRef::Global(wg0),
+        linkage: Linkage::External,
+        span: None,
+    });
+    let mut wf0 = b0.begin_function(
+        "wf",
+        Linkage::Weak,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let we0 = wf0.new_block("entry");
+    wf0.set_entry(we0);
+    let c1 = wf0.emit(
+        we0,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    wf0.terminate(we0, Term::Ret(Some(c1)));
+    let wf0_id = b0.finish_function(wf0);
+    b0.add_alias(SymbolAlias {
+        name: "af".to_owned(),
+        target: SymbolRef::Func(wf0_id),
+        linkage: Linkage::External,
+        span: None,
+    });
+    let m0 = verify_ssa(b0.finish()).expect("verify tu0");
+
+    let mut b1 = SsaModuleBuilder::new("tu1", X86_64);
+    let real_g = b1.add_global(GlobalData {
+        name: "real_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 2,
+        },
+        span: None,
+    });
+    b1.add_alias(SymbolAlias {
+        name: "wg".to_owned(),
+        target: SymbolRef::Global(real_g),
+        linkage: Linkage::External,
+        span: None,
+    });
+    let mut rf1 = b1.begin_function(
+        "real_f",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let re1 = rf1.new_block("entry");
+    rf1.set_entry(re1);
+    let c2 = rf1.emit(
+        re1,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 2,
+        },
+    );
+    rf1.terminate(re1, Term::Ret(Some(c2)));
+    let rf1_id = b1.finish_function(rf1);
+    b1.add_alias(SymbolAlias {
+        name: "wf".to_owned(),
+        target: SymbolRef::Func(rf1_id),
+        linkage: Linkage::External,
+        span: None,
+    });
+    let m1 = verify_ssa(b1.finish()).expect("verify tu1");
+
+    let linked = link_ssa_modules("linked_alias_fwd", &[m0, m1])
+        .expect("linking weak symbol overridden by strong alias must pass verify_ssa");
+    let ag = linked
+        .aliases()
+        .iter()
+        .find(|a| a.name == "ag")
+        .expect("ag alias");
+    match ag.target {
+        SymbolRef::Global(gid) => {
+            assert_eq!(
+                linked.globals().get(gid.0).unwrap().name,
+                "real_g",
+                "ag must forward to real_g"
+            );
+        }
+        other => panic!("expected global target for ag, got {other:?}"),
+    }
+    let af = linked
+        .aliases()
+        .iter()
+        .find(|a| a.name == "af")
+        .expect("af alias");
+    match af.target {
+        SymbolRef::Func(fid) => {
+            assert_eq!(
+                linked.functions().get(fid.0).unwrap().name,
+                "real_f",
+                "af must forward to real_f"
+            );
+        }
+        other => panic!("expected func target for af, got {other:?}"),
+    }
+
+    // 2. Concrete symbol `__utiny_int_0_foo` AND internal alias `foo -> target` must not collide.
+    let mut bc = SsaModuleBuilder::new("collide_tu", X86_64);
+    let tgt = bc.add_global(GlobalData {
+        name: "target_sym".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 9,
+        },
+        span: None,
+    });
+    bc.add_global(GlobalData {
+        name: "__utiny_int_0_foo".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 10,
+        },
+        span: None,
+    });
+    bc.add_alias(SymbolAlias {
+        name: "foo".to_owned(),
+        target: SymbolRef::Global(tgt),
+        linkage: Linkage::Internal,
+        span: None,
+    });
+    let mc = verify_ssa(bc.finish()).expect("verify collide_tu");
+    let linked_c = link_ssa_modules("linked_collide", &[mc])
+        .expect("internal alias name must not collide with concrete global");
+    let int_alias = linked_c.aliases().first().expect("internal alias present");
+    assert_ne!(
+        int_alias.name, "__utiny_int_0_foo",
+        "internal alias must pick collision-free name"
+    );
+}

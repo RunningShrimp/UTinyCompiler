@@ -55,7 +55,7 @@ jobs:
         run: cargo test --locked --workspace --test crate_file_layout --test frontend_crate_layout --test schema_self_check
 
       - name: ABI mixed-compile gates
-        run: cargo test --locked --workspace --test abi_boundary --test abi_manifest_v2_discovery --test abi_mixed_cpp_c --test abi_mixed_go_c --test abi_mixed_rust_c
+        run: cargo test --locked --workspace --test abi_layout_conformance --test abi_manifest_v2 --test abi_manifest_v2_discovery --test abi_mixed_cpp_c --test abi_mixed_go_c --test abi_mixed_rust_c
 
       - name: wasm32 native gates
         run: cargo test --locked --workspace --test native_p51c_wasm32 --test native_p51g_wasm_link --test native_p51h_wasm_abi_interop

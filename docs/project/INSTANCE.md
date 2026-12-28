@@ -18,9 +18,9 @@
 | Phase 3 | SPEC-ABI-001（utiny.abi.v1）draft.27、混编引擎与 manifest v2 | 已闭（v2.0 保留演进） | 归档件第 41 节 |
 | Phase 4–5 | utiny-query、`--miri`、并发探索、wasm32 ABI | 已归档（v2.0 重建/退役） | `docs/acceptance/evidence/` |
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
-| **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–2 + Track 3A（8/8 C 语料）已合入 main（`7fc9099`）；Track 3B 方案 Alpha（3B.0–3B.5）在 `feat/v2-wave3-track3b-bridges` 完成** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
+| **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–3（Track 3A 8/8 C 语料 + Track 3B 方案 Alpha 3B.0–3B.5 + P2）全部合入 main（`460947f`）** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`feat/v2-wave3-track3b-bridges`（基于 `origin/main` = `7fc9099`；3B.0–3B.4 已提交至 `de9187c`，3B.5 完成终局清理并完成全分支审计 5 项 P2 打磨修复，尚未合入 `main`）。2026-12-28 实测：4 座薄原生桥接 `utiny-bridge-{rust,python,cpp,go}` + 独立 nightly 插件 `plugins/rustc_codegen_utiny`（`13/13` 通过，`/tmp/utiny-3b5-plugin.log`）全部落地；已彻底删除 `utiny-frontend-{rust,python,cpp,cpreproc,go}`、`utiny-stdlib`、`utiny-backend`（含 `rt_{core,go,poly}.c`）、`utiny-ir/src/v2` 与 `utiny-frontend-kit` 3 个死模块。指标：`SRC_FILES = 94 ≤ 150`（较 `7fc9099` 的 `147` 锐减，`192,494 → 84,809` LOC，`-55.9%`），`SSA_INST_VARIANT_COUNT = 33 ≤ 35`，`Cargo.lock` 零第三方依赖变更；工作区全量测试全绿（完整日志 `/tmp/utiny-3b5-polish-tests.log`），`self-check.sh` 与布局契约全绿。
+现行分支：`main`（`460947f` fast-forward 合入并推送 `origin/main`；Wave 0–3 / Track 3B 方案 Alpha 3B.0–3B.5 + 5 项全分支终审 P2 打磨全部完结）。2026-12-28 实测：4 座薄原生桥接 `utiny-bridge-{rust,python,cpp,go}` + 独立 nightly 插件 `plugins/rustc_codegen_utiny`（`13/13` 通过，`/tmp/utiny-3b5-plugin.log`）全部落地；已彻底删除 `utiny-frontend-{rust,python,cpp,cpreproc,go}`、`utiny-stdlib`、`utiny-backend`（含 `rt_{core,go,poly}.c`）、`utiny-ir/src/v2` 与 `utiny-frontend-kit` 3 个死模块。指标：`SRC_FILES = 94 ≤ 150`（较 `7fc9099` 的 `147` 锐减，`192,494 → 84,805` LOC，`-55.94%`），`SSA_INST_VARIANT_COUNT = 33 ≤ 35`，`Cargo.lock` 零第三方依赖变更；工作区全量测试 `125` suites / `945` passed / `0` failed（完整日志 `/tmp/utiny-3b5-polish-tests.log`），`self-check.sh` 与布局契约全绿。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 
@@ -72,6 +72,6 @@
   - `musl v1.2.5`：`f702a0b` 全量 `1,315/1,315` C TUs + 30 asm（`10/10` 子系统 `BYTE_IDENTICAL`）；3B.5 抽检 `malloc.c`/`vfprintf.c` `rc=0` ELF64 `.o`。
   - `BusyBox 1_36_1`：`f702a0b` 全量 `568/568` C TUs + 5 asm（`29/29` applets `BYTE_IDENTICAL`）；3B.5 抽检 `ls.c`/`messages.c` `rc=0` ELF64 `.o`。
   - `Linux v6.6.70`（`tinyconfig`）：`f702a0b` 全量 `579/579` + `9/9` `-fPIE`、`objtool 578/578`（`failed=0`）、`bzImage_utiny` QEMU `UTINY_LINUX_BOOT_OK`；3B.5 抽检 `cmdline.c`/`misc.c`/`init/main.c`/`printk.c` `4/4` `rc=0` ELF64 `.o`。
-- **Wave 3B 方案 Alpha 四语言薄桥接实测（`feat/v2-wave3-track3b-bridges`）**：Rust（`anyhow`+`serde`+`mixed-c-rust` `BYTE_IDENTICAL`；nightly `rustc_codegen_utiny` `13/13` PASS）；Python（`FastAPI` 6/6 `BYTE_IDENTICAL`，`527.76x` C+Py LTO）；C++（`fmt 11.2.0` + `nlohmann/json v3.11.3`）；Go（`stdlib_svc` + `uuid_app` + `mixed_c_go`）。
-- **待办与 UNKNOWN**：Track 3A.4 复审遗留少量 P2 打磨项（及 P1 #5 聚合体 ABI 展平、`2D VLA` 专项）；`cargo-llvm-cov` 本机 **UNKNOWN**（未安装，交由 CI）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
+- **Wave 3B 方案 Alpha 四语言薄桥接实测（已合入 `main` `460947f`）**：Rust（`anyhow`+`serde`+`mixed-c-rust` `BYTE_IDENTICAL`；nightly `rustc_codegen_utiny` `13/13` PASS）；Python（`FastAPI` 6/6 `BYTE_IDENTICAL`，`527.76x` C+Py LTO）；C++（`fmt 11.2.0` + `nlohmann/json v3.11.3`）；Go（`stdlib_svc` + `uuid_app` + `mixed_c_go`）。
+- **待办与 UNKNOWN**：Track 3A.4 复审遗留少量 P2 打磨项（及 P1 #5 聚合体 ABI 展平、`2D VLA` 专项）；`cargo-llvm-cov` 本机 **UNKNOWN**（未安装，交由 CI）；GitHub Actions runner 当前受账户账单锁定阻塞（`run 52406177021`）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
 - 任何未实际运行的命令、测试与发布证据一律保持 `UNKNOWN` 或待验证表述，不得写成通过。

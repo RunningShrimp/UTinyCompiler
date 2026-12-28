@@ -263,17 +263,15 @@ fn test_abi_mixed_04_jobs_do_not_change_llvm_ir_or_symbol_surface() {
         serial_text, parallel_text,
         "--jobs must not change mixed-language LLVM IR (ABI-CC-12)"
     );
+    let has_def = serial_text
+        .lines()
+        .any(|line| line.starts_with("define ") && line.contains("i32 @cpp_twice("));
     assert!(
-        serial_text.contains("define i32 @cpp_twice("),
-        "the C ABI wrapper for the C++ export must exist:\n{serial_text}"
+        has_def,
+        "the C++ LLVM-18 IR definition for @cpp_twice must exist:\n{serial_text}"
     );
     assert!(
-        serial_text.contains("@cpp_twice.utiny_internal"),
-        "the C++ definition must be renamed behind the wrapper:\n{serial_text}"
-    );
-    assert!(
-        serial_text.contains("call i32 @cpp_twice.utiny_internal"),
-        "the wrapper must call the renamed C++ definition:
-{serial_text}"
+        !serial_text.contains(".utiny_internal"),
+        "bridge LLVM-18 IR must not contain legacy .utiny_internal wrapper:\n{serial_text}"
     );
 }

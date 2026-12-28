@@ -422,21 +422,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "utiny-frontend-cpp",
-        &[
-            "utiny-base",
-            "utiny-frontend-cpreproc",
-            "utiny-frontend-kit",
-            "utiny-frontend-spi",
-            "utiny-ir",
-            "utiny-stdlib",
-        ],
-    ),
-    (
-        "utiny-frontend-cpreproc",
-        &["utiny-base", "utiny-frontend-spi"],
-    ),
-    (
         "utiny-frontend-go",
         &[
             "utiny-base",
@@ -449,6 +434,16 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
     (
         "utiny-frontend-kit",
         &["utiny-abi", "utiny-base", "utiny-ir"],
+    ),
+    (
+        "utiny-bridge-cpp",
+        &[
+            "serde_json",
+            "utiny-abi",
+            "utiny-base",
+            "utiny-frontend-spi",
+            "utiny-ir",
+        ],
     ),
     (
         "utiny-bridge-python",
@@ -475,11 +470,10 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         "utiny-frontends",
         &[
             "utiny-base",
+            "utiny-bridge-cpp",
             "utiny-bridge-python",
             "utiny-bridge-rust",
             "utiny-frontend-c",
-            "utiny-frontend-cpp",
-            "utiny-frontend-cpreproc",
             "utiny-frontend-go",
             "utiny-frontend-spi",
             "utiny-ir",

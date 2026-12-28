@@ -22,9 +22,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "common/native_oracle.rs"]
-mod native_oracle;
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_backend::spi::EmitKind;
+use utiny_compiler::{ProjectInput, Session};
+use utiny_driver::artifact_io::NativeBuildRequest;
 
 struct TempProject(PathBuf);
 
@@ -60,45 +60,43 @@ impl Drop for TempProject {
     }
 }
 
-/// Build a one-file cpp20 program and return its i32 entry value.
-/// Panics with full diagnostics so red-state evidence names every E-CPP-SYNTAX.
+/// Build a one-file cpp program into a real native binary and return its full i32 result.
 fn build_and_run_single(tag: &str, code: &str) -> i32 {
     let p = TempProject::new(tag);
-    p.write("main.cpp", code);
+    let wrapped = format!(
+        "#include <cstdio>\n{}\nint main() {{ std::printf(\"%d\", utiny_test_entry()); return 0; }}\n",
+        code.replacen("int main()", "int utiny_test_entry()", 1)
+    );
+    p.write("main.cpp", &wrapped);
     p.write(
         "project.json",
         r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
-    let build = session.build(&input).unwrap_or_else(|e| {
-        panic!(
-            "build failed for {tag}:\n{}",
-            e.diagnostics
-                .iter()
-                .map(|d| format!("[{}] {}: {}", d.code, d.stage, d.message))
-                .collect::<Vec<_>>()
-                .join("\n")
-        )
-    });
-    let CompiledProgram::V2(ir) = &build.program else {
-        panic!("expected IR v2");
+    let exe = p.path("out.bin");
+    let req = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        cache_dir: Some(p.path(".cache")),
+        ..NativeBuildRequest::default()
     };
-    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
-        panic!(
-            "run failed for {tag}: [{}] {}: {}",
-            d.code, d.stage, d.message
-        )
-    });
-    let val: i32 = v2
-        .values
-        .first()
-        .expect("i32 return value")
-        .display_cli()
+    session
+        .build_native_artifact(&input, &exe, &req)
+        .unwrap_or_else(|e| panic!("build failed for {tag}:\n{e:#?}"));
+    let run = std::process::Command::new(&exe)
+        .output()
+        .unwrap_or_else(|e| panic!("run failed for {tag}: {e}"));
+    assert!(
+        run.status.success(),
+        "binary exited with {:?} for {tag}: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout)
+        .expect("utf8 stdout")
         .trim()
         .parse()
-        .unwrap_or_else(|_| panic!("expected i32 return value for {tag}"));
-    val
+        .unwrap_or_else(|_| panic!("expected i32 stdout for {tag}"))
 }
 
 /// Gap 1 (anonymous): `struct { ... } v{...};` must declare `v` directly.

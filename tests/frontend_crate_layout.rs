@@ -18,11 +18,10 @@ use utiny_frontends::registry::FrontendRegistry;
 /// depend on besides `utiny-base` and `utiny-ir` (IC-5: no third-party crate
 /// other than `serde`, no dependency on the aggregator or on the layers above
 /// it, language crates never depend on each other).
-const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
+const FRONTEND_CRATES: [(&str, &[&str]); 8] = [
     ("utiny-frontend-spi", &["serde"]),
     ("utiny-stdlib", &[]),
     ("utiny-frontend-kit", &["utiny-abi"]),
-    ("utiny-frontend-cpreproc", &["utiny-frontend-spi"]),
     (
         "utiny-frontend-c",
         &["utiny-frontend-kit", "utiny-frontend-spi"],
@@ -32,17 +31,12 @@ const FRONTEND_CRATES: [(&str, &[&str]); 9] = [
         &["utiny-frontend-spi", "utiny-stdlib", "utiny-frontend-kit"],
     ),
     (
-        "utiny-bridge-python",
+        "utiny-bridge-cpp",
         &["serde_json", "utiny-abi", "utiny-frontend-spi"],
     ),
     (
-        "utiny-frontend-cpp",
-        &[
-            "utiny-frontend-cpreproc",
-            "utiny-frontend-spi",
-            "utiny-frontend-kit",
-            "utiny-stdlib",
-        ],
+        "utiny-bridge-python",
+        &["serde_json", "utiny-abi", "utiny-frontend-spi"],
     ),
     (
         "utiny-bridge-rust",

@@ -15,10 +15,9 @@ members = [
     "crates/utiny-frontend-kit",
     "crates/utiny-frontend-spi",
     "crates/utiny-stdlib",
-    "crates/utiny-frontend-cpreproc",
     "crates/utiny-frontend-c",
-    "crates/utiny-frontend-cpp",
     "crates/utiny-frontend-go",
+    "crates/utiny-bridge-cpp",
     "crates/utiny-bridge-python",
     "crates/utiny-bridge-rust",
     "crates/utiny-frontends",
@@ -36,10 +35,9 @@ default-members = [
     "crates/utiny-frontend-kit",
     "crates/utiny-frontend-spi",
     "crates/utiny-stdlib",
-    "crates/utiny-frontend-cpreproc",
     "crates/utiny-frontend-c",
-    "crates/utiny-frontend-cpp",
     "crates/utiny-frontend-go",
+    "crates/utiny-bridge-cpp",
     "crates/utiny-bridge-python",
     "crates/utiny-bridge-rust",
     "crates/utiny-frontends",
@@ -70,10 +68,9 @@ utiny-ir = { path = "crates/utiny-ir" }
 utiny-frontend-spi = { path = "crates/utiny-frontend-spi" }
 utiny-frontend-kit = { path = "crates/utiny-frontend-kit" }
 utiny-stdlib = { path = "crates/utiny-stdlib" }
-utiny-frontend-cpreproc = { path = "crates/utiny-frontend-cpreproc" }
 utiny-frontend-c = { path = "crates/utiny-frontend-c" }
-utiny-frontend-cpp = { path = "crates/utiny-frontend-cpp" }
 utiny-frontend-go = { path = "crates/utiny-frontend-go" }
+utiny-bridge-cpp = { path = "crates/utiny-bridge-cpp" }
 utiny-bridge-python = { path = "crates/utiny-bridge-python" }
 utiny-bridge-rust = { path = "crates/utiny-bridge-rust" }
 utiny-frontends = { path = "crates/utiny-frontends" }

@@ -76,32 +76,52 @@ fn c_project(tag: &str, source: &str) -> TempProject {
     dir
 }
 
+fn build_and_run_cpp(dir: &Path) -> i32 {
+    let exe = dir.join("app.bin");
+    let out = Command::new(utiny_bin())
+        .args([
+            "build",
+            "--manifest",
+            dir.join("project.json").to_str().unwrap(),
+            "--out",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run utiny build");
+    assert!(
+        out.status.success(),
+        "cpp native build failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Command::new(&exe)
+        .output()
+        .expect("run cpp native binary")
+        .status
+        .code()
+        .unwrap_or(-1)
+}
+
 #[test]
-fn cpp_mutable_global_is_rejected() {
+fn cpp_mutable_global_is_accepted_and_runs() {
     let dir = cpp_project(
         "cpp-mut-g",
         "int g = 0;\nvoid setg() { g = 42; }\nint main() { setg(); return g; }\n",
     );
     let (code, text) = check_project(&dir.0);
-    assert_ne!(code, 0, "mutable global must fail check: {text}");
-    assert!(
-        text.contains("E-UNSUPPORTED-FEATURE"),
-        "expected E-UNSUPPORTED-FEATURE, got: {text}"
-    );
+    assert_eq!(code, 0, "mutable global must pass check: {text}");
+    assert_eq!(build_and_run_cpp(&dir.0), 42);
 }
 
 #[test]
-fn cpp_mutable_static_local_is_rejected() {
+fn cpp_mutable_static_local_is_accepted_and_persists() {
     let dir = cpp_project(
         "cpp-mut-sl",
         "int bump() { static int c = 0; c++; return c; }\nint main() { bump(); bump(); return bump(); }\n",
     );
     let (code, text) = check_project(&dir.0);
-    assert_ne!(code, 0, "mutable static local must fail check: {text}");
-    assert!(
-        text.contains("E-UNSUPPORTED-FEATURE"),
-        "expected E-UNSUPPORTED-FEATURE, got: {text}"
-    );
+    assert_eq!(code, 0, "mutable static local must pass check: {text}");
+    assert_eq!(build_and_run_cpp(&dir.0), 3);
 }
 
 #[test]

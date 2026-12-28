@@ -66,62 +66,78 @@ fn write_trait_project(dir: &Path, body: &str) {
     fs::write(dir.join("project.json"), manifest).expect("write manifest");
 }
 
-fn assert_rejected(tag: &str, body: &str) {
+fn build_and_run_trait_project(tag: &str, body: &str) -> i32 {
     let dir = TempProject::new(tag);
     write_trait_project(&dir.0, body);
     let (exit, text) = check_project(&dir.0);
-    assert_ne!(
-        exit, 0,
-        "[{tag}] approximation must not compile cleanly; got exit 0 with:\n{text}"
-    );
+    assert_eq!(exit, 0, "[{tag}] check failed:\n{text}");
+    let manifest = dir.0.join("project.json").to_str().unwrap().to_owned();
+    let exe = dir.0.join("trait.bin");
+    let bld = Command::new(utiny_bin())
+        .args([
+            "build",
+            "--manifest",
+            &manifest,
+            "--out",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run utiny build");
     assert!(
-        text.contains("E-UNSUPPORTED-FEATURE"),
-        "[{tag}] expected E-UNSUPPORTED-FEATURE, got:\n{text}"
+        bld.status.success(),
+        "[{tag}] build failed:\n{}{}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
     );
+    Command::new(&exe)
+        .output()
+        .expect("run trait binary")
+        .status
+        .code()
+        .unwrap_or(-1)
 }
 
 #[test]
-fn r2_03_conditional_instantiation_rejected() {
-    assert_rejected(
+fn r2_03_conditional_real_libstdcxx() {
+    let rc = build_and_run_trait_project(
         "cond",
-        "std::conditional<true, int, double>::type x = 1;\n    return x;",
+        "static_assert(std::is_same_v<std::conditional_t<true, int, double>, int>);\n    static_assert(std::is_same_v<std::conditional_t<false, int, double>, double>);\n    std::conditional_t<true, int, double> x = 42;\n    return x;",
     );
+    assert_eq!(rc, 42);
 }
 
 #[test]
-fn r2_03_make_unsigned_instantiation_rejected() {
-    assert_rejected(
+fn r2_03_make_unsigned_real_libstdcxx() {
+    let rc = build_and_run_trait_project(
         "mkun",
-        "std::make_unsigned<int>::type u = 1;\n    return (int)u;",
+        "static_assert(std::is_unsigned_v<std::make_unsigned_t<int>>);\n    std::make_unsigned_t<int> u = 42u;\n    return static_cast<int>(u);",
     );
+    assert_eq!(rc, 42);
 }
 
 #[test]
-fn r2_03_remove_reference_instantiation_rejected() {
-    assert_rejected(
+fn r2_03_remove_reference_real_libstdcxx() {
+    let rc = build_and_run_trait_project(
         "rmref",
-        "std::remove_reference<int&>::type r = 1;\n    return r;",
+        "static_assert(std::is_same_v<std::remove_reference_t<int&>, int>);\n    std::remove_reference_t<int&> r = 42;\n    return r;",
     );
+    assert_eq!(rc, 42);
 }
 
 #[test]
-fn r2_03_is_unsigned_instantiation_rejected() {
-    assert_rejected(
+fn r2_03_is_unsigned_real_libstdcxx() {
+    let rc = build_and_run_trait_project(
         "isun",
-        "int v = std::is_unsigned<int>::value;\n    return v;",
+        "static_assert(!std::is_unsigned_v<int>);\n    static_assert(std::is_unsigned_v<unsigned int>);\n    return std::is_unsigned_v<unsigned int> ? 42 : 0;",
     );
+    assert_eq!(rc, 42);
 }
 
 #[test]
 fn r2_03_is_same_real_specialization_still_works() {
-    let dir = TempProject::new("issame");
-    write_trait_project(
-        &dir.0,
-        "int ok = std::is_same<int, int>::value;\n    return ok;",
+    let rc = build_and_run_trait_project(
+        "issame",
+        "static_assert(std::is_same_v<int, int>);\n    static_assert(!std::is_same_v<int, long>);\n    return std::is_same<int, int>::value ? 1 : 0;",
     );
-    let (exit, text) = check_project(&dir.0);
-    assert_eq!(
-        exit, 0,
-        "[issame] real specialization must stay usable; got:\n{text}"
-    );
+    assert_eq!(rc, 1);
 }

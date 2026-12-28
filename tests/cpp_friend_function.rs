@@ -74,6 +74,9 @@ struct bigint {
   unsigned long f;
   friend int add_compare(const bigint& a, const bigint& b, const bigint& c);
 };
+int add_compare(const bigint& a, const bigint& b, const bigint& c) {
+  return (int)(a.f + b.f - 2 * c.f);
+}
 int use_it(const bigint& n) {
   return add_compare(n, n, n);
 }
@@ -92,12 +95,24 @@ int main() {
     });
     p.write("project.json", &serde_json::to_string(&manifest).unwrap());
     let (code, text) = check_project(p.0.as_path());
-    // Layer-scoped assertion: the friend-resolution fix eliminates the
-    // E-CPP-BIND on the friend name. A residual E-IR-TYPE from free-function
-    // call lowering (N-30, tracked separately) is accepted at this layer.
+    assert_eq!(code, 0, "check failed:\n{text}");
+    let exe = p.0.join("friendfn.bin");
+    let bld = Command::new(utiny_bin())
+        .args([
+            "build",
+            "--manifest",
+            p.0.join("project.json").to_str().unwrap(),
+            "--out",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run utiny build");
     assert!(
-        !text.contains("add_compare"),
-        "add_compare should resolve, diagnostics:\n{text}"
+        bld.status.success(),
+        "build failed:\n{}{}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
     );
-    let _ = code;
+    let run = Command::new(&exe).output().expect("run friendfn binary");
+    assert_eq!(run.status.code(), Some(42));
 }

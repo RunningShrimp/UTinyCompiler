@@ -898,12 +898,11 @@ fn scan_include_operands(text: &str) -> Vec<(String, bool)> {
     out
 }
 
-/// Mirror of `Preprocessor::resolve_header` (utiny-frontend-cpreproc
-/// `handle_define.rs:143`): quoted form tries the including file's directory
-/// first, then the include dirs in order; angled form only the include dirs;
-/// a dir of "." or "" resolves against the root. Step 3 of the original
-/// (bare and `<virtual>` stdlib keys) resolves only keys the frontend
-/// injects from `utiny-stdlib`, never workspace files, so it is absent here.
+/// Mirror of `Preprocessor::resolve_header` (quoted form tries the including
+/// file's directory first, then the include dirs in order; angled form only the
+/// include dirs; a dir of "." or "" resolves against the root). Step 3 of the
+/// original (bare and `<virtual>` stdlib keys) resolves only keys the C frontend
+/// injects from virtual headers, never workspace files, so it is absent here.
 fn resolve_operand(
     universe: &BTreeSet<String>,
     dirs: &[String],
@@ -2552,6 +2551,14 @@ fn validate_language_standard(profile: &str, std_flag: &str) -> DiagnosticResult
                 "E-PROJECT-MANIFEST",
                 format!("unsupported `--std {std_flag}` for language profile `{profile}`"),
                 "supported C standards are `c11`, `c23`, `gnu11`, or `c11-native`",
+            )),
+        },
+        "cpp" => match std_flag {
+            "c++17" | "c++20" | "c++23" | "gnu++17" | "gnu++20" | "gnu++23" => Ok(()),
+            _ => Err(Diagnostic::project_config(
+                "E-PROJECT-MANIFEST",
+                format!("unsupported `--std {std_flag}` for language profile `{profile}`"),
+                "supported C++ standards are `c++17`, `c++20`, `c++23`, `gnu++17`, `gnu++20`, or `gnu++23`",
             )),
         },
         "go" => match std_flag {

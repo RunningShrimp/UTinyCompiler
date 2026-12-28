@@ -1046,14 +1046,43 @@ int main() {
         r#"{"language_profile":"cpp20/0.1","target":"native","files":["main.cpp"],"stdlib":true}"#,
     );
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
-    let outcome = Session::new()
-        .build(&input)
-        .expect("cpp20 frontend build must succeed");
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
-    assert_eq!(vm_stdout, native.stdout);
-    assert!(native.stdout.contains("dtor2"));
-    assert!(native.stdout.contains("caught42"));
-    assert!(native.stdout.contains("dtor1"));
-    assert_eq!(native.exit_code, 0);
+    let exe = p.0.join("cpp_exc.bin");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join(".cache")),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("cpp bridge build must succeed");
+    let out = Command::new(&exe).output().expect("run utiny cpp exe");
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+
+    let ref_exe = p.0.join("ref_cpp_exc.bin");
+    let cxx = if Command::new("clang++-18")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        "clang++-18"
+    } else {
+        "clang++"
+    };
+    let ref_build = Command::new(cxx)
+        .args(["-std=c++20"])
+        .arg(p.0.join("main.cpp"))
+        .arg("-o")
+        .arg(&ref_exe)
+        .output()
+        .expect("run reference clang++");
+    assert!(ref_build.status.success());
+    let ref_out = Command::new(&ref_exe).output().expect("run ref cpp exe");
+    let ref_stdout = String::from_utf8(ref_out.stdout).expect("utf8 ref stdout");
+
+    assert_eq!(stdout, ref_stdout);
+    assert!(stdout.contains("dtor2"));
+    assert!(stdout.contains("caught42"));
+    assert!(stdout.contains("dtor1"));
+    assert_eq!(out.status.code(), ref_out.status.code());
+    assert_eq!(out.status.code(), Some(0));
 }

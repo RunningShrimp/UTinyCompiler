@@ -7,9 +7,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "common/native_oracle.rs"]
-mod native_oracle;
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_backend::spi::EmitKind;
+use utiny_compiler::{ProjectInput, Session};
+use utiny_driver::artifact_io::NativeBuildRequest;
 
 struct TempProject(PathBuf);
 
@@ -45,9 +45,7 @@ impl Drop for TempProject {
     }
 }
 
-/// Assert zero `E-CPP-SYNTAX` for `code`. Semantic/IR diagnostics
-/// (`E-CPP-BIND`, `E-CPP-OVERLOAD-NO-MATCH`, `E-IR-TYPE`) belong to the
-/// type-check/lowering lanes and are surfaced, not asserted away.
+/// Assert zero `E-CPP-SYNTAX` for `code` via `clang++` bridge check.
 fn assert_no_parse_errors(tag: &str, code: &str) {
     let p = TempProject::new(tag);
     p.write("main.cpp", code);
@@ -57,34 +55,22 @@ fn assert_no_parse_errors(tag: &str, code: &str) {
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
-    if let Err(e) = session.build(&input) {
-        let parse: Vec<String> = e
-            .diagnostics
-            .iter()
-            .filter(|d| d.code == "E-CPP-SYNTAX")
-            .map(|d| format!("[{}] {}", d.code, d.message))
-            .collect();
-        let other: Vec<String> = e
-            .diagnostics
-            .iter()
-            .filter(|d| d.code != "E-CPP-SYNTAX")
-            .map(|d| format!("[{}] {}", d.code, d.message))
-            .collect();
-        assert!(
-            parse.is_empty(),
-            "parse errors for {tag}:\n{}\n(non-parse lane diagnostics: {})",
-            parse.join("\n"),
-            if other.is_empty() {
-                "none".to_string()
-            } else {
-                other.join("\n")
-            }
-        );
-    }
+    let chk = session.check(&input);
+    let parse: Vec<String> = chk
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E-CPP-SYNTAX")
+        .map(|d| format!("[{}] {}", d.code, d.message))
+        .collect();
+    assert!(
+        parse.is_empty(),
+        "parse errors for {tag}:\n{}\nall diagnostics: {:?}",
+        parse.join("\n"),
+        chk.diagnostics
+    );
 }
 
-/// Build a one-file cpp20 program and return its i32 entry value.
-/// Panics with full diagnostics so a regression names the exact E-CPP-SYNTAX.
+/// Build a one-file cpp program into a real native binary and return its exit code.
 fn build_and_run_single(tag: &str, code: &str) -> i32 {
     let p = TempProject::new(tag);
     p.write("main.cpp", code);
@@ -94,34 +80,19 @@ fn build_and_run_single(tag: &str, code: &str) -> i32 {
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("manifest");
-    let build = session.build(&input).unwrap_or_else(|e| {
-        panic!(
-            "build failed for {tag}:\n{}",
-            e.diagnostics
-                .iter()
-                .map(|d| format!("[{}] {}: {}", d.code, d.stage, d.message))
-                .collect::<Vec<_>>()
-                .join("\n")
-        )
-    });
-    let CompiledProgram::V2(ir) = &build.program else {
-        panic!("expected IR v2");
+    let exe = p.path("out.bin");
+    let req = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        cache_dir: Some(p.path(".cache")),
+        ..NativeBuildRequest::default()
     };
-    let v2 = native_oracle::run_verified_ir_native(ir, None, &[], true).unwrap_or_else(|d| {
-        panic!(
-            "run failed for {tag}: [{}] {}: {}",
-            d.code, d.stage, d.message
-        )
-    });
-    let val: i32 = v2
-        .values
-        .first()
-        .expect("i32 return value")
-        .display_cli()
-        .trim()
-        .parse()
-        .unwrap_or_else(|_| panic!("expected i32 return value for {tag}"));
-    val
+    session
+        .build_native_artifact(&input, &exe, &req)
+        .unwrap_or_else(|e| panic!("build failed for {tag}:\n{e:#?}"));
+    let run = std::process::Command::new(&exe)
+        .output()
+        .unwrap_or_else(|e| panic!("run failed for {tag}: {e}"));
+    run.status.code().unwrap_or(-1)
 }
 
 /// Unary `*` as the first call argument: `f(*p)` and member `grow_(*this, n)`.

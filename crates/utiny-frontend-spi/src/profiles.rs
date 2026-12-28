@@ -109,7 +109,7 @@ pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
             profile: LANG_CPP.to_owned(),
             language_family: LANG_CPP.to_owned(),
             target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
+            ir_version: IrVersion::V3,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
             header_extensions: vec![
@@ -120,7 +120,7 @@ pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
             ],
             source_extensions: vec![".cpp".to_owned(), ".cc".to_owned(), ".cxx".to_owned()],
             entry_policy: EntrySignaturePolicy::I32Return,
-            supports_stdlib: true,
+            supports_stdlib: false,
             supports_parallel_modules: true,
             supports_multi_error_recovery: true,
         }),

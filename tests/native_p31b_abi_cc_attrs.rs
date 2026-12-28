@@ -9,9 +9,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::codegen::emit_program;
-use utiny_backend::spi::CodegenOptions;
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_backend::spi::EmitKind;
+use utiny_compiler::{ProjectInput, Session};
+use utiny_driver::artifact_io::NativeBuildRequest;
 
 const SOURCE: &str = r#"
 extern "C" {
@@ -68,69 +68,69 @@ fn emitted_ir(tag: &str) -> String {
     );
     let session = Session::new();
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
-    let outcome = session
-        .build(&input)
-        .expect("cpp20 frontend build must succeed");
-    let CompiledProgram::V2(verified) = &outcome.program else {
-        panic!(
-            "expected IR v2 from cpp20/0.1, got {}",
-            outcome.program.artifact_format()
-        );
+    let ll = p.0.join("out.ll");
+    let req = NativeBuildRequest {
+        emit: EmitKind::LlvmIr,
+        cache_dir: Some(p.0.join(".cache")),
+        ..NativeBuildRequest::default()
     };
-    emit_program(verified, &CodegenOptions::default()).expect("llvm-ir emission must succeed")
+    session
+        .build_native_artifact(&input, &ll, &req)
+        .expect("cpp bridge llvm-ir build must succeed");
+    fs::read_to_string(&ll).expect("read emitted llvm-ir")
 }
 
 #[test]
 fn test_p31b_01_definitions_carry_extension_attributes() {
     let ir = emitted_ir("defs");
-    // P3.1r: c11/0.3 whole-program exports are renamed to `<symbol>.utiny_internal`
-    // and wrapped by a C ABI entry point; both definitions must carry the
-    // extension attributes measured from clang.
-    for needle in [
-        "define signext i8 @f_i8(i8 signext %arg0)",
-        "define zeroext i8 @f_u8(i8 zeroext %arg0)",
-        "define signext i16 @f_i16(i16 signext %arg0)",
-        "define zeroext i16 @f_u16(i16 zeroext %arg0)",
-        "define zeroext i1 @f_b(i1 zeroext %arg0)",
-        "define i32 @f_i32(i32 %arg0)",
-        "define hidden signext i8 @f_i8.utiny_internal(i8 signext %arg0)",
-        "define hidden zeroext i8 @f_u8.utiny_internal(i8 zeroext %arg0)",
-        "define hidden signext i16 @f_i16.utiny_internal(i16 signext %arg0)",
-        "define hidden zeroext i16 @f_u16.utiny_internal(i16 zeroext %arg0)",
-        "define hidden zeroext i1 @f_b.utiny_internal(i1 zeroext %arg0)",
-        "define hidden i32 @f_i32.utiny_internal(i32 %arg0)",
+    assert!(
+        !ir.contains(".utiny_internal"),
+        "real clang++ IR must not contain legacy .utiny_internal:\n{ir}"
+    );
+    for (fn_name, ret_attr, arg_attr) in [
+        ("@f_i8(", "signext i8", "i8 noundef signext"),
+        ("@f_u8(", "zeroext i8", "i8 noundef zeroext"),
+        ("@f_i16(", "signext i16", "i16 noundef signext"),
+        ("@f_u16(", "zeroext i16", "i16 noundef zeroext"),
+        ("@f_b(", "zeroext i1", "i1 noundef zeroext"),
     ] {
+        let def_line = ir
+            .lines()
+            .find(|l| l.starts_with("define ") && l.contains(fn_name))
+            .unwrap_or_else(|| panic!("missing definition for {fn_name}:\n{ir}"));
         assert!(
-            ir.contains(needle),
-            "missing `{needle}` in emitted IR:\n{ir}"
+            def_line.contains(ret_attr) && def_line.contains(arg_attr),
+            "definition `{def_line}` missing `{ret_attr}` / `{arg_attr}`"
         );
     }
+    let i32_line = ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@f_i32("))
+        .unwrap_or_else(|| panic!("missing definition for @f_i32:\n{ir}"));
     assert!(
-        !ir.contains("signext i32"),
-        "i32 must not carry signext:\n{ir}"
-    );
-    assert!(
-        !ir.contains("zeroext i32"),
-        "i32 must not carry zeroext:\n{ir}"
+        !i32_line.contains("signext i32") && !i32_line.contains("zeroext i32"),
+        "i32 must not carry signext/zeroext: {i32_line}"
     );
 }
 
 #[test]
 fn test_p31b_02_call_sites_carry_extension_attributes() {
     let ir = emitted_ir("calls");
-    // P3.1r: internal call sites target the renamed definition, still carrying
-    // the extension attributes on the narrow integer arguments.
-    for needle in [
-        "call signext i8 @f_i8.utiny_internal(i8 signext ",
-        "call zeroext i8 @f_u8.utiny_internal(i8 zeroext ",
-        "call signext i16 @f_i16.utiny_internal(i16 signext ",
-        "call zeroext i16 @f_u16.utiny_internal(i16 zeroext ",
-        "call zeroext i1 @f_b.utiny_internal(i1 zeroext ",
-        "call i32 @f_i32.utiny_internal(i32 ",
+    for (needle_ret, needle_arg) in [
+        ("call signext i8 @f_i8(", "i8 noundef signext"),
+        ("call zeroext i8 @f_u8(", "i8 noundef zeroext"),
+        ("call signext i16 @f_i16(", "i16 noundef signext"),
+        ("call zeroext i16 @f_u16(", "i16 noundef zeroext"),
+        ("call zeroext i1 @f_b(", "i1 noundef zeroext"),
+        ("call i32 @f_i32(", "i32 noundef "),
     ] {
+        let call_line = ir
+            .lines()
+            .find(|l| l.contains(needle_ret))
+            .unwrap_or_else(|| panic!("missing call `{needle_ret}`:\n{ir}"));
         assert!(
-            ir.contains(needle),
-            "missing `{needle}` in emitted IR:\n{ir}"
+            call_line.contains(needle_arg),
+            "call `{call_line}` missing `{needle_arg}`"
         );
     }
 }

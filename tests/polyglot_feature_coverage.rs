@@ -45,12 +45,11 @@ impl Drop for TempProject {
     }
 }
 
-fn build_and_run(
+fn build_and_run_with_exit(
     tag: &str,
     profile: &str,
     files: &[(&str, &str)],
-    _max_steps: u64,
-) -> (String, String) {
+) -> (i32, String, String) {
     let p = TempProject::new(tag);
     let mut names = Vec::new();
     for (name, src) in files {
@@ -66,29 +65,56 @@ fn build_and_run(
     );
     let sess = Session::new();
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
-    if matches!(profile, "rust2024/0.1" | "rust" | "py3/0.1" | "python") {
-        let exe = p.0.join("bridge_app.bin");
-        let req = utiny_compiler::driver::artifact_io::NativeBuildRequest {
-            emit: utiny_backend::spi::EmitKind::Executable,
-            cache_dir: Some(p.0.join(".cache")),
-            ..utiny_compiler::driver::artifact_io::NativeBuildRequest::default()
-        };
-        sess.build_native_artifact(&input, &exe, &req)
-            .unwrap_or_else(|e| panic!("bridge build failed for {tag}:\n{e:#?}"));
-        let r = std::process::Command::new(&exe)
-            .output()
-            .unwrap_or_else(|e| panic!("bridge run failed for {tag}: {e}"));
-        assert!(
-            r.status.success(),
-            "bridge binary exited with {:?} for {tag}: {}",
-            r.status,
-            String::from_utf8_lossy(&r.stderr)
+    let exe = p.0.join("bridge_app.bin");
+    let req = utiny_compiler::driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join(".cache")),
+        ..utiny_compiler::driver::artifact_io::NativeBuildRequest::default()
+    };
+    sess.build_native_artifact(&input, &exe, &req)
+        .unwrap_or_else(|e| panic!("bridge build failed for {tag}:\n{e:#?}"));
+    let r = std::process::Command::new(&exe)
+        .output()
+        .unwrap_or_else(|e| panic!("bridge run failed for {tag}: {e}"));
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8(r.stdout).expect("utf8 stdout"),
+        String::from_utf8(r.stderr).expect("utf8 stderr"),
+    )
+}
+
+fn build_and_run(
+    tag: &str,
+    profile: &str,
+    files: &[(&str, &str)],
+    _max_steps: u64,
+) -> (String, String) {
+    if matches!(
+        profile,
+        "rust2024/0.1" | "rust" | "py3/0.1" | "python" | "cpp20/0.1" | "cpp"
+    ) {
+        let (code, stdout, stderr) = build_and_run_with_exit(tag, profile, files);
+        assert_eq!(
+            code, 0,
+            "bridge binary exited with {code} for {tag}: {stderr}"
         );
-        return (
-            String::from_utf8(r.stdout).expect("utf8 stdout"),
-            String::from_utf8(r.stderr).expect("utf8 stderr"),
-        );
+        return (stdout, stderr);
     }
+    let p = TempProject::new(tag);
+    let mut names = Vec::new();
+    for (name, src) in files {
+        p.write(name, src);
+        names.push(format!("\"{name}\""));
+    }
+    p.write(
+        "project.json",
+        &format!(
+            r#"{{"language_profile":"{profile}","target":"native","files":[{}],"stdlib":true}}"#,
+            names.join(",")
+        ),
+    );
+    let sess = Session::new();
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     let built = sess
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}:\n{e:#?}"));
@@ -211,8 +237,9 @@ int main() {
     return ans; // 7+6+13+6+8+10+3+1+37 = 91
 }
 "#;
-    let rc_out = build_and_run("cpp-cov-tmpl", "cpp20/0.1", &[("main.cpp", src)], 4_000_000);
-    let _ = rc_out; // template program returns 91 via exit code path; build+run must not fault
+    let (code, _out, _err) =
+        build_and_run_with_exit("cpp-cov-tmpl", "cpp20/0.1", &[("main.cpp", src)]);
+    assert_eq!(code, 91, "template program must return 91");
 }
 
 #[test]
@@ -279,7 +306,9 @@ int main() {
     return caught + math::square(4);
 }
 "#;
-    let (out, _err) = build_and_run("cpp-cov-exc", "cpp20/0.1", &[("main.cpp", src)], 4_000_000);
+    let (code, out, _err) =
+        build_and_run_with_exit("cpp-cov-exc", "cpp20/0.1", &[("main.cpp", src)]);
+    assert_eq!(code, 17, "expected caught(1) + square(4)(16) = 17");
     assert!(out.contains("caught:deep"), "got: {out}");
     assert!(out.contains("sq=49"), "got: {out}");
     assert!(out.contains("~b"), "RAII dtor ran during unwind: {out}");

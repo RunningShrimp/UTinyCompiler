@@ -105,7 +105,13 @@ fn probe_clangxx(candidate: &Path) -> Option<HostClangxxInfo> {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    if !text.to_ascii_lowercase().contains("clang") {
+        return None;
+    }
     let llvm_major = parse_clang_major(&text);
+    if llvm_major == 0 {
+        return None;
+    }
     Some(HostClangxxInfo {
         program: candidate.to_path_buf(),
         llvm_major,
@@ -144,6 +150,34 @@ fn normalize_cpp_standard(std_opt: Option<&str>) -> Result<&'static str, Box<Dia
     }
 }
 
+fn validate_cpp_sanitizers(sanitizers: &[String]) -> Result<(), Box<Diagnostic>> {
+    for raw in sanitizers {
+        let name = raw.trim();
+        if !matches!(name, "address" | "undefined" | "thread") {
+            return Err(Diagnostic::project_config(
+                "E-NATIVE-SANITIZER-UNKNOWN",
+                format!("unknown sanitizer '{name}'"),
+                "supported sanitizers are: address, undefined, thread",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_macro_key(kind: &str, key: &str) -> Result<(), Box<Diagnostic>> {
+    if key.is_empty()
+        || key.starts_with('-')
+        || key.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(Diagnostic::project_config(
+            "E-PROJECT-MANIFEST",
+            format!("invalid {kind} macro name `{key}`"),
+            "macro names must be non-empty, must not start with `-`, and must not contain whitespace or control characters",
+        ));
+    }
+    Ok(())
+}
+
 fn is_cpp_source(path: &str) -> bool {
     path.ends_with(".cpp") || path.ends_with(".cc") || path.ends_with(".cxx")
 }
@@ -153,10 +187,14 @@ fn is_header(path: &str) -> bool {
         || path.ends_with(".hh")
         || path.ends_with(".hxx")
         || path.ends_with(".h")
+        || path.ends_with(".inl")
+        || path.ends_with(".inc")
+        || path.ends_with(".tpp")
+        || path.ends_with(".def")
 }
 
 fn unit_stem(logical_path: &str) -> String {
-    let mut out = String::with_capacity(logical_path.len());
+    let mut out = String::with_capacity(logical_path.len() + 13);
     for ch in logical_path.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
             out.push(ch);
@@ -164,6 +202,11 @@ fn unit_stem(logical_path: &str) -> String {
             out.push('_');
         }
     }
+    let digest = utiny_base::source::digest_bytes(logical_path.as_bytes());
+    let hex = digest.strip_prefix("sha256:").unwrap_or(&digest);
+    let hash12 = &hex[..hex.len().min(12)];
+    out.push('_');
+    out.push_str(hash12);
     out
 }
 
@@ -174,9 +217,21 @@ fn bridge_error(code: &str, msg: impl Into<String>, help: impl Into<String>) -> 
     diag
 }
 
+fn build_kind_tag(kind: BridgeBuildKind) -> &'static str {
+    match kind {
+        BridgeBuildKind::CheckOnly => "check",
+        BridgeBuildKind::LlvmIr => "llvm-ir",
+        BridgeBuildKind::Object => "obj",
+        BridgeBuildKind::StaticLib => "staticlib",
+        BridgeBuildKind::SharedLib => "cdylib",
+        BridgeBuildKind::Executable => "exe",
+    }
+}
+
 fn compute_digests(
     ctx: &BridgeCompileContext<'_>,
     cpp_std: &str,
+    host_llvm_major: u32,
     abi: &BridgeAbiSurface,
 ) -> (String, String) {
     let file_set: BTreeSet<&str> = ctx.module.files.iter().map(String::as_str).collect();
@@ -188,6 +243,24 @@ fn compute_digests(
     sh.field(if ctx.debug { "dbg" } else { "nodbg" });
     sh.field(if ctx.pic { "pic" } else { "nopic" });
     sh.field(if ctx.lto { "lto" } else { "nolto" });
+    sh.field(if ctx.workspace.unsigned_char {
+        "uchar"
+    } else {
+        "schar"
+    });
+    sh.field(if ctx.workspace.short_wchar {
+        "swchar"
+    } else {
+        "lwchar"
+    });
+    sh.field(if ctx.freestanding {
+        "freestanding"
+    } else {
+        "hosted"
+    });
+    sh.field(ctx.sysroot.unwrap_or(""));
+    sh.field(build_kind_tag(ctx.build_kind));
+    sh.field(&host_llvm_major.to_string());
     for f in &ctx.workspace.snapshot.files {
         if file_set.contains(f.logical_path.as_str()) {
             sh.field(&f.logical_path);
@@ -199,12 +272,34 @@ fn compute_digests(
         sh.field(&h.digest);
     }
     for (k, v) in &ctx.workspace.defines {
+        sh.field("wd");
         sh.field(k);
         sh.field(v);
     }
     for (k, v) in &ctx.module.defines {
+        sh.field("md");
         sh.field(k);
         sh.field(v);
+    }
+    for u in &ctx.workspace.undefs {
+        sh.field("u");
+        sh.field(u);
+    }
+    for fi in &ctx.workspace.forced_includes {
+        sh.field("fi");
+        sh.field(fi);
+    }
+    for inc in &ctx.workspace.include_dirs {
+        sh.field("wi");
+        sh.field(inc);
+    }
+    for inc in &ctx.module.include_dirs {
+        sh.field("mi");
+        sh.field(inc);
+    }
+    for san in ctx.sanitizers {
+        sh.field("san");
+        sh.field(san);
     }
     let source_digest = sh.finish_prefixed();
 
@@ -265,7 +360,14 @@ fn runtime_link_libs(ctx: &BridgeCompileContext<'_>) -> Vec<String> {
         return Vec::new();
     }
     let lower = ctx.target_triple.to_ascii_lowercase();
-    if lower.contains("-apple-") || lower.contains("-darwin") {
+    if lower.contains("-windows-msvc") {
+        Vec::new()
+    } else if lower.contains("-apple-")
+        || lower.contains("-darwin")
+        || lower.contains("-freebsd")
+        || lower.contains("-openbsd")
+        || lower.contains("-android")
+    {
         vec!["c++".to_owned()]
     } else {
         vec!["stdc++".to_owned()]
@@ -299,7 +401,17 @@ fn append_include_flag(
     raw: &str,
 ) -> Result<(), Box<Diagnostic>> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if trimmed.contains('\0') {
+        return Err(Diagnostic::project_config(
+            "E-PROJECT-INVALID-PATH",
+            format!(
+                "include directory must not contain NUL byte: {}",
+                trimmed.replace('\0', "\\0")
+            ),
+            "remove NUL bytes from include_dirs",
+        ));
+    }
+    if trimmed.is_empty() {
         return Ok(());
     }
     let p = Path::new(trimmed);
@@ -320,7 +432,10 @@ fn append_include_flag(
         cmd.arg("-I").arg(stage_root);
         return Ok(());
     }
-    let cleaned = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let cleaned = trimmed
+        .strip_prefix("./")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
     validate_logical_path(cleaned)?;
     cmd.arg("-I").arg(stage_root.join(cleaned));
     Ok(())
@@ -388,6 +503,50 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         }
     };
 
+    if let Err(diag) = validate_cpp_sanitizers(ctx.sanitizers) {
+        let mut bag = DiagnosticBag::new(ctx.limits);
+        bag.push_boxed(diag);
+        return empty_output(
+            ctx,
+            String::new(),
+            String::new(),
+            BridgeAbiSurface::default(),
+            bag,
+        );
+    }
+
+    for k in ctx
+        .workspace
+        .defines
+        .keys()
+        .chain(ctx.module.defines.keys())
+    {
+        if let Err(diag) = validate_macro_key("define", k) {
+            let mut bag = DiagnosticBag::new(ctx.limits);
+            bag.push_boxed(diag);
+            return empty_output(
+                ctx,
+                String::new(),
+                String::new(),
+                BridgeAbiSurface::default(),
+                bag,
+            );
+        }
+    }
+    for u in &ctx.workspace.undefs {
+        if let Err(diag) = validate_macro_key("undef", u) {
+            let mut bag = DiagnosticBag::new(ctx.limits);
+            bag.push_boxed(diag);
+            return empty_output(
+                ctx,
+                String::new(),
+                String::new(),
+                BridgeAbiSurface::default(),
+                bag,
+            );
+        }
+    }
+
     let (abi_surface, abi_diags) = extract_abi_surface_and_checks(
         &ctx.module.module_id,
         &ctx.module.language_profile,
@@ -395,14 +554,21 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         &ctx.module.files,
         ctx.target_triple,
     );
-    let (source_digest, interface_digest) = compute_digests(ctx, cpp_std, &abi_surface);
+
+    let host_opt = discover_host_clangxx();
+    let (source_digest, interface_digest) = compute_digests(
+        ctx,
+        cpp_std,
+        host_opt.as_ref().map_or(0, |h| h.llvm_major),
+        &abi_surface,
+    );
 
     let mut bag = DiagnosticBag::new(ctx.limits);
     for d in abi_diags {
         bag.push(d);
     }
 
-    let Some(host) = discover_host_clangxx() else {
+    let Some(host) = host_opt else {
         bag.push_boxed(bridge_error(
             "E-CPP-TOOLCHAIN",
             "host `clang++` compiler was not found or failed `--version`",
@@ -576,6 +742,9 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
             let p = stage.path().join(format!("{stem}.ll"));
             cmd.arg("-emit-llvm").arg("-S");
             if ctx.lto && ctx.opt_level == 0 {
+                // Under `--lto -O0`, emit unoptimized IR without `optnone`/`noinline`
+                // so downstream `opt -O2` Cross-LTO can inline across languages
+                // (while defining `__OPTIMIZE__=1` to match `-O1` frontend attrs).
                 cmd.args(["-O1", "-Xclang", "-disable-llvm-optzns"]);
             } else {
                 cmd.arg(format!("-O{}", ctx.opt_level.min(3)));
@@ -687,9 +856,89 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use crate::compiler::{
-        normalize_cpp_standard, normalize_lto_target_attrs, parse_clang_major, unit_stem,
+        append_include_flag, compile_cpp_bridge, compute_digests, is_header,
+        normalize_cpp_standard, normalize_lto_target_attrs, parse_clang_major, probe_clangxx,
+        runtime_link_libs, unit_stem,
     };
+    use utiny_base::diagnostic::DiagnosticLimits;
+    use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
+    use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
+    use utiny_frontend_spi::spi::{BridgeAbiSurface, BridgeBuildKind, BridgeCompileContext};
+
+    fn test_workspace(files: Vec<(&str, &str)>) -> WorkspaceSnapshot {
+        let captured = files
+            .into_iter()
+            .map(|(p, s)| CapturedFile {
+                logical_path: p.to_owned(),
+                bytes: s.as_bytes().to_vec(),
+                digest: digest_bytes(s.as_bytes()),
+            })
+            .collect();
+        let snapshot = Snapshot::from_files("cpp", "native", captured).unwrap();
+        let module = ModuleSnapshot {
+            module_id: "m".to_owned(),
+            language_profile: "cpp".to_owned(),
+            dir: None,
+            files: snapshot
+                .files
+                .iter()
+                .map(|f| f.logical_path.clone())
+                .collect(),
+            include_dirs: Vec::new(),
+            defines: Default::default(),
+        };
+        WorkspaceSnapshot {
+            snapshot,
+            discovery: utiny_base::workspace_model::DiscoveryMode::Explicit,
+            module_path: None,
+            modules: vec![module],
+            headers: Vec::new(),
+            include_dirs: Vec::new(),
+            defines: Default::default(),
+            stdlib: true,
+            entry_module: Some("m".to_owned()),
+            forced_includes: Vec::new(),
+            language_standard: Some("c++20".to_owned()),
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
+            root_dir: None,
+        }
+    }
+
+    fn base_ctx<'a>(
+        ws: &'a WorkspaceSnapshot,
+        target_triple: &'a str,
+        sanitizers: &'a [String],
+        build_kind: BridgeBuildKind,
+        deps: &'a std::collections::BTreeMap<String, String>,
+    ) -> BridgeCompileContext<'a> {
+        BridgeCompileContext {
+            workspace: ws,
+            module: &ws.modules[0],
+            target_triple,
+            sysroot: None,
+            freestanding: false,
+            opt_level: 0,
+            debug: false,
+            pic: false,
+            lto: false,
+            build_kind,
+            link_dirs: &[],
+            link_libs: &[],
+            sanitizers,
+            snapshot_id: &ws.snapshot.id,
+            dep_interfaces: deps,
+            shared_state: None,
+            is_mixed: false,
+            limits: DiagnosticLimits::default(),
+        }
+    }
 
     #[test]
     fn parses_clang_major_and_validates_standards() {
@@ -707,5 +956,324 @@ mod tests {
         assert!(!stripped.contains("target-cpu"));
         assert!(!stripped.contains("+cmov"));
         assert!(stripped.contains("+avx2"));
+    }
+
+    #[test]
+    fn unit_stem_hashes_logical_path_to_prevent_collisions() {
+        assert_ne!(unit_stem("a_b/util.cpp"), unit_stem("a/b_util.cpp"));
+        assert_ne!(unit_stem("foo-bar.cpp"), unit_stem("foo_bar.cpp"));
+        assert_ne!(unit_stem("util.cpp"), unit_stem("util_cpp"));
+        assert_eq!(unit_stem("a_b/util.cpp"), unit_stem("a_b/util.cpp"));
+    }
+
+    #[test]
+    fn validates_sanitizers_defines_and_undefs_in_check_mode() {
+        let deps = std::collections::BTreeMap::new();
+        let ws = test_workspace(vec![("main.cpp", "int main() { return 0; }\n")]);
+        let bogus_san = vec!["bogus".to_owned()];
+        let out = compile_cpp_bridge(&base_ctx(
+            &ws,
+            "x86_64-unknown-linux-gnu",
+            &bogus_san,
+            BridgeBuildKind::CheckOnly,
+            &deps,
+        ));
+        assert!(
+            out.diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-NATIVE-SANITIZER-UNKNOWN"),
+            "expected E-NATIVE-SANITIZER-UNKNOWN, got {:?}",
+            out.diagnostics.items()
+        );
+
+        for bad_key in ["", "-fsyntax-only", "FOO BAR", "BAD\nKEY"] {
+            let mut ws_def = ws.clone();
+            ws_def.defines.insert(bad_key.to_owned(), "1".to_owned());
+            let out_def = compile_cpp_bridge(&base_ctx(
+                &ws_def,
+                "x86_64-unknown-linux-gnu",
+                &[],
+                BridgeBuildKind::CheckOnly,
+                &deps,
+            ));
+            assert!(
+                out_def
+                    .diagnostics
+                    .items()
+                    .iter()
+                    .any(|d| d.code == "E-PROJECT-MANIFEST"),
+                "expected E-PROJECT-MANIFEST for define `{bad_key:?}`, got {:?}",
+                out_def.diagnostics.items()
+            );
+
+            let mut ws_undef = ws.clone();
+            ws_undef.undefs.push(bad_key.to_owned());
+            let out_undef = compile_cpp_bridge(&base_ctx(
+                &ws_undef,
+                "x86_64-unknown-linux-gnu",
+                &[],
+                BridgeBuildKind::CheckOnly,
+                &deps,
+            ));
+            assert!(
+                out_undef
+                    .diagnostics
+                    .items()
+                    .iter()
+                    .any(|d| d.code == "E-PROJECT-MANIFEST"),
+                "expected E-PROJECT-MANIFEST for undef `{bad_key:?}`, got {:?}",
+                out_undef.diagnostics.items()
+            );
+        }
+    }
+
+    #[test]
+    fn probe_clangxx_rejects_non_clang_compiler() {
+        assert!(probe_clangxx(Path::new("g++")).is_none());
+    }
+
+    #[test]
+    fn include_flag_and_stageable_extensions_and_link_libs() {
+        let mut cmd = std::process::Command::new("true");
+        let root = Path::new("/tmp/stage-root");
+        assert!(append_include_flag(&mut cmd, root, "include/").is_ok());
+        let nul_err = append_include_flag(&mut cmd, root, "inc\0bad").unwrap_err();
+        assert_eq!(nul_err.code, "E-PROJECT-INVALID-PATH");
+
+        for ext in ["a.inl", "b.inc", "c.tpp", "d.def", "e.hpp"] {
+            assert!(
+                is_header(ext),
+                "expected stageable include extension: {ext}"
+            );
+        }
+
+        let ws = test_workspace(vec![("main.cpp", "int main() { return 0; }\n")]);
+        let deps = std::collections::BTreeMap::new();
+        for triple in [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-unknown-freebsd",
+            "x86_64-unknown-openbsd",
+            "aarch64-linux-android",
+        ] {
+            assert_eq!(
+                runtime_link_libs(&base_ctx(
+                    &ws,
+                    triple,
+                    &[],
+                    BridgeBuildKind::Executable,
+                    &deps
+                )),
+                vec!["c++"]
+            );
+        }
+        assert!(
+            runtime_link_libs(&base_ctx(
+                &ws,
+                "x86_64-pc-windows-msvc",
+                &[],
+                BridgeBuildKind::Executable,
+                &deps
+            ))
+            .is_empty()
+        );
+        assert_eq!(
+            runtime_link_libs(&base_ctx(
+                &ws,
+                "x86_64-unknown-linux-gnu",
+                &[],
+                BridgeBuildKind::Executable,
+                &deps
+            )),
+            vec!["stdc++"]
+        );
+    }
+
+    #[test]
+    fn compute_digests_tracks_all_compile_inputs() {
+        let deps = std::collections::BTreeMap::new();
+        let abi = BridgeAbiSurface::default();
+        let ws = test_workspace(vec![("main.cpp", "int main() { return 0; }\n")]);
+        let base = compute_digests(
+            &base_ctx(
+                &ws,
+                "x86_64-unknown-linux-gnu",
+                &[],
+                BridgeBuildKind::Executable,
+                &deps,
+            ),
+            "c++20",
+            18,
+            &abi,
+        )
+        .0;
+
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws,
+                    "x86_64-unknown-linux-gnu",
+                    &[],
+                    BridgeBuildKind::Executable,
+                    &deps
+                ),
+                "c++20",
+                19,
+                &abi
+            )
+            .0
+        );
+
+        let mut ws_undef = ws.clone();
+        ws_undef.undefs.push("FOO".to_owned());
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws_undef,
+                    "x86_64-unknown-linux-gnu",
+                    &[],
+                    BridgeBuildKind::Executable,
+                    &deps
+                ),
+                "c++20",
+                18,
+                &abi
+            )
+            .0
+        );
+
+        let mut ws_fi = ws.clone();
+        ws_fi.forced_includes.push("pre.hpp".to_owned());
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws_fi,
+                    "x86_64-unknown-linux-gnu",
+                    &[],
+                    BridgeBuildKind::Executable,
+                    &deps
+                ),
+                "c++20",
+                18,
+                &abi
+            )
+            .0
+        );
+
+        let mut ws_inc = ws.clone();
+        ws_inc.include_dirs.push("include".to_owned());
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws_inc,
+                    "x86_64-unknown-linux-gnu",
+                    &[],
+                    BridgeBuildKind::Executable,
+                    &deps
+                ),
+                "c++20",
+                18,
+                &abi
+            )
+            .0
+        );
+
+        let mut ws_uchar = ws.clone();
+        ws_uchar.unsigned_char = true;
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws_uchar,
+                    "x86_64-unknown-linux-gnu",
+                    &[],
+                    BridgeBuildKind::Executable,
+                    &deps
+                ),
+                "c++20",
+                18,
+                &abi
+            )
+            .0
+        );
+
+        let mut ws_swchar = ws.clone();
+        ws_swchar.short_wchar = true;
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws_swchar,
+                    "x86_64-unknown-linux-gnu",
+                    &[],
+                    BridgeBuildKind::Executable,
+                    &deps
+                ),
+                "c++20",
+                18,
+                &abi
+            )
+            .0
+        );
+
+        let mut ctx_fs = base_ctx(
+            &ws,
+            "x86_64-unknown-linux-gnu",
+            &[],
+            BridgeBuildKind::Executable,
+            &deps,
+        );
+        ctx_fs.freestanding = true;
+        assert_ne!(base, compute_digests(&ctx_fs, "c++20", 18, &abi).0);
+
+        let mut ctx_sr = base_ctx(
+            &ws,
+            "x86_64-unknown-linux-gnu",
+            &[],
+            BridgeBuildKind::Executable,
+            &deps,
+        );
+        ctx_sr.sysroot = Some("/opt/sysroot");
+        assert_ne!(base, compute_digests(&ctx_sr, "c++20", 18, &abi).0);
+
+        let san = vec!["address".to_owned()];
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws,
+                    "x86_64-unknown-linux-gnu",
+                    &san,
+                    BridgeBuildKind::Executable,
+                    &deps
+                ),
+                "c++20",
+                18,
+                &abi
+            )
+            .0
+        );
+
+        assert_ne!(
+            base,
+            compute_digests(
+                &base_ctx(
+                    &ws,
+                    "x86_64-unknown-linux-gnu",
+                    &[],
+                    BridgeBuildKind::SharedLib,
+                    &deps
+                ),
+                "c++20",
+                18,
+                &abi
+            )
+            .0
+        );
     }
 }

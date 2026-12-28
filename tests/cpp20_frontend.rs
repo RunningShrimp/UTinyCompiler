@@ -974,3 +974,183 @@ fn test_v2_bridge_cpp_08_pure_compiler_cli_contract() {
         .expect("utiny --explain");
     assert!(exp.status.success());
 }
+
+// Milestone 3B.3-fix P1-1: unit_stem collisions must not overwrite .o / .ll outputs
+#[test]
+fn test_v2_bridge_cpp_fix_p1_1_unit_stem_no_collision() {
+    let p = TempProject::new("fix-p1-1");
+    p.write("a_b/util.cpp", "extern \"C\" int fn_a() { return 19; }\n");
+    p.write("a/b_util.cpp", "extern \"C\" int fn_b() { return 23; }\n");
+    p.write(
+        "main.cpp",
+        "extern \"C\" int fn_a();\nextern \"C\" int fn_b();\nint main() { return fn_a() + fn_b(); }\n",
+    );
+    let input = load_input(
+        &p,
+        &cpp_manifest(r#"["a_b/util.cpp","a/b_util.cpp","main.cpp"]"#, ""),
+    );
+    let exe = p.path("nocollide.bin");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &exe,
+            &build_req(EmitKind::Executable, false, 0, &p.path("c")),
+        )
+        .expect("build and link colliding sanitized stems");
+    let run = Command::new(&exe).output().expect("run nocollide.bin");
+    assert_eq!(run.status.code(), Some(42));
+}
+
+// Milestone 3B.3-fix P1-2: namespace + extern "C" ABI extraction and ABI-CC-10 unwind checks
+#[test]
+fn test_v2_bridge_cpp_fix_p1_2_namespace_extern_c_abi_and_unwind() {
+    for (tag, body, sym) in [
+        (
+            "ns-outer",
+            "namespace x { extern \"C\" int foo() { throw 1; } }\n",
+            "foo",
+        ),
+        (
+            "ns-inner",
+            "extern \"C\" { namespace x { int bar() { throw 1; } } }\n",
+            "bar",
+        ),
+        (
+            "nested-extern-c",
+            "extern \"C\" { extern \"C\" { int baz() { throw 1; } } }\n",
+            "baz",
+        ),
+    ] {
+        let p = TempProject::new(&format!("fix-p1-2-{tag}"));
+        p.write(
+            "main.c",
+            &format!("extern int {sym}(void);\nint main(void) {{ return {sym}(); }}\n"),
+        );
+        p.write("mod.cpp", body);
+        let m = mixed_manifest(
+            "c_app",
+            r#"[{"id":"c_app","language_profile":"c","files":["main.c"]},{"id":"cpp_mod","language_profile":"cpp","files":["mod.cpp"]}]"#,
+        );
+        let input = load_input(&p, &m);
+        let chk = Session::new().check(&input);
+        assert!(!chk.ok, "{tag}: expected check failure");
+        assert!(
+            chk.diagnostics
+                .iter()
+                .any(|d| d.code == "E-ABI-UNWIND-UNSUPPORTED" && d.message.contains(sym)),
+            "{tag}: expected E-ABI-UNWIND-UNSUPPORTED for {sym}, got {:?}",
+            chk.diagnostics
+        );
+    }
+
+    let p_ok = TempProject::new("fix-p1-2-clean");
+    p_ok.write(
+        "main.c",
+        "extern int foo(void);\nextern int bar(void);\nextern int baz(void);\nint main(void) { return foo() + bar() + baz(); }\n",
+    );
+    p_ok.write(
+        "mod.cpp",
+        "namespace x { extern \"C\" int foo() { return 10; } }\nextern \"C\" { namespace y { int bar() { return 12; } } }\nextern \"C\" { extern \"C\" { int baz() { return 20; } } }\n",
+    );
+    let m_ok = mixed_manifest(
+        "c_app",
+        r#"[{"id":"c_app","language_profile":"c","files":["main.c"]},{"id":"cpp_mod","language_profile":"cpp","files":["mod.cpp"]}]"#,
+    );
+    load_input(&p_ok, &m_ok);
+    let dump = Command::new(utiny_bin())
+        .args([
+            "abi",
+            "dump",
+            "--manifest",
+            p_ok.path("project.json").to_str().unwrap(),
+        ])
+        .output()
+        .expect("utiny abi dump");
+    assert!(
+        dump.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&dump.stderr)
+    );
+    let dump_str = String::from_utf8_lossy(&dump.stdout);
+    for sym in ["foo", "bar", "baz"] {
+        assert!(
+            dump_str.contains(sym),
+            "expected `{sym}` in abi dump:\n{dump_str}"
+        );
+    }
+}
+
+// Milestone 3B.3-fix P1-3: function-try-block catch throw must emit E-ABI-UNWIND-UNSUPPORTED
+#[test]
+fn test_v2_bridge_cpp_fix_p1_3_function_try_block_catch_throw() {
+    let p = TempProject::new("fix-p1-3");
+    p.write(
+        "main.c",
+        "extern int f(void);\nint main(void) { return f(); }\n",
+    );
+    p.write(
+        "mod.cpp",
+        "extern \"C\" int f() try { return 1; } catch (...) { throw 2; }\n",
+    );
+    let m = mixed_manifest(
+        "c_app",
+        r#"[{"id":"c_app","language_profile":"c","files":["main.c"]},{"id":"cpp_mod","language_profile":"cpp","files":["mod.cpp"]}]"#,
+    );
+    let input = load_input(&p, &m);
+    let chk = Session::new().check(&input);
+    assert!(!chk.ok, "expected function-try-block catch throw to fail");
+    assert!(
+        chk.diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-UNWIND-UNSUPPORTED"),
+        "expected E-ABI-UNWIND-UNSUPPORTED, got {:?}",
+        chk.diagnostics
+    );
+}
+
+// Milestone 3B.3-fix P2: UTINY_CXX=g++, trailing slash include/, .inl staging, trimmed --std
+#[test]
+fn test_v2_bridge_cpp_fix_p2_toolchain_include_inl_and_std() {
+    let p = TempProject::new("fix-p2");
+    p.write("include/val.inl", "return 42;\n");
+    p.write("main.cpp", "int main() {\n#include \"val.inl\"\n}\n");
+    p.write(
+        "project.json",
+        &cpp_manifest(
+            r#"["main.cpp"]"#,
+            r#","include_dirs":["include"],"std":" c++20 ""#,
+        ),
+    );
+    let manifest = p.path("project.json").to_str().unwrap().to_owned();
+
+    // Non-clang UTINY_CXX=g++ must fail with E-CPP-TOOLCHAIN.
+    let bad_cxx = Command::new(utiny_bin())
+        .env("UTINY_CXX", "g++")
+        .args(["check", "--manifest", &manifest, "--error-format", "json"])
+        .output()
+        .expect("utiny check with UTINY_CXX=g++");
+    assert!(!bad_cxx.status.success());
+    let err_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&bad_cxx.stdout),
+        String::from_utf8_lossy(&bad_cxx.stderr)
+    );
+    assert!(
+        err_out.contains("E-CPP-TOOLCHAIN"),
+        "expected E-CPP-TOOLCHAIN, got:\n{err_out}"
+    );
+
+    // Valid build with trailing slash include/, .inl file, and padded std string.
+    let input = ProjectInput::from_manifest_file(p.path("project.json"))
+        .expect("manifest with padded std and trailing slash include_dirs");
+    let exe = p.path("p2.bin");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &exe,
+            &build_req(EmitKind::Executable, false, 0, &p.path("c")),
+        )
+        .expect("build with include/ and .inl");
+    let run = Command::new(&exe).output().expect("run p2.bin");
+    assert_eq!(run.status.code(), Some(42));
+}

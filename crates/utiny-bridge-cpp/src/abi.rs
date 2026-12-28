@@ -155,9 +155,7 @@ fn lex_cpp(src: &str) -> Vec<Tok> {
             continue;
         }
         if b == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
-            while i < n && bytes[i] != b'\n' {
-                i += 1;
-            }
+            i = skip_line_comment(bytes, i + 2);
             continue;
         }
         if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
@@ -172,16 +170,7 @@ fn lex_cpp(src: &str) -> Vec<Tok> {
             continue;
         }
         if at_line_start && b == b'#' {
-            while i < n {
-                if bytes[i] == b'\\' && i + 1 < n && bytes[i + 1] == b'\n' {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'\n' {
-                    break;
-                }
-                i += 1;
-            }
+            i = skip_directive_line(bytes, i + 1);
             continue;
         }
         if let Some((val, end)) = try_scan_raw_string(bytes, src, i) {
@@ -251,6 +240,64 @@ fn lex_cpp(src: &str) -> Vec<Tok> {
     out
 }
 
+fn line_continuation_len(bytes: &[u8], i: usize) -> usize {
+    if bytes.get(i) == Some(&b'\\') {
+        if bytes.get(i + 1) == Some(&b'\n') {
+            return 2;
+        }
+        if bytes.get(i + 1) == Some(&b'\r') && bytes.get(i + 2) == Some(&b'\n') {
+            return 3;
+        }
+    }
+    0
+}
+
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        let cont = line_continuation_len(bytes, i);
+        if cont > 0 {
+            i += cont;
+            continue;
+        }
+        if bytes[i] == b'\n' {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_directive_line(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        let cont = line_continuation_len(bytes, i);
+        if cont > 0 {
+            i += cont;
+            continue;
+        }
+        if bytes[i] == b'\n' {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_hws_and_cont(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\r' {
+            i += 1;
+            continue;
+        }
+        let cont = line_continuation_len(bytes, i);
+        if cont > 0 {
+            i += cont;
+            continue;
+        }
+        break;
+    }
+    i
+}
+
 /// Offline, zero-subprocess scanner for C++ `#include "..."` / `#include <...>` directives,
 /// ignoring `//`, `/* ... */`, normal strings, and raw string literals.
 pub fn extract_cpp_includes(src: &str) -> Vec<(String, bool)> {
@@ -272,9 +319,7 @@ pub fn extract_cpp_includes(src: &str) -> Vec<(String, bool)> {
             continue;
         }
         if b == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
-            while i < n && bytes[i] != b'\n' {
-                i += 1;
-            }
+            i = skip_line_comment(bytes, i + 2);
             continue;
         }
         if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
@@ -289,44 +334,39 @@ pub fn extract_cpp_includes(src: &str) -> Vec<(String, bool)> {
             continue;
         }
         if at_line_start && b == b'#' {
-            let mut j = i + 1;
-            while j < n && (bytes[j] == b' ' || bytes[j] == b'\t') {
-                j += 1;
-            }
+            let j = skip_hws_and_cont(bytes, i + 1);
             if src[j..].starts_with("include") {
                 let after_kw = j + "include".len();
-                let next_ok = bytes
-                    .get(after_kw)
-                    .is_some_and(|c| *c == b' ' || *c == b'\t' || *c == b'"' || *c == b'<');
+                let next_ok = bytes.get(after_kw).is_some_and(|c| {
+                    *c == b' ' || *c == b'\t' || *c == b'"' || *c == b'<' || *c == b'\\'
+                });
                 if next_ok {
-                    let mut k = after_kw;
-                    while k < n && (bytes[k] == b' ' || bytes[k] == b'\t') {
-                        k += 1;
-                    }
-                    if bytes.get(k) == Some(&b'"') {
-                        let start = k + 1;
-                        let mut end = start;
-                        while end < n && bytes[end] != b'"' && bytes[end] != b'\n' {
-                            end += 1;
+                    let k = skip_hws_and_cont(bytes, after_kw);
+                    let quote_pair = match bytes.get(k) {
+                        Some(b'"') => Some((b'"', false)),
+                        Some(b'<') => Some((b'>', true)),
+                        _ => None,
+                    };
+                    if let Some((close, is_system)) = quote_pair {
+                        let mut end = k + 1;
+                        let mut inc = String::new();
+                        while end < n && bytes[end] != close && bytes[end] != b'\n' {
+                            let cont = line_continuation_len(bytes, end);
+                            if cont > 0 {
+                                end += cont;
+                                continue;
+                            }
+                            let ch = src[end..].chars().next().unwrap_or('\0');
+                            inc.push(ch);
+                            end += ch.len_utf8().max(1);
                         }
-                        if end < n && bytes[end] == b'"' && end > start {
-                            out.push((src[start..end].trim().to_owned(), false));
-                        }
-                    } else if bytes.get(k) == Some(&b'<') {
-                        let start = k + 1;
-                        let mut end = start;
-                        while end < n && bytes[end] != b'>' && bytes[end] != b'\n' {
-                            end += 1;
-                        }
-                        if end < n && bytes[end] == b'>' && end > start {
-                            out.push((src[start..end].trim().to_owned(), true));
+                        if end < n && bytes[end] == close && !inc.trim().is_empty() {
+                            out.push((inc.trim().to_owned(), is_system));
                         }
                     }
                 }
             }
-            while i < n && bytes[i] != b'\n' {
-                i += 1;
-            }
+            i = skip_directive_line(bytes, i + 1);
             continue;
         }
         if let Some((_, end)) = try_scan_raw_string(bytes, src, i) {
@@ -345,6 +385,14 @@ pub fn extract_cpp_includes(src: &str) -> Vec<(String, bool)> {
             at_line_start = false;
             continue;
         }
+        if is_ident_start(b) {
+            i += 1;
+            while i < n && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            at_line_start = false;
+            continue;
+        }
         let ch = src[i..].chars().next().unwrap_or('\0');
         i += ch.len_utf8().max(1);
         at_line_start = false;
@@ -360,21 +408,22 @@ struct TargetIntWidths {
 }
 
 fn target_int_widths(target_triple: &str) -> TargetIntWidths {
+    let lower = target_triple.to_ascii_lowercase();
     if let Some(spec) = utiny_abi::TargetSpec::from_triple(target_triple) {
         let ptr_is_32 = spec.pointer_width == 4;
         return TargetIntWidths {
             ptr_is_32,
-            long_is_32: ptr_is_32 || target_triple.to_ascii_lowercase().contains("windows"),
+            long_is_32: ptr_is_32 || lower.contains("windows") || lower.contains("mingw"),
         };
     }
-    let lower = target_triple.to_ascii_lowercase();
     let arch = lower.split('-').next().unwrap_or("");
     let ptr_is_32 = matches!(
         arch,
         "wasm32" | "i686" | "i586" | "i486" | "i386" | "arm" | "armv7" | "riscv32"
     ) || arch.starts_with("wasm32")
         || arch.starts_with("riscv32");
-    let is_windows = lower.contains("-windows-") || lower.ends_with("-windows");
+    let is_windows =
+        lower.contains("-windows-") || lower.ends_with("-windows") || lower.contains("mingw");
     TargetIntWidths {
         ptr_is_32,
         long_is_32: ptr_is_32 || is_windows,
@@ -547,9 +596,14 @@ fn parse_cpp_params(toks: &[Tok], target_triple: &str) -> Vec<BridgeAbiType> {
     let mut angle = 0usize;
     let mut paren = 0usize;
     let mut bracket = 0usize;
+    let mut brace = 0usize;
     for i in 0..=trimmed.len() {
         let sep = i == trimmed.len()
-            || (angle == 0 && paren == 0 && bracket == 0 && is_punct(trimmed.get(i), ','));
+            || (angle == 0
+                && paren == 0
+                && bracket == 0
+                && brace == 0
+                && is_punct(trimmed.get(i), ','));
         if !sep {
             if let Some(t) = trimmed.get(i) {
                 match t.kind {
@@ -559,6 +613,8 @@ fn parse_cpp_params(toks: &[Tok], target_triple: &str) -> Vec<BridgeAbiType> {
                     TokKind::Punct(')') => paren = paren.saturating_sub(1),
                     TokKind::Punct('[') => bracket += 1,
                     TokKind::Punct(']') => bracket = bracket.saturating_sub(1),
+                    TokKind::Punct('{') => brace += 1,
+                    TokKind::Punct('}') => brace = brace.saturating_sub(1),
                     _ => {}
                 }
             }
@@ -581,6 +637,11 @@ fn parse_cpp_params(toks: &[Tok], target_triple: &str) -> Vec<BridgeAbiType> {
                     "void"
                         | "bool"
                         | "char"
+                        | "wchar_t"
+                        | "char8_t"
+                        | "char16_t"
+                        | "char32_t"
+                        | "auto"
                         | "short"
                         | "int"
                         | "long"
@@ -645,6 +706,27 @@ fn consume_attrs(toks: &[Tok], mut idx: usize, attrs: &mut CppItemAttrs) -> usiz
         }
         if is_punct(toks.get(idx), '[') && is_punct(toks.get(idx + 1), '[') {
             let end = skip_balanced(toks, idx, '[', ']');
+            let inner = &toks[idx + 2..end.saturating_sub(2)];
+            for win in inner.windows(6) {
+                if is_ident(Some(&win[0]), "gnu")
+                    && is_punct(Some(&win[1]), ':')
+                    && is_punct(Some(&win[2]), ':')
+                    && is_ident(Some(&win[3]), "visibility")
+                    && is_punct(Some(&win[4]), '(')
+                    && matches!(&win[5].kind, TokKind::Str(v) if v == "hidden")
+                {
+                    attrs.is_hidden = true;
+                }
+            }
+            for win in inner.windows(4) {
+                if is_ident(Some(&win[0]), "gnu")
+                    && is_punct(Some(&win[1]), ':')
+                    && is_punct(Some(&win[2]), ':')
+                    && is_ident(Some(&win[3]), "weak")
+                {
+                    attrs.is_weak = true;
+                }
+            }
             idx = end;
             continue;
         }
@@ -677,9 +759,6 @@ fn check_unwind_in_export(
     let mut brace_depth = 0usize;
     let mut try_depths: Vec<usize> = Vec::new();
     let mut pending_try = starts_in_try;
-    if starts_in_try {
-        try_depths.push(0);
-    }
 
     for tok in body_toks {
         if is_ident(Some(tok), "try") {
@@ -735,6 +814,18 @@ struct AbiScanState<'a> {
     diags: &'a mut Vec<Diagnostic>,
 }
 
+fn has_paren_before_delim(toks: &[Tok]) -> bool {
+    for t in toks.iter().take(12) {
+        if is_punct(Some(t), '(') {
+            return true;
+        }
+        if is_punct(Some(t), '{') || is_punct(Some(t), ';') || is_punct(Some(t), '}') {
+            return false;
+        }
+    }
+    false
+}
+
 fn parse_c_linkage_item(
     file: &str,
     toks: &[Tok],
@@ -746,24 +837,37 @@ fn parse_c_linkage_item(
     if sig_start >= toks.len() {
         return None;
     }
-    // Skip typedef / using / struct / class declarations inside `extern "C" { ... }`.
+    // Skip typedef / using / tag-only struct/class/union/enum declarations inside `extern "C" { ... }`.
+    let is_tag_kw = matches!(
+        toks.get(sig_start).map(|t| &t.kind),
+        Some(TokKind::Ident(id))
+            if matches!(id.as_str(), "struct" | "class" | "union" | "enum")
+    );
     if is_ident(toks.get(sig_start), "typedef")
         || is_ident(toks.get(sig_start), "using")
-        || is_ident(toks.get(sig_start), "struct")
-            && !toks[sig_start..]
-                .iter()
-                .take(6)
-                .any(|t| is_punct(Some(t), '('))
+        || (is_tag_kw && !has_paren_before_delim(&toks[sig_start..]))
     {
         return None;
     }
 
-    // Find top-level `(` of the function parameter list before `;` or `{`.
+    // Find top-level `(` of the function parameter list before `;`, `{`, `}`, or `=`.
     let mut paren_idx = None;
     let mut i = sig_start;
     while i < toks.len() {
-        if is_punct(toks.get(i), ';') || is_punct(toks.get(i), '{') || is_punct(toks.get(i), '}') {
+        if is_punct(toks.get(i), ';')
+            || is_punct(toks.get(i), '{')
+            || is_punct(toks.get(i), '}')
+            || is_punct(toks.get(i), '=')
+        {
             break;
+        }
+        if is_ident(toks.get(i), "__attribute__") && is_punct(toks.get(i + 1), '(') {
+            i = skip_balanced(toks, i + 1, '(', ')');
+            continue;
+        }
+        if is_punct(toks.get(i), '[') && is_punct(toks.get(i + 1), '[') {
+            i = skip_balanced(toks, i, '[', ']');
+            continue;
         }
         if is_punct(toks.get(i), '(') {
             paren_idx = Some(i);
@@ -805,7 +909,9 @@ fn parse_c_linkage_item(
             cursor += 1;
             continue;
         }
-        if is_ident(toks.get(cursor), "__attribute__") && is_punct(toks.get(cursor + 1), '(') {
+        if (is_ident(toks.get(cursor), "__attribute__") && is_punct(toks.get(cursor + 1), '('))
+            || (is_punct(toks.get(cursor), '[') && is_punct(toks.get(cursor + 1), '['))
+        {
             cursor = consume_attrs(toks, cursor, &mut attrs);
             continue;
         }
@@ -837,20 +943,29 @@ fn parse_c_linkage_item(
     }
 
     if is_punct(toks.get(cursor), '{') {
-        let body_end = skip_balanced(toks, cursor, '{', '}');
+        let mut body_end = skip_balanced(toks, cursor, '{', '}');
+        let body_toks = if starts_in_try {
+            while is_ident(toks.get(body_end), "catch") {
+                body_end += 1;
+                if is_punct(toks.get(body_end), '(') {
+                    body_end = skip_balanced(toks, body_end, '(', ')');
+                }
+                if is_punct(toks.get(body_end), '{') {
+                    body_end = skip_balanced(toks, body_end, '{', '}');
+                } else {
+                    break;
+                }
+            }
+            &toks[cursor..body_end]
+        } else {
+            &toks[cursor + 1..body_end.saturating_sub(1)]
+        };
         if name == "main" {
             *state.has_entry_main = true;
         }
         let is_hidden = attrs.is_static || attrs.is_hidden;
         if !is_hidden {
-            check_unwind_in_export(
-                file,
-                name,
-                &source,
-                &toks[cursor + 1..body_end.saturating_sub(1)],
-                starts_in_try,
-                state.diags,
-            );
+            check_unwind_in_export(file, name, &source, body_toks, starts_in_try, state.diags);
         }
         state.exports.push(BridgeAbiFunc {
             symbol: name.clone(),
@@ -867,42 +982,81 @@ fn parse_c_linkage_item(
     None
 }
 
+fn is_member_or_ns_prefix(toks: &[Tok], i: usize) -> bool {
+    if i == 0 {
+        return false;
+    }
+    if is_punct(toks.get(i - 1), '.') || is_punct(toks.get(i - 1), '>') {
+        return true;
+    }
+    is_punct(toks.get(i - 1), ':')
+        && i >= 3
+        && is_punct(toks.get(i - 2), ':')
+        && matches!(toks.get(i - 3).map(|t| &t.kind), Some(TokKind::Ident(_)))
+}
+
 fn scan_file_use_after_move(file: &str, toks: &[Tok], diags: &mut Vec<Diagnostic>) {
     let mut moved: BTreeMap<String, SourceSpan> = BTreeMap::new();
     let mut clear_at_semi = false;
+    let mut ctrl_awaiting_paren = false;
+    let mut paren_depth = 0usize;
+    let mut ternary_depth = 0usize;
     let mut i = 0usize;
 
     while i < toks.len() {
         let tok = &toks[i];
+        if is_punct(Some(tok), '(') {
+            paren_depth += 1;
+            i += 1;
+            continue;
+        }
+        if is_punct(Some(tok), ')') {
+            paren_depth = paren_depth.saturating_sub(1);
+            if paren_depth == 0 && ctrl_awaiting_paren {
+                ctrl_awaiting_paren = false;
+                clear_at_semi = true;
+            }
+            i += 1;
+            continue;
+        }
         if is_punct(Some(tok), '{') || is_punct(Some(tok), '}') {
             moved.clear();
             clear_at_semi = false;
+            ctrl_awaiting_paren = false;
+            ternary_depth = 0;
             i += 1;
             continue;
         }
         if is_punct(Some(tok), ';') {
-            if clear_at_semi {
+            if paren_depth == 0 && clear_at_semi {
                 moved.clear();
                 clear_at_semi = false;
+            }
+            if paren_depth == 0 {
+                ternary_depth = 0;
             }
             i += 1;
             continue;
         }
         if let TokKind::Ident(kw) = &tok.kind {
-            if matches!(
-                kw.as_str(),
-                "if" | "else"
-                    | "for"
-                    | "while"
-                    | "do"
-                    | "switch"
-                    | "case"
-                    | "default"
-                    | "try"
-                    | "catch"
-            ) {
+            if matches!(kw.as_str(), "if" | "for" | "while" | "switch" | "catch") {
                 moved.clear();
                 clear_at_semi = false;
+                ctrl_awaiting_paren = true;
+                i += 1;
+                continue;
+            }
+            if matches!(kw.as_str(), "else" | "do" | "try") {
+                moved.clear();
+                clear_at_semi = true;
+                ctrl_awaiting_paren = false;
+                i += 1;
+                continue;
+            }
+            if matches!(kw.as_str(), "case" | "default") {
+                moved.clear();
+                clear_at_semi = false;
+                ctrl_awaiting_paren = false;
                 i += 1;
                 continue;
             }
@@ -917,16 +1071,25 @@ fn scan_file_use_after_move(file: &str, toks: &[Tok], diags: &mut Vec<Diagnostic
         }
         if is_punct(Some(tok), '?') {
             moved.clear();
+            ternary_depth += 1;
+            i += 1;
+            continue;
+        }
+        if is_punct(Some(tok), ':')
+            && ternary_depth > 0
+            && !is_punct(toks.get(i + 1), ':')
+            && (i == 0 || !is_punct(toks.get(i - 1), ':'))
+        {
+            moved.clear();
+            ternary_depth -= 1;
+            clear_at_semi = true;
             i += 1;
             continue;
         }
 
         // Self-reassignment or reassignment: `ident = ...` (single `=`, not member/qualified).
         if let TokKind::Ident(lhs) = &tok.kind {
-            let prev_is_member = i > 0
-                && (is_punct(toks.get(i - 1), '.')
-                    || is_punct(toks.get(i - 1), '>')
-                    || is_punct(toks.get(i - 1), ':'));
+            let prev_is_member = is_member_or_ns_prefix(toks, i);
             if !prev_is_member && is_punct(toks.get(i + 1), '=') && !is_punct(toks.get(i + 2), '=')
             {
                 let is_self_move = is_ident(toks.get(i + 2), "std")
@@ -946,8 +1109,9 @@ fn scan_file_use_after_move(file: &str, toks: &[Tok], diags: &mut Vec<Diagnostic
             }
         }
 
-        // Detect `std::move(ident)`.
-        if is_ident(Some(tok), "std")
+        // Detect `std::move(ident)` (skipping member/namespace-prefixed forms like `obj.std::move`).
+        if !is_member_or_ns_prefix(toks, i)
+            && is_ident(Some(tok), "std")
             && is_punct(toks.get(i + 1), ':')
             && is_punct(toks.get(i + 2), ':')
             && is_ident(toks.get(i + 3), "move")
@@ -972,10 +1136,7 @@ fn scan_file_use_after_move(file: &str, toks: &[Tok], diags: &mut Vec<Diagnostic
         // Check member / subscript access on moved-from local variable.
         if let TokKind::Ident(var) = &tok.kind {
             if let Some(move_span) = moved.get(var) {
-                let prev_is_member = i > 0
-                    && (is_punct(toks.get(i - 1), '.')
-                        || is_punct(toks.get(i - 1), '>')
-                        || is_punct(toks.get(i - 1), ':'));
+                let prev_is_member = is_member_or_ns_prefix(toks, i);
                 let is_member_use = is_punct(toks.get(i + 1), '.')
                     || (is_punct(toks.get(i + 1), '-') && is_punct(toks.get(i + 2), '>'))
                     || is_punct(toks.get(i + 1), '[');
@@ -1018,6 +1179,34 @@ fn scan_file_use_after_move(file: &str, toks: &[Tok], diags: &mut Vec<Diagnostic
     }
 }
 
+fn match_namespace_open(toks: &[Tok], start: usize) -> Option<usize> {
+    if !is_ident(toks.get(start), "namespace") {
+        return None;
+    }
+    let mut k = start + 1;
+    while k < toks.len() {
+        if is_ident(toks.get(k), "__attribute__") && is_punct(toks.get(k + 1), '(') {
+            k = skip_balanced(toks, k + 1, '(', ')');
+            continue;
+        }
+        if is_punct(toks.get(k), '[') && is_punct(toks.get(k + 1), '[') {
+            k = skip_balanced(toks, k, '[', ']');
+            continue;
+        }
+        if matches!(toks.get(k).map(|t| &t.kind), Some(TokKind::Ident(_)))
+            || is_punct(toks.get(k), ':')
+        {
+            k += 1;
+            continue;
+        }
+        if is_punct(toks.get(k), '{') {
+            return Some(k + 1);
+        }
+        return None;
+    }
+    None
+}
+
 fn scan_file_abi(
     file: &str,
     src: &str,
@@ -1037,37 +1226,53 @@ fn scan_file_abi(
         has_entry_main,
         diags,
     };
-    let mut brace_depth = 0usize;
+    let mut c_linkage_stack: Vec<bool> = Vec::new();
     let mut i = 0usize;
     while i < toks.len() {
-        if brace_depth == 0
-            && is_ident(toks.get(i), "extern")
-            && matches!(toks.get(i + 1).map(|t| &t.kind), Some(TokKind::Str(abi)) if abi == "C")
-        {
-            if is_punct(toks.get(i + 2), '{') {
-                let block_end = skip_balanced(&toks, i + 2, '{', '}');
-                let inner = &toks[i + 3..block_end.saturating_sub(1)];
-                let mut j = 0usize;
-                while j < inner.len() {
-                    if let Some(next) = parse_c_linkage_item(file, inner, j, &mut state) {
-                        j = next;
+        let in_c_linkage = c_linkage_stack.last().copied().unwrap_or(false);
+
+        if is_ident(toks.get(i), "extern") {
+            if let Some(TokKind::Str(abi)) = toks.get(i + 1).map(|t| &t.kind) {
+                if abi == "C" {
+                    if is_punct(toks.get(i + 2), '{') {
+                        c_linkage_stack.push(true);
+                        i += 3;
                         continue;
                     }
-                    if is_punct(inner.get(j), '{') {
-                        j = skip_balanced(inner, j, '{', '}');
-                    } else {
-                        j += 1;
+                    if let Some(next) = parse_c_linkage_item(file, &toks, i + 2, &mut state) {
+                        i = next;
+                        continue;
                     }
+                } else if abi == "C++" && is_punct(toks.get(i + 2), '{') {
+                    c_linkage_stack.push(false);
+                    i += 3;
+                    continue;
                 }
-                i = block_end;
-                continue;
             }
-            if let Some(next) = parse_c_linkage_item(file, &toks, i + 2, &mut state) {
+        }
+        if let Some(after_open) = match_namespace_open(&toks, i) {
+            c_linkage_stack.push(in_c_linkage);
+            i = after_open;
+            continue;
+        }
+        if is_punct(toks.get(i), '}') {
+            c_linkage_stack.pop();
+            i += 1;
+            continue;
+        }
+        if in_c_linkage {
+            if let Some(next) = parse_c_linkage_item(file, &toks, i, &mut state) {
                 i = next;
                 continue;
             }
+            if is_punct(toks.get(i), '{') {
+                i = skip_balanced(&toks, i, '{', '}');
+                continue;
+            }
+            i += 1;
+            continue;
         }
-        if brace_depth == 0
+        if c_linkage_stack.is_empty()
             && is_ident(toks.get(i), "main")
             && is_punct(toks.get(i + 1), '(')
             && i > 0
@@ -1076,9 +1281,8 @@ fn scan_file_abi(
             *state.has_entry_main = true;
         }
         if is_punct(toks.get(i), '{') {
-            brace_depth += 1;
-        } else if is_punct(toks.get(i), '}') {
-            brace_depth = brace_depth.saturating_sub(1);
+            i = skip_balanced(&toks, i, '{', '}');
+            continue;
         }
         i += 1;
     }
@@ -1197,5 +1401,186 @@ int main() {
         assert_eq!(surf.imports[0].params[1].key, "ptr");
         assert!(diags.iter().any(|d| d.code == "E-ABI-UNWIND-UNSUPPORTED"));
         assert!(diags.iter().any(|d| d.code == "W-CPP-USE-AFTER-MOVE"));
+    }
+    #[test]
+    fn namespace_extern_c_nesting_and_non_extern_c_bodies() {
+        let src = r#"
+namespace plain_ns {
+    int cpp_only(void) { throw 1; }
+}
+namespace ns_a {
+    extern "C" int ns_throw(void) { throw 1; }
+    extern "C" int ns_clean(int x) { return x; }
+}
+extern "C" {
+    namespace ns_b {
+        int block_ns_throw(void) { throw 2; }
+        int block_ns_clean(int x) { return x; }
+    }
+    extern "C" {
+        int nested_throw(void) { throw 3; }
+        int nested_clean(int x) { return x; }
+    }
+    struct Helper {
+        int method(void) { throw 4; }
+    };
+}
+"#;
+        let s = snap("src/ns.cpp", src);
+        let (surf, diags) = extract_abi_surface_and_checks(
+            "m",
+            "cpp",
+            &s,
+            &["src/ns.cpp".to_owned()],
+            "x86_64-unknown-linux-gnu",
+        );
+        let exp_syms: Vec<&str> = surf.exports.iter().map(|e| e.symbol.as_str()).collect();
+        for sym in [
+            "ns_throw",
+            "ns_clean",
+            "block_ns_throw",
+            "block_ns_clean",
+            "nested_throw",
+            "nested_clean",
+        ] {
+            assert!(
+                exp_syms.contains(&sym),
+                "expected export `{sym}`, got {exp_syms:?}"
+            );
+        }
+        assert!(!exp_syms.contains(&"cpp_only"), "got {exp_syms:?}");
+        assert!(!exp_syms.contains(&"method"), "got {exp_syms:?}");
+
+        let unwind_diags: Vec<&str> = diags
+            .iter()
+            .filter(|d| d.code == "E-ABI-UNWIND-UNSUPPORTED")
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            unwind_diags.len(),
+            3,
+            "expected exactly 3 unwind diagnostics, got {unwind_diags:?}"
+        );
+        assert!(unwind_diags.iter().any(|m| m.contains("ns_throw")));
+        assert!(unwind_diags.iter().any(|m| m.contains("block_ns_throw")));
+        assert!(unwind_diags.iter().any(|m| m.contains("nested_throw")));
+    }
+
+    #[test]
+    fn function_try_block_catch_throw_is_rejected() {
+        let src = r#"
+extern "C" int bad_fn_try(void) try {
+    return 1;
+} catch (...) {
+    throw 2;
+}
+extern "C" int safe_fn_try(void) try {
+    throw 1;
+} catch (...) {
+    return 0;
+}
+"#;
+        let s = snap("src/fntry.cpp", src);
+        let (_, diags) = extract_abi_surface_and_checks(
+            "m",
+            "cpp",
+            &s,
+            &["src/fntry.cpp".to_owned()],
+            "x86_64-unknown-linux-gnu",
+        );
+        let unwind_diags: Vec<&str> = diags
+            .iter()
+            .filter(|d| d.code == "E-ABI-UNWIND-UNSUPPORTED")
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(unwind_diags.len(), 1, "got {unwind_diags:?}");
+        assert!(unwind_diags[0].contains("bad_fn_try"));
+    }
+
+    #[test]
+    fn abi_p2_mingw_includes_uam_attrs_and_params() {
+        let src = r#"
+const char* r_macro = MY_R"(hello";
+#include "after_macro.hpp"
+// line comment \
+#include "in_cont_comment.hpp"
+#\
+include "cont_inc.hpp"
+#include "ok_inc.hpp"
+extern "C" [[gnu::visibility("hidden")]] int hidden_throw(void) { throw 9; }
+extern "C" [[gnu::weak]] int weak_fn(long x) { return (int)x; }
+extern "C" const unsigned long long int * __attribute__((visibility("default"))) wide_fn(const wchar_t, const char8_t, const char16_t, const char32_t, const auto, S s = S{1, 2}, int y = 0);
+int use_ok(int cond) {
+    std::string a = "hi";
+    if (cond) sink(std::move(a));
+    return (int)a.size();
+}
+int ternary_ok(int cond) {
+    std::string a = "hi";
+    return cond ? sink(std::move(a)) : (int)a.size();
+}
+int member_move_ok() {
+    std::string a = "hi";
+    obj.std::move(a);
+    return (int)a.size();
+}
+"#;
+        let incs = extract_cpp_includes(src);
+        assert_eq!(
+            incs,
+            vec![
+                ("after_macro.hpp".to_owned(), false),
+                ("cont_inc.hpp".to_owned(), false),
+                ("ok_inc.hpp".to_owned(), false),
+            ],
+            "unexpected includes: {incs:?}"
+        );
+
+        let s = snap("src/p2.cpp", src);
+        let (surf, diags) = extract_abi_surface_and_checks(
+            "m",
+            "cpp",
+            &s,
+            &["src/p2.cpp".to_owned()],
+            "x86_64-w64-mingw32",
+        );
+        let hidden = surf
+            .exports
+            .iter()
+            .find(|e| e.symbol == "hidden_throw")
+            .expect("hidden_throw export");
+        assert!(hidden.is_hidden, "expected [[gnu::visibility(\"hidden\")]]");
+        assert!(
+            !diags.iter().any(|d| d.code == "E-ABI-UNWIND-UNSUPPORTED"),
+            "hidden export should skip unwind check: {diags:?}"
+        );
+
+        let weak = surf
+            .exports
+            .iter()
+            .find(|e| e.symbol == "weak_fn")
+            .expect("weak_fn export");
+        assert!(weak.is_weak, "expected [[gnu::weak]]");
+        assert_eq!(
+            weak.params[0].key, "i32",
+            "mingw32 is LLP64 so long must be i32"
+        );
+
+        let wide = surf
+            .imports
+            .iter()
+            .find(|i| i.symbol == "wide_fn")
+            .expect("wide_fn import");
+        assert_eq!(wide.params.len(), 7, "got params: {:?}", wide.params);
+        assert_eq!(wide.params[0].key, "wchar_t");
+        assert_eq!(wide.params[1].key, "char8_t");
+        assert_eq!(wide.params[2].key, "char16_t");
+        assert_eq!(wide.params[3].key, "char32_t");
+        assert_eq!(wide.params[4].key, "auto");
+
+        assert!(
+            !diags.iter().any(|d| d.code == "W-CPP-USE-AFTER-MOVE"),
+            "expected zero false-positive W-CPP-USE-AFTER-MOVE, got {diags:?}"
+        );
     }
 }

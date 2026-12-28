@@ -2543,6 +2543,7 @@ pub(crate) fn load_manifest_file_with_registry(
 /// Loads a v1 manifest: no schema_version, one language_profile for the whole
 /// workspace, byte-identical to the pre-v2 behavior (BOUND-13).
 fn validate_language_standard(profile: &str, std_flag: &str) -> DiagnosticResult<()> {
+    let std_flag = std_flag.trim();
     let canonical = utiny_frontends::profiles::canonical_profile(profile).0;
     match canonical {
         "c" => match std_flag {
@@ -3181,5 +3182,10 @@ mod tests {
             "disallowed codegen flag in manifest must fail"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_language_standard_trims_whitespace() {
+        assert!(crate::workspace::validate_language_standard("cpp", " c++20 ").is_ok());
     }
 }

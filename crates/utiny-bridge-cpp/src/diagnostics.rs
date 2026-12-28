@@ -406,18 +406,35 @@ fn parse_clang_line(line: &str) -> Option<ParsedHeader<'_>> {
     })
 }
 
+fn normalize_rel_path(path: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
+        }
+    }
+    parts.join("/")
+}
+
 fn map_path_to_logical(raw: &str, stage_root: &Path, stage_root_raw: &Path) -> String {
     let p = Path::new(raw);
     for root in [stage_root, stage_root_raw] {
         if let Ok(rel) = p.strip_prefix(root) {
-            let s = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
+            let s = normalize_rel_path(rel);
             if !s.is_empty() {
                 return s;
             }
+        }
+    }
+    if !p.is_absolute() {
+        let s = normalize_rel_path(p);
+        if !s.is_empty() {
+            return s;
         }
     }
     raw.strip_prefix("./").unwrap_or(raw).replace('\\', "/")
@@ -429,6 +446,13 @@ fn line_col_to_span(
     col_1based: usize,
     file_contents: &BTreeMap<String, &str>,
 ) -> SourceSpan {
+    if line_1based == 0 {
+        return SourceSpan {
+            file,
+            start: 0,
+            end: 0,
+        };
+    }
     let Some(src) = file_contents.get(&file).copied() else {
         return SourceSpan {
             file,
@@ -483,10 +507,10 @@ fn map_clang_diag(
 
     // Exact `-W...` option mappings take precedence (handles `-Werror,-W...`).
     match opt {
-        "-Wreturn-stack-address" => return ("E-CPP-ESCAPING-REF", "type_check"),
-        "-Warray-bounds" => return ("E-CPP-ARRAY-BOUNDS", "type_check"),
-        "-Wdivision-by-zero" => return ("E-CPP-DIV-ZERO", "type_check"),
-        "-Wreturn-type" => return ("E-CPP-MISSING-RETURN", "type_check"),
+        "-Wreturn-stack-address" if !is_warning => return ("E-CPP-ESCAPING-REF", "type_check"),
+        "-Warray-bounds" if !is_warning => return ("E-CPP-ARRAY-BOUNDS", "type_check"),
+        "-Wdivision-by-zero" if !is_warning => return ("E-CPP-DIV-ZERO", "type_check"),
+        "-Wreturn-type" if !is_warning => return ("E-CPP-MISSING-RETURN", "type_check"),
         "-Wnarrowing"
         | "-Wc++11-narrowing"
         | "-Wimplicit-int-float-conversion"
@@ -756,5 +780,37 @@ mod tests {
         assert_eq!(d.primary.as_ref().unwrap().file, "main.cpp");
         assert_eq!(d.related.len(), 1);
         assert_eq!(d.related[0].label, "array 'a' declared here");
+    }
+    #[test]
+    fn line_zero_path_normalization_and_warning_codes() {
+        let src = "int main() { return 0; }\n";
+        let mut contents = BTreeMap::new();
+        contents.insert("src/main.cpp".to_owned(), src);
+        let sp = crate::diagnostics::line_col_to_span("src/main.cpp".to_owned(), 0, 1, &contents);
+        assert_eq!((sp.start, sp.end), (0, 0));
+
+        assert_eq!(
+            crate::diagnostics::map_path_to_logical(
+                "/tmp/stage/include/../src/./main.cpp",
+                Path::new("/tmp/stage"),
+                Path::new("/tmp/stage"),
+            ),
+            "src/main.cpp"
+        );
+
+        for opt in [
+            "-Wreturn-type",
+            "-Wreturn-stack-address",
+            "-Warray-bounds",
+            "-Wdivision-by-zero",
+        ] {
+            let (code, _) = crate::diagnostics::map_clang_diag("warning text", Some(opt), true);
+            assert_eq!(code, "W-CPP-LINT", "warning {opt} must not emit E-CPP-*");
+            let (err_code, _) = crate::diagnostics::map_clang_diag("error text", Some(opt), false);
+            assert!(
+                err_code.starts_with("E-CPP-"),
+                "error {opt} should still emit E-CPP-*, got {err_code}"
+            );
+        }
     }
 }

@@ -23,8 +23,8 @@ use crate::c_v2::sema::{CheckedUnit, ConstVal, SymbolId, SymbolKind, SymbolStora
 use crate::c_v2::types::{CTypeArena, CTypeKind, FieldLookup, RecordId, TypeId as CTypeId};
 use crate::c_v2::{
     AsmStmt, AssignOp, BinaryOp, BlockItem, Declaration, Designator, Expr, ExprKind, ExternalDecl,
-    FloatSuffix, ForInit, FuncDef, InitItem, Initializer, RecordKind, Stmt, StorageClass,
-    StringLit, StringPrefix, TranslationUnit, UnaryOp,
+    FloatSuffix, ForInit, FuncDef, InitItem, Initializer, OffsetofStep, RecordKind, Stmt,
+    StorageClass, StringLit, StringPrefix, TranslationUnit, UnaryOp,
 };
 use crate::preproc::CStandard;
 
@@ -1516,6 +1516,12 @@ impl<'a> ModuleLowerer<'a> {
         init: &Initializer,
     ) -> (SsaTypeId, GlobalInit) {
         let kind = self.checked.types.get(c_ty).kind.clone();
+        if matches!(kind, CTypeKind::Record(_) | CTypeKind::Array { .. })
+            && let Initializer::Expr(e) = init
+            && let ExprKind::CompoundLiteral(_, inner_init) = &unwrap_paren(e).kind
+        {
+            return self.lower_global_init(c_ty, ssa_ty, inner_init);
+        }
         // P0 #12 + P1 #13: bare or braced string literal initializing char/wide array.
         if let CTypeKind::Array { elem, len } = kind {
             let elem_kind = self.checked.types.get(elem).kind.clone();
@@ -2355,6 +2361,12 @@ impl<'a> ModuleLowerer<'a> {
         let big_endian = self.config.target.endianness == "big";
         let ptr_w = usize::from(self.config.target.pointer_width).max(4);
         let kind = self.checked.types.get(c_ty).kind.clone();
+        if matches!(kind, CTypeKind::Record(_) | CTypeKind::Array { .. })
+            && let Initializer::Expr(e) = init
+            && let ExprKind::CompoundLiteral(_, inner_init) = &unwrap_paren(e).kind
+        {
+            return self.fill_global_value_bytes(c_ty, off, inner_init, buf, relocs);
+        }
         match (kind, init) {
             (CTypeKind::Ptr(_), Initializer::Expr(e)) => {
                 let gi = self.lower_global_ptr_init(e);
@@ -6749,7 +6761,119 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ssa_ty: self.ml.ptr_int_ty,
                 }
             }
-            ExprKind::Offsetof(..) | ExprKind::TypesCompatibleP(..) => {
+            ExprKind::Offsetof(tn, steps) => {
+                let ssa_ty = self.ml.lower_value_type(expr_c_ty);
+                let ty = if self.ml.type_cache.is_int(ssa_ty) {
+                    ssa_ty
+                } else {
+                    self.ml.ptr_int_ty
+                };
+                if let Some(cv) = self.ml.checked.const_values.get(&(expr.expr_id as u32)) {
+                    let v = self.emit_const_int(ty, cv.as_u128().unwrap_or(0), Some(&expr.span));
+                    return RValue {
+                        val: v,
+                        c_ty: expr_c_ty,
+                        ssa_ty: ty,
+                    };
+                }
+                let mut cur_ty = self.ml.checked.type_name_type(tn.type_name_id);
+                let mut const_off: u64 = 0;
+                let mut dyn_acc: Option<ValueId> = None;
+                for step in steps {
+                    match step {
+                        OffsetofStep::Field(name) => {
+                            let CTypeKind::Record(rid) = self.ml.checked.types.get(cur_ty).kind
+                            else {
+                                break;
+                            };
+                            let Some(found) = self.ml.checked.types.lookup_field(rid, name) else {
+                                break;
+                            };
+                            const_off = const_off.wrapping_add(found.byte_offset);
+                            cur_ty = found.ty;
+                        }
+                        OffsetofStep::Index(idx_expr) => {
+                            let CTypeKind::Array { elem, .. } =
+                                self.ml.checked.types.get(cur_ty).kind
+                            else {
+                                break;
+                            };
+                            let elem_sz = self.ml.c_sizeof(elem);
+                            if let Some(cv) =
+                                self.ml.eval_const_expr(idx_expr).and_then(|v| v.as_i128())
+                            {
+                                const_off = const_off
+                                    .wrapping_add((cv as i64).wrapping_mul(elem_sz as i64) as u64);
+                            } else {
+                                let rv = self.lower_expr_rvalue(idx_expr);
+                                let idx_val = self.cast_int(
+                                    rv.val,
+                                    rv.ssa_ty,
+                                    ty,
+                                    self.ml.c_is_signed(rv.c_ty),
+                                    Some(&idx_expr.span),
+                                );
+                                if elem_sz != 0 {
+                                    let scaled = if elem_sz == 1 {
+                                        idx_val
+                                    } else {
+                                        let sz_val = self.emit_const_int(
+                                            ty,
+                                            u128::from(elem_sz),
+                                            Some(&idx_expr.span),
+                                        );
+                                        self.emit(
+                                            ty,
+                                            Inst::BinOp {
+                                                op: BinOp::Mul,
+                                                lhs: idx_val,
+                                                rhs: sz_val,
+                                            },
+                                            Some(&idx_expr.span),
+                                        )
+                                    };
+                                    dyn_acc = Some(match dyn_acc {
+                                        None => scaled,
+                                        Some(acc) => self.emit(
+                                            ty,
+                                            Inst::BinOp {
+                                                op: BinOp::Add,
+                                                lhs: acc,
+                                                rhs: scaled,
+                                            },
+                                            Some(&expr.span),
+                                        ),
+                                    });
+                                }
+                            }
+                            cur_ty = elem;
+                        }
+                    }
+                }
+                let val = match dyn_acc {
+                    None => self.emit_const_int(ty, u128::from(const_off), Some(&expr.span)),
+                    Some(acc) if const_off == 0 => acc,
+                    Some(acc) => {
+                        let off_val =
+                            self.emit_const_int(ty, u128::from(const_off), Some(&expr.span));
+                        self.emit(
+                            ty,
+                            Inst::BinOp {
+                                op: BinOp::Add,
+                                lhs: acc,
+                                rhs: off_val,
+                            },
+                            Some(&expr.span),
+                        )
+                    }
+                };
+                RValue {
+                    val,
+                    c_ty: expr_c_ty,
+                    ssa_ty: ty,
+                }
+            }
+            ExprKind::TypesCompatibleP(..) => {
                 let cv = self
                     .ml
                     .checked

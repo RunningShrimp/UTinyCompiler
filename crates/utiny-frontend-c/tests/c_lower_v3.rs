@@ -4581,3 +4581,148 @@ struct mm_bf mm_inst = {
         m.types().size_of(&t, mm_inst.ty)
     );
 }
+
+#[test]
+fn test_v2_3a4_26_runtime_offsetof_and_compound_literal_global_init() {
+    // TEST-V2-3A4-26:
+    // - B26a: runtime __builtin_offsetof(T, member[idx]...) must emit Mul + Add, never 0,
+    //   while constant __builtin_offsetof still folds to a constant.
+    // - B26b: aggregate globals initialized by compound literals preserve field values and
+    //   function/pointer relocations (both structured and byte-buffer fallback paths),
+    //   while pointer-to-compound-literal stays SymbolAddr to the interned global.
+    let src = r#"
+struct hlist_node { void *next, *pprev; };
+struct task { long pad[4]; struct hlist_node pid_links[4]; };
+struct inner { short x; int arr[3]; };
+struct outer { int a; struct inner items[4]; };
+
+unsigned long off_fn(int type) {
+    return __builtin_offsetof(struct task, pid_links[(type)]);
+}
+
+unsigned long nested_off(int i, int j) {
+    return __builtin_offsetof(struct outer, items[i].arr[j]);
+}
+
+unsigned long const_off(void) {
+    return __builtin_offsetof(struct task, pid_links[2]);
+}
+
+static void cb(void *p) { (void)p; }
+struct work { int flags; void (*func)(void *); };
+struct work g_work = (struct work){ .flags = 7, .func = cb };
+
+struct bwork { unsigned a:3; void (*func)(void *); };
+struct bwork g_bwork = (struct bwork){ .a = 5, .func = cb };
+
+struct outer_bw { unsigned tag:2; struct work w; };
+struct outer_bw g_outer_bw = { .tag = 3, .w = (struct work){ .flags = 11, .func = cb } };
+
+int *p_cl = (int[]){ 1, 2 };
+"#;
+    let m = lower_src("test-3a4-26", "b26.c", src, CStandard::Gnu11);
+
+    let is_const_val = |f: &utiny_ir::ssa::SsaFunction, vid: utiny_ir::ssa::ValueId, k: u128| {
+        f.blocks
+            .iter()
+            .flat_map(|(_, bb)| bb.insts.iter())
+            .any(|c| {
+                c.result == vid && matches!(c.inst, Inst::ConstInt { value, .. } if value == k)
+            })
+    };
+    let has_binop_with_const = |f: &utiny_ir::ssa::SsaFunction, op: BinOp, k: u128| {
+        f.blocks.iter().any(|(_, bb)| {
+            bb.insts.iter().any(|node| {
+                if let Inst::BinOp { op: iop, lhs, rhs } = node.inst {
+                    iop == op && (is_const_val(f, lhs, k) || is_const_val(f, rhs, k))
+                } else {
+                    false
+                }
+            })
+        })
+    };
+
+    let off_fn = find_func(&m, "off_fn");
+    assert!(
+        has_binop_with_const(off_fn, BinOp::Mul, 16)
+            && has_binop_with_const(off_fn, BinOp::Add, 32),
+        "off_fn must emit runtime Mul by 16 and Add by 32, got:\n{off_fn:?}"
+    );
+
+    let nested_fn = find_func(&m, "nested_off");
+    assert!(
+        has_binop_with_const(nested_fn, BinOp::Mul, 16)
+            && has_binop_with_const(nested_fn, BinOp::Mul, 4)
+            && has_binop_with_const(nested_fn, BinOp::Add, 8),
+        "nested_off must emit Mul 16, Mul 4, and Add 8, got:\n{nested_fn:?}"
+    );
+
+    let const_fn = find_func(&m, "const_off");
+    let const_has_64 = const_fn.blocks.iter().any(|(_, bb)| {
+        matches!(
+            bb.term,
+            Term::Ret(Some(vid)) if is_const_val(const_fn, vid, 64)
+        )
+    });
+    assert!(
+        const_has_64 && !has_binop_with_const(const_fn, BinOp::Mul, 16),
+        "const_off must fold to constant 64, got:\n{const_fn:?}"
+    );
+
+    let cb_id = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "cb")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("missing static func cb");
+
+    let g_work = find_global(&m, "g_work");
+    let GlobalInit::Aggregate(w_items) = &g_work.init else {
+        panic!("expected Aggregate for g_work, got {:?}", g_work.init);
+    };
+    assert!(
+        matches!(w_items.first(), Some(GlobalInit::Int { value: 7, .. })),
+        "g_work.flags must be 7, got {w_items:?}"
+    );
+    assert_eq!(
+        w_items.get(1),
+        Some(&GlobalInit::SymbolAddr(SymbolRef::Func(cb_id))),
+        "g_work.func must be SymbolAddr(Func(cb)), got {w_items:?}"
+    );
+
+    let g_bwork = find_global(&m, "g_bwork");
+    let GlobalInit::Aggregate(bw_items) = &g_bwork.init else {
+        panic!("expected Aggregate for g_bwork, got {:?}", g_bwork.init);
+    };
+    assert!(
+        matches!(bw_items.first(), Some(GlobalInit::Bytes(b)) if b.first() == Some(&5)),
+        "g_bwork.a must encode 5 in leading byte, got {bw_items:?}"
+    );
+    assert!(
+        bw_items.contains(&GlobalInit::SymbolAddr(SymbolRef::Func(cb_id))),
+        "g_bwork.func must be SymbolAddr(Func(cb)), got {bw_items:?}"
+    );
+
+    let g_outer_bw = find_global(&m, "g_outer_bw");
+    let GlobalInit::Aggregate(obw_items) = &g_outer_bw.init else {
+        panic!(
+            "expected Aggregate for g_outer_bw, got {:?}",
+            g_outer_bw.init
+        );
+    };
+    assert!(
+        obw_items.contains(&GlobalInit::SymbolAddr(SymbolRef::Func(cb_id))),
+        "g_outer_bw.w.func must be SymbolAddr(Func(cb)), got {obw_items:?}"
+    );
+    assert!(
+        matches!(obw_items.first(), Some(GlobalInit::Bytes(b)) if b.first() == Some(&3) && b.get(8) == Some(&11)),
+        "g_outer_bw must encode tag=3 at offset 0 and w.flags=11 at offset 8, got {obw_items:?}"
+    );
+
+    let p_cl = find_global(&m, "p_cl");
+    assert!(
+        matches!(p_cl.init, GlobalInit::SymbolAddr(SymbolRef::Global(_))),
+        "p_cl must remain SymbolAddr to interned compound-literal array, got {:?}",
+        p_cl.init
+    );
+}

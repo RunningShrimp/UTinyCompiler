@@ -4560,8 +4560,74 @@ impl<'a> Sema<'a> {
                 self.resolve_type_name(tn)
             }
             ExprKind::Offsetof(tn, steps) => {
-                if let Some(v) = self.eval_offsetof(tn, steps, &expr.span) {
-                    self.const_values.insert(expr.expr_id as u32, v);
+                let mut cur_ty = self.resolve_type_name(tn);
+                let mut const_off: u64 = 0;
+                let mut all_const = true;
+                let mut valid = true;
+                for step in steps {
+                    match step {
+                        OffsetofStep::Field(name) => {
+                            if !valid {
+                                continue;
+                            }
+                            let CTypeKind::Record(rid) = self.types.get(cur_ty).kind else {
+                                valid = false;
+                                continue;
+                            };
+                            let Some(found) = self.types.lookup_field(rid, name) else {
+                                valid = false;
+                                continue;
+                            };
+                            if found.bit_width.is_some() {
+                                self.emit_type_error(
+                                    format!("cannot compute offset of bit-field `{name}`"),
+                                    expr.span.clone(),
+                                    "`offsetof` cannot be applied to bit-field members",
+                                );
+                                valid = false;
+                                continue;
+                            }
+                            if all_const {
+                                match const_off.checked_add(found.byte_offset) {
+                                    Some(next) => const_off = next,
+                                    None => valid = false,
+                                }
+                            }
+                            cur_ty = found.ty;
+                        }
+                        OffsetofStep::Index(idx_expr) => {
+                            let _ = self.check_expr_raw(idx_expr);
+                            if !valid {
+                                continue;
+                            }
+                            let CTypeKind::Array { elem, .. } = self.types.get(cur_ty).kind else {
+                                valid = false;
+                                continue;
+                            };
+                            if let Some(idx) =
+                                self.eval_const_expr(idx_expr).and_then(|v| v.as_u64())
+                            {
+                                if all_const {
+                                    match self
+                                        .types
+                                        .sizeof(elem)
+                                        .and_then(|sz| sz.checked_mul(idx))
+                                        .and_then(|delta| const_off.checked_add(delta))
+                                    {
+                                        Some(next) => const_off = next,
+                                        None => valid = false,
+                                    }
+                                }
+                            } else {
+                                all_const = false;
+                            }
+                            cur_ty = elem;
+                        }
+                    }
+                }
+                if all_const && valid {
+                    self.const_values
+                        .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(const_off)));
                 }
                 self.size_t_type()
             }
@@ -7698,9 +7764,15 @@ impl<'a> Sema<'a> {
             | ExprKind::SizeofType(_)
             | ExprKind::AlignofExpr(_)
             | ExprKind::AlignofType(_)
-            | ExprKind::Offsetof(..)
             | ExprKind::TypesCompatibleP(..)
             | ExprKind::Error => {}
+            ExprKind::Offsetof(_, steps) => {
+                for step in steps {
+                    if let OffsetofStep::Index(e) = step {
+                        self.walk_reachability_expr(e, labels, has_addr_label, next);
+                    }
+                }
+            }
         }
     }
 

@@ -570,3 +570,100 @@ fn test_v2_cli_std_and_sysroot_flags_are_wired() {
         "expected {expected_flag} in compiler invocations, got:\n{logged}"
     );
 }
+
+#[test]
+fn test_v2_3a4_26_runtime_offsetof_and_compound_literal_native_exec() {
+    // TEST-V2-3A4-26: End-to-end native execution via `utiny --std gnu11` verifying
+    // runtime `__builtin_offsetof` container_of recovery and compound-literal global init.
+    // Note: placed in utiny-cli/tests/compiler_cli.rs because utiny-backend-llvm has no
+    // dependency on utiny-frontend-c or utiny-cli (R5 forbids editing Cargo.toml).
+    let src = r#"
+struct hlist_node { void *next, *pprev; };
+struct task { long pad[4]; struct hlist_node pid_links[4]; };
+struct inner { short x; int arr[3]; };
+struct outer { int a; struct inner items[4]; };
+
+static unsigned long off_fn(int type) {
+    return __builtin_offsetof(struct task, pid_links[(type)]);
+}
+
+static struct task *recover(struct hlist_node *n, int type) {
+    return (struct task *)((char *)n - off_fn(type));
+}
+
+static unsigned long nested_off(int i, int j) {
+    return __builtin_offsetof(struct outer, items[i].arr[j]);
+}
+
+static void cb(void *p) {
+    int *out = (int *)p;
+    *out += 13;
+}
+
+struct work { int flags; void (*func)(void *); };
+struct work g_work = (struct work){ .flags = 7, .func = cb };
+
+struct bwork { unsigned a:3; void (*func)(void *); };
+struct bwork g_bwork = (struct bwork){ .a = 5, .func = cb };
+
+int *p_cl = (int[]){ 1, 2 };
+
+int main(void) {
+    struct task t;
+    for (int i = 0; i < 4; i++) {
+        if (recover(&t.pid_links[i], i) != &t) {
+            return 10 + i;
+        }
+    }
+    struct outer o;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 3; j++) {
+            unsigned long want = (unsigned long)((char *)&o.items[i].arr[j] - (char *)&o);
+            if (nested_off(i, j) != want) {
+                return 20 + i * 3 + j;
+            }
+        }
+    }
+    if (g_work.flags != 7 || g_work.func != cb) {
+        return 40;
+    }
+    int acc = 0;
+    g_work.func(&acc);
+    if (acc != 13) {
+        return 41;
+    }
+    if (g_bwork.a != 5 || g_bwork.func != cb) {
+        return 42;
+    }
+    g_bwork.func(&acc);
+    if (acc != 26) {
+        return 43;
+    }
+    if (p_cl[0] != 1 || p_cl[1] != 2) {
+        return 44;
+    }
+    return 0;
+}
+"#;
+    let project = Project::new("c11/0.3", "main.c", src);
+    let _ = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--std",
+            "gnu11",
+            "--out",
+            "b26.bin",
+        ],
+        0,
+    );
+    let executed = Command::new(project.0.join("b26.bin")).output().unwrap();
+    assert_eq!(
+        executed.status.code(),
+        Some(0),
+        "b26.bin exited with {:?} (stderr: {})",
+        executed.status.code(),
+        String::from_utf8_lossy(&executed.stderr)
+    );
+}

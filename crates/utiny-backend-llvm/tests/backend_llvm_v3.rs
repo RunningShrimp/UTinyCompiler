@@ -4300,6 +4300,7 @@ fn test_v2_3a4_06_kernel_codegen_flags_forward_and_objdump() {
             atomic: None,
         },
     );
+    rz.set_section(".init.text");
     rz.terminate(re, Term::Ret(Some(lv)));
     b.finish_function(rz);
 

@@ -1117,7 +1117,7 @@ from_ovf:\n\
 
         let _ = writeln!(
             out,
-            "define {link}{dso}{cc}{ret} {}({params}){sec}{san}{dbg_attr} {{",
+            "define {link}{dso}{cc}{ret} {}({params}){san}{sec}{dbg_attr} {{",
             llvm_global_name(&func.name)
         );
 

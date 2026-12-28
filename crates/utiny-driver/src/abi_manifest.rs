@@ -46,6 +46,7 @@ fn ssa_type_key(tt: &SsaTypeTable, ty: TypeId) -> String {
         Some(SsaType::Int { bits }) => format!("i{bits}"),
         Some(SsaType::Float(FloatKind::F32)) => "f32".to_owned(),
         Some(SsaType::Float(FloatKind::F64)) => "f64".to_owned(),
+        Some(SsaType::Float(FloatKind::F80)) => "f80".to_owned(),
         Some(SsaType::Ptr) => "ptr".to_owned(),
         Some(SsaType::Array { elem, len }) => format!("[{};{len}]", ssa_type_key(tt, *elem)),
         Some(SsaType::Struct { fields, packed, .. }) => {

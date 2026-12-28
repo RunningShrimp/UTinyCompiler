@@ -1928,3 +1928,204 @@ fn test_v2_3a3_15_extern_weak_and_symbol_alias_verify_and_link() {
         "strong alias must beat weak def"
     );
 }
+
+#[test]
+fn test_v2_3a3_20_f80_ssa_type_layout_constants_casts_and_dump() {
+    use utiny_ir::ssa::{FCmpPred, FloatKind, FpCastOp, dump_ssa_module};
+
+    const { assert!(SSA_INST_VARIANT_COUNT <= MAX_SSA_INST_VARIANTS) };
+    let x64 = TargetSpec::from_triple(X86_64).unwrap();
+    let mut x86_32 = TargetSpec::from_triple(X86_64).unwrap();
+    x86_32.pointer_width = 4;
+
+    let mut tt_check = SsaTypeTable::new();
+    let f80_direct = tt_check.f80();
+    assert_eq!(
+        tt_check.get(f80_direct),
+        Some(&SsaType::Float(FloatKind::F80))
+    );
+    assert_eq!(tt_check.size_of(&x64, f80_direct), Some(16));
+    assert_eq!(tt_check.align_of(&x64, f80_direct), Some(16));
+    assert_eq!(tt_check.size_of(&x86_32, f80_direct), Some(12));
+    assert_eq!(tt_check.align_of(&x86_32, f80_direct), Some(4));
+    assert!(tt_check.is_float(f80_direct));
+    assert!(tt_check.is_sized(f80_direct));
+    assert!(f80_direct.0 >= 9);
+
+    let mut b = SsaModuleBuilder::new("f80-ir", X86_64);
+    let f80_ty = b.intern_type(SsaType::Float(FloatKind::F80));
+
+    // Builtin type slots 0..=8 remain unchanged.
+    assert_eq!(SsaTypeTable::VOID.0, 0);
+    assert_eq!(SsaTypeTable::F64.0, 7);
+    assert_eq!(SsaTypeTable::PTR.0, 8);
+    assert!(f80_ty.0 >= 9);
+
+    let pi_f80_bits: u128 = 0x4000_C90F_DAA2_2168_C235;
+    b.add_global(GlobalData {
+        name: "g_pi_ld".to_owned(),
+        ty: f80_ty,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 16,
+        section: None,
+        init: GlobalInit::Float {
+            ty: f80_ty,
+            bits: pi_f80_bits,
+        },
+        span: None,
+    });
+
+    let mut f = b.begin_function(
+        "f80_ops",
+        Linkage::External,
+        CallingConv::C,
+        vec![("a", SsaTypeTable::F32), ("b", SsaTypeTable::F64)],
+        SsaTypeTable::F32,
+        false,
+    );
+    let e = f.new_block("entry");
+    f.set_entry(e);
+    let a = f.param_value(0);
+    let bv = f.param_value(1);
+    let a80 = f.emit(
+        e,
+        f80_ty,
+        Inst::FpCast {
+            op: FpCastOp::FpExt,
+            val: a,
+            to: f80_ty,
+        },
+    );
+    let b80 = f.emit(
+        e,
+        f80_ty,
+        Inst::FpCast {
+            op: FpCastOp::FpExt,
+            val: bv,
+            to: f80_ty,
+        },
+    );
+    let pi = f.emit(
+        e,
+        f80_ty,
+        Inst::ConstFloat {
+            ty: f80_ty,
+            bits: pi_f80_bits,
+        },
+    );
+    let sum = f.emit(
+        e,
+        f80_ty,
+        Inst::BinOp {
+            op: BinOp::FAdd,
+            lhs: a80,
+            rhs: b80,
+        },
+    );
+    let prod = f.emit(
+        e,
+        f80_ty,
+        Inst::BinOp {
+            op: BinOp::FMul,
+            lhs: sum,
+            rhs: pi,
+        },
+    );
+    let _gt = f.emit(
+        e,
+        SsaTypeTable::I1,
+        Inst::FCmp {
+            pred: FCmpPred::Ogt,
+            lhs: prod,
+            rhs: pi,
+        },
+    );
+    let _d = f.emit(
+        e,
+        SsaTypeTable::F64,
+        Inst::FpCast {
+            op: FpCastOp::FpTrunc,
+            val: prod,
+            to: SsaTypeTable::F64,
+        },
+    );
+    let r32 = f.emit(
+        e,
+        SsaTypeTable::F32,
+        Inst::FpCast {
+            op: FpCastOp::FpTrunc,
+            val: prod,
+            to: SsaTypeTable::F32,
+        },
+    );
+    f.terminate(e, Term::Ret(Some(r32)));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("valid f80 SSA module must verify");
+    let dumped = dump_ssa_module(verified.data());
+    assert!(
+        dumped.contains("f80"),
+        "SSA textual dump must contain f80:\n{dumped}"
+    );
+    assert!(
+        dumped.contains("4000c90fdaa22168c235"),
+        "SSA textual dump must preserve full 80-bit constant:\n{dumped}"
+    );
+
+    // Invalid FpExt direction (f80 -> f64) must be rejected.
+    let mut bad1 = SsaModuleBuilder::new("bad-fpext", X86_64);
+    let f80_1 = bad1.intern_type(SsaType::Float(FloatKind::F80));
+    let mut bf1 = bad1.begin_function(
+        "bad_ext",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", f80_1)],
+        SsaTypeTable::F64,
+        false,
+    );
+    let be1 = bf1.new_block("entry");
+    bf1.set_entry(be1);
+    let x1 = bf1.param_value(0);
+    let cast1 = bf1.emit(
+        be1,
+        SsaTypeTable::F64,
+        Inst::FpCast {
+            op: FpCastOp::FpExt,
+            val: x1,
+            to: SsaTypeTable::F64,
+        },
+    );
+    bf1.terminate(be1, Term::Ret(Some(cast1)));
+    bad1.finish_function(bf1);
+    let err1 = verify_ssa(bad1.finish()).expect_err("FpExt f80->f64 must fail verification");
+    assert!(codes(&err1).contains(&"E-SSA-TYPE"));
+
+    // Invalid BitCast (f80 -> i128) must be rejected because 80 != 128.
+    let mut bad2 = SsaModuleBuilder::new("bad-bitcast", X86_64);
+    let f80_2 = bad2.intern_type(SsaType::Float(FloatKind::F80));
+    let i128_ty = bad2.intern_type(SsaType::Int { bits: 128 });
+    let mut bf2 = bad2.begin_function(
+        "bad_bc",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", f80_2)],
+        i128_ty,
+        false,
+    );
+    let be2 = bf2.new_block("entry");
+    bf2.set_entry(be2);
+    let x2 = bf2.param_value(0);
+    let bc2 = bf2.emit(
+        be2,
+        i128_ty,
+        Inst::BitCast {
+            val: x2,
+            to: i128_ty,
+        },
+    );
+    bf2.terminate(be2, Term::Ret(Some(bc2)));
+    bad2.finish_function(bf2);
+    let err2 = verify_ssa(bad2.finish()).expect_err("BitCast f80->i128 must fail verification");
+    assert!(codes(&err2).contains(&"E-SSA-TYPE"));
+}

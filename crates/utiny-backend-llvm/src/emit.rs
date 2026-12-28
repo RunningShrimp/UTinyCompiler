@@ -217,6 +217,7 @@ impl<'a> ModuleEmitter<'a> {
             Some(SsaType::Int { bits }) => format!("i{bits}"),
             Some(SsaType::Float(FloatKind::F32)) => "float".to_owned(),
             Some(SsaType::Float(FloatKind::F64)) => "double".to_owned(),
+            Some(SsaType::Float(FloatKind::F80)) => "x86_fp80".to_owned(),
             Some(SsaType::Ptr) => "ptr".to_owned(),
             Some(SsaType::Array { elem, len }) => format!("[{len} x {}]", self.ty_str(*elem)),
             Some(SsaType::Struct { fields, packed, .. }) => {
@@ -1656,6 +1657,38 @@ from_ovf:\n\
                 if !is_aggregate(&self.data.types, *ty) {
                     if sysv_x64 {
                         match self.data.types.get(*ty) {
+                            Some(SsaType::Float(FloatKind::F80)) => {
+                                let ovf_p = self.next_tmp();
+                                let ovf = self.next_tmp();
+                                let ovf_i = self.next_tmp();
+                                let ovf_a = self.next_tmp();
+                                let ovf_m = self.next_tmp();
+                                let aligned = self.next_tmp();
+                                let next_ovf = self.next_tmp();
+                                let _ = writeln!(
+                                    out,
+                                    "  {ovf_p} = getelementptr i8, ptr {ap_v}, i64 8{dbg}"
+                                );
+                                let _ =
+                                    writeln!(out, "  {ovf} = load ptr, ptr {ovf_p}, align 8{dbg}");
+                                let _ = writeln!(out, "  {ovf_i} = ptrtoint ptr {ovf} to i64{dbg}");
+                                let _ = writeln!(out, "  {ovf_a} = add i64 {ovf_i}, 15{dbg}");
+                                let _ = writeln!(out, "  {ovf_m} = and i64 {ovf_a}, -16{dbg}");
+                                let _ =
+                                    writeln!(out, "  {aligned} = inttoptr i64 {ovf_m} to ptr{dbg}");
+                                let _ = writeln!(
+                                    out,
+                                    "  {next_ovf} = getelementptr i8, ptr {aligned}, i64 16{dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  store ptr {next_ovf}, ptr {ovf_p}, align 8{dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = load {arg_ty}, ptr {aligned}, align 16{dbg}"
+                                );
+                            }
                             Some(SsaType::Float(_)) => {
                                 self.va_arg_fp_helper = true;
                                 let vp = self.next_tmp();
@@ -2416,6 +2449,7 @@ fn scalar_bit_width(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Optio
         SsaType::Int { bits } => Some(*bits),
         SsaType::Float(FloatKind::F32) => Some(32),
         SsaType::Float(FloatKind::F64) => Some(64),
+        SsaType::Float(FloatKind::F80) => Some(80),
         SsaType::Ptr => Some(u16::from(target.pointer_width) * 8),
         _ => None,
     }
@@ -2470,6 +2504,7 @@ fn collect_flat_fields(
             let bits = match kind {
                 FloatKind::F32 => 32,
                 FloatKind::F64 => 64,
+                FloatKind::F80 => 80,
             };
             if let Some(size) = tt.size_of(target, ty) {
                 out.push(FieldLayout {
@@ -2527,6 +2562,7 @@ fn consume_sysv64_scalar(
     rem_xmm: &mut usize,
 ) {
     match types.get(ty) {
+        Some(SsaType::Float(FloatKind::F80)) => {}
         Some(SsaType::Float(_)) => *rem_xmm = rem_xmm.saturating_sub(1),
         Some(SsaType::Int { bits }) => {
             let need = if *bits > 64 {
@@ -2745,7 +2781,7 @@ fn code_label(code: TrapCode) -> &'static str {
     }
 }
 
-fn format_float_const(tt: &SsaTypeTable, ty: TypeId, bits: u64) -> String {
+fn format_float_const(tt: &SsaTypeTable, ty: TypeId, bits: u128) -> String {
     match tt.get(ty) {
         Some(SsaType::Float(FloatKind::F32)) => {
             let f = f32::from_bits(bits as u32);
@@ -2756,7 +2792,10 @@ fn format_float_const(tt: &SsaTypeTable, ty: TypeId, bits: u64) -> String {
             };
             format!("0x{:016X}", d.to_bits())
         }
-        _ => format!("0x{bits:016X}"),
+        Some(SsaType::Float(FloatKind::F80)) => {
+            format!("0xK{:020X}", bits & ((1u128 << 80) - 1))
+        }
+        _ => format!("0x{:016X}", bits as u64),
     }
 }
 

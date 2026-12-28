@@ -25,7 +25,7 @@ pub enum GlobalInit {
     ZeroInit,
     Bytes(Vec<u8>),
     Int { ty: TypeId, value: u128 },
-    Float { ty: TypeId, bits: u64 },
+    Float { ty: TypeId, bits: u128 },
     SymbolAddr(SymbolRef),
     SymbolOffset { sym: SymbolRef, offset: i64 },
     Aggregate(Vec<GlobalInit>),

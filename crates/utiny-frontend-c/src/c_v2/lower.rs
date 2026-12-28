@@ -283,6 +283,10 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn uses_f80(&self) -> bool {
+        self.config.target.arch == "x86_64" && !self.config.target.is_apple()
+    }
+
     fn lower_type(&mut self, c_ty: CTypeId) -> SsaTypeId {
         let kind = self.checked.types.get(c_ty).kind.clone();
         match kind {
@@ -302,7 +306,14 @@ impl<'a> ModuleLowerer<'a> {
             CTypeKind::Int128 | CTypeKind::UInt128 => self.intern_type(SsaType::Int { bits: 128 }),
             CTypeKind::BitInt { bits, .. } => self.int_ssa_ty(bits.clamp(1, 128) as u16),
             CTypeKind::Float => SsaTypeTable::F32,
-            CTypeKind::Double | CTypeKind::LongDouble | CTypeKind::Float128 => SsaTypeTable::F64,
+            CTypeKind::Double | CTypeKind::Float128 => SsaTypeTable::F64,
+            CTypeKind::LongDouble => {
+                if self.uses_f80() {
+                    self.intern_type(SsaType::Float(utiny_ir::ssa::FloatKind::F80))
+                } else {
+                    SsaTypeTable::F64
+                }
+            }
             CTypeKind::ComplexFloat => self.intern_type(SsaType::Struct {
                 name: Some("_Complex.f32".to_owned()),
                 fields: vec![SsaTypeTable::F32, SsaTypeTable::F32],
@@ -313,11 +324,18 @@ impl<'a> ModuleLowerer<'a> {
                 fields: vec![SsaTypeTable::F64, SsaTypeTable::F64],
                 packed: false,
             }),
-            CTypeKind::ComplexLongDouble => self.intern_type(SsaType::Struct {
-                name: Some("_Complex.ld".to_owned()),
-                fields: vec![SsaTypeTable::F64, SsaTypeTable::F64],
-                packed: false,
-            }),
+            CTypeKind::ComplexLongDouble => {
+                let elem = if self.uses_f80() {
+                    self.intern_type(SsaType::Float(utiny_ir::ssa::FloatKind::F80))
+                } else {
+                    SsaTypeTable::F64
+                };
+                self.intern_type(SsaType::Struct {
+                    name: Some("_Complex.ld".to_owned()),
+                    fields: vec![elem, elem],
+                    packed: false,
+                })
+            }
             CTypeKind::VaList => {
                 let sz = self.c_sizeof(c_ty).max(1);
                 self.intern_type(SsaType::Array {
@@ -407,10 +425,11 @@ impl<'a> ModuleLowerer<'a> {
         }
         let mut ssa_fields = Vec::with_capacity(fields.len());
         for f in fields {
-            if matches!(
-                self.checked.types.get(f.ty).kind,
-                CTypeKind::LongDouble | CTypeKind::Float128 | CTypeKind::ComplexLongDouble
-            ) {
+            let fkind = &self.checked.types.get(f.ty).kind;
+            if matches!(fkind, CTypeKind::Float128)
+                || (!self.uses_f80()
+                    && matches!(fkind, CTypeKind::LongDouble | CTypeKind::ComplexLongDouble))
+            {
                 return false;
             }
             let ft = self.lower_value_type(f.ty);
@@ -1388,12 +1407,16 @@ impl<'a> ModuleLowerer<'a> {
                     }
                     (ssa_ty, GlobalInit::ZeroInit)
                 } else if self.type_cache.is_float(ssa_ty) {
-                    if let Some(cv) = self.eval_const_expr(e) {
+                    if self.type_cache.float_bits(ssa_ty) == Some(80) {
+                        if let Some(bits) = self.eval_f80_bits(e) {
+                            return (ssa_ty, GlobalInit::Float { ty: ssa_ty, bits });
+                        }
+                    } else if let Some(cv) = self.eval_const_expr(e) {
                         let f = cv.as_f64();
                         let bits = if ssa_ty == SsaTypeTable::F32 {
-                            u64::from((f as f32).to_bits())
+                            u128::from((f as f32).to_bits())
                         } else {
-                            f.to_bits()
+                            u128::from(f.to_bits())
                         };
                         return (ssa_ty, GlobalInit::Float { ty: ssa_ty, bits });
                     }
@@ -1813,7 +1836,23 @@ impl<'a> ModuleLowerer<'a> {
                 } else if let CTypeKind::Array { elem, len } = f_kind {
                     self.fill_global_array_bytes(elem, len, off, &item.init, buf, relocs);
                 } else if let Initializer::Expr(e) = &item.init {
-                    if let Some(cv) = self.eval_const_expr(e) {
+                    if self.uses_f80() && matches!(f_kind, CTypeKind::LongDouble) {
+                        if let Some(bits) = self.eval_f80_bits(e) {
+                            let sz = self.c_sizeof(f.ty) as usize;
+                            relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
+                            let copy = sz.min(10).min(buf.len().saturating_sub(off));
+                            if copy > 0 {
+                                let le = bits.to_le_bytes();
+                                if big_endian {
+                                    for i in 0..copy {
+                                        buf[off + i] = le[9 - i];
+                                    }
+                                } else {
+                                    buf[off..off + copy].copy_from_slice(&le[..copy]);
+                                }
+                            }
+                        }
+                    } else if let Some(cv) = self.eval_const_expr(e) {
                         let sz = self.c_sizeof(f.ty) as usize;
                         relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
                         write_scalar_const_bytes(
@@ -1921,7 +1960,24 @@ impl<'a> ModuleLowerer<'a> {
                         }
                     }
                     (_, Initializer::Expr(e)) => {
-                        if let Some(cv) = self.eval_const_expr(e) {
+                        if self.uses_f80() && matches!(elem_kind, CTypeKind::LongDouble) {
+                            if let Some(bits) = self.eval_f80_bits(e) {
+                                relocs.retain(|&roff, _| {
+                                    roff + ptr_w <= off || off + elem_sz <= roff
+                                });
+                                let copy = elem_sz.min(10).min(buf.len().saturating_sub(off));
+                                if copy > 0 {
+                                    let le = bits.to_le_bytes();
+                                    if big_endian {
+                                        for i in 0..copy {
+                                            buf[off + i] = le[9 - i];
+                                        }
+                                    } else {
+                                        buf[off..off + copy].copy_from_slice(&le[..copy]);
+                                    }
+                                }
+                            }
+                        } else if let Some(cv) = self.eval_const_expr(e) {
                             relocs.retain(|&roff, _| roff + ptr_w <= off || off + elem_sz <= roff);
                             write_scalar_const_bytes(
                                 buf,
@@ -2354,6 +2410,46 @@ impl<'a> ModuleLowerer<'a> {
             }
         }
         None
+    }
+
+    fn eval_f80_bits(&self, e: &Expr) -> Option<u128> {
+        self.eval_f80_bits_depth(e, 0)
+    }
+
+    fn eval_f80_bits_depth(&self, e: &Expr, depth: usize) -> Option<u128> {
+        if depth > 128 {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Paren(inner) => self.eval_f80_bits_depth(inner, depth + 1),
+            ExprKind::Float(f) => Some(if f.suffix == FloatSuffix::LongDouble {
+                f.f80_bits
+            } else {
+                crate::c_v2::f64_to_f80_bits(f.value)
+            }),
+            ExprKind::Int(lit) => Some(if lit.unsigned {
+                crate::c_v2::u128_to_f80_bits(lit.value)
+            } else {
+                crate::c_v2::i128_to_f80_bits(lit.value as i128)
+            }),
+            ExprKind::Unary(UnaryOp::Plus, inner) => self.eval_f80_bits_depth(inner, depth + 1),
+            ExprKind::Unary(UnaryOp::Minus, inner) => {
+                Some(self.eval_f80_bits_depth(inner, depth + 1)? ^ (1u128 << 79))
+            }
+            ExprKind::Cast(tn, inner) => {
+                let dst = self.checked.type_name_type(tn.type_name_id);
+                if matches!(self.checked.types.get(dst).kind, CTypeKind::LongDouble) {
+                    self.eval_f80_bits_depth(inner, depth + 1)
+                } else {
+                    Some(crate::c_v2::f64_to_f80_bits(
+                        self.eval_const_expr_depth(e, depth)?.as_f64(),
+                    ))
+                }
+            }
+            _ => Some(crate::c_v2::f64_to_f80_bits(
+                self.eval_const_expr_depth(e, depth)?.as_f64(),
+            )),
+        }
     }
 
     fn eval_const_expr(&self, e: &Expr) -> Option<ConstVal> {
@@ -2972,7 +3068,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     fn emit_zero_val(&mut self, ty: SsaTypeId, span: Option<&SourceSpan>) -> ValueId {
         if self.ml.type_cache.is_int(ty) {
             self.emit_const_int(ty, 0, span)
-        } else if ty == SsaTypeTable::F32 || ty == SsaTypeTable::F64 {
+        } else if self.ml.type_cache.is_float(ty) {
             self.emit(ty, Inst::ConstFloat { ty, bits: 0 }, span)
         } else if ty == SsaTypeTable::PTR {
             self.emit(ty, Inst::ConstNull, span)
@@ -5244,10 +5340,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         },
                         Some(&expr.span),
                     );
-                    let bits = if elem_ssa == SsaTypeTable::F32 {
-                        u64::from((f.value as f32).to_bits())
-                    } else {
-                        f.value.to_bits()
+                    let bits = match self.ml.type_cache.float_bits(elem_ssa) {
+                        Some(32) => u128::from((f.value as f32).to_bits()),
+                        Some(80) => {
+                            if f.suffix == FloatSuffix::LongDouble {
+                                f.f80_bits
+                            } else {
+                                crate::c_v2::f64_to_f80_bits(f.value)
+                            }
+                        }
+                        _ => u128::from(f.value.to_bits()),
                     };
                     let im = self.emit(
                         elem_ssa,
@@ -5266,15 +5368,17 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     FloatSuffix::LongDouble => CTypeArena::LONG_DOUBLE,
                     _ => CTypeArena::DOUBLE,
                 };
-                let ssa_ty = if c_ty == CTypeArena::FLOAT {
-                    SsaTypeTable::F32
-                } else {
-                    SsaTypeTable::F64
-                };
-                let bits = if ssa_ty == SsaTypeTable::F32 {
-                    u64::from((f.value as f32).to_bits())
-                } else {
-                    f.value.to_bits()
+                let ssa_ty = self.ml.lower_value_type(c_ty);
+                let bits = match self.ml.type_cache.float_bits(ssa_ty) {
+                    Some(32) => u128::from((f.value as f32).to_bits()),
+                    Some(80) => {
+                        if f.suffix == FloatSuffix::LongDouble {
+                            f.f80_bits
+                        } else {
+                            crate::c_v2::f64_to_f80_bits(f.value)
+                        }
+                    }
+                    _ => u128::from(f.value.to_bits()),
                 };
                 let val = self.emit(
                     ssa_ty,
@@ -5832,10 +5936,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 ssa_ty: SsaTypeTable::PTR,
             }
         } else if self.ml.type_cache.is_float(old.ssa_ty) {
-            let one_bits = if old.ssa_ty == SsaTypeTable::F32 {
-                u64::from(1.0f32.to_bits())
-            } else {
-                1.0f64.to_bits()
+            let one_bits = match self.ml.type_cache.float_bits(old.ssa_ty) {
+                Some(32) => u128::from(1.0f32.to_bits()),
+                Some(80) => 0x3FFF_8000_0000_0000_0000u128,
+                _ => u128::from(1.0f64.to_bits()),
             };
             let one = self.emit(
                 old.ssa_ty,
@@ -8076,6 +8180,200 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 if !args.is_empty() =>
             {
                 let v = self.lower_expr_rvalue(&args[0]);
+                if self.ml.type_cache.float_bits(v.ssa_ty) == Some(80) {
+                    let slot = self.emit_entry_alloca(v.ssa_ty, 16);
+                    self.emit(
+                        SsaTypeTable::VOID,
+                        Inst::Store {
+                            ptr: slot,
+                            val: v.val,
+                            align: 16,
+                            volatile: false,
+                            atomic: None,
+                        },
+                        Some(span),
+                    );
+                    let off8 = self.emit_const_int(SsaTypeTable::I64, 8, Some(span));
+                    let se_ptr = self.emit(
+                        SsaTypeTable::PTR,
+                        Inst::Gep {
+                            base: slot,
+                            base_ty: SsaTypeTable::I8,
+                            indices: vec![GepIndex::Elem(off8)],
+                        },
+                        Some(span),
+                    );
+                    let se = self.emit(
+                        SsaTypeTable::I16,
+                        Inst::Load {
+                            ptr: se_ptr,
+                            ty: SsaTypeTable::I16,
+                            align: 8,
+                            volatile: false,
+                            atomic: None,
+                        },
+                        Some(span),
+                    );
+                    let out = if name == "__builtin_signbit" {
+                        let sh15 = self.emit_const_int(SsaTypeTable::I16, 15, Some(span));
+                        let sb = self.emit(
+                            SsaTypeTable::I16,
+                            Inst::BinOp {
+                                op: BinOp::LShr,
+                                lhs: se,
+                                rhs: sh15,
+                            },
+                            Some(span),
+                        );
+                        self.cast_int(sb, SsaTypeTable::I16, SsaTypeTable::I32, false, Some(span))
+                    } else {
+                        let exp_mask = self.emit_const_int(SsaTypeTable::I16, 0x7fff, Some(span));
+                        let exp = self.emit(
+                            SsaTypeTable::I16,
+                            Inst::BinOp {
+                                op: BinOp::And,
+                                lhs: se,
+                                rhs: exp_mask,
+                            },
+                            Some(span),
+                        );
+                        if name == "__builtin_isfinite" {
+                            let fin = self.emit(
+                                SsaTypeTable::I1,
+                                Inst::ICmp {
+                                    pred: ICmpPred::Ult,
+                                    lhs: exp,
+                                    rhs: exp_mask,
+                                },
+                                Some(span),
+                            );
+                            self.emit(
+                                SsaTypeTable::I32,
+                                Inst::ZExt {
+                                    val: fin,
+                                    to: SsaTypeTable::I32,
+                                },
+                                Some(span),
+                            )
+                        } else {
+                            let exp_eq = self.emit(
+                                SsaTypeTable::I1,
+                                Inst::ICmp {
+                                    pred: ICmpPred::Eq,
+                                    lhs: exp,
+                                    rhs: exp_mask,
+                                },
+                                Some(span),
+                            );
+                            let m = self.emit(
+                                SsaTypeTable::I64,
+                                Inst::Load {
+                                    ptr: slot,
+                                    ty: SsaTypeTable::I64,
+                                    align: 16,
+                                    volatile: false,
+                                    atomic: None,
+                                },
+                                Some(span),
+                            );
+                            let frac_mask = self.emit_const_int(
+                                SsaTypeTable::I64,
+                                0x7fff_ffff_ffff_ffff,
+                                Some(span),
+                            );
+                            let frac = self.emit(
+                                SsaTypeTable::I64,
+                                Inst::BinOp {
+                                    op: BinOp::And,
+                                    lhs: m,
+                                    rhs: frac_mask,
+                                },
+                                Some(span),
+                            );
+                            let zero64 = self.emit_const_int(SsaTypeTable::I64, 0, Some(span));
+                            let frac_z = self.emit(
+                                SsaTypeTable::I1,
+                                Inst::ICmp {
+                                    pred: ICmpPred::Eq,
+                                    lhs: frac,
+                                    rhs: zero64,
+                                },
+                                Some(span),
+                            );
+                            let is_inf = self.emit(
+                                SsaTypeTable::I1,
+                                Inst::BinOp {
+                                    op: BinOp::And,
+                                    lhs: exp_eq,
+                                    rhs: frac_z,
+                                },
+                                Some(span),
+                            );
+                            if name == "__builtin_isinf" {
+                                self.emit(
+                                    SsaTypeTable::I32,
+                                    Inst::ZExt {
+                                        val: is_inf,
+                                        to: SsaTypeTable::I32,
+                                    },
+                                    Some(span),
+                                )
+                            } else {
+                                let sbit =
+                                    self.emit_const_int(SsaTypeTable::I16, 0x8000, Some(span));
+                                let masked_s = self.emit(
+                                    SsaTypeTable::I16,
+                                    Inst::BinOp {
+                                        op: BinOp::And,
+                                        lhs: se,
+                                        rhs: sbit,
+                                    },
+                                    Some(span),
+                                );
+                                let z16 = self.emit_const_int(SsaTypeTable::I16, 0, Some(span));
+                                let is_neg = self.emit(
+                                    SsaTypeTable::I1,
+                                    Inst::ICmp {
+                                        pred: ICmpPred::Ne,
+                                        lhs: masked_s,
+                                        rhs: z16,
+                                    },
+                                    Some(span),
+                                );
+                                let neg1 = self.emit_const_int(
+                                    SsaTypeTable::I32,
+                                    (-1i32) as u128,
+                                    Some(span),
+                                );
+                                let pos1 = self.emit_const_int(SsaTypeTable::I32, 1, Some(span));
+                                let zero32 = self.emit_const_int(SsaTypeTable::I32, 0, Some(span));
+                                let signed_inf = self.emit(
+                                    SsaTypeTable::I32,
+                                    Inst::Select {
+                                        cond: is_neg,
+                                        then_val: neg1,
+                                        else_val: pos1,
+                                    },
+                                    Some(span),
+                                );
+                                self.emit(
+                                    SsaTypeTable::I32,
+                                    Inst::Select {
+                                        cond: is_inf,
+                                        then_val: signed_inf,
+                                        else_val: zero32,
+                                    },
+                                    Some(span),
+                                )
+                            }
+                        }
+                    };
+                    return Some(RValue {
+                        val: out,
+                        c_ty: CTypeArena::INT,
+                        ssa_ty: SsaTypeTable::I32,
+                    });
+                }
                 let (fp_val, int_ty, abs_mask, exp_mask, sign_shift) =
                     if v.ssa_ty == SsaTypeTable::F32 {
                         (
@@ -9723,11 +10021,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         im: ValueId,
         span: &SourceSpan,
     ) -> ValueId {
-        let slot = self.emit_entry_alloca(comp_ssa, 8);
         let elem_ssa = match self.ml.type_cache.get(comp_ssa) {
             Some(SsaType::Struct { fields, .. }) => fields[0],
             _ => SsaTypeTable::F64,
         };
+        let elem_align = self
+            .ml
+            .type_cache
+            .align_of(&self.ml.config.target, elem_ssa)
+            .unwrap_or(8) as u32;
+        let slot = self.emit_entry_alloca(comp_ssa, elem_align);
         let zero_idx = self.emit_const_int(SsaTypeTable::I64, 0, Some(span));
         let re_ptr = self.emit(
             SsaTypeTable::PTR,
@@ -9743,7 +10046,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             Inst::Store {
                 ptr: re_ptr,
                 val: re,
-                align: if elem_ssa == SsaTypeTable::F32 { 4 } else { 8 },
+                align: elem_align,
                 volatile: false,
                 atomic: None,
             },
@@ -9763,7 +10066,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             Inst::Store {
                 ptr: im_ptr,
                 val: im,
-                align: if elem_ssa == SsaTypeTable::F32 { 4 } else { 8 },
+                align: elem_align,
                 volatile: false,
                 atomic: None,
             },
@@ -9774,7 +10077,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             Inst::Load {
                 ptr: slot,
                 ty: comp_ssa,
-                align: if elem_ssa == SsaTypeTable::F32 { 4 } else { 8 },
+                align: elem_align,
                 volatile: false,
                 atomic: None,
             },
@@ -10018,12 +10321,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             );
         }
         if src_is_float && dst_is_float {
-            let src_w = if rv.ssa_ty == SsaTypeTable::F32 {
-                32
-            } else {
-                64
-            };
-            let dst_w = if dst_ssa == SsaTypeTable::F32 { 32 } else { 64 };
+            let src_w = self.ml.type_cache.float_bits(rv.ssa_ty).unwrap_or(64);
+            let dst_w = self.ml.type_cache.float_bits(dst_ssa).unwrap_or(64);
+            if src_w == dst_w {
+                return rv.val;
+            }
             let op = if dst_w > src_w {
                 FpCastOp::FpExt
             } else {
@@ -10169,7 +10471,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         let src_f = self.ml.type_cache.is_float(src_ssa);
         let dst_f = self.ml.type_cache.is_float(dst_ssa);
         if src_f && dst_f {
-            let op = if dst_ssa == SsaTypeTable::F64 {
+            let src_w = self.ml.type_cache.float_bits(src_ssa).unwrap_or(64);
+            let dst_w = self.ml.type_cache.float_bits(dst_ssa).unwrap_or(64);
+            if src_w == dst_w {
+                return val;
+            }
+            let op = if dst_w > src_w {
                 FpCastOp::FpExt
             } else {
                 FpCastOp::FpTrunc
@@ -10458,6 +10765,21 @@ fn write_scalar_const_bytes(
                 (f as f32).to_le_bytes()
             };
             b.to_vec()
+        } else if n >= 10 && matches!(types.get(c_ty).kind, CTypeKind::LongDouble) {
+            let bits = crate::c_v2::f64_to_f80_bits(f);
+            let mut out = vec![0u8; n];
+            let le = bits.to_le_bytes();
+            let copy = n.min(10);
+            if big_endian {
+                let mut rev = [0u8; 10];
+                for i in 0..10 {
+                    rev[i] = le[9 - i];
+                }
+                out[..copy].copy_from_slice(&rev[..copy]);
+            } else {
+                out[..copy].copy_from_slice(&le[..copy]);
+            }
+            out
         } else {
             let b = if big_endian {
                 f.to_be_bytes()

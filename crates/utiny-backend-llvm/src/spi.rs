@@ -468,6 +468,7 @@ fn c_type_spelling(
         Some(SsaType::Int { bits: 128 }) => Ok("__int128".to_owned()),
         Some(SsaType::Float(FloatKind::F32)) => Ok("float".to_owned()),
         Some(SsaType::Float(FloatKind::F64)) => Ok("double".to_owned()),
+        Some(SsaType::Float(FloatKind::F80)) => Ok("long double".to_owned()),
         Some(SsaType::Ptr) => Ok("void *".to_owned()),
         Some(SsaType::Struct { .. }) => Ok(names
             .get(&ty)

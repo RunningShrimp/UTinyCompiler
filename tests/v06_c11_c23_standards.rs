@@ -1095,3 +1095,138 @@ int main(void) {
     );
     assert_eq!(ret, 0);
 }
+
+#[test]
+fn test_v2_3a3_21_native_f80_literals_casts_variadics() {
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+#include <stdarg.h>
+#include <stdint.h>
+
+union ldshape {
+    long double f;
+    struct { uint64_t m; uint16_t se; } i;
+};
+
+static const union ldshape g_pi = { 3.14159265358979323846L };
+static const long double g_sub = 0x1p-16400L;
+static const long double g_dmax = 1.18973149535723176502e+4932L;
+static const long double g_neg = -0x1p120L;
+
+static int check_va_ld(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    double d1 = va_arg(ap, double);
+    long double ld = va_arg(ap, long double);
+    double d2 = va_arg(ap, double);
+    va_end(ap);
+    union ldshape u = { ld };
+    if (d1 != 1.25 || d2 != 2.75) return 10;
+    if (u.i.se != 0x4000 || u.i.m != 0xc90fdaa22168c235ULL) return 11;
+    return n;
+}
+
+int main(void) {
+    if (sizeof(long double) != 16) return 1;
+    if (g_pi.i.se != 0x4000 || g_pi.i.m != 0xc90fdaa22168c235ULL) return 2;
+    union ldshape us = { g_sub };
+    if (us.i.se != 0x0000 || us.i.m != 0x0000200000000000ULL) return 3;
+    union ldshape um = { g_dmax };
+    if (um.i.se != 0x7ffe || um.i.m != 0xffffffffffffffffULL) return 4;
+    union ldshape un = { g_neg };
+    if (un.i.se != 0xc077 || un.i.m != 0x8000000000000000ULL) return 5;
+    uint64_t big = 0x123456789abcdef1ULL;
+    long double lbig = (long double)big;
+    if ((uint64_t)lbig != big) return 6;
+    if (check_va_ld(7, 1.25, 3.14159265358979323846L, 2.75) != 7) return 7;
+    long double a = 0x1p-16382L;
+    union ldshape ua = { a };
+    if (ua.i.se != 0x0001 || ua.i.m != 0x8000000000000000ULL) return 8;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}
+
+#[test]
+fn test_v2_3a3_22_native_x87_asm_and_frexpl() {
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+#include <stdint.h>
+
+union ldshape {
+    long double f;
+    struct { uint64_t m; uint16_t se; } i;
+};
+
+static long double my_fabsl(long double x) {
+    __asm__ ("fabs" : "+t"(x));
+    return x;
+}
+
+static long double my_sqrtl(long double x) {
+    __asm__ ("fsqrt" : "+t"(x));
+    return x;
+}
+
+static long double my_rintl(long double x) {
+    __asm__ ("frndint" : "+t"(x));
+    return x;
+}
+
+static long my_lrintl(long double x) {
+    long r;
+    __asm__ ("fistpll %0" : "=m"(r) : "t"(x) : "st");
+    return r;
+}
+
+static long long my_llrintl(long double x) {
+    long long r;
+    __asm__ ("fistpll %0" : "=m"(r) : "t"(x) : "st");
+    return r;
+}
+
+static long double my_frexpl(long double x, int *e) {
+    union ldshape u = { x };
+    int ee = u.i.se & 0x7fff;
+    if (!ee) {
+        if (x) {
+            x = my_frexpl(x * 0x1p120L, e);
+            *e -= 120;
+        } else {
+            *e = 0;
+        }
+        return x;
+    } else if (ee == 0x7fff) {
+        return x;
+    }
+    *e = ee - 0x3ffe;
+    u.i.se &= 0x8000;
+    u.i.se |= 0x3ffe;
+    return u.f;
+}
+
+int main(void) {
+    if (my_fabsl(-3.5L) != 3.5L) return 1;
+    if (my_sqrtl(9.0L) != 3.0L) return 2;
+    if (my_rintl(2.75L) != 3.0L) return 3;
+    if (my_lrintl(42.0L) != 42L) return 4;
+    if (my_llrintl(-1234567890123LL) != -1234567890123LL) return 5;
+    int e = 999;
+    long double m = my_frexpl(3.14159265358979323846L, &e);
+    if (e != 2) return 6;
+    if (m < 0.78L || m > 0.79L) return 7;
+    long double sub = 0x1p-16400L;
+    long double sm = my_frexpl(sub, &e);
+    if (sm != 0.5L || e != -16399) return 8;
+    long double zm = my_frexpl(0.0L, &e);
+    if (zm != 0.0L || e != 0) return 9;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}

@@ -1124,8 +1124,17 @@ fn verify_inst_types(
             let src = val_ty(func, *val);
             let ok = *to == res
                 && match op {
-                    FpCastOp::FpTrunc | FpCastOp::FpExt => {
-                        src.is_some_and(|s| tt.is_float(s)) && tt.is_float(*to)
+                    FpCastOp::FpTrunc => {
+                        match (src.and_then(|s| tt.float_bits(s)), tt.float_bits(*to)) {
+                            (Some(sb), Some(db)) => sb > db,
+                            _ => false,
+                        }
+                    }
+                    FpCastOp::FpExt => {
+                        match (src.and_then(|s| tt.float_bits(s)), tt.float_bits(*to)) {
+                            (Some(sb), Some(db)) => sb < db,
+                            _ => false,
+                        }
                     }
                     FpCastOp::SIToFp | FpCastOp::UIToFp => {
                         src.is_some_and(|s| tt.is_int(s)) && tt.is_float(*to)
@@ -1517,6 +1526,7 @@ fn scalar_bit_width(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Optio
         SsaType::Int { bits } => Some(*bits),
         SsaType::Float(FloatKind::F32) => Some(32),
         SsaType::Float(FloatKind::F64) => Some(64),
+        SsaType::Float(FloatKind::F80) => Some(80),
         SsaType::Ptr => Some(u16::from(target.pointer_width) * 8),
         _ => None,
     }

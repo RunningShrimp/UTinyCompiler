@@ -3230,3 +3230,350 @@ int main(void) {
         "ExternWeak + SymbolAlias runtime check failed"
     );
 }
+
+#[test]
+fn test_v2_3a3_20_f80_llvm_emission_sysv64_abi_and_native_exec() {
+    use utiny_ir::ssa::{FloatKind, Inst, VaOp};
+
+    let tmp = TempDir::new("f80_abi");
+    let mut b = SsaModuleBuilder::new("f80_abi_mod", X86_64);
+    let f80_ty = b.intern_type(SsaType::Float(FloatKind::F80));
+    let ld_struct = b.intern_type(SsaType::Struct {
+        name: Some("ld_box".to_owned()),
+        fields: vec![f80_ty],
+        packed: false,
+    });
+    let ld_union = b.intern_type(SsaType::Struct {
+        name: Some("ld_union_box".to_owned()),
+        fields: vec![f80_ty, SsaTypeTable::I64],
+        packed: false,
+    });
+    let va_list_arr = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 24,
+    });
+
+    let one_bits: u128 = 0x3FFF_8000_0000_0000_0000;
+    let pi_bits: u128 = 0x4000_C90F_DAA2_2168_C235;
+    b.add_global(GlobalData {
+        name: "g_ld_one".to_owned(),
+        ty: f80_ty,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 16,
+        section: None,
+        init: GlobalInit::Float {
+            ty: f80_ty,
+            bits: one_bits,
+        },
+        span: None,
+    });
+
+    // Helper: pass 10 scalars including x86_fp80 before the 8th double so we verify
+    // x86_fp80 does NOT consume an %xmm register slot!
+    let mut ext_params = vec![("ld0", f80_ty)];
+    for i in 0..8 {
+        ext_params.push((
+            match i {
+                0 => "d0",
+                1 => "d1",
+                2 => "d2",
+                3 => "d3",
+                4 => "d4",
+                5 => "d5",
+                6 => "d6",
+                _ => "d7",
+            },
+            SsaTypeTable::F64,
+        ));
+    }
+    let ext_take = b.declare_function(
+        "c_check_xmm_slots",
+        CallingConv::C,
+        vec![
+            f80_ty,
+            SsaTypeTable::F64,
+            SsaTypeTable::F64,
+            SsaTypeTable::F64,
+            SsaTypeTable::F64,
+            SsaTypeTable::F64,
+            SsaTypeTable::F64,
+            SsaTypeTable::F64,
+            SsaTypeTable::F64,
+        ],
+        SsaTypeTable::F64,
+        false,
+    );
+    let mut caller = b.begin_function(
+        "utiny_forward_xmm",
+        Linkage::External,
+        CallingConv::C,
+        ext_params,
+        SsaTypeTable::F64,
+        false,
+    );
+    let ce = caller.new_block("entry");
+    caller.set_entry(ce);
+    let args: Vec<_> = (0..9).map(|i| caller.param_value(i)).collect();
+    let r = caller.emit(
+        ce,
+        SsaTypeTable::F64,
+        Inst::Call {
+            callee: ext_take,
+            args,
+        },
+    );
+    caller.terminate(ce, Term::Ret(Some(r)));
+    b.finish_function(caller);
+
+    // Function taking struct{x86_fp80} (must be byval) and returning x86_fp80.
+    let mut fs = b.begin_function(
+        "utiny_unbox_struct",
+        Linkage::External,
+        CallingConv::C,
+        vec![("s", ld_struct)],
+        f80_ty,
+        false,
+    );
+    let fse = fs.new_block("entry");
+    fs.set_entry(fse);
+    let sv = fs.param_value(0);
+    let sf = fs.emit(
+        fse,
+        f80_ty,
+        Inst::ExtractValue {
+            agg: sv,
+            agg_ty: ld_struct,
+            indices: vec![0],
+        },
+    );
+    fs.terminate(fse, Term::Ret(Some(sf)));
+    b.finish_function(fs);
+
+    // Function taking union-shaped aggregate containing x86_fp80 (must be byval).
+    let mut fu = b.begin_function(
+        "utiny_unbox_union",
+        Linkage::External,
+        CallingConv::C,
+        vec![("u", ld_union)],
+        f80_ty,
+        false,
+    );
+    let fue = fu.new_block("entry");
+    fu.set_entry(fue);
+    let uv = fu.param_value(0);
+    let uf = fu.emit(
+        fue,
+        f80_ty,
+        Inst::ExtractValue {
+            agg: uv,
+            agg_ty: ld_union,
+            indices: vec![0],
+        },
+    );
+    fu.terminate(fue, Term::Ret(Some(uf)));
+    b.finish_function(fu);
+
+    // Variadic function reading double then x86_fp80 then double via va_arg.
+    let mut fv = b.begin_function(
+        "utiny_va_mix",
+        Linkage::External,
+        CallingConv::C,
+        vec![("n", SsaTypeTable::I32)],
+        f80_ty,
+        true,
+    );
+    let fve = fv.new_block("entry");
+    fv.set_entry(fve);
+    let ap = fv.emit(
+        fve,
+        SsaTypeTable::PTR,
+        Inst::Alloca {
+            ty: va_list_arr,
+            align: 16,
+            count: None,
+        },
+    );
+    fv.emit(
+        fve,
+        SsaTypeTable::VOID,
+        Inst::VaCtl {
+            op: VaOp::Start,
+            ap,
+            src: None,
+        },
+    );
+    let d1 = fv.emit(
+        fve,
+        SsaTypeTable::F64,
+        Inst::VaArg {
+            ap,
+            ty: SsaTypeTable::F64,
+        },
+    );
+    let ld = fv.emit(fve, f80_ty, Inst::VaArg { ap, ty: f80_ty });
+    let d2 = fv.emit(
+        fve,
+        SsaTypeTable::F64,
+        Inst::VaArg {
+            ap,
+            ty: SsaTypeTable::F64,
+        },
+    );
+    fv.emit(
+        fve,
+        SsaTypeTable::VOID,
+        Inst::VaCtl {
+            op: VaOp::End,
+            ap,
+            src: None,
+        },
+    );
+    let d1_80 = fv.emit(
+        fve,
+        f80_ty,
+        Inst::FpCast {
+            op: utiny_ir::ssa::FpCastOp::FpExt,
+            val: d1,
+            to: f80_ty,
+        },
+    );
+    let d2_80 = fv.emit(
+        fve,
+        f80_ty,
+        Inst::FpCast {
+            op: utiny_ir::ssa::FpCastOp::FpExt,
+            val: d2,
+            to: f80_ty,
+        },
+    );
+    let s1 = fv.emit(
+        fve,
+        f80_ty,
+        Inst::BinOp {
+            op: BinOp::FAdd,
+            lhs: ld,
+            rhs: d1_80,
+        },
+    );
+    let s2 = fv.emit(
+        fve,
+        f80_ty,
+        Inst::BinOp {
+            op: BinOp::FAdd,
+            lhs: s1,
+            rhs: d2_80,
+        },
+    );
+    fv.terminate(fve, Term::Ret(Some(s2)));
+    b.finish_function(fv);
+
+    // Function returning pi constant and inspecting exponent via union ldshape memory store/load.
+    let mut fpi = b.begin_function(
+        "utiny_pi_ld",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        f80_ty,
+        false,
+    );
+    let fpie = fpi.new_block("entry");
+    fpi.set_entry(fpie);
+    let piv = fpi.emit(
+        fpie,
+        f80_ty,
+        Inst::ConstFloat {
+            ty: f80_ty,
+            bits: pi_bits,
+        },
+    );
+    fpi.terminate(fpie, Term::Ret(Some(piv)));
+    b.finish_function(fpi);
+
+    let verified = verify_ssa(b.finish()).expect("verify f80_abi_mod");
+    let opts = EmitOpts {
+        target_triple: Some(X86_64.to_owned()),
+        ..Default::default()
+    };
+    let ir = LlvmSsaEmitter
+        .emit(&verified, &opts)
+        .expect("emit f80")
+        .llvm_ir;
+    assert!(ir.contains("x86_fp80"), "expected x86_fp80 in IR:\n{ir}");
+    assert!(
+        ir.contains("0xK3FFF8000000000000000"),
+        "expected global 1.0L hex constant:\n{ir}"
+    );
+    assert!(
+        ir.contains("0xK4000C90FDAA22168C235"),
+        "expected pi 80-bit hex constant:\n{ir}"
+    );
+    assert!(
+        ir.contains("byval(%ld_box) align 16"),
+        "expected struct{{x86_fp80}} byval:\n{ir}"
+    );
+    assert!(
+        ir.contains("byval(%ld_union_box) align 16"),
+        "expected union containing x86_fp80 byval:\n{ir}"
+    );
+    assert!(
+        ir.contains("load x86_fp80, ptr") && ir.contains("align 16"),
+        "expected 16-byte aligned va_arg x86_fp80 load:\n{ir}"
+    );
+
+    let ll_path = tmp.path("f80_abi.ll");
+    let main_c = tmp.path("main.c");
+    fs::write(&ll_path, &ir).unwrap();
+    fs::write(
+        &main_c,
+        r#"
+#include <stdint.h>
+union ldshape { long double f; struct { uint64_t m; uint16_t se; } i; };
+struct ld_box { long double f; };
+extern const long double g_ld_one;
+extern double utiny_forward_xmm(long double ld0, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7);
+extern long double utiny_unbox_struct(struct ld_box s);
+extern long double utiny_va_mix(int n, ...);
+extern long double utiny_pi_ld(void);
+
+double c_check_xmm_slots(long double ld0, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7) {
+    return (double)ld0 + d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7;
+}
+
+int main(void) {
+    union ldshape u1 = { g_ld_one };
+    if (u1.i.se != 0x3fff) return 1;
+    union ldshape up = { 3.14L };
+    if (up.i.se != 0x4000) return 2;
+    union ldshape upi = { utiny_pi_ld() };
+    if (upi.i.se != 0x4000 || upi.i.m != 0xc90fdaa22168c235ULL) return 3;
+    double s = utiny_forward_xmm(100.0L, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
+    if (s != 136.0) return 4;
+    struct ld_box bx = { 42.5L };
+    if (utiny_unbox_struct(bx) != 42.5L) return 5;
+    long double vm = utiny_va_mix(3, 1.5, 0x1.0000000000000002p0L, 2.5);
+    if (vm != (4.0L + 0x1.0000000000000002p0L)) return 6;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = tmp.path("f80_abi_exe");
+    let status = Command::new("clang")
+        .args([
+            "-static",
+            "-Wno-override-module",
+            ll_path.to_str().unwrap(),
+            main_c.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .status()
+        .expect("clang link f80_abi_exe");
+    assert!(status.success(), "clang link failed for f80_abi_exe");
+    assert_eq!(
+        Command::new(&exe).status().expect("run f80_abi_exe").code(),
+        Some(0),
+        "f80 ABI runtime test failed"
+    );
+}

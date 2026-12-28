@@ -105,6 +105,7 @@ fn fmt_ty(tt: &SsaTypeTable, ty: TypeId, name_counts: &BTreeMap<&str, usize>) ->
         Some(SsaType::Int { bits }) => format!("i{bits}"),
         Some(SsaType::Float(FloatKind::F32)) => "f32".to_owned(),
         Some(SsaType::Float(FloatKind::F64)) => "f64".to_owned(),
+        Some(SsaType::Float(FloatKind::F80)) => "f80".to_owned(),
         Some(SsaType::Ptr) => "ptr".to_owned(),
         Some(SsaType::Array { elem, len }) => {
             format!("[{len} x {}]", fmt_ty(tt, *elem, name_counts))
@@ -138,11 +139,20 @@ fn write_inst(
             let _ = write!(out, "const_int {} {value}", fmt_ty(tt, *ty, name_counts));
         }
         Inst::ConstFloat { ty, bits } => {
-            let _ = write!(
-                out,
-                "const_float {} 0x{bits:x}",
-                fmt_ty(tt, *ty, name_counts)
-            );
+            if tt.float_bits(*ty) == Some(80) {
+                let _ = write!(
+                    out,
+                    "const_float {} 0x{:020x}",
+                    fmt_ty(tt, *ty, name_counts),
+                    bits & ((1u128 << 80) - 1)
+                );
+            } else {
+                let _ = write!(
+                    out,
+                    "const_float {} 0x{bits:x}",
+                    fmt_ty(tt, *ty, name_counts)
+                );
+            }
         }
         Inst::ConstNull => out.push_str("const_null ptr"),
         Inst::ConstAddr { sym } => match sym {

@@ -12,11 +12,12 @@ use crate::ssa::arena::{Arena, TypeId};
 /// Maximum nesting depth permitted during type validation and layout queries.
 pub const MAX_SSA_TYPE_DEPTH: usize = 64;
 
-/// IEEE-754 scalar floating-point widths.
+/// IEEE-754 / x87 extended scalar floating-point widths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum FloatKind {
     F32,
     F64,
+    F80,
 }
 
 /// Machine-level SSA type descriptor.
@@ -142,6 +143,19 @@ impl SsaTypeTable {
     pub fn int_bits(&self, id: TypeId) -> Option<u16> {
         match self.get(id) {
             Some(SsaType::Int { bits }) => Some(*bits),
+            _ => None,
+        }
+    }
+
+    pub fn f80(&mut self) -> TypeId {
+        self.intern(SsaType::Float(FloatKind::F80))
+    }
+
+    pub fn float_bits(&self, id: TypeId) -> Option<u16> {
+        match self.get(id) {
+            Some(SsaType::Float(FloatKind::F32)) => Some(32),
+            Some(SsaType::Float(FloatKind::F64)) => Some(64),
+            Some(SsaType::Float(FloatKind::F80)) => Some(80),
             _ => None,
         }
     }
@@ -350,6 +364,13 @@ impl SsaTypeTable {
             }
             SsaType::Float(FloatKind::F32) => (4, 4),
             SsaType::Float(FloatKind::F64) => (8, 8),
+            SsaType::Float(FloatKind::F80) => {
+                if target.pointer_width >= 8 {
+                    (16, 16)
+                } else {
+                    (12, 4)
+                }
+            }
             SsaType::Ptr => (ptr_bytes, ptr_bytes),
             SsaType::Array { elem, len } => {
                 let (e_size, e_align) = self.layout_at(target, *elem, depth + 1, memo)?;

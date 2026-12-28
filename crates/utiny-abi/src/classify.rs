@@ -116,6 +116,13 @@ fn classify_sysv64(layout: &TypeLayout) -> ArgPassMode {
     if layout
         .fields
         .iter()
+        .any(|f| matches!(f.kind, ScalarAbiKind::Float(w) if w > 64))
+    {
+        return ArgPassMode::Indirect;
+    }
+    if layout
+        .fields
+        .iter()
         .any(|f| f.size > 1 && f.offset % f.size.min(8) != 0)
     {
         return ArgPassMode::Indirect;

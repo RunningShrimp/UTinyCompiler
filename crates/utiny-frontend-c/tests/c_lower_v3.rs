@@ -2901,3 +2901,183 @@ int take_ptr(va_list *ap) {
         dump_ssa_module(m_arm.data())
     );
 }
+
+#[test]
+fn test_v2_3a3_21_f80_literals_globals_casts_and_variadics() {
+    use utiny_ir::ssa::FloatKind;
+
+    let src = r#"
+const long double c_zero = 0.0L;
+const long double c_nzero = -0.0L;
+const long double c_one = 1.0L;
+const long double c_pi = 3.14159265358979323846L;
+const long double c_maxp = 0x1p16383L;
+const long double c_minn = 0x1p-16382L;
+const long double c_sub = 0x1p-16400L;
+const long double c_submin = 0x1p-16445L;
+const long double c_max = 0x1.fffffffffffffffep+16383L;
+const long double c_n120 = -0x1p120L;
+const long double c_p0 = 1.2617719307481059087798E-4L;
+const long double c_dmax = 1.18973149535723176502e+4932L;
+const long double c_dmin = 3.36210314311209350626e-4932L;
+const long double c_cos_c1 = 0.0416666666666666666136L;
+const long double c_sin_s1 = -0.166666666666666666671L;
+
+union ldshape {
+    long double f;
+    struct { unsigned long m; unsigned short se; } i;
+};
+const union ldshape g_u_pi = { 3.14159265358979323846L };
+
+void sink(int n, ...);
+void pass_ld(long double x, double d, float f) {
+    sink(3, x, (long double)d, (long double)f);
+}
+long double cast_roundtrip(long x, unsigned long u, double d) {
+    return (long double)x + (long double)u + (long double)d;
+}
+"#;
+    let m = lower_src("test-3a3-21-f80", "f80.c", src, CStandard::Gnu11);
+    let expected: &[(&str, u128)] = &[
+        ("c_zero", 0x0000_0000_0000_0000_0000),
+        ("c_nzero", 0x8000_0000_0000_0000_0000),
+        ("c_one", 0x3FFF_8000_0000_0000_0000),
+        ("c_pi", 0x4000_C90F_DAA2_2168_C235),
+        ("c_maxp", 0x7FFE_8000_0000_0000_0000),
+        ("c_minn", 0x0001_8000_0000_0000_0000),
+        ("c_sub", 0x0000_0000_2000_0000_0000),
+        ("c_submin", 0x0000_0000_0000_0000_0001),
+        ("c_max", 0x7FFE_FFFF_FFFF_FFFF_FFFF),
+        ("c_n120", 0xC077_8000_0000_0000_0000),
+        ("c_p0", 0x3FF2_844E_6EAF_225F_424E),
+        ("c_dmax", 0x7FFE_FFFF_FFFF_FFFF_FFFF),
+        ("c_dmin", 0x0001_8000_0000_0000_0000),
+        ("c_cos_c1", 0x3FFA_AAAA_AAAA_AAAA_AA9B),
+        ("c_sin_s1", 0xBFFC_AAAA_AAAA_AAAA_AAAB),
+    ];
+    for &(name, want) in expected {
+        let g = m
+            .globals()
+            .iter()
+            .find(|(_, g)| g.name == name)
+            .unwrap_or_else(|| panic!("missing global {name}"))
+            .1;
+        assert_eq!(
+            m.types().get(g.ty),
+            Some(&SsaType::Float(FloatKind::F80)),
+            "{name} must lower to FloatKind::F80"
+        );
+        assert_eq!(
+            g.init,
+            GlobalInit::Float {
+                ty: g.ty,
+                bits: want
+            },
+            "global {name} bits mismatch"
+        );
+    }
+
+    // Union byte buffer initializer: 10 LE bytes + 6 zero pad bytes.
+    let gu = m
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_u_pi")
+        .expect("missing g_u_pi")
+        .1;
+    let want_bytes: [u8; 16] = (0x4000_C90F_DAA2_2168_C235u128).to_le_bytes();
+    assert_eq!(
+        gu.init,
+        GlobalInit::Bytes(want_bytes.to_vec()),
+        "union ldshape bytes must be 10 LE bytes + 6 zero pad bytes"
+    );
+
+    // Variadic call must preserve F80 without truncating to F64.
+    let pass_ld = find_func(&m, "pass_ld");
+    let mut saw_f80_call = false;
+    for (_, blk) in pass_ld.blocks.iter() {
+        for node in &blk.insts {
+            if let Inst::Call { args, .. } = &node.inst {
+                let arg1_ty = pass_ld.values.get(args[1].0).map(|v| v.ty);
+                assert_eq!(
+                    arg1_ty.and_then(|t| m.types().get(t)),
+                    Some(&SsaType::Float(FloatKind::F80)),
+                    "variadic long double argument must remain f80"
+                );
+                saw_f80_call = true;
+            }
+        }
+    }
+    assert!(saw_f80_call);
+
+    // Non-Apple x86_64 uses F80, Apple aarch64 keeps F64.
+    let darwin = TargetSpec::from_triple("aarch64-apple-darwin").unwrap();
+    let m_mac = lower_src_for_target("test-3a3-21-mac", "f80.c", src, CStandard::Gnu11, darwin);
+    let g_mac = m_mac
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "c_one")
+        .unwrap()
+        .1;
+    assert_eq!(
+        m_mac.types().get(g_mac.ty),
+        Some(&SsaType::Float(FloatKind::F64))
+    );
+}
+
+#[test]
+fn test_v2_3a3_22_f80_x87_inline_asm_and_frexpl_lowering() {
+    use utiny_ir::ssa::FloatKind;
+
+    let src = r#"
+long double my_fabsl(long double x) { __asm__ ("fabs" : "+t"(x)); return x; }
+long double my_sqrtl(long double x) { __asm__ ("fsqrt" : "+t"(x)); return x; }
+long double my_rintl(long double x) { __asm__ ("frndint" : "+t"(x)); return x; }
+long my_lrintl(long double x) { long r; __asm__ ("fistpll %0" : "=m"(r) : "t"(x) : "st"); return r; }
+long long my_llrintl(long double x) { long long r; __asm__ ("fistpll %0" : "=m"(r) : "t"(x) : "st"); return r; }
+union ldshape { long double f; struct { unsigned long m; unsigned short se; } i; };
+long double my_frexpl(long double x, int *e) {
+    union ldshape u = {x};
+    int ee = u.i.se & 0x7fff;
+    if (!ee) {
+        if (x) {
+            x = my_frexpl(x * 0x1p120L, e);
+            *e -= 120;
+        } else {
+            *e = 0;
+        }
+        return x;
+    } else if (ee == 0x7fff) {
+        return x;
+    }
+    *e = ee - 0x3ffe;
+    u.i.se &= 0x8000;
+    u.i.se |= 0x3ffe;
+    return u.f;
+}
+"#;
+    let m = lower_src("test-3a3-22-x87", "x87.c", src, CStandard::Gnu11);
+    let fabsl = find_func(&m, "my_fabsl");
+    assert_eq!(
+        m.types().get(fabsl.ret_ty),
+        Some(&SsaType::Float(FloatKind::F80))
+    );
+    let mut saw_st_asm = false;
+    for (_, blk) in fabsl.blocks.iter() {
+        for node in &blk.insts {
+            if let Inst::InlineAsm(asm) = &node.inst {
+                assert!(
+                    asm.constraints.contains("={st}") && asm.constraints.contains(",0"),
+                    "unexpected fabsl constraints: {}",
+                    asm.constraints
+                );
+                saw_st_asm = true;
+            }
+        }
+    }
+    assert!(saw_st_asm, "expected InlineAsm in my_fabsl");
+    let frexpl = find_func(&m, "my_frexpl");
+    assert_eq!(
+        m.types().get(frexpl.params[0].ty),
+        Some(&SsaType::Float(FloatKind::F80))
+    );
+}

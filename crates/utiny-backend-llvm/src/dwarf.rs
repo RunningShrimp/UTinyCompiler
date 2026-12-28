@@ -299,6 +299,7 @@ impl DwarfEmitter {
                 let (name, bits) = match kind {
                     FloatKind::F32 => ("float", 32),
                     FloatKind::F64 => ("double", 64),
+                    FloatKind::F80 => ("long double", 128),
                 };
                 self.nodes.insert(
                     id,

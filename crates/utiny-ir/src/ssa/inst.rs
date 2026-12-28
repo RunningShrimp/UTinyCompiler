@@ -197,7 +197,7 @@ pub enum Inst {
     },
     ConstFloat {
         ty: TypeId,
-        bits: u64,
+        bits: u128,
     },
     ConstNull,
     ConstAddr {

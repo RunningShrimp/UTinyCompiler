@@ -12,8 +12,8 @@ use crate::ssa::inst::{
     VaOp,
 };
 use crate::ssa::module::{
-    GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Unverified, ValueDef, ValueKind,
-    Verified,
+    GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, SymbolVisibility, Unverified,
+    ValueDef, ValueKind, Verified,
 };
 use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
@@ -215,10 +215,102 @@ pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, 
     }
     verify_aliases(&data, &mut bag);
     verify_used_symbols(&data, &mut bag);
+    verify_symbol_visibilities(&data, &mut bag);
     if bag.has_errors() {
         Err(bag)
     } else {
         Ok(SsaModule::from_verified_data(data))
+    }
+}
+
+fn verify_symbol_visibilities(data: &SsaModuleData, bag: &mut DiagnosticBag) {
+    let mut seen = BTreeSet::new();
+    for &(sym, vis) in &data.symbol_visibilities {
+        if !seen.insert(sym) {
+            err(
+                bag,
+                "E-SSA-VISIBILITY",
+                format!("duplicate symbol_visibilities entry for {sym:?}"),
+                "store at most one SymbolVisibility entry per SymbolRef",
+            );
+        }
+        match sym {
+            SymbolRef::Global(gid) => match data.globals.get(gid.0) {
+                Some(g) => {
+                    if vis != SymbolVisibility::Default && g.linkage == Linkage::Internal {
+                        err(
+                            bag,
+                            "E-SSA-VISIBILITY",
+                            format!(
+                                "internal global `{}` cannot have non-default visibility {vis:?}",
+                                g.name
+                            ),
+                            "keep SymbolVisibility::Default for Linkage::Internal globals",
+                        );
+                    }
+                }
+                None => err(
+                    bag,
+                    "E-SSA-VISIBILITY",
+                    format!(
+                        "symbol_visibilities references out-of-bounds global g{}",
+                        gid.0
+                    ),
+                    "only record visibility for valid GlobalId entries",
+                ),
+            },
+            SymbolRef::Func(fid) => match data.functions.get(fid.0) {
+                Some(f) => {
+                    if vis != SymbolVisibility::Default && f.linkage == Linkage::Internal {
+                        err(
+                            bag,
+                            "E-SSA-VISIBILITY",
+                            format!(
+                                "internal function `{}` cannot have non-default visibility {vis:?}",
+                                f.name
+                            ),
+                            "keep SymbolVisibility::Default for Linkage::Internal functions",
+                        );
+                    }
+                }
+                None => err(
+                    bag,
+                    "E-SSA-VISIBILITY",
+                    format!(
+                        "symbol_visibilities references out-of-bounds function f{}",
+                        fid.0
+                    ),
+                    "only record visibility for valid FuncId entries",
+                ),
+            },
+        }
+    }
+    let alias_links: BTreeMap<&str, Linkage> = data
+        .aliases
+        .iter()
+        .map(|a| (a.name.as_str(), a.linkage))
+        .collect();
+    for (name, &vis) in &data.alias_visibilities {
+        match alias_links.get(name.as_str()) {
+            Some(&linkage) => {
+                if vis != SymbolVisibility::Default && linkage == Linkage::Internal {
+                    err(
+                        bag,
+                        "E-SSA-VISIBILITY",
+                        format!(
+                            "internal alias `{name}` cannot have non-default visibility {vis:?}"
+                        ),
+                        "keep SymbolVisibility::Default for Linkage::Internal aliases",
+                    );
+                }
+            }
+            None => err(
+                bag,
+                "E-SSA-VISIBILITY",
+                format!("alias_visibilities references missing alias `{name}`"),
+                "only record visibility for aliases present in data.aliases",
+            ),
+        }
     }
 }
 

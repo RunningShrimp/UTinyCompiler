@@ -208,6 +208,21 @@ pub fn codegen_flags_disable_pic(flags: &[String]) -> bool {
         .unwrap_or(false)
 }
 
+/// Returns the ELF PIE level (`2` for `-fPIE`, `1` for `-fpie`, `0` otherwise)
+/// determined by the last PIC/PIE flag in `flags`.
+pub fn codegen_flags_pie_level(flags: &[String]) -> u8 {
+    flags
+        .iter()
+        .rev()
+        .find_map(|f| match f.as_str() {
+            "-fPIE" => Some(2),
+            "-fpie" => Some(1),
+            "-fPIC" | "-fpic" | "-fno-PIE" | "-fno-pie" | "-fno-PIC" | "-fno-pic" => Some(0),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Clone)]
 pub struct ModuleSnapshot {
     pub module_id: String,
@@ -288,7 +303,8 @@ pub fn validate_logical_path(path: &str) -> DiagnosticResult<()> {
 #[cfg(test)]
 mod tests {
     use crate::workspace_model::{
-        codegen_flags_disable_pic, is_allowlisted_codegen_flag, validate_codegen_flags,
+        codegen_flags_disable_pic, codegen_flags_pie_level, is_allowlisted_codegen_flag,
+        validate_codegen_flags,
     };
 
     #[test]
@@ -331,5 +347,26 @@ mod tests {
         .expect("validate toggling pic flags");
         assert!(codegen_flags_disable_pic(&validated));
         assert!(!codegen_flags_disable_pic(&[]));
+    }
+
+    #[test]
+    fn test_v2_3a4_24_codegen_flags_pie_level() {
+        assert_eq!(
+            codegen_flags_pie_level(&["-fPIC".to_owned(), "-fPIE".to_owned()]),
+            2
+        );
+        assert_eq!(
+            codegen_flags_pie_level(&["-fPIE".to_owned(), "-fPIC".to_owned()]),
+            0
+        );
+        assert_eq!(
+            codegen_flags_pie_level(&["-fPIE".to_owned(), "-fno-PIE".to_owned()]),
+            0
+        );
+        assert_eq!(
+            codegen_flags_pie_level(&["-fno-PIE".to_owned(), "-fpie".to_owned()]),
+            1
+        );
+        assert_eq!(codegen_flags_pie_level(&[]), 0);
     }
 }

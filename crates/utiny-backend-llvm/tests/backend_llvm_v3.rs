@@ -33,7 +33,7 @@ use utiny_base::diagnostic::DiagnosticResult;
 use utiny_ir::ssa::{
     AsmDialect, BinOp, CallingConv, DebugLoc, DebugSubprogram, GepIndex, GlobalData, GlobalInit,
     ICmpPred, InlineAsmPayload, Linkage, SsaModuleBuilder, SsaType, SsaTypeTable, SymbolAlias,
-    SymbolRef, Term, ValueKind, link_ssa_modules, verify_ssa,
+    SymbolRef, SymbolVisibility, Term, ValueKind, link_ssa_modules, verify_ssa,
 };
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
@@ -4455,5 +4455,277 @@ fn test_v2_3a4_20_llvm_emit_compiler_used_and_noreturn() {
     assert!(
         ir.contains("define void @my_die() noreturn section \".text.unlikely\""),
         "expected noreturn before section on define, got:\n{ir}"
+    );
+}
+
+#[test]
+fn test_v2_3a4_24_hidden_pie_zero_got_relocs() {
+    let tmp = TempDir::new("vis-pie-b24");
+    let mut b = SsaModuleBuilder::new("vis_pie_b24", X86_64);
+    let ext_var = b.add_global(GlobalData {
+        name: "ext_var".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    b.set_symbol_visibility(SymbolRef::Global(ext_var), SymbolVisibility::Hidden);
+    let def_var = b.add_global(GlobalData {
+        name: "def_var".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 42,
+        },
+        span: None,
+    });
+    b.set_symbol_visibility(SymbolRef::Global(def_var), SymbolVisibility::Hidden);
+    let prot_var = b.add_global(GlobalData {
+        name: "prot_var".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 3,
+        },
+        span: None,
+    });
+    b.set_symbol_visibility(SymbolRef::Global(prot_var), SymbolVisibility::Protected);
+    let _stat_var = b.add_global(GlobalData {
+        name: "stat_var".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 7,
+        },
+        span: None,
+    });
+    let ext_fn = b.declare_function(
+        "ext_fn",
+        CallingConv::C,
+        vec![SsaTypeTable::I32],
+        SsaTypeTable::I32,
+        false,
+    );
+    b.set_symbol_visibility(SymbolRef::Func(ext_fn), SymbolVisibility::Hidden);
+
+    let mut def_fn = b.begin_function(
+        "def_fn",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let x = def_fn.param_value(0);
+    let bb = def_fn.new_block("entry");
+    def_fn.set_entry(bb);
+    let p_ext = def_fn.emit(
+        bb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: SymbolRef::Global(ext_var),
+        },
+    );
+    let v_ext = def_fn.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Load {
+            ptr: p_ext,
+            ty: SsaTypeTable::I32,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let p_def = def_fn.emit(
+        bb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: SymbolRef::Global(def_var),
+        },
+    );
+    let v_def = def_fn.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Load {
+            ptr: p_def,
+            ty: SsaTypeTable::I32,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let p_prot = def_fn.emit(
+        bb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: SymbolRef::Global(prot_var),
+        },
+    );
+    let v_prot = def_fn.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Load {
+            ptr: p_prot,
+            ty: SsaTypeTable::I32,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let c_res = def_fn.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Call {
+            callee: ext_fn,
+            args: vec![x],
+        },
+    );
+    let s1 = def_fn.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: v_ext,
+            rhs: v_def,
+        },
+    );
+    let s2 = def_fn.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: s1,
+            rhs: v_prot,
+        },
+    );
+    let s3 = def_fn.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: s2,
+            rhs: c_res,
+        },
+    );
+    def_fn.terminate(bb, Term::Ret(Some(s3)));
+    let def_fid = b.finish_function(def_fn);
+    b.set_symbol_visibility(SymbolRef::Func(def_fid), SymbolVisibility::Hidden);
+
+    b.add_alias(SymbolAlias {
+        name: "aliased_fn".to_owned(),
+        target: SymbolRef::Func(def_fid),
+        linkage: Linkage::External,
+        span: None,
+    });
+    b.set_alias_visibility("aliased_fn", SymbolVisibility::Hidden);
+
+    let verified = verify_ssa(b.finish()).expect("verify vis_pie_b24");
+    let pie_flags = vec!["-fPIE".to_owned()];
+    let emitted = LlvmSsaEmitter
+        .emit(
+            &verified,
+            &EmitOpts {
+                pic: true,
+                codegen_flags: pie_flags.clone(),
+                ..EmitOpts::default()
+            },
+        )
+        .expect("emit vis_pie_b24 IR");
+    let ir = &emitted.llvm_ir;
+    assert!(
+        ir.contains("@ext_var = external hidden global"),
+        "expected external hidden global, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("@def_var = hidden global"),
+        "expected hidden global, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("@prot_var = protected global"),
+        "expected protected global, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare hidden i32 @ext_fn"),
+        "expected declare hidden, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("define hidden i32 @def_fn"),
+        "expected define hidden, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("@aliased_fn = hidden alias"),
+        "expected hidden alias, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("!{i32 7, !\"PIE Level\", i32 2}"),
+        "expected PIE Level 2 flag, got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("internal hidden"),
+        "must never emit internal hidden:\n{ir}"
+    );
+
+    let tc = HostToolchain::discover(
+        ToolchainConfig {
+            target_triple: Some(X86_64.to_owned()),
+            ..ToolchainConfig::default()
+        },
+        std::sync::Arc::new(ProcessToolchainPort),
+    )
+    .expect("discover clang");
+    let obj_bytes = tc
+        .compile_ir_to_object(
+            ir,
+            &CompileObjectOpts {
+                opt_level: 2,
+                pic: true,
+                codegen_flags: pie_flags,
+                ..CompileObjectOpts::default()
+            },
+        )
+        .expect("compile vis_pie_b24 obj");
+    let obj_path = tmp.path("vis_pie_b24.o");
+    fs::write(&obj_path, &obj_bytes).expect("write vis_pie_b24.o");
+
+    let relocs = String::from_utf8_lossy(
+        &Command::new("llvm-readobj")
+            .args(["-r", obj_path.to_str().unwrap()])
+            .output()
+            .expect("llvm-readobj -r")
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        !relocs.contains("GOTPCREL") && !relocs.contains("R_X86_64_REX_GOTPCRELX"),
+        "expected 0 GOT relocations, got:\n{relocs}"
+    );
+
+    let syms = String::from_utf8_lossy(
+        &Command::new("llvm-readelf")
+            .args(["-s", obj_path.to_str().unwrap()])
+            .output()
+            .expect("llvm-readelf -s")
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        syms.contains("HIDDEN") && syms.contains("PROTECTED"),
+        "expected HIDDEN and PROTECTED ELF symbol visibilities, got:\n{syms}"
     );
 }

@@ -1,5 +1,6 @@
 //! SSA module, global, function, block, and sealed Typestate markers (`Unverified` / `Verified`).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -104,6 +105,27 @@ pub struct SsaFunction {
     pub is_noreturn: bool,
 }
 
+/// ELF / Mach-O symbol visibility for non-internal symbols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum SymbolVisibility {
+    #[default]
+    Default,
+    Hidden,
+    Protected,
+}
+
+impl SymbolVisibility {
+    /// Merges two visibilities using the ELF System V gABI §4.2 most-restrictive rule
+    /// (`Hidden > Protected > Default`).
+    pub fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Hidden, _) | (_, Self::Hidden) => Self::Hidden,
+            (Self::Protected, _) | (_, Self::Protected) => Self::Protected,
+            (Self::Default, Self::Default) => Self::Default,
+        }
+    }
+}
+
 /// Module-level alias pointing to a concrete function or global definition in the same module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolAlias {
@@ -127,6 +149,10 @@ pub struct SsaModuleData {
     #[serde(default)]
     pub used_symbols: Vec<SymbolRef>,
     #[serde(default)]
+    pub symbol_visibilities: Vec<(SymbolRef, SymbolVisibility)>,
+    #[serde(default)]
+    pub alias_visibilities: BTreeMap<String, SymbolVisibility>,
+    #[serde(default)]
     pub module_asm: Vec<String>,
 }
 
@@ -141,6 +167,8 @@ impl SsaModuleData {
             functions: Arena::new(),
             aliases: Vec::new(),
             used_symbols: Vec::new(),
+            symbol_visibilities: Vec::new(),
+            alias_visibilities: BTreeMap::new(),
             module_asm: Vec::new(),
         }
     }
@@ -151,6 +179,50 @@ impl SsaModuleData {
 
     pub fn function(&self, id: FuncId) -> Option<&SsaFunction> {
         self.functions.get(id.0)
+    }
+
+    pub fn symbol_visibility(&self, sym: SymbolRef) -> SymbolVisibility {
+        self.symbol_visibilities
+            .iter()
+            .find(|(s, _)| *s == sym)
+            .map(|(_, v)| *v)
+            .unwrap_or(SymbolVisibility::Default)
+    }
+
+    pub fn alias_visibility(&self, name: &str) -> SymbolVisibility {
+        self.alias_visibilities
+            .get(name)
+            .copied()
+            .unwrap_or(SymbolVisibility::Default)
+    }
+
+    pub fn symbol_visibilities(&self) -> &[(SymbolRef, SymbolVisibility)] {
+        &self.symbol_visibilities
+    }
+
+    pub fn alias_visibilities(&self) -> &BTreeMap<String, SymbolVisibility> {
+        &self.alias_visibilities
+    }
+
+    pub fn set_symbol_visibility(&mut self, sym: SymbolRef, vis: SymbolVisibility) {
+        if vis == SymbolVisibility::Default {
+            self.symbol_visibilities.retain(|(s, _)| *s != sym);
+        } else if let Some((_, existing)) =
+            self.symbol_visibilities.iter_mut().find(|(s, _)| *s == sym)
+        {
+            *existing = vis;
+        } else {
+            self.symbol_visibilities.push((sym, vis));
+        }
+    }
+
+    pub fn set_alias_visibility(&mut self, name: impl Into<String>, vis: SymbolVisibility) {
+        let key = name.into();
+        if vis == SymbolVisibility::Default {
+            self.alias_visibilities.remove(&key);
+        } else {
+            self.alias_visibilities.insert(key, vis);
+        }
     }
 }
 
@@ -224,6 +296,30 @@ impl SsaModule<Unverified> {
     pub fn used_symbols_mut(&mut self) -> &mut Vec<SymbolRef> {
         &mut self.data.used_symbols
     }
+
+    pub fn symbol_visibility(&self, sym: SymbolRef) -> SymbolVisibility {
+        self.data.symbol_visibility(sym)
+    }
+
+    pub fn alias_visibility(&self, name: &str) -> SymbolVisibility {
+        self.data.alias_visibility(name)
+    }
+
+    pub fn symbol_visibilities(&self) -> &[(SymbolRef, SymbolVisibility)] {
+        self.data.symbol_visibilities()
+    }
+
+    pub fn alias_visibilities(&self) -> &BTreeMap<String, SymbolVisibility> {
+        self.data.alias_visibilities()
+    }
+
+    pub fn set_symbol_visibility(&mut self, sym: SymbolRef, vis: SymbolVisibility) {
+        self.data.set_symbol_visibility(sym, vis);
+    }
+
+    pub fn set_alias_visibility(&mut self, name: impl Into<String>, vis: SymbolVisibility) {
+        self.data.set_alias_visibility(name, vis);
+    }
 }
 
 impl SsaModule<Verified> {
@@ -256,6 +352,22 @@ impl SsaModule<Verified> {
 
     pub fn used_symbols(&self) -> &[SymbolRef] {
         &self.data.used_symbols
+    }
+
+    pub fn symbol_visibility(&self, sym: SymbolRef) -> SymbolVisibility {
+        self.data.symbol_visibility(sym)
+    }
+
+    pub fn alias_visibility(&self, name: &str) -> SymbolVisibility {
+        self.data.alias_visibility(name)
+    }
+
+    pub fn symbol_visibilities(&self) -> &[(SymbolRef, SymbolVisibility)] {
+        self.data.symbol_visibilities()
+    }
+
+    pub fn alias_visibilities(&self) -> &BTreeMap<String, SymbolVisibility> {
+        self.data.alias_visibilities()
     }
 
     pub fn module_id(&self) -> &str {

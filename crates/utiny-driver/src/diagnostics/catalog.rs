@@ -281,6 +281,7 @@ define_diagnostics! {
         ("E-SSA-TYPE", "ir_invalid", "ir_verify", ALL, "SSA IR v3 instruction or terminator type mismatch", "every SSA instruction operand and result must satisfy the type rules of its opcode"),
         ("E-SSA-TYPE-TABLE", "ir_invalid", "ir_verify", ALL, "invalid SSA IR v3 type table entry or cycle", "SsaTypeTable requires integer widths in 1..=128, non-void elements/fields/params, bounded nesting, and no by-value cycles"),
         ("E-SSA-UNDEF-VALUE", "ir_invalid", "ir_verify", ALL, "SSA IR v3 references an undefined ValueId", "every ValueId used by an instruction, Phi, or terminator must be allocated in func.values"),
+        ("E-SSA-VISIBILITY", "ir_invalid", "ir_verify", ALL, "invalid SSA IR v3 symbol visibility entry", "symbol_visibilities and alias_visibilities must reference valid symbols with at most one entry per symbol, and Linkage::Internal symbols must use SymbolVisibility::Default"),
         ("E-TARGET-PROFILE-MISMATCH", "project_config", "project_input", ALL, "target incompatible with language profile", "registered language profiles require `native`"),
         ("E-TARGET-UNSUPPORTED", "project_config", "project_input", ALL, "unsupported compilation target", "target must be `native`"),
         ("E-TRAP-ARRAY-BOUNDS", "runtime_fault", "execute", ALL, "array index out of bounds or invalid VLA size at runtime", "array indices must be in [0, len) and dynamic VLA lengths must be > 0"),

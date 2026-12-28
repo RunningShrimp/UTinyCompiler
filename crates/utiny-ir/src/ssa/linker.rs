@@ -7,7 +7,9 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 
 use crate::ssa::arena::{Arena, FuncId, GlobalId, SymbolRef, TypeId};
 use crate::ssa::inst::{CallingConv, Linkage};
-use crate::ssa::module::{GlobalInit, SsaModule, SsaModuleData, SymbolAlias, Verified};
+use crate::ssa::module::{
+    GlobalInit, SsaModule, SsaModuleData, SymbolAlias, SymbolVisibility, Verified,
+};
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::verify_ssa;
 use crate::ssa::visitor::{IrRewriter, rewrite_function, rewrite_global};
@@ -368,6 +370,65 @@ pub fn link_ssa_modules(
     if bag.has_errors() {
         return Err(bag);
     }
+
+    // Pass 4: merge non-internal symbol and alias visibilities (Hidden > Protected > Default).
+    let mut merged_sym_vis: BTreeMap<SymbolRef, SymbolVisibility> = BTreeMap::new();
+    for (mod_idx, m) in modules.iter().enumerate() {
+        for &(sym, vis) in m.symbol_visibilities() {
+            if vis == SymbolVisibility::Default {
+                continue;
+            }
+            let mapped = match sym {
+                SymbolRef::Func(fid) => SymbolRef::Func(func_maps[mod_idx][fid.0 as usize]),
+                SymbolRef::Global(gid) => SymbolRef::Global(global_maps[mod_idx][gid.0 as usize]),
+            };
+            let is_internal = match mapped {
+                SymbolRef::Global(gid) => out
+                    .globals
+                    .get(gid.0)
+                    .is_some_and(|g| g.linkage == Linkage::Internal),
+                SymbolRef::Func(fid) => out
+                    .functions
+                    .get(fid.0)
+                    .is_some_and(|f| f.linkage == Linkage::Internal),
+            };
+            if !is_internal {
+                merged_sym_vis
+                    .entry(mapped)
+                    .and_modify(|e| *e = e.merge(vis))
+                    .or_insert(vis);
+            }
+        }
+    }
+    out.symbol_visibilities = merged_sym_vis.into_iter().collect();
+
+    let winning_non_internal_aliases: BTreeSet<&str> = out
+        .aliases
+        .iter()
+        .filter(|a| a.linkage != Linkage::Internal)
+        .map(|a| a.name.as_str())
+        .collect();
+    let mut merged_alias_vis: BTreeMap<String, SymbolVisibility> = BTreeMap::new();
+    for m in modules {
+        for (name, &vis) in m.alias_visibilities() {
+            if vis == SymbolVisibility::Default
+                || !winning_non_internal_aliases.contains(name.as_str())
+            {
+                continue;
+            }
+            let src_is_non_internal = m
+                .aliases()
+                .iter()
+                .any(|a| a.name == *name && a.linkage != Linkage::Internal);
+            if src_is_non_internal {
+                merged_alias_vis
+                    .entry(name.clone())
+                    .and_modify(|e| *e = e.merge(vis))
+                    .or_insert(vis);
+            }
+        }
+    }
+    out.alias_visibilities = merged_alias_vis;
 
     verify_ssa(SsaModule::from_data(out))
 }

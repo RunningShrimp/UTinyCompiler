@@ -15,11 +15,11 @@ use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, DebugLoc, DebugSubprogram,
     FCmpPred, FpCastOp, FuncBuilder, FuncId, GepIndex, GlobalData, GlobalId, GlobalInit, ICmpPred,
     InlineAsmPayload, Inst, Linkage, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable, SymbolRef,
-    Term, TrapCode, TypeId as SsaTypeId, UnaryOp as SsaUnaryOp, VaOp, ValueId, ValueKind, Verified,
-    verify_ssa,
+    SymbolVisibility, Term, TrapCode, TypeId as SsaTypeId, UnaryOp as SsaUnaryOp, VaOp, ValueId,
+    ValueKind, Verified, verify_ssa,
 };
 
-use crate::c_v2::sema::{CheckedUnit, ConstVal, SymbolId, SymbolKind, SymbolStorage};
+use crate::c_v2::sema::{CheckedUnit, ConstVal, SymbolId, SymbolKind, SymbolStorage, Visibility};
 use crate::c_v2::types::{CTypeArena, CTypeKind, FieldLookup, RecordId, TypeId as CTypeId};
 use crate::c_v2::{
     AsmStmt, AssignOp, BinaryOp, BlockItem, Declaration, Designator, Expr, ExprKind, ExternalDecl,
@@ -126,11 +126,20 @@ struct SwitchCtx {
     scrutinee_signed: bool,
 }
 
+fn lower_visibility(v: Visibility) -> SymbolVisibility {
+    match v {
+        Visibility::Default => SymbolVisibility::Default,
+        Visibility::Hidden => SymbolVisibility::Hidden,
+        Visibility::Protected => SymbolVisibility::Protected,
+    }
+}
+
 struct PendingGlobal<'a> {
     name: String,
     sym_id: Option<SymbolId>,
     c_ty: CTypeId,
     linkage: Linkage,
+    visibility: SymbolVisibility,
     is_const: bool,
     is_used: bool,
     align: u32,
@@ -146,6 +155,7 @@ struct PendingFunc<'a> {
     orig_name: String,
     func_ty: CTypeId,
     linkage: Linkage,
+    visibility: SymbolVisibility,
     section: Option<String>,
     is_used: bool,
     is_noreturn: bool,
@@ -631,6 +641,10 @@ impl<'a> ModuleLowerer<'a> {
         if pf.is_noreturn {
             self.mb.set_func_noreturn(fid, true);
         }
+        if pf.linkage != Linkage::Internal && pf.visibility != SymbolVisibility::Default {
+            self.mb
+                .set_symbol_visibility(SymbolRef::Func(fid), pf.visibility);
+        }
         if pf.def.is_some() && pf.is_used {
             self.mb.mark_used(SymbolRef::Func(fid));
         }
@@ -670,6 +684,7 @@ impl<'a> ModuleLowerer<'a> {
             name: String,
             target: String,
             linkage: Linkage,
+            visibility: SymbolVisibility,
             is_func: bool,
             span: SourceSpan,
         }
@@ -717,10 +732,19 @@ impl<'a> ModuleLowerer<'a> {
                         && !sym.is_used
                         && !sym.is_constructor
                         && !sym.is_destructor;
-                    let (prev_used, prev_noreturn, prev_ctor, prev_dtor) = pending_funcs
+                    let sym_vis = lower_visibility(sym.visibility);
+                    let (prev_vis, prev_used, prev_noreturn, prev_ctor, prev_dtor) = pending_funcs
                         .get(&name)
-                        .map(|p| (p.is_used, p.is_noreturn, p.is_constructor, p.is_destructor))
-                        .unwrap_or((false, false, false, false));
+                        .map(|p| {
+                            (
+                                p.visibility,
+                                p.is_used,
+                                p.is_noreturn,
+                                p.is_constructor,
+                                p.is_destructor,
+                            )
+                        })
+                        .unwrap_or((SymbolVisibility::Default, false, false, false, false));
                     if !pending_funcs.contains_key(&name) {
                         func_order.push(name.clone());
                     }
@@ -733,6 +757,7 @@ impl<'a> ModuleLowerer<'a> {
                             orig_name: sym.name.clone(),
                             func_ty: sym.ty,
                             linkage,
+                            visibility: prev_vis.merge(sym_vis),
                             section: sym.section.clone(),
                             is_used: prev_used || sym.is_used,
                             is_noreturn: prev_noreturn || sym.is_noreturn,
@@ -755,12 +780,14 @@ impl<'a> ModuleLowerer<'a> {
                             SymbolKind::Func => {
                                 let name =
                                     sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                                let sym_vis = lower_visibility(sym.visibility);
                                 sym_to_ir_name.insert(sym.name.clone(), name.clone());
                                 if let Some(lbl) = &sym.asm_label {
                                     sym_to_ir_name.insert(lbl.clone(), name.clone());
                                 }
                                 if let Some(existing) = pending_funcs.get_mut(&name) {
                                     if existing.def.is_some() {
+                                        existing.visibility = existing.visibility.merge(sym_vis);
                                         existing.is_used |= sym.is_used;
                                         existing.is_noreturn |= sym.is_noreturn;
                                         existing.is_constructor |= sym.is_constructor;
@@ -776,6 +803,10 @@ impl<'a> ModuleLowerer<'a> {
                                     } else {
                                         Linkage::External
                                     };
+                                    let prev_alias_vis = pending_aliases
+                                        .get(&name)
+                                        .map(|a| a.visibility)
+                                        .unwrap_or(SymbolVisibility::Default);
                                     if !pending_aliases.contains_key(&name) {
                                         alias_order.push(name.clone());
                                     }
@@ -785,6 +816,7 @@ impl<'a> ModuleLowerer<'a> {
                                             name: name.clone(),
                                             target: target.clone(),
                                             linkage: alias_linkage,
+                                            visibility: prev_alias_vis.merge(sym_vis),
                                             is_func: true,
                                             span: init_decl.span.clone(),
                                         },
@@ -798,6 +830,7 @@ impl<'a> ModuleLowerer<'a> {
                                         if decl_linkage == Linkage::ExternWeak {
                                             existing.linkage = Linkage::ExternWeak;
                                         }
+                                        existing.visibility = existing.visibility.merge(sym_vis);
                                         existing.is_used |= sym.is_used;
                                         existing.is_noreturn |= sym.is_noreturn;
                                         existing.is_constructor |= sym.is_constructor;
@@ -812,6 +845,7 @@ impl<'a> ModuleLowerer<'a> {
                                                 orig_name: sym.name.clone(),
                                                 func_ty: sym.ty,
                                                 linkage: decl_linkage,
+                                                visibility: sym_vis,
                                                 section: sym.section.clone(),
                                                 is_used: sym.is_used,
                                                 is_noreturn: sym.is_noreturn,
@@ -834,6 +868,7 @@ impl<'a> ModuleLowerer<'a> {
                                     if decl_linkage == Linkage::ExternWeak {
                                         existing.linkage = Linkage::ExternWeak;
                                     }
+                                    existing.visibility = existing.visibility.merge(sym_vis);
                                     existing.is_used |= sym.is_used;
                                     existing.is_noreturn |= sym.is_noreturn;
                                     existing.is_constructor |= sym.is_constructor;
@@ -848,6 +883,7 @@ impl<'a> ModuleLowerer<'a> {
                                             orig_name: sym.name.clone(),
                                             func_ty: sym.ty,
                                             linkage: decl_linkage,
+                                            visibility: sym_vis,
                                             section: sym.section.clone(),
                                             is_used: sym.is_used,
                                             is_noreturn: sym.is_noreturn,
@@ -877,6 +913,7 @@ impl<'a> ModuleLowerer<'a> {
                                 }
                                 let name =
                                     sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                                let sym_vis = lower_visibility(sym.visibility);
                                 sym_to_ir_name.insert(sym.name.clone(), name.clone());
                                 if let Some(lbl) = &sym.asm_label {
                                     sym_to_ir_name.insert(lbl.clone(), name.clone());
@@ -897,6 +934,10 @@ impl<'a> ModuleLowerer<'a> {
                                     } else {
                                         Linkage::External
                                     };
+                                    let prev_alias_vis = pending_aliases
+                                        .get(&name)
+                                        .map(|a| a.visibility)
+                                        .unwrap_or(SymbolVisibility::Default);
                                     if !pending_aliases.contains_key(&name) {
                                         alias_order.push(name.clone());
                                     }
@@ -906,6 +947,7 @@ impl<'a> ModuleLowerer<'a> {
                                             name: name.clone(),
                                             target: target.clone(),
                                             linkage: alias_linkage,
+                                            visibility: prev_alias_vis.merge(sym_vis),
                                             is_func: false,
                                             span: init_decl.span.clone(),
                                         },
@@ -921,6 +963,10 @@ impl<'a> ModuleLowerer<'a> {
                                     let existing_is_concrete = pending_globals
                                         .get(&name)
                                         .is_some_and(|g| g.init.is_some());
+                                    let prev_vis = pending_globals
+                                        .get(&name)
+                                        .map(|g| g.visibility)
+                                        .unwrap_or(SymbolVisibility::Default);
                                     let prev_used =
                                         pending_globals.get(&name).is_some_and(|g| g.is_used);
                                     if !existing_is_concrete {
@@ -931,6 +977,7 @@ impl<'a> ModuleLowerer<'a> {
                                                 sym_id,
                                                 c_ty: sym.ty,
                                                 linkage: decl_linkage,
+                                                visibility: prev_vis.merge(sym_vis),
                                                 is_const,
                                                 is_used: prev_used || sym.is_used,
                                                 align,
@@ -940,6 +987,7 @@ impl<'a> ModuleLowerer<'a> {
                                             },
                                         );
                                     } else if let Some(existing) = pending_globals.get_mut(&name) {
+                                        existing.visibility = existing.visibility.merge(sym_vis);
                                         existing.is_used |= sym.is_used;
                                     }
                                     continue;
@@ -966,6 +1014,10 @@ impl<'a> ModuleLowerer<'a> {
                                     pending_globals.get(&name).is_some_and(|g| g.init.is_some());
                                 let existing_linkage =
                                     pending_globals.get(&name).map(|g| g.linkage);
+                                let prev_vis = pending_globals
+                                    .get(&name)
+                                    .map(|g| g.visibility)
+                                    .unwrap_or(SymbolVisibility::Default);
                                 let prev_used =
                                     pending_globals.get(&name).is_some_and(|g| g.is_used);
                                 let existing_is_extern = matches!(
@@ -996,6 +1048,7 @@ impl<'a> ModuleLowerer<'a> {
                                             sym_id,
                                             c_ty: sym.ty,
                                             linkage,
+                                            visibility: prev_vis.merge(sym_vis),
                                             is_const,
                                             is_used: prev_used || sym.is_used,
                                             align,
@@ -1005,6 +1058,7 @@ impl<'a> ModuleLowerer<'a> {
                                         },
                                     );
                                 } else if let Some(existing) = pending_globals.get_mut(&name) {
+                                    existing.visibility = existing.visibility.merge(sym_vis);
                                     existing.is_used |= sym.is_used;
                                 }
                             }
@@ -1078,6 +1132,10 @@ impl<'a> ModuleLowerer<'a> {
                 init: placeholder_init,
                 span: Some(pg.span.clone()),
             });
+            if pg.linkage != Linkage::Internal && pg.visibility != SymbolVisibility::Default {
+                self.mb
+                    .set_symbol_visibility(SymbolRef::Global(gid), pg.visibility);
+            }
             if !is_extern_link && pg.is_used {
                 self.mb.mark_used(SymbolRef::Global(gid));
             }
@@ -1269,6 +1327,9 @@ impl<'a> ModuleLowerer<'a> {
                     linkage: pa.linkage,
                     span: Some(pa.span.clone()),
                 });
+                if pa.linkage != Linkage::Internal && pa.visibility != SymbolVisibility::Default {
+                    module.set_alias_visibility(pa.name.clone(), pa.visibility);
+                }
             }
         }
         (module, self.diagnostics)

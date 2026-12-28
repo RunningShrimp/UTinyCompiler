@@ -27,7 +27,7 @@ use utiny_frontend_c::preproc::{
 use utiny_frontend_kit::TargetSpec;
 use utiny_ir::ssa::{
     AtomicOrdering, AtomicRmwOp, BinOp, FpCastOp, GlobalInit, ICmpPred, Inst, Linkage, SsaModule,
-    SsaType, Term, Verified, dump_ssa_module, link_ssa_modules,
+    SsaType, SymbolRef, SymbolVisibility, Term, Verified, dump_ssa_module, link_ssa_modules,
 };
 
 fn target() -> TargetSpec {
@@ -4378,4 +4378,50 @@ void *call_alloca_uninit(unsigned long n) {
             .any(|n| matches!(n.inst, Inst::Alloca { .. }))),
         "expected Inst::Alloca in call_alloca_uninit"
     );
+}
+
+#[test]
+fn test_v2_3a4_24_pragma_and_attr_visibility_lowering() {
+    let src = r#"
+#pragma GCC visibility push(hidden)
+extern int ext_var;
+int def_var = 42;
+static int stat_var = 7;
+extern int ext_fn(int);
+int def_fn(int x) {
+    return ext_fn(x) + ext_var + def_var + stat_var;
+}
+int aliased_fn(int) __attribute__((alias("def_fn")));
+__attribute__((visibility("protected"))) int prot_var = 3;
+__attribute__((visibility("default"))) extern int exp_ext_var;
+int read_exp(void) {
+    return exp_ext_var;
+}
+#pragma GCC visibility pop
+"#;
+    let m = lower_src("test-3a4-24", "vis_b24.c", src, CStandard::Gnu11);
+    let global_vis = |name: &str| {
+        let (id, _) = m
+            .globals()
+            .iter()
+            .find(|(_, g)| g.name == name)
+            .unwrap_or_else(|| panic!("missing global {name}"));
+        m.symbol_visibility(SymbolRef::Global(utiny_ir::ssa::GlobalId(id)))
+    };
+    let func_vis = |name: &str| {
+        let (id, _) = m
+            .functions()
+            .iter()
+            .find(|(_, f)| f.name == name)
+            .unwrap_or_else(|| panic!("missing func {name}"));
+        m.symbol_visibility(SymbolRef::Func(utiny_ir::ssa::FuncId(id)))
+    };
+    assert_eq!(global_vis("ext_var"), SymbolVisibility::Hidden);
+    assert_eq!(global_vis("def_var"), SymbolVisibility::Hidden);
+    assert_eq!(global_vis("stat_var"), SymbolVisibility::Default);
+    assert_eq!(global_vis("prot_var"), SymbolVisibility::Protected);
+    assert_eq!(global_vis("exp_ext_var"), SymbolVisibility::Default);
+    assert_eq!(func_vis("ext_fn"), SymbolVisibility::Hidden);
+    assert_eq!(func_vis("def_fn"), SymbolVisibility::Hidden);
+    assert_eq!(m.alias_visibility("aliased_fn"), SymbolVisibility::Hidden);
 }

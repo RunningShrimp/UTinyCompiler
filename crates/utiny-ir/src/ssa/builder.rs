@@ -6,7 +6,7 @@ use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, SymbolRef, TypeId, Val
 use crate::ssa::inst::{CallingConv, DebugLoc, Inst, InstNode, Linkage, Term};
 use crate::ssa::module::{
     DebugSubprogram, GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModule, SsaModuleData,
-    SsaParam, SymbolAlias, Unverified, ValueDef, ValueKind,
+    SsaParam, SymbolAlias, SymbolVisibility, Unverified, ValueDef, ValueKind,
 };
 use crate::ssa::types::SsaType;
 
@@ -56,6 +56,14 @@ impl SsaModuleBuilder {
         if !self.data.used_symbols.contains(&sym) {
             self.data.used_symbols.push(sym);
         }
+    }
+
+    pub fn set_symbol_visibility(&mut self, sym: SymbolRef, vis: SymbolVisibility) {
+        self.data.set_symbol_visibility(sym, vis);
+    }
+
+    pub fn set_alias_visibility(&mut self, name: impl Into<String>, vis: SymbolVisibility) {
+        self.data.set_alias_visibility(name, vis);
     }
 
     pub fn set_func_noreturn(&mut self, id: FuncId, noreturn: bool) {

@@ -9,13 +9,13 @@ use utiny_abi::{
 };
 use utiny_base::diagnostic::{DiagnosticLimits, DiagnosticResult};
 use utiny_base::diagnostic_bag::DiagnosticBag;
-use utiny_ir::ssa::arena::{BlockId, FuncId, SymbolRef, TypeId, ValueId};
+use utiny_ir::ssa::arena::{BlockId, FuncId, GlobalId, SymbolRef, TypeId, ValueId};
 use utiny_ir::ssa::inst::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, FCmpPred, FpCastOp, GepIndex,
     ICmpPred, InlineAsmPayload, Inst, InstNode, Linkage, Term, TrapCode, UnaryOp, VaOp,
 };
 use utiny_ir::ssa::module::{
-    GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, Verified,
+    GlobalData, GlobalInit, SsaFunction, SsaModule, SsaModuleData, SymbolVisibility, Verified,
 };
 use utiny_ir::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use utiny_ir::ssa::verify::SsaCfg;
@@ -99,7 +99,7 @@ pub fn emit_ssa_module(
             continue;
         }
         let res = if func.is_declaration {
-            ctx.emit_declaration(&mut fn_body, func)
+            ctx.emit_declaration(&mut fn_body, FuncId(raw_id), func)
         } else {
             ctx.emit_definition(&mut fn_body, FuncId(raw_id), func)
         };
@@ -134,11 +134,24 @@ pub fn emit_ssa_module(
     let mut extra_flags = Vec::new();
     let emit_pic_flag =
         opts.pic && !utiny_base::workspace_model::codegen_flags_disable_pic(&codegen_flags);
+    let pie_level = if emit_pic_flag {
+        utiny_base::workspace_model::codegen_flags_pie_level(&codegen_flags)
+    } else {
+        0
+    };
     if let Some(dwarf) = &mut ctx.dwarf {
         if emit_pic_flag {
             let pic_id = dwarf.alloc_id();
             dwarf.insert_node(pic_id, "!{i32 8, !\"PIC Level\", i32 2}".to_owned());
             extra_flags.push(pic_id);
+        }
+        if pie_level > 0 {
+            let pie_id = dwarf.alloc_id();
+            dwarf.insert_node(
+                pie_id,
+                format!("!{{i32 7, !\"PIE Level\", i32 {pie_level}}}"),
+            );
+            extra_flags.push(pie_id);
         }
         if code_model_kernel {
             let cm_id = dwarf.alloc_id();
@@ -151,11 +164,15 @@ pub fn emit_ssa_module(
         let mut refs = Vec::new();
         if emit_pic_flag {
             refs.push(format!("!{}", nodes.len()));
-            nodes.push("!{i32 8, !\"PIC Level\", i32 2}");
+            nodes.push("!{i32 8, !\"PIC Level\", i32 2}".to_owned());
+        }
+        if pie_level > 0 {
+            refs.push(format!("!{}", nodes.len()));
+            nodes.push(format!("!{{i32 7, !\"PIE Level\", i32 {pie_level}}}"));
         }
         if code_model_kernel {
             refs.push(format!("!{}", nodes.len()));
-            nodes.push("!{i32 1, !\"Code Model\", i32 2}");
+            nodes.push("!{i32 1, !\"Code Model\", i32 2}".to_owned());
         }
         let _ = writeln!(out, "!llvm.module.flags = !{{{}}}", refs.join(", "));
         for (i, node) in nodes.iter().enumerate() {
@@ -322,14 +339,14 @@ impl<'a> ModuleEmitter<'a> {
         bag: &mut DiagnosticBag,
     ) {
         let mut any = false;
-        for (_, g) in self.data.globals.iter() {
+        for (raw_id, g) in self.data.globals.iter() {
             if matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak)
                 && alias_names.contains(g.name.as_str())
             {
                 continue;
             }
             any = true;
-            if let Err(d) = self.emit_one_global(out, g) {
+            if let Err(d) = self.emit_one_global(out, GlobalId(raw_id), g) {
                 bag.push(*d);
             }
         }
@@ -338,7 +355,12 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
-    fn emit_one_global(&self, out: &mut String, g: &GlobalData) -> DiagnosticResult<()> {
+    fn emit_one_global(
+        &self,
+        out: &mut String,
+        global_id: GlobalId,
+        g: &GlobalData,
+    ) -> DiagnosticResult<()> {
         let name = llvm_global_name(&g.name);
         let ty = self.ty_str(g.ty);
         let kind = if g.is_const { "constant" } else { "global" };
@@ -365,16 +387,20 @@ impl<'a> ModuleEmitter<'a> {
         } else {
             ""
         };
+        let vis = llvm_vis_prefix(
+            g.linkage,
+            self.data.symbol_visibility(SymbolRef::Global(global_id)),
+        );
         if matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak) {
             let _ = writeln!(
                 out,
-                "{name} = {link}{dso}{kind} {ty}{sec}, align {align_val}"
+                "{name} = {link}{dso}{vis}{kind} {ty}{sec}, align {align_val}"
             );
         } else {
             let init = self.format_global_init(g.ty, &g.init)?;
             let _ = writeln!(
                 out,
-                "{name} = {link}{dso}{kind} {ty} {init}{sec}, align {align_val}"
+                "{name} = {link}{dso}{vis}{kind} {ty} {init}{sec}, align {align_val}"
             );
         }
         Ok(())
@@ -397,6 +423,7 @@ impl<'a> ModuleEmitter<'a> {
                     ));
                 }
             };
+            let vis = llvm_vis_prefix(alias.linkage, self.data.alias_visibility(&alias.name));
             let aname = llvm_global_name(&alias.name);
             match alias.target {
                 SymbolRef::Func(fid) => {
@@ -420,7 +447,10 @@ impl<'a> ModuleEmitter<'a> {
                     let ret = self.sig_ret_llvm(&sig);
                     let params = self.sig_param_types_only(&sig).join(", ");
                     let tname = llvm_global_name(&target.name);
-                    let _ = writeln!(out, "{aname} = {link}alias {ret} ({params}), ptr {tname}");
+                    let _ = writeln!(
+                        out,
+                        "{aname} = {link}{vis}alias {ret} ({params}), ptr {tname}"
+                    );
                 }
                 SymbolRef::Global(gid) => {
                     let target = self.data.globals.get(gid.0).ok_or_else(|| {
@@ -435,7 +465,7 @@ impl<'a> ModuleEmitter<'a> {
                     })?;
                     let ty = self.ty_str(target.ty);
                     let tname = llvm_global_name(&target.name);
-                    let _ = writeln!(out, "{aname} = {link}alias {ty}, ptr {tname}");
+                    let _ = writeln!(out, "{aname} = {link}{vis}alias {ty}, ptr {tname}");
                 }
             }
         }
@@ -1078,7 +1108,12 @@ from_ovf:\n\
         out
     }
 
-    fn emit_declaration(&self, out: &mut String, func: &SsaFunction) -> DiagnosticResult<()> {
+    fn emit_declaration(
+        &self,
+        out: &mut String,
+        func_id: FuncId,
+        func: &SsaFunction,
+    ) -> DiagnosticResult<()> {
         if func.name == "llvm.returnaddress" || func.name == "llvm.frameaddress.p0" {
             let _ = writeln!(out, "declare ptr @{}(i32 immarg)", func.name);
             let _ = writeln!(out);
@@ -1102,11 +1137,19 @@ from_ovf:\n\
         } else {
             ""
         };
+        let vis = if func.name.starts_with("llvm.") {
+            ""
+        } else {
+            llvm_vis_prefix(
+                func.linkage,
+                self.data.symbol_visibility(SymbolRef::Func(func_id)),
+            )
+        };
         let cc = cc_prefix(func.calling_conv);
         let nr = if func.is_noreturn { " noreturn" } else { "" };
         let _ = writeln!(
             out,
-            "declare {dso}{link}{cc}{ret} {}({params}){nr}",
+            "declare {link}{dso}{vis}{cc}{ret} {}({params}){nr}",
             llvm_global_name(&func.name)
         );
         let _ = writeln!(out);
@@ -1132,7 +1175,7 @@ from_ovf:\n\
     fn emit_definition(
         &mut self,
         out: &mut String,
-        _func_id: FuncId,
+        func_id: FuncId,
         func: &SsaFunction,
     ) -> DiagnosticResult<()> {
         let param_tys: Vec<TypeId> = func.params.iter().map(|p| p.ty).collect();
@@ -1157,6 +1200,10 @@ from_ovf:\n\
             } else {
                 ""
             };
+        let vis = llvm_vis_prefix(
+            func.linkage,
+            self.data.symbol_visibility(SymbolRef::Func(func_id)),
+        );
         let cc = cc_prefix(func.calling_conv);
         let sec = func
             .section
@@ -1181,7 +1228,7 @@ from_ovf:\n\
 
         let _ = writeln!(
             out,
-            "define {link}{dso}{cc}{ret} {}({params}){san}{nr}{sec}{dbg_attr} {{",
+            "define {link}{dso}{vis}{cc}{ret} {}({params}){san}{nr}{sec}{dbg_attr} {{",
             llvm_global_name(&func.name)
         );
 
@@ -3179,6 +3226,17 @@ fn effective_align(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId, explicit:
         explicit
     } else {
         tt.align_of(target, ty).unwrap_or(1).max(1) as u32
+    }
+}
+
+fn llvm_vis_prefix(linkage: Linkage, vis: SymbolVisibility) -> &'static str {
+    if linkage == Linkage::Internal {
+        return "";
+    }
+    match vis {
+        SymbolVisibility::Default => "",
+        SymbolVisibility::Hidden => "hidden ",
+        SymbolVisibility::Protected => "protected ",
     }
 }
 

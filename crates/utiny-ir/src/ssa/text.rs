@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::ssa::arena::{SymbolRef, TypeId};
+use crate::ssa::arena::{FuncId, GlobalId, SymbolRef, TypeId};
 use crate::ssa::inst::{GepIndex, Inst, Term, VaOp};
-use crate::ssa::module::SsaModuleData;
+use crate::ssa::module::{SsaModuleData, SymbolVisibility};
 use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 
 pub fn dump_ssa_module(module: &SsaModuleData) -> String {
@@ -32,9 +32,14 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             crate::ssa::inst::Linkage::ExternWeak => "extern_weak".to_owned(),
             other => format!("{other:?}"),
         };
+        let vis = match module.symbol_visibility(SymbolRef::Global(GlobalId(id))) {
+            SymbolVisibility::Default => "",
+            SymbolVisibility::Hidden => " hidden",
+            SymbolVisibility::Protected => " protected",
+        };
         let _ = writeln!(
             out,
-            "global @{} (g{id}) {link} {}",
+            "global @{} (g{id}) {link}{vis} {}",
             g.name,
             fmt_ty(&module.types, g.ty, &name_counts)
         );
@@ -47,11 +52,16 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             crate::ssa::inst::Linkage::ExternDecl => "extern_decl",
             crate::ssa::inst::Linkage::ExternWeak => "extern_weak",
         };
+        let vis = match module.alias_visibility(&alias.name) {
+            SymbolVisibility::Default => "",
+            SymbolVisibility::Hidden => " hidden",
+            SymbolVisibility::Protected => " protected",
+        };
         let target = match alias.target {
             SymbolRef::Func(fid) => format!("f{}", fid.0),
             SymbolRef::Global(gid) => format!("g{}", gid.0),
         };
-        let _ = writeln!(out, "alias @{} = {link} {target}", alias.name);
+        let _ = writeln!(out, "alias @{} = {link}{vis} {target}", alias.name);
     }
     if !module.used_symbols.is_empty() {
         let items = module
@@ -83,10 +93,15 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             crate::ssa::inst::Linkage::ExternWeak => "extern_weak ",
             _ => "",
         };
+        let vis_suffix = match module.symbol_visibility(SymbolRef::Func(FuncId(fid))) {
+            SymbolVisibility::Default => "",
+            SymbolVisibility::Hidden => " hidden",
+            SymbolVisibility::Protected => " protected",
+        };
         let nr_suffix = if f.is_noreturn { " noreturn" } else { "" };
         let _ = writeln!(
             out,
-            "{link_prefix}func @{} (f{fid}) ({params}) -> {}{nr_suffix} {{",
+            "{link_prefix}func @{} (f{fid}) ({params}) -> {}{vis_suffix}{nr_suffix} {{",
             f.name,
             fmt_ty(&module.types, f.ret_ty, &name_counts)
         );

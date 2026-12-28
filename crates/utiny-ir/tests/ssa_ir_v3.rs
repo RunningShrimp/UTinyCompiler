@@ -14,8 +14,8 @@ use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, BlockId, CallingConv, DebugLoc, FuncId,
     GepIndex, GlobalData, GlobalId, GlobalInit, ICmpPred, InlineAsmPayload, Inst, InstNode,
     Linkage, MAX_SSA_INST_VARIANTS, SSA_INST_VARIANT_COUNT, SsaBlock, SsaModuleBuilder, SsaType,
-    SsaTypeTable, SymbolAlias, SymbolRef, Term, TrapCode, ValueDef, ValueId, ValueKind,
-    link_ssa_modules, verify_ssa,
+    SsaTypeTable, SymbolAlias, SymbolRef, SymbolVisibility, Term, TrapCode, ValueDef, ValueId,
+    ValueKind, dump_ssa_module, link_ssa_modules, verify_ssa,
 };
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
@@ -2409,5 +2409,288 @@ fn test_v2_3a4_20_used_symbols_and_noreturn_ir_and_link() {
     assert!(
         die_self_fn.is_noreturn,
         "die_self must preserve is_noreturn"
+    );
+}
+
+#[test]
+fn test_v2_3a4_24_symbol_visibility_verify_serde_and_link() {
+    // 1. Valid globals, functions, and aliases with Default/Hidden/Protected visibilities.
+    let mut b1 = SsaModuleBuilder::new("vis_tu1", X86_64);
+    let g_def = b1.add_global(GlobalData {
+        name: "g_def".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+        span: None,
+    });
+    let g_hid = b1.add_global(GlobalData {
+        name: "g_hid".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    b1.set_symbol_visibility(SymbolRef::Global(g_hid), SymbolVisibility::Hidden);
+    let g_prot = b1.add_global(GlobalData {
+        name: "g_prot".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    b1.set_symbol_visibility(SymbolRef::Global(g_prot), SymbolVisibility::Protected);
+    let g_int = b1.add_global(GlobalData {
+        name: "g_int".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 9,
+        },
+        span: None,
+    });
+    b1.set_symbol_visibility(SymbolRef::Global(g_int), SymbolVisibility::Default);
+
+    let f_ext = b1.declare_function("f_ext", CallingConv::C, vec![], SsaTypeTable::I32, false);
+    b1.set_symbol_visibility(SymbolRef::Func(f_ext), SymbolVisibility::Protected);
+
+    let mut f_def = b1.begin_function(
+        "f_def",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let bb = f_def.new_block("entry");
+    f_def.set_entry(bb);
+    let c0 = f_def.emit(
+        bb,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 7,
+        },
+    );
+    f_def.terminate(bb, Term::Ret(Some(c0)));
+    let f_def_id = b1.finish_function(f_def);
+    b1.set_symbol_visibility(SymbolRef::Func(f_def_id), SymbolVisibility::Hidden);
+
+    b1.add_alias(SymbolAlias {
+        name: "a_hid".to_owned(),
+        target: SymbolRef::Func(f_def_id),
+        linkage: Linkage::External,
+        span: None,
+    });
+    b1.set_alias_visibility("a_hid", SymbolVisibility::Hidden);
+
+    let m1 = verify_ssa(b1.finish()).expect("verify vis_tu1");
+    assert_eq!(
+        m1.symbol_visibility(SymbolRef::Global(g_def)),
+        SymbolVisibility::Default
+    );
+    assert_eq!(
+        m1.symbol_visibility(SymbolRef::Global(g_hid)),
+        SymbolVisibility::Hidden
+    );
+    assert_eq!(
+        m1.symbol_visibility(SymbolRef::Global(g_prot)),
+        SymbolVisibility::Protected
+    );
+    assert_eq!(
+        m1.symbol_visibility(SymbolRef::Func(f_ext)),
+        SymbolVisibility::Protected
+    );
+    assert_eq!(
+        m1.symbol_visibility(SymbolRef::Func(f_def_id)),
+        SymbolVisibility::Hidden
+    );
+    assert_eq!(m1.alias_visibility("a_hid"), SymbolVisibility::Hidden);
+
+    // 2. dump_ssa_module keeps default unchanged, prints hidden/protected for non-default.
+    let dump = dump_ssa_module(m1.data());
+    assert!(
+        dump.contains("global @g_def (g0) External i32\n"),
+        "default global dump must be unchanged, got:\n{dump}"
+    );
+    assert!(
+        dump.contains("hidden") && dump.contains("protected"),
+        "expected hidden/protected in dump:\n{dump}"
+    );
+    assert!(
+        dump.contains("alias @a_hid = external hidden"),
+        "expected hidden alias in dump:\n{dump}"
+    );
+
+    // 3. JSON serde round-trip (matches utiny-db/src/disk.rs).
+    let json_bytes = serde_json::to_vec(m1.data()).expect("serialize SsaModuleData to JSON");
+    let decoded: utiny_ir::ssa::SsaModuleData =
+        serde_json::from_slice(&json_bytes).expect("deserialize SsaModuleData from JSON");
+    let m1_rt = verify_ssa(utiny_ir::ssa::SsaModule::from_data(decoded))
+        .expect("re-verify round-tripped module");
+    assert_eq!(
+        m1_rt.symbol_visibility(SymbolRef::Global(g_hid)),
+        SymbolVisibility::Hidden
+    );
+    assert_eq!(
+        m1_rt.symbol_visibility(SymbolRef::Global(g_prot)),
+        SymbolVisibility::Protected
+    );
+    assert_eq!(m1_rt.alias_visibility("a_hid"), SymbolVisibility::Hidden);
+
+    // 4. Cross-module link merging: Hidden > Protected > Default.
+    let mut b2 = SsaModuleBuilder::new("vis_tu2", X86_64);
+    let g_hid_def = b2.add_global(GlobalData {
+        name: "g_hid".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 2,
+        },
+        span: None,
+    });
+    b2.set_symbol_visibility(SymbolRef::Global(g_hid_def), SymbolVisibility::Protected);
+    let g_prot_def = b2.add_global(GlobalData {
+        name: "g_prot".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 3,
+        },
+        span: None,
+    });
+    let mut f_ext_def = b2.begin_function(
+        "f_ext",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let bb2 = f_ext_def.new_block("entry");
+    f_ext_def.set_entry(bb2);
+    let c1 = f_ext_def.emit(
+        bb2,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    f_ext_def.terminate(bb2, Term::Ret(Some(c1)));
+    let f_ext_def_id = b2.finish_function(f_ext_def);
+    b2.set_symbol_visibility(SymbolRef::Func(f_ext_def_id), SymbolVisibility::Hidden);
+    let m2 = verify_ssa(b2.finish()).expect("verify vis_tu2");
+    let _ = g_prot_def;
+
+    let linked = link_ssa_modules("vis_linked", &[m1_rt, m2]).expect("link vis modules");
+    let lg_hid = linked
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_hid")
+        .map(|(id, _)| SymbolRef::Global(GlobalId(id)))
+        .expect("g_hid");
+    let lg_prot = linked
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_prot")
+        .map(|(id, _)| SymbolRef::Global(GlobalId(id)))
+        .expect("g_prot");
+    let lg_def = linked
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_def")
+        .map(|(id, _)| SymbolRef::Global(GlobalId(id)))
+        .expect("g_def");
+    let lf_ext = linked
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "f_ext")
+        .map(|(id, _)| SymbolRef::Func(FuncId(id)))
+        .expect("f_ext");
+    assert_eq!(linked.symbol_visibility(lg_hid), SymbolVisibility::Hidden);
+    assert_eq!(
+        linked.symbol_visibility(lg_prot),
+        SymbolVisibility::Protected
+    );
+    assert_eq!(linked.symbol_visibility(lg_def), SymbolVisibility::Default);
+    assert_eq!(linked.symbol_visibility(lf_ext), SymbolVisibility::Hidden);
+    assert_eq!(linked.alias_visibility("a_hid"), SymbolVisibility::Hidden);
+
+    // 5. verify_ssa rejects non-default visibility on Internal symbol, Internal alias, and OOB SymbolRef.
+    let mut bad_int_g = SsaModuleBuilder::new("bad_int_g", X86_64);
+    let bi = bad_int_g.add_global(GlobalData {
+        name: "bi".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    bad_int_g.set_symbol_visibility(SymbolRef::Global(bi), SymbolVisibility::Hidden);
+    let e_int_g = verify_ssa(bad_int_g.finish()).expect_err("internal hidden global must fail");
+    assert!(
+        codes(&e_int_g).contains(&"E-SSA-VISIBILITY"),
+        "expected E-SSA-VISIBILITY, got {:?}",
+        codes(&e_int_g)
+    );
+
+    let mut bad_int_a = SsaModuleBuilder::new("bad_int_a", X86_64);
+    let ag = bad_int_a.add_global(GlobalData {
+        name: "ag".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    bad_int_a.add_alias(SymbolAlias {
+        name: "ai".to_owned(),
+        target: SymbolRef::Global(ag),
+        linkage: Linkage::Internal,
+        span: None,
+    });
+    bad_int_a.set_alias_visibility("ai", SymbolVisibility::Protected);
+    let e_int_a = verify_ssa(bad_int_a.finish()).expect_err("internal protected alias must fail");
+    assert!(
+        codes(&e_int_a).contains(&"E-SSA-VISIBILITY"),
+        "expected E-SSA-VISIBILITY, got {:?}",
+        codes(&e_int_a)
+    );
+
+    let mut bad_oob = SsaModuleBuilder::new("bad_oob_vis", X86_64);
+    bad_oob.set_symbol_visibility(SymbolRef::Global(GlobalId(42)), SymbolVisibility::Hidden);
+    let e_oob = verify_ssa(bad_oob.finish()).expect_err("OOB SymbolRef visibility must fail");
+    assert!(
+        codes(&e_oob).contains(&"E-SSA-VISIBILITY"),
+        "expected E-SSA-VISIBILITY, got {:?}",
+        codes(&e_oob)
     );
 }

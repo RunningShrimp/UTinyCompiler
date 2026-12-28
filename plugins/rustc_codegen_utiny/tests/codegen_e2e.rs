@@ -803,6 +803,68 @@ pub fn call_fnptr(f: fn(U32x4) -> U32x4, x: U32x4) -> U32x4 {
 }
 
 #[test]
+fn test_cg_p1_simd_rlib_export_and_reify_fn_ptr_rejected() {
+    let tmp = TempDir::new("p1-simd-rlib-reify");
+
+    // Case A: --crate-type=rlib exporting a pub fn with SimdVector ABI must fail closed.
+    let rlib_src = tmp.write(
+        "simd_rlib_export.rs",
+        r#"#![feature(repr_simd)]
+#[repr(simd)]
+#[derive(Copy, Clone)]
+pub struct U32x4([u32; 4]);
+
+pub fn exported_simd(x: U32x4) -> U32x4 {
+    x
+}
+"#,
+    );
+    let rlib_out = tmp.path("libsimd_rlib_export.rlib");
+    let rlib_build = run_rustc_utiny(&rlib_src, &rlib_out, &["--crate-type=rlib"], None);
+    let rlib_stderr = String::from_utf8_lossy(&rlib_build.stderr);
+    assert!(
+        !rlib_build.status.success(),
+        "expected --crate-type=rlib exported SIMD fn to be rejected, stderr:\n{rlib_stderr}"
+    );
+    assert!(
+        rlib_stderr.contains("SimdVector") || rlib_stderr.contains("SIMD"),
+        "expected fatal diagnostic mentioning SimdVector/SIMD for rlib export, got:\n{rlib_stderr}"
+    );
+
+    // Case B: PointerCoercion::ReifyFnPointer on an internal SIMD fn must fail even without calling it.
+    let reify_src = tmp.write(
+        "simd_reify.rs",
+        r#"#![feature(repr_simd)]
+#[repr(simd)]
+#[derive(Copy, Clone)]
+struct U32x4([u32; 4]);
+
+#[inline(never)]
+fn internal_simd(x: U32x4) -> U32x4 {
+    x
+}
+
+fn main() {
+    let fp: fn(U32x4) -> U32x4 = internal_simd;
+    let addr = std::hint::black_box(fp) as usize;
+    println!("addr_nonzero={}", addr != 0);
+}
+"#,
+    );
+    let reify_out = tmp.path("simd_reify_bin");
+    let reify_build = run_rustc_utiny(&reify_src, &reify_out, &[], None);
+    let reify_stderr = String::from_utf8_lossy(&reify_build.stderr);
+    assert!(
+        !reify_build.status.success(),
+        "expected ReifyFnPointer on internal SIMD fn to be rejected, stderr:\n{reify_stderr}"
+    );
+    assert!(
+        reify_stderr.contains("reify") || reify_stderr.contains("SIMD"),
+        "expected fatal diagnostic mentioning reify/SIMD, got:\n{reify_stderr}"
+    );
+}
+
+#[test]
 fn test_cg_p1_byval_sse_float_class_and_overaligned() {
     let tmp = TempDir::new("p1-byval-abi");
     let c_src = tmp.write(
@@ -819,6 +881,14 @@ typedef struct __attribute__((aligned(32))) {
     uint64_t vals[4];
 } Aligned32;
 
+extern double rs_take_pair_after_7_f64(
+    double x0, double x1, double x2, double x3,
+    double x4, double x5, double x6,
+    PairF64 p
+);
+
+extern uint64_t rs_check_aligned32(Aligned32 arg);
+
 double c_take_pair_after_7_f64(
     double x0, double x1, double x2, double x3,
     double x4, double x5, double x6,
@@ -832,6 +902,18 @@ uint64_t c_check_aligned32(Aligned32 arg) {
     uint64_t aligned_ok = (addr % 32u == 0u) ? 1u : 0u;
     uint64_t sum = arg.vals[0] + arg.vals[1] * 2u + arg.vals[2] * 3u + arg.vals[3] * 4u;
     return aligned_ok * 1000000u + sum;
+}
+
+double c_call_rs_pair(
+    double x0, double x1, double x2, double x3,
+    double x4, double x5, double x6,
+    PairF64 p
+) {
+    return rs_take_pair_after_7_f64(x0, x1, x2, x3, x4, x5, x6, p);
+}
+
+uint64_t c_call_rs_aligned32(Aligned32 arg) {
+    return rs_check_aligned32(arg);
 }
 "#,
     );
@@ -878,10 +960,21 @@ unsafe extern "C" {
         p: PairF64,
     ) -> f64;
     fn c_check_aligned32(arg: Aligned32) -> u64;
+    fn c_call_rs_pair(
+        x0: f64,
+        x1: f64,
+        x2: f64,
+        x3: f64,
+        x4: f64,
+        x5: f64,
+        x6: f64,
+        p: PairF64,
+    ) -> f64;
+    fn c_call_rs_aligned32(arg: Aligned32) -> u64;
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_take_pair_after_7_f64(
+pub extern "C" fn rs_take_pair_after_7_f64(
     x0: f64,
     x1: f64,
     x2: f64,
@@ -895,7 +988,7 @@ extern "C" fn rust_take_pair_after_7_f64(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_check_aligned32(arg: Aligned32) -> u64 {
+pub extern "C" fn rs_check_aligned32(arg: Aligned32) -> u64 {
     let addr = (&arg as *const Aligned32) as usize;
     let aligned_ok = if addr % 32 == 0 { 1u64 } else { 0u64 };
     let sum = arg.vals[0] + arg.vals[1] * 2 + arg.vals[2] * 3 + arg.vals[3] * 4;
@@ -905,13 +998,15 @@ extern "C" fn rust_check_aligned32(arg: Aligned32) -> u64 {
 fn main() {
     let p = black_box(PairF64 { a: 3.5, b: 7.25 });
     let r_c = unsafe { c_take_pair_after_7_f64(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, p) };
-    let r_rs = rust_take_pair_after_7_f64(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, p);
+    let r_rs = rs_take_pair_after_7_f64(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, p);
+    let r_c2rs = unsafe { c_call_rs_pair(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, p) };
     let a = black_box(Aligned32 {
         vals: [11, 22, 33, 44],
     });
     let a_c = unsafe { c_check_aligned32(a) };
-    let a_rs = rust_check_aligned32(a);
-    println!("r_c={r_c} r_rs={r_rs} a_c={a_c} a_rs={a_rs}");
+    let a_rs = rs_check_aligned32(a);
+    let a_c2rs = unsafe { c_call_rs_aligned32(a) };
+    println!("r_c={r_c} r_rs={r_rs} r_c2rs={r_c2rs} a_c={a_c} a_rs={a_rs} a_c2rs={a_c2rs}");
 }
 "#,
     );
@@ -963,6 +1058,45 @@ fn main() {
         "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
         String::from_utf8_lossy(&stock_run.stdout),
         String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}
+
+#[test]
+fn test_cg_p1_overaligned_byval_indirect_call_rejected() {
+    let tmp = TempDir::new("p1-overaligned-indirect");
+    let src = tmp.write(
+        "p1_overaligned_indirect.rs",
+        r#"use std::hint::black_box;
+
+#[repr(C, align(32))]
+#[derive(Copy, Clone)]
+struct Aligned32 {
+    vals: [u64; 4],
+}
+
+extern "C" fn sink(arg: Aligned32) -> u64 {
+    arg.vals[0]
+}
+
+fn main() {
+    let f: extern "C" fn(Aligned32) -> u64 = black_box(sink);
+    let a = black_box(Aligned32 {
+        vals: [1, 2, 3, 4],
+    });
+    println!("{}", f(a));
+}
+"#,
+    );
+    let out = tmp.path("p1_overaligned_indirect_bin");
+    let build = run_rustc_utiny(&src, &out, &[], None);
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        !build.status.success(),
+        "expected over-aligned byval indirect call to be rejected, stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("over-aligned byval") && stderr.contains("indirect"),
+        "expected fatal diagnostic mentioning over-aligned byval and indirect call, got:\n{stderr}"
     );
 }
 

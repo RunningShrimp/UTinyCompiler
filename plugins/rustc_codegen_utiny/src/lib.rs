@@ -504,11 +504,19 @@ impl CodegenBackend for UtinyCodegenBackend {
 
         let outputs = tcx.output_filenames(());
         let partitions = tcx.collect_and_partition_mono_items(());
-        let mut crate_defined_fns = std::collections::BTreeSet::new();
+        let mut crate_defined_fns = std::collections::BTreeMap::new();
         for cgu in partitions.codegen_units {
-            for (mono_item, _) in cgu.items_in_deterministic_order(tcx) {
+            for (mono_item, data) in cgu.items_in_deterministic_order(tcx) {
                 if let MonoItem::Fn(instance) = mono_item {
-                    crate_defined_fns.insert(tcx.symbol_name(instance).name.to_owned());
+                    let linkage = map_linkage(data.linkage);
+                    crate_defined_fns
+                        .entry(tcx.symbol_name(instance).name.to_owned())
+                        .and_modify(|existing| {
+                            if linkage == Linkage::External {
+                                *existing = Linkage::External;
+                            }
+                        })
+                        .or_insert(linkage);
                 }
             }
         }

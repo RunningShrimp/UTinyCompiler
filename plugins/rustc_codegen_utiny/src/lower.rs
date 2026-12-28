@@ -382,19 +382,7 @@ fn compute_const_bool_locals<'tcx>(
                                 }
                             }
                             _ => {
-                                let is_mem_needs_drop = tcx.item_name(def_id).as_str()
-                                    == "needs_drop"
-                                    && matches!(
-                                        tcx.crate_name(def_id.krate).as_str(),
-                                        "core" | "std"
-                                    );
-                                if is_mem_needs_drop
-                                    && tcx.def_path(def_id).data.len() == 2
-                                    && tcx.def_path(def_id).data[0]
-                                        .data
-                                        .get_opt_name()
-                                        .is_some_and(|s| s.as_str() == "mem")
-                                {
+                                if tcx.is_diagnostic_item(rustc_span::sym::needs_drop, def_id) {
                                     let ty = inst.args.type_at(0);
                                     val =
                                         Some(ty.needs_drop(tcx, TypingEnv::fully_monomorphized()));
@@ -2223,6 +2211,21 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     tcx.instantiate_bound_regions_with_erased(args),
                     self.body.span,
                 );
+                let fn_abi = tcx
+                    .fn_abi_of_instance(
+                        TypingEnv::fully_monomorphized()
+                            .as_query_input((inst, rustc_middle::ty::List::empty())),
+                    )
+                    .unwrap_or_else(|e| {
+                        tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: failed to compute FnAbi for reified fn `{inst}`: {e:?}"
+                        ))
+                    });
+                if crate::constant::fn_abi_has_simd(fn_abi) {
+                    tcx.dcx().fatal(
+                        "rustc_codegen_utiny: cannot reify function pointer for SIMD-vector ABI function",
+                    );
+                }
                 let fid = self.cx.get_or_declare_instance(inst);
                 let ptr = self.emit(
                     SsaTypeTable::PTR,
@@ -3389,6 +3392,27 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 "rustc_codegen_utiny: unsupported call ABI for `{fn_ty}`: {e}"
             ))
         });
+
+        let is_indirect = direct_inst.is_none();
+        let target = crate::types::target_spec_from_sess(tcx.sess);
+        for (arg_idx, plan) in sig.arg_plans.iter().enumerate() {
+            if !is_indirect && !(c_variadic && arg_idx >= sig_inputs_len) {
+                continue;
+            }
+            if let AbiArgPlan::IndirectByVal { agg_ty, align, .. } = plan {
+                let natural_align = self
+                    .cx
+                    .module
+                    .types()
+                    .align_of(&target, *agg_ty)
+                    .unwrap_or(1);
+                if u64::from(*align) > natural_align {
+                    tcx.dcx().fatal(format!(
+                        "rustc_codegen_utiny: over-aligned byval argument (align {align}) is unsupported in indirect or variadic calls"
+                    ));
+                }
+            }
+        }
 
         let mut arg_places: Vec<PlaceAddr<'tcx>> = Vec::with_capacity(sig.arg_plans.len());
         if is_rust_call {

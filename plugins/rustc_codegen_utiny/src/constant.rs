@@ -1,18 +1,32 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use rustc_abi::{Endian, HasDataLayout};
+use rustc_abi::{BackendRepr, CanonAbi, Endian, HasDataLayout};
 use rustc_attr_ir::Linkage as RustcLinkage;
 use rustc_middle::mir::interpret::{AllocId, ConstAllocation, GlobalAlloc};
 use rustc_middle::mono::MonoItem;
-use rustc_middle::ty::{Instance, TyCtxt, TypingEnv};
-use rustc_span::def_id::DefId;
+use rustc_middle::ty::{Instance, Ty, TyCtxt, TypingEnv};
+use rustc_span::def_id::{DefId, LOCAL_CRATE};
 use rustc_structures::CrateType;
+use rustc_target::callconv::FnAbi;
 use utiny_ir::ssa::{
     GlobalData, GlobalId, GlobalInit, Linkage, SsaModule, SsaTypeTable, SymbolRef,
     SymbolVisibility, TypeId, Unverified,
 };
 
 use crate::types::{is_valid_mem_align, lower_fn_abi, slot_array_type, struct_type};
+
+/// Returns true if `fn_abi` passes or returns any `SimdVector` / `SimdScalableVector`.
+pub fn fn_abi_has_simd<'tcx>(fn_abi: &FnAbi<'tcx, Ty<'tcx>>) -> bool {
+    matches!(
+        fn_abi.ret.layout.backend_repr,
+        BackendRepr::SimdVector { .. } | BackendRepr::SimdScalableVector { .. }
+    ) || fn_abi.args.iter().any(|a| {
+        matches!(
+            a.layout.backend_repr,
+            BackendRepr::SimdVector { .. } | BackendRepr::SimdScalableVector { .. }
+        )
+    })
+}
 
 /// Maps Rust `Linkage` values to UTiny SSA `Linkage`.
 pub fn map_linkage(linkage: RustcLinkage) -> Linkage {
@@ -45,8 +59,8 @@ pub struct ModuleCtx<'tcx> {
     pub global_ids: BTreeMap<String, GlobalId>,
     pub alloc_globals: BTreeMap<AllocId, GlobalId>,
     pub typeid_globals: BTreeMap<u128, GlobalId>,
-    pub crate_defined_fns: BTreeSet<String>,
-    pub has_c_like_output: bool,
+    pub crate_defined_fns: BTreeMap<String, Linkage>,
+    pub has_library_output: bool,
     pub alloc_seq: u64,
     pub ptr_bytes: u64,
     pub ptr_bits: u16,
@@ -56,14 +70,18 @@ impl<'tcx> ModuleCtx<'tcx> {
     pub fn new(
         tcx: TyCtxt<'tcx>,
         module: SsaModule<Unverified>,
-        crate_defined_fns: BTreeSet<String>,
+        crate_defined_fns: BTreeMap<String, Linkage>,
     ) -> Self {
         let ptr_bytes = tcx.data_layout().pointer_size().bytes();
         let ptr_bits = (ptr_bytes * 8) as u16;
-        let has_c_like_output = tcx.crate_types().iter().any(|ct| {
+        let has_library_output = tcx.crate_types().iter().any(|ct| {
             matches!(
                 ct,
-                CrateType::Cdylib | CrateType::Dylib | CrateType::StaticLib
+                CrateType::Rlib
+                    | CrateType::Cdylib
+                    | CrateType::Dylib
+                    | CrateType::StaticLib
+                    | CrateType::ProcMacro
             )
         });
         Self {
@@ -74,7 +92,7 @@ impl<'tcx> ModuleCtx<'tcx> {
             alloc_globals: BTreeMap::new(),
             typeid_globals: BTreeMap::new(),
             crate_defined_fns,
-            has_c_like_output,
+            has_library_output,
             alloc_seq: 0,
             ptr_bytes,
             ptr_bits,
@@ -82,24 +100,27 @@ impl<'tcx> ModuleCtx<'tcx> {
     }
 
     /// Returns true only when `instance` is defined inside the current crate's CGUs
-    /// and is not an exported public boundary symbol of a `cdylib`/`dylib`/`staticlib`.
+    /// and is not an exported/externally reachable boundary symbol of a library output
+    /// (`rlib`/`cdylib`/`dylib`/`staticlib`/`proc-macro`).
     pub fn is_internal_simd_fn(&self, instance: Instance<'tcx>) -> bool {
         let name = self.tcx.symbol_name(instance).name;
         self.is_internal_simd_sym(name, instance)
     }
 
     pub fn is_internal_simd_sym(&self, name: &str, instance: Instance<'tcx>) -> bool {
-        if !self.crate_defined_fns.contains(name) {
+        let Some(&linkage) = self.crate_defined_fns.get(name) else {
+            return false;
+        };
+        let def_id = instance.def_id();
+        let attrs = self.tcx.codegen_fn_attrs(def_id);
+        if attrs.symbol_name.is_some() {
             return false;
         }
-        if self.has_c_like_output {
-            let def_id = instance.def_id();
-            let attrs = self.tcx.codegen_fn_attrs(def_id);
-            let is_exported = (def_id.is_local() && self.tcx.is_reachable_non_generic(def_id))
-                || attrs.symbol_name.is_some();
-            if is_exported {
-                return false;
-            }
+        if self.has_library_output
+            && def_id.is_local()
+            && (linkage == Linkage::External || self.tcx.is_reachable_non_generic(def_id))
+        {
+            return false;
         }
         true
     }
@@ -145,6 +166,21 @@ impl<'tcx> ModuleCtx<'tcx> {
                     "rustc_codegen_utiny: unsupported FnAbi for `{name}`: {e}"
                 ))
             });
+        let is_nonlocal_simd_helper = allow_simd
+            && !instance.def_id().is_local()
+            && matches!(fn_abi.conv, CanonAbi::Rust)
+            && fn_abi_has_simd(fn_abi);
+        let (emitted_name, emitted_vis) = if is_nonlocal_simd_helper {
+            let crate_hash = self.tcx.stable_crate_id(LOCAL_CRATE).as_u64();
+            let vis = if linkage != Linkage::Internal {
+                SymbolVisibility::Hidden
+            } else {
+                SymbolVisibility::Default
+            };
+            (format!("{name}__utiny_simd_{crate_hash:016x}"), vis)
+        } else {
+            (name.to_owned(), visibility)
+        };
         let mut values = utiny_ir::ssa::Arena::new();
         let params = sig
             .param_tys
@@ -165,7 +201,7 @@ impl<'tcx> ModuleCtx<'tcx> {
             .collect();
         let fid = utiny_ir::ssa::FuncId(self.module.functions_mut().alloc(
             utiny_ir::ssa::SsaFunction {
-                name: name.to_owned(),
+                name: emitted_name,
                 linkage,
                 calling_conv: utiny_ir::ssa::CallingConv::C,
                 params,
@@ -181,9 +217,9 @@ impl<'tcx> ModuleCtx<'tcx> {
                 is_noreturn: false,
             },
         ));
-        if visibility != SymbolVisibility::Default {
+        if emitted_vis != SymbolVisibility::Default {
             self.module
-                .set_symbol_visibility(SymbolRef::Func(fid), visibility);
+                .set_symbol_visibility(SymbolRef::Func(fid), emitted_vis);
         }
         self.func_ids.insert(name.to_owned(), fid);
         fid
@@ -372,6 +408,22 @@ impl<'tcx> ModuleCtx<'tcx> {
                 SymbolRef::Global(gid)
             }
             GlobalAlloc::Function { instance } => {
+                let fn_abi = self
+                    .tcx
+                    .fn_abi_of_instance(
+                        TypingEnv::fully_monomorphized()
+                            .as_query_input((instance, rustc_middle::ty::List::empty())),
+                    )
+                    .unwrap_or_else(|e| {
+                        self.tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: failed to compute FnAbi for const fn `{instance}`: {e:?}"
+                        ))
+                    });
+                if fn_abi_has_simd(fn_abi) {
+                    self.tcx.dcx().fatal(
+                        "rustc_codegen_utiny: cannot emit function pointer constant for SIMD-vector ABI function",
+                    );
+                }
                 let fid = self.get_or_declare_instance(instance);
                 SymbolRef::Func(fid)
             }
@@ -498,20 +550,30 @@ impl<'tcx> ModuleCtx<'tcx> {
             }
             let mut raw = [0u8; 8];
             let copy_len = ptr_size.min(8);
-            raw[..copy_len].copy_from_slice(&bytes[off..off + copy_len]);
+            let endian = self.tcx.data_layout().endian;
+            match endian {
+                Endian::Little => raw[..copy_len].copy_from_slice(&bytes[off..off + copy_len]),
+                Endian::Big => raw[8 - copy_len..].copy_from_slice(&bytes[off..off + copy_len]),
+            }
             fields.push(SsaTypeTable::PTR);
             if matches!(
                 self.tcx.global_alloc(target_alloc),
                 GlobalAlloc::TypeId { .. }
             ) {
                 // TypeId provenance carries no backing symbol; the slot bytes hold the hash bits.
-                let hash_bits = u64::from_le_bytes(raw) as u128;
+                let hash_bits = match endian {
+                    Endian::Little => u64::from_le_bytes(raw),
+                    Endian::Big => u64::from_be_bytes(raw),
+                } as u128;
                 inits.push(GlobalInit::Int {
                     ty: SsaTypeTable::PTR,
                     value: hash_bits,
                 });
             } else {
-                let addend = i64::from_le_bytes(raw);
+                let addend = match endian {
+                    Endian::Little => i64::from_le_bytes(raw),
+                    Endian::Big => i64::from_be_bytes(raw),
+                };
                 let sym = self.resolve_global_alloc(target_alloc);
                 if addend == 0 {
                     inits.push(GlobalInit::SymbolAddr(sym));

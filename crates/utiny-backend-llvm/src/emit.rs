@@ -62,6 +62,7 @@ pub fn emit_ssa_module(
         sanitizers,
         dwarf,
         intrinsics: BTreeSet::new(),
+        va_arg_agg16_helper: false,
         scratch_seq: 0,
     };
 
@@ -188,6 +189,7 @@ struct ModuleEmitter<'a> {
     sanitizers: Vec<String>,
     dwarf: Option<DwarfEmitter>,
     intrinsics: BTreeSet<String>,
+    va_arg_agg16_helper: bool,
     scratch_seq: u32,
 }
 
@@ -362,13 +364,40 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     fn emit_intrinsics(&self, out: &mut String) {
-        if self.intrinsics.is_empty() {
-            return;
+        if !self.intrinsics.is_empty() {
+            for decl in &self.intrinsics {
+                let _ = writeln!(out, "{decl}");
+            }
+            let _ = writeln!(out);
         }
-        for decl in &self.intrinsics {
-            let _ = writeln!(out, "{decl}");
+        if self.va_arg_agg16_helper {
+            out.push_str(
+                "define private void @__utiny_va_arg_x86_64_agg16(ptr %ap, ptr %out, i64 %sz) {\n\
+entry:\n\
+  %gp_off = load i32, ptr %ap, align 4\n\
+  %in_reg = icmp ule i32 %gp_off, 32\n\
+  br i1 %in_reg, label %from_reg, label %from_ovf\n\
+from_reg:\n\
+  %rsa_p = getelementptr i8, ptr %ap, i64 16\n\
+  %rsa = load ptr, ptr %rsa_p, align 8\n\
+  %gp_ext = zext i32 %gp_off to i64\n\
+  %reg_src = getelementptr i8, ptr %rsa, i64 %gp_ext\n\
+  %gp_next = add i32 %gp_off, 16\n\
+  store i32 %gp_next, ptr %ap, align 4\n\
+  br label %copy\n\
+from_ovf:\n\
+  %ovf_p = getelementptr i8, ptr %ap, i64 8\n\
+  %ovf_src = load ptr, ptr %ovf_p, align 8\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 16\n\
+  store ptr %ovf_next, ptr %ovf_p, align 8\n\
+  br label %copy\n\
+copy:\n\
+  %src = phi ptr [ %reg_src, %from_reg ], [ %ovf_src, %from_ovf ]\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %out, ptr align 1 %src, i64 %sz, i1 false)\n\
+  ret void\n\
+}\n\n",
+            );
         }
-        let _ = writeln!(out);
     }
 
     fn uses_c_abi(cc: CallingConv) -> bool {
@@ -1483,7 +1512,106 @@ impl<'a> ModuleEmitter<'a> {
             Inst::VaArg { ap, ty } => {
                 let ap_v = self.val_str(vals, *ap);
                 let arg_ty = self.ty_str(*ty);
-                let _ = writeln!(out, "  {res} = va_arg ptr {ap_v}, {arg_ty}{dbg}");
+                if !is_aggregate(&self.data.types, *ty) {
+                    let _ = writeln!(out, "  {res} = va_arg ptr {ap_v}, {arg_ty}{dbg}");
+                } else {
+                    let sz = self.data.types.size_of(&self.target, *ty).unwrap_or(0);
+                    let al = self
+                        .data
+                        .types
+                        .align_of(&self.target, *ty)
+                        .unwrap_or(1)
+                        .max(1);
+                    if sz == 0 {
+                        let slot = self.next_tmp();
+                        let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
+                        let _ = writeln!(
+                            out,
+                            "  store {arg_ty} zeroinitializer, ptr {slot}, align {al}{dbg}"
+                        );
+                        let _ =
+                            writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");
+                    } else if sz <= 8 {
+                        let slot_al = al.max(8);
+                        let slot = self.next_tmp();
+                        let raw = self.next_tmp();
+                        let _ = writeln!(allocas, "  {slot} = alloca i64, align {slot_al}");
+                        let _ = writeln!(out, "  {raw} = va_arg ptr {ap_v}, i64{dbg}");
+                        let _ = writeln!(out, "  store i64 {raw}, ptr {slot}, align 8{dbg}");
+                        let _ =
+                            writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");
+                    } else if self.target.arch == "x86_64" && sz <= 16 {
+                        self.intrinsics.insert(
+                            "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)".to_owned(),
+                        );
+                        self.va_arg_agg16_helper = true;
+                        let slot = self.next_tmp();
+                        let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
+                        let _ = writeln!(
+                            out,
+                            "  call void @__utiny_va_arg_x86_64_agg16(ptr {ap_v}, ptr {slot}, i64 {sz}){dbg}"
+                        );
+                        let _ =
+                            writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");
+                    } else if self.target.arch == "x86_64" {
+                        let eff_al = al.max(8);
+                        let step = sz.div_ceil(8) * 8;
+                        let ovf_p = self.next_tmp();
+                        let ovf = self.next_tmp();
+                        let src = if eff_al > 8 {
+                            let ovf_i = self.next_tmp();
+                            let ovf_a = self.next_tmp();
+                            let ovf_m = self.next_tmp();
+                            let aligned = self.next_tmp();
+                            let _ = writeln!(
+                                out,
+                                "  {ovf_p} = getelementptr i8, ptr {ap_v}, i64 8{dbg}"
+                            );
+                            let _ = writeln!(out, "  {ovf} = load ptr, ptr {ovf_p}, align 8{dbg}");
+                            let _ = writeln!(out, "  {ovf_i} = ptrtoint ptr {ovf} to i64{dbg}");
+                            let _ =
+                                writeln!(out, "  {ovf_a} = add i64 {ovf_i}, {}{dbg}", eff_al - 1);
+                            let _ = writeln!(out, "  {ovf_m} = and i64 {ovf_a}, -{eff_al}{dbg}");
+                            let _ = writeln!(out, "  {aligned} = inttoptr i64 {ovf_m} to ptr{dbg}");
+                            aligned
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "  {ovf_p} = getelementptr i8, ptr {ap_v}, i64 8{dbg}"
+                            );
+                            let _ = writeln!(out, "  {ovf} = load ptr, ptr {ovf_p}, align 8{dbg}");
+                            ovf
+                        };
+                        let next_ovf = self.next_tmp();
+                        let _ = writeln!(
+                            out,
+                            "  {next_ovf} = getelementptr i8, ptr {src}, i64 {step}{dbg}"
+                        );
+                        let _ = writeln!(out, "  store ptr {next_ovf}, ptr {ovf_p}, align 8{dbg}");
+                        let _ =
+                            writeln!(out, "  {res} = load {arg_ty}, ptr {src}, align {al}{dbg}");
+                    } else {
+                        let chunks = sz.div_ceil(8);
+                        let slot_al = al.max(8);
+                        let slot = self.next_tmp();
+                        let _ = writeln!(
+                            allocas,
+                            "  {slot} = alloca [{chunks} x i64], align {slot_al}"
+                        );
+                        for idx in 0..chunks {
+                            let word = self.next_tmp();
+                            let elem_p = self.next_tmp();
+                            let _ = writeln!(out, "  {word} = va_arg ptr {ap_v}, i64{dbg}");
+                            let _ = writeln!(
+                                out,
+                                "  {elem_p} = getelementptr i64, ptr {slot}, i64 {idx}{dbg}"
+                            );
+                            let _ = writeln!(out, "  store i64 {word}, ptr {elem_p}, align 8{dbg}");
+                        }
+                        let _ =
+                            writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");
+                    }
+                }
             }
             Inst::InlineAsm(asm) => {
                 let assign = if node.result_ty == SsaTypeTable::VOID {

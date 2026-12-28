@@ -2566,3 +2566,313 @@ fn test_v2_3a3_06_inline_asm_elementtype_and_clang_obj() {
     );
     assert_clang_compiles_ll(&tmp, "a_cas", &emitted.llvm_ir, X86_64, false);
 }
+
+#[test]
+fn test_v2_3a3_09_va_arg_aggregates_sysv64_native() {
+    use utiny_ir::ssa::VaOp;
+
+    let tmp = TempDir::new("3a3-09-va-agg");
+    let mut b = SsaModuleBuilder::new("va-agg-mod", X86_64);
+    let va_buf = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 24,
+    });
+    let semun_ty = b.intern_type(SsaType::Struct {
+        name: Some("Semun".to_owned()),
+        fields: vec![SsaTypeTable::I64],
+        packed: false,
+    });
+    let pair_ty = b.intern_type(SsaType::Struct {
+        name: Some("Pair16".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+    let big_ty = b.intern_type(SsaType::Struct {
+        name: Some("Big24".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+
+    // Helper: read one semun (8B), one Pair16 (16B) in regs, one Pair16 (16B) overflowing gp_offset,
+    // and one Big24 (24B) from overflow_arg_area.
+    // Call signature: int64_t read_aggs(int64_t a, int64_t b, int64_t c, ...)
+    // On entry: gp_offset = 24 (rdi=a, rsi=b, rdx=c).
+    // 1. semun (8B) -> rcx (gp_offset 24 -> 32)
+    // 2. pair_reg (16B) -> r8, r9 (gp_offset 32 -> 48, since 32 <= 32)
+    // 3. pair_ovf (16B) -> overflow_arg_area (gp_offset 48 > 32, ovf += 16)
+    // 4. big (24B) -> overflow_arg_area (ovf += 24)
+    let mut f = b.begin_function(
+        "read_aggs",
+        Linkage::External,
+        CallingConv::C,
+        vec![
+            ("a", SsaTypeTable::I64),
+            ("b", SsaTypeTable::I64),
+            ("c", SsaTypeTable::I64),
+        ],
+        SsaTypeTable::I64,
+        true,
+    );
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    let ap = f.alloca(entry, va_buf, 8);
+    f.va_ctl(entry, VaOp::Start, ap, None);
+
+    let sem = f.va_arg(entry, ap, semun_ty);
+    let sem_slot = f.alloca(entry, semun_ty, 8);
+    f.emit(
+        entry,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Store {
+            ptr: sem_slot,
+            val: sem,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let sem_f0_p = f.emit(
+        entry,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Gep {
+            base: sem_slot,
+            base_ty: semun_ty,
+            indices: vec![GepIndex::Field(0)],
+        },
+    );
+    let sem_v = f.emit(
+        entry,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::Load {
+            ptr: sem_f0_p,
+            ty: SsaTypeTable::I64,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+
+    let load_field = |f: &mut utiny_ir::ssa::FuncBuilder, val, ty, idx| {
+        let slot = f.alloca(entry, ty, 8);
+        f.emit(
+            entry,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Store {
+                ptr: slot,
+                val,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let fp = f.emit(
+            entry,
+            SsaTypeTable::PTR,
+            utiny_ir::ssa::Inst::Gep {
+                base: slot,
+                base_ty: ty,
+                indices: vec![GepIndex::Field(idx)],
+            },
+        );
+        f.emit(
+            entry,
+            SsaTypeTable::I64,
+            utiny_ir::ssa::Inst::Load {
+                ptr: fp,
+                ty: SsaTypeTable::I64,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        )
+    };
+
+    let p_reg = f.va_arg(entry, ap, pair_ty);
+    let pr0 = load_field(&mut f, p_reg, pair_ty, 0);
+    let pr1 = load_field(&mut f, p_reg, pair_ty, 1);
+
+    let p_ovf = f.va_arg(entry, ap, pair_ty);
+    let po0 = load_field(&mut f, p_ovf, pair_ty, 0);
+    let po1 = load_field(&mut f, p_ovf, pair_ty, 1);
+
+    let big = f.va_arg(entry, ap, big_ty);
+    let b0 = load_field(&mut f, big, big_ty, 0);
+    let b1 = load_field(&mut f, big, big_ty, 1);
+    let b2 = load_field(&mut f, big, big_ty, 2);
+    f.va_ctl(entry, VaOp::End, ap, None);
+
+    // Weighted checksum so any field mixup fails loudly.
+    let add = |f: &mut utiny_ir::ssa::FuncBuilder, l, r| {
+        f.emit(
+            entry,
+            SsaTypeTable::I64,
+            utiny_ir::ssa::Inst::BinOp {
+                op: BinOp::Add,
+                lhs: l,
+                rhs: r,
+            },
+        )
+    };
+    let s1 = add(&mut f, sem_v, pr0);
+    let s2 = add(&mut f, s1, pr1);
+    let s3 = add(&mut f, s2, po0);
+    let s4 = add(&mut f, s3, po1);
+    let s5 = add(&mut f, s4, b0);
+    let s6 = add(&mut f, s5, b1);
+    let s7 = add(&mut f, s6, b2);
+    f.terminate(entry, Term::Ret(Some(s7)));
+    b.finish_function(f);
+
+    // Second function crossing gp_offset == 40 boundary (4 fixed args: gp_offset = 32,
+    // then 8B semun -> gp_offset = 40, then 16B Pair16 MUST go to overflow_arg_area!).
+    let mut f2 = b.begin_function(
+        "read_boundary",
+        Linkage::External,
+        CallingConv::C,
+        vec![
+            ("a", SsaTypeTable::I64),
+            ("b", SsaTypeTable::I64),
+            ("c", SsaTypeTable::I64),
+            ("d", SsaTypeTable::I64),
+        ],
+        SsaTypeTable::I64,
+        true,
+    );
+    let e2 = f2.new_block("entry");
+    f2.set_entry(e2);
+    let ap2 = f2.alloca(e2, va_buf, 8);
+    f2.va_ctl(e2, VaOp::Start, ap2, None);
+    let s2_val = f2.va_arg(e2, ap2, semun_ty);
+    let p2_val = f2.va_arg(e2, ap2, pair_ty);
+    let b2_val = f2.va_arg(e2, ap2, big_ty);
+    f2.va_ctl(e2, VaOp::End, ap2, None);
+    let ld2 = |f2: &mut utiny_ir::ssa::FuncBuilder, val, ty, idx| {
+        let slot = f2.alloca(e2, ty, 8);
+        f2.emit(
+            e2,
+            SsaTypeTable::VOID,
+            utiny_ir::ssa::Inst::Store {
+                ptr: slot,
+                val,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let fp = f2.emit(
+            e2,
+            SsaTypeTable::PTR,
+            utiny_ir::ssa::Inst::Gep {
+                base: slot,
+                base_ty: ty,
+                indices: vec![GepIndex::Field(idx)],
+            },
+        );
+        f2.emit(
+            e2,
+            SsaTypeTable::I64,
+            utiny_ir::ssa::Inst::Load {
+                ptr: fp,
+                ty: SsaTypeTable::I64,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        )
+    };
+    let x0 = ld2(&mut f2, s2_val, semun_ty, 0);
+    let y0 = ld2(&mut f2, p2_val, pair_ty, 0);
+    let y1 = ld2(&mut f2, p2_val, pair_ty, 1);
+    let z0 = ld2(&mut f2, b2_val, big_ty, 0);
+    let z1 = ld2(&mut f2, b2_val, big_ty, 1);
+    let z2 = ld2(&mut f2, b2_val, big_ty, 2);
+    let add2 = |f2: &mut utiny_ir::ssa::FuncBuilder, l, r| {
+        f2.emit(
+            e2,
+            SsaTypeTable::I64,
+            utiny_ir::ssa::Inst::BinOp {
+                op: BinOp::Add,
+                lhs: l,
+                rhs: r,
+            },
+        )
+    };
+    let t1 = add2(&mut f2, x0, y0);
+    let t2 = add2(&mut f2, t1, y1);
+    let t3 = add2(&mut f2, t2, z0);
+    let t4 = add2(&mut f2, t3, z1);
+    let t5 = add2(&mut f2, t4, z2);
+    f2.terminate(e2, Term::Ret(Some(t5)));
+    b.finish_function(f2);
+
+    let verified = verify_ssa(b.finish()).expect("va_arg agg module verifies");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit va_arg agg LLVM IR");
+    assert!(
+        !emitted.llvm_ir.lines().any(|l| {
+            l.contains("va_arg ptr ")
+                && (l.contains(", %") || l.contains(", {") || l.contains(", ["))
+        }),
+        "aggregate va_arg must never emit `va_arg ptr <agg>`:\n{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted.llvm_ir.contains("@__utiny_va_arg_x86_64_agg16"),
+        "9..=16B aggregate va_arg must emit SysV64 helper:\n{}",
+        emitted.llvm_ir
+    );
+
+    let tc = host_toolchain(X86_64);
+    let obj = tmp.path("va_agg.o");
+    tc.build_module(
+        &LlvmSsaEmitter,
+        &verified,
+        EmitKind::Object,
+        &obj,
+        &EmitOpts::default(),
+        &LinkOpts::default(),
+    )
+    .expect("compile va_agg.o");
+
+    let driver_c = tmp.path("driver.c");
+    fs::write(
+        &driver_c,
+        r#"
+#include <stdint.h>
+union semun { int val; void *buf; unsigned short *array; };
+struct Pair16 { long a; long b; };
+struct Big24 { long a; long b; long c; };
+extern long read_aggs(long a, long b, long c, ...);
+extern long read_boundary(long a, long b, long c, long d, ...);
+int main(void) {
+    union semun s = { .val = 100 };
+    struct Pair16 p1 = { 200, 300 };
+    struct Pair16 p2 = { 400, 500 };
+    struct Big24 big = { 600, 700, 800 };
+    long r1 = read_aggs(1, 2, 3, s, p1, p2, big);
+    if (r1 != 3600) return 1;
+    long r2 = read_boundary(1, 2, 3, 4, s, p2, big);
+    if (r2 != 3100) return 2;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = tmp.path("va_agg_exe");
+    let status = Command::new("clang")
+        .args([
+            driver_c.to_str().unwrap(),
+            obj.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .status()
+        .expect("link va_agg_exe");
+    assert!(status.success(), "clang link failed for va_agg_exe");
+    assert_eq!(
+        Command::new(&exe).status().expect("run va_agg_exe").code(),
+        Some(0),
+        "va_arg aggregate runtime values must match SysV64 ABI"
+    );
+}

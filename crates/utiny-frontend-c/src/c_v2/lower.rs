@@ -1012,6 +1012,7 @@ impl<'a> ModuleLowerer<'a> {
                     .unwrap_or_else(|| self.compute_global_array_len(items, elem));
                 let elem_ssa = self.lower_value_type(elem);
                 let mut slots: Vec<GlobalInit> = vec![GlobalInit::ZeroInit; n];
+                let mut slot_tys: Vec<SsaTypeId> = vec![elem_ssa; n];
                 let mut cursor = 0usize;
                 let mut i = 0usize;
                 while i < items.len() {
@@ -1019,14 +1020,16 @@ impl<'a> ModuleLowerer<'a> {
                     if !item.designators.is_empty() {
                         let (start, end) = self.eval_array_designator_range(item, cursor, n);
                         let end_excl = end.saturating_add(1).min(n);
-                        for slot in slots.iter_mut().take(end_excl).skip(start) {
-                            self.apply_global_designators(
-                                slot,
+                        for k in start..end_excl {
+                            if let Some(updated_ty) = self.apply_global_designators(
+                                &mut slots[k],
                                 elem,
                                 elem_ssa,
                                 &item.designators[1..],
                                 &item.init,
-                            );
+                            ) {
+                                slot_tys[k] = updated_ty;
+                            }
                         }
                         cursor = end.saturating_add(1);
                         i += 1;
@@ -1035,42 +1038,22 @@ impl<'a> ModuleLowerer<'a> {
                             self.checked.types.get(elem).kind,
                             CTypeKind::Array { .. } | CTypeKind::Record(_)
                         );
-                        if elem_is_agg && matches!(&item.init, Initializer::Expr(_)) {
-                            slots[cursor] =
-                                self.lower_global_init_from_slice(elem, elem_ssa, items, &mut i);
+                        let (st, si) = if elem_is_agg && matches!(&item.init, Initializer::Expr(_))
+                        {
+                            self.lower_global_init_from_slice(elem, elem_ssa, items, &mut i)
                         } else {
-                            slots[cursor] = self.lower_global_init(elem, elem_ssa, &item.init).1;
+                            let res = self.lower_global_init(elem, elem_ssa, &item.init);
                             i += 1;
-                        }
+                            res
+                        };
+                        slot_tys[cursor] = st;
+                        slots[cursor] = si;
                         cursor += 1;
                     } else {
                         i += 1;
                     }
                 }
-                // Check if Bytes is possible for `[N x i8]`.
-                if elem_ssa == SsaTypeTable::I8
-                    && slots
-                        .iter()
-                        .all(|s| matches!(s, GlobalInit::ZeroInit | GlobalInit::Int { .. }))
-                {
-                    let bytes: Vec<u8> = slots
-                        .into_iter()
-                        .map(|s| match s {
-                            GlobalInit::Int { value, .. } => (value & 0xff) as u8,
-                            _ => 0,
-                        })
-                        .collect();
-                    let ty = self.intern_type(SsaType::Array {
-                        elem: SsaTypeTable::I8,
-                        len: bytes.len() as u64,
-                    });
-                    return (ty, GlobalInit::Bytes(bytes));
-                }
-                let ty = self.intern_type(SsaType::Array {
-                    elem: elem_ssa,
-                    len: slots.len() as u64,
-                });
-                (ty, GlobalInit::Aggregate(slots))
+                self.finalize_global_array_slots(elem, elem_ssa, slot_tys, slots)
             }
             (CTypeKind::Record(rid), Initializer::List(items, _)) => {
                 let rec = self.checked.types.record(rid).clone();
@@ -1078,6 +1061,7 @@ impl<'a> ModuleLowerer<'a> {
                     if fields.len() == rec.fields.len() {
                         let mut slot_inits: Vec<GlobalInit> =
                             vec![GlobalInit::ZeroInit; fields.len()];
+                        let mut slot_tys: Vec<SsaTypeId> = fields.clone();
                         let mut cursor = 0usize;
                         let mut i = 0usize;
                         while i < items.len() {
@@ -1090,13 +1074,15 @@ impl<'a> ModuleLowerer<'a> {
                                 {
                                     let fc_ty = rec.fields[pos].ty;
                                     let fs_ty = fields[pos];
-                                    self.apply_global_designators(
+                                    if let Some(updated_ty) = self.apply_global_designators(
                                         &mut slot_inits[pos],
                                         fc_ty,
                                         fs_ty,
                                         &item.designators[1..],
                                         &item.init,
-                                    );
+                                    ) {
+                                        slot_tys[pos] = updated_ty;
+                                    }
                                     cursor = pos + 1;
                                     i += 1;
                                     continue;
@@ -1109,20 +1095,25 @@ impl<'a> ModuleLowerer<'a> {
                                     self.checked.types.get(fc_ty).kind,
                                     CTypeKind::Array { .. } | CTypeKind::Record(_)
                                 );
-                                if f_is_agg && matches!(&item.init, Initializer::Expr(_)) {
-                                    slot_inits[cursor] = self
-                                        .lower_global_init_from_slice(fc_ty, fs_ty, items, &mut i);
+                                let (ft, fi) = if f_is_agg
+                                    && matches!(&item.init, Initializer::Expr(_))
+                                {
+                                    self.lower_global_init_from_slice(fc_ty, fs_ty, items, &mut i)
                                 } else {
-                                    slot_inits[cursor] =
-                                        self.lower_global_init(fc_ty, fs_ty, &item.init).1;
+                                    let res = self.lower_global_init(fc_ty, fs_ty, &item.init);
                                     i += 1;
-                                }
+                                    res
+                                };
+                                slot_tys[cursor] = ft;
+                                slot_inits[cursor] = fi;
                             } else {
                                 i += 1;
                             }
                             cursor += 1;
                         }
-                        return (ssa_ty, GlobalInit::Aggregate(slot_inits));
+                        return self.finalize_global_record_slots(
+                            &rec, ssa_ty, &fields, slot_tys, slot_inits,
+                        );
                     }
                 }
                 // P0 #11: fallback byte buffer for unions/bitfields/packed records WITH pointer reloc tracking.
@@ -1188,6 +1179,141 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn finalize_global_array_slots(
+        &mut self,
+        elem: CTypeId,
+        elem_ssa: SsaTypeId,
+        mut slot_tys: Vec<SsaTypeId>,
+        slots: Vec<GlobalInit>,
+    ) -> (SsaTypeId, GlobalInit) {
+        if elem_ssa == SsaTypeTable::I8
+            && slot_tys.iter().all(|&t| t == elem_ssa)
+            && slots
+                .iter()
+                .all(|s| matches!(s, GlobalInit::ZeroInit | GlobalInit::Int { .. }))
+        {
+            let bytes: Vec<u8> = slots
+                .into_iter()
+                .map(|s| match s {
+                    GlobalInit::Int { value, .. } => (value & 0xff) as u8,
+                    _ => 0,
+                })
+                .collect();
+            let ty = self.intern_type(SsaType::Array {
+                elem: SsaTypeTable::I8,
+                len: bytes.len() as u64,
+            });
+            return (ty, GlobalInit::Bytes(bytes));
+        }
+        if slot_tys.iter().all(|&t| t == elem_ssa) {
+            let ty = self.intern_type(SsaType::Array {
+                elem: elem_ssa,
+                len: slots.len() as u64,
+            });
+            return (ty, GlobalInit::Aggregate(slots));
+        }
+        let mut non_zero_ty: Option<SsaTypeId> = None;
+        let mut uniform_non_zero = true;
+        for (&st, si) in slot_tys.iter().zip(slots.iter()) {
+            if !matches!(si, GlobalInit::ZeroInit) {
+                match non_zero_ty {
+                    None => non_zero_ty = Some(st),
+                    Some(prev) if prev != st => {
+                        uniform_non_zero = false;
+                        break;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let elem_sz = self.c_sizeof(elem);
+        if uniform_non_zero {
+            if let Some(eff_ty) = non_zero_ty {
+                if self.type_cache.size_of(&self.config.target, eff_ty) == Some(elem_sz) {
+                    let ty = self.intern_type(SsaType::Array {
+                        elem: eff_ty,
+                        len: slots.len() as u64,
+                    });
+                    return (ty, GlobalInit::Aggregate(slots));
+                }
+            }
+        }
+        for (st, si) in slot_tys.iter_mut().zip(slots.iter()) {
+            if matches!(si, GlobalInit::ZeroInit) {
+                *st = self.intern_type(SsaType::Array {
+                    elem: SsaTypeTable::I8,
+                    len: elem_sz,
+                });
+            }
+        }
+        let ty = self.intern_type(SsaType::Struct {
+            name: None,
+            fields: slot_tys,
+            packed: true,
+        });
+        (ty, GlobalInit::Aggregate(slots))
+    }
+
+    fn finalize_global_record_slots(
+        &mut self,
+        rec: &crate::c_v2::types::RecordInfo,
+        ssa_ty: SsaTypeId,
+        orig_fields: &[SsaTypeId],
+        slot_tys: Vec<SsaTypeId>,
+        slot_inits: Vec<GlobalInit>,
+    ) -> (SsaTypeId, GlobalInit) {
+        if slot_tys == orig_fields {
+            return (ssa_ty, GlobalInit::Aggregate(slot_inits));
+        }
+        let mut packed_fields = Vec::new();
+        let mut packed_inits = Vec::new();
+        let mut cur_off = 0usize;
+        for (pos, (ft, fi)) in slot_tys.into_iter().zip(slot_inits).enumerate() {
+            let foff = rec.fields[pos].byte_offset as usize;
+            if foff > cur_off {
+                let pad_ty = self.intern_type(SsaType::Array {
+                    elem: SsaTypeTable::I8,
+                    len: (foff - cur_off) as u64,
+                });
+                packed_fields.push(pad_ty);
+                packed_inits.push(GlobalInit::ZeroInit);
+                cur_off = foff;
+            }
+            let f_sz = self
+                .type_cache
+                .size_of(&self.config.target, ft)
+                .unwrap_or_else(|| self.c_sizeof(rec.fields[pos].ty));
+            let eff_ft = if matches!(fi, GlobalInit::ZeroInit)
+                && self.type_cache.size_of(&self.config.target, ft) != Some(f_sz)
+            {
+                self.intern_type(SsaType::Array {
+                    elem: SsaTypeTable::I8,
+                    len: f_sz,
+                })
+            } else {
+                ft
+            };
+            packed_fields.push(eff_ft);
+            packed_inits.push(fi);
+            cur_off += f_sz as usize;
+        }
+        let total_sz = rec.size as usize;
+        if cur_off < total_sz {
+            let pad_ty = self.intern_type(SsaType::Array {
+                elem: SsaTypeTable::I8,
+                len: (total_sz - cur_off) as u64,
+            });
+            packed_fields.push(pad_ty);
+            packed_inits.push(GlobalInit::ZeroInit);
+        }
+        let packed_ty = self.intern_type(SsaType::Struct {
+            name: None,
+            fields: packed_fields,
+            packed: true,
+        });
+        (packed_ty, GlobalInit::Aggregate(packed_inits))
+    }
+
     fn apply_global_designators(
         &mut self,
         slot: &mut GlobalInit,
@@ -1195,10 +1321,11 @@ impl<'a> ModuleLowerer<'a> {
         ssa_ty: SsaTypeId,
         desigs: &[Designator],
         init: &Initializer,
-    ) {
+    ) -> Option<SsaTypeId> {
         let Some((first, rest)) = desigs.split_first() else {
-            *slot = self.lower_global_init(c_ty, ssa_ty, init).1;
-            return;
+            let (eff_ty, gi) = self.lower_global_init(c_ty, ssa_ty, init);
+            *slot = gi;
+            return Some(eff_ty);
         };
         match (self.checked.types.get(c_ty).kind.clone(), first) {
             (CTypeKind::Array { elem, len }, Designator::Index(idx_e, _)) => {
@@ -1215,8 +1342,10 @@ impl<'a> ModuleLowerer<'a> {
                     if idx >= items.len() {
                         items.resize(idx + 1, GlobalInit::ZeroInit);
                     }
-                    self.apply_global_designators(&mut items[idx], elem, elem_ssa, rest, init);
+                    let _ =
+                        self.apply_global_designators(&mut items[idx], elem, elem_ssa, rest, init);
                 }
+                None
             }
             (CTypeKind::Array { elem, len }, Designator::IndexRange(lo_e, hi_e, _)) => {
                 let lo = self
@@ -1236,10 +1365,11 @@ impl<'a> ModuleLowerer<'a> {
                     let end = hi.min(items.len().saturating_sub(1));
                     if lo <= end {
                         for item in &mut items[lo..=end] {
-                            self.apply_global_designators(item, elem, elem_ssa, rest, init);
+                            let _ = self.apply_global_designators(item, elem, elem_ssa, rest, init);
                         }
                     }
                 }
+                None
             }
             (CTypeKind::Record(rid), Designator::Field(fname, _)) => {
                 let rec = self.checked.types.record(rid).clone();
@@ -1261,7 +1391,7 @@ impl<'a> ModuleLowerer<'a> {
                             if let GlobalInit::Aggregate(items) = slot {
                                 let fc_ty = rec.fields[pos].ty;
                                 let fs_ty = fields[pos];
-                                self.apply_global_designators(
+                                let _ = self.apply_global_designators(
                                     &mut items[pos],
                                     fc_ty,
                                     fs_ty,
@@ -1269,14 +1399,18 @@ impl<'a> ModuleLowerer<'a> {
                                     init,
                                 );
                             }
-                            return;
+                            return None;
                         }
                     }
                 }
-                *slot = self.lower_global_init(c_ty, ssa_ty, init).1;
+                let (eff_ty, gi) = self.lower_global_init(c_ty, ssa_ty, init);
+                *slot = gi;
+                Some(eff_ty)
             }
             _ => {
-                *slot = self.lower_global_init(c_ty, ssa_ty, init).1;
+                let (eff_ty, gi) = self.lower_global_init(c_ty, ssa_ty, init);
+                *slot = gi;
+                Some(eff_ty)
             }
         }
     }
@@ -1287,9 +1421,9 @@ impl<'a> ModuleLowerer<'a> {
         ssa_ty: SsaTypeId,
         items: &[InitItem],
         idx: &mut usize,
-    ) -> GlobalInit {
+    ) -> (SsaTypeId, GlobalInit) {
         if *idx >= items.len() {
-            return GlobalInit::ZeroInit;
+            return (ssa_ty, GlobalInit::ZeroInit);
         }
         let kind = self.checked.types.get(c_ty).kind.clone();
         match kind {
@@ -1306,9 +1440,9 @@ impl<'a> ModuleLowerer<'a> {
                             | CTypeKind::Int
                             | CTypeKind::UInt
                     ) {
-                        let (_, gi) = self.lower_global_string_init(elem, len, str_e);
+                        let res = self.lower_global_string_init(elem, len, str_e);
                         *idx += 1;
-                        return gi;
+                        return res;
                     }
                 }
                 let n = len.unwrap_or(0) as usize;
@@ -1318,24 +1452,30 @@ impl<'a> ModuleLowerer<'a> {
                     CTypeKind::Array { .. } | CTypeKind::Record(_)
                 );
                 let mut slots = vec![GlobalInit::ZeroInit; n];
-                for slot in &mut slots {
+                let mut slot_tys = vec![elem_ssa; n];
+                for k in 0..n {
                     if *idx >= items.len() || !items[*idx].designators.is_empty() {
                         break;
                     }
-                    if elem_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
-                        *slot = self.lower_global_init_from_slice(elem, elem_ssa, items, idx);
-                    } else {
-                        *slot = self.lower_global_init(elem, elem_ssa, &items[*idx].init).1;
-                        *idx += 1;
-                    }
+                    let (st, si) =
+                        if elem_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
+                            self.lower_global_init_from_slice(elem, elem_ssa, items, idx)
+                        } else {
+                            let res = self.lower_global_init(elem, elem_ssa, &items[*idx].init);
+                            *idx += 1;
+                            res
+                        };
+                    slot_tys[k] = st;
+                    slots[k] = si;
                 }
-                GlobalInit::Aggregate(slots)
+                self.finalize_global_array_slots(elem, elem_ssa, slot_tys, slots)
             }
             CTypeKind::Record(rid) => {
                 let rec = self.checked.types.record(rid).clone();
                 if let Some(SsaType::Struct { fields, .. }) = self.type_cache.get(ssa_ty).cloned() {
                     if fields.len() == rec.fields.len() {
                         let mut slots = vec![GlobalInit::ZeroInit; fields.len()];
+                        let mut slot_tys = fields.clone();
                         for (pos, f) in rec.fields.iter().enumerate() {
                             if *idx >= items.len() || !items[*idx].designators.is_empty() {
                                 break;
@@ -1345,26 +1485,30 @@ impl<'a> ModuleLowerer<'a> {
                                 self.checked.types.get(f.ty).kind,
                                 CTypeKind::Array { .. } | CTypeKind::Record(_)
                             );
-                            if f_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
-                                slots[pos] =
-                                    self.lower_global_init_from_slice(f.ty, fs_ty, items, idx);
+                            let (ft, fi) = if f_is_agg
+                                && matches!(&items[*idx].init, Initializer::Expr(_))
+                            {
+                                self.lower_global_init_from_slice(f.ty, fs_ty, items, idx)
                             } else {
-                                slots[pos] =
-                                    self.lower_global_init(f.ty, fs_ty, &items[*idx].init).1;
+                                let res = self.lower_global_init(f.ty, fs_ty, &items[*idx].init);
                                 *idx += 1;
-                            }
+                                res
+                            };
+                            slot_tys[pos] = ft;
+                            slots[pos] = fi;
                         }
-                        return GlobalInit::Aggregate(slots);
+                        return self
+                            .finalize_global_record_slots(&rec, ssa_ty, &fields, slot_tys, slots);
                     }
                 }
-                let gi = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init).1;
+                let res = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init);
                 *idx += 1;
-                gi
+                res
             }
             _ => {
-                let gi = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init).1;
+                let res = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init);
                 *idx += 1;
-                gi
+                res
             }
         }
     }
@@ -1430,9 +1574,11 @@ impl<'a> ModuleLowerer<'a> {
                         }
                     }
                 } else if let (CTypeKind::Record(sub_rid), Initializer::List(sub_items, _)) =
-                    (f_kind, &item.init)
+                    (f_kind.clone(), &item.init)
                 {
                     self.fill_global_record_bytes(sub_rid, off, sub_items, buf, relocs);
+                } else if let CTypeKind::Array { elem, len } = f_kind {
+                    self.fill_global_array_bytes(elem, len, off, &item.init, buf, relocs);
                 } else if let Initializer::Expr(e) = &item.init {
                     if let Some(cv) = self.eval_const_expr(e) {
                         let sz = self.c_sizeof(f.ty) as usize;
@@ -1450,6 +1596,115 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
             cursor += 1;
+        }
+    }
+
+    fn fill_global_array_bytes(
+        &mut self,
+        elem: CTypeId,
+        len: Option<u64>,
+        base_off: usize,
+        init: &Initializer,
+        buf: &mut [u8],
+        relocs: &mut BTreeMap<usize, GlobalInit>,
+    ) {
+        let big_endian = self.config.target.endianness == "big";
+        let ptr_w = usize::from(self.config.target.pointer_width).max(4);
+        let elem_sz = self.c_sizeof(elem) as usize;
+        if elem_sz == 0 {
+            return;
+        }
+        let elem_kind = self.checked.types.get(elem).kind.clone();
+        if matches!(
+            elem_kind,
+            CTypeKind::Char
+                | CTypeKind::SChar
+                | CTypeKind::UChar
+                | CTypeKind::Short
+                | CTypeKind::UShort
+                | CTypeKind::Int
+                | CTypeKind::UInt
+        ) {
+            if let Some(str_e) = Self::try_unwrap_global_str_init(init) {
+                if let ExprKind::Str(parts) = &str_e.kind {
+                    let (bytes, prefix) = concat_string_lits(parts);
+                    let encoded =
+                        encode_c_string_bytes(&bytes, prefix, &self.checked.types, big_endian);
+                    let max_bytes = len
+                        .map(|l| (l as usize).saturating_mul(elem_sz))
+                        .unwrap_or_else(|| buf.len().saturating_sub(base_off));
+                    let end = (base_off + max_bytes).min(buf.len());
+                    relocs.retain(|&roff, _| roff + ptr_w <= base_off || end <= roff);
+                    let copy_len = encoded.len().min(end.saturating_sub(base_off));
+                    buf[base_off..base_off + copy_len].copy_from_slice(&encoded[..copy_len]);
+                    return;
+                }
+            }
+        }
+        let Initializer::List(items, _) = init else {
+            return;
+        };
+        let n = len
+            .map(|l| l as usize)
+            .unwrap_or_else(|| self.compute_global_array_len(items, elem));
+        let mut cursor = 0usize;
+        for item in items {
+            let (start, end) = if !item.designators.is_empty() {
+                self.eval_array_designator_range(item, cursor, n)
+            } else {
+                (cursor, cursor)
+            };
+            let end_excl = end.saturating_add(1).min(n);
+            for k in start..end_excl {
+                let off = base_off + k * elem_sz;
+                if off >= buf.len() {
+                    break;
+                }
+                match (&elem_kind, &item.init) {
+                    (CTypeKind::Record(sub_rid), Initializer::List(sub_items, _)) => {
+                        self.fill_global_record_bytes(*sub_rid, off, sub_items, buf, relocs);
+                    }
+                    (CTypeKind::Array { elem: se, len: sl }, sub_init) => {
+                        self.fill_global_array_bytes(*se, *sl, off, sub_init, buf, relocs);
+                    }
+                    (CTypeKind::Ptr(_), Initializer::Expr(e)) => {
+                        let gi = self.lower_global_ptr_init(e);
+                        relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
+                        if matches!(
+                            gi,
+                            GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
+                        ) {
+                            relocs.insert(off, gi);
+                        } else if let Some(cv) = self.eval_const_expr(e) {
+                            write_scalar_const_bytes(
+                                buf,
+                                off,
+                                ptr_w,
+                                elem,
+                                cv,
+                                &self.checked.types,
+                                big_endian,
+                            );
+                        }
+                    }
+                    (_, Initializer::Expr(e)) => {
+                        if let Some(cv) = self.eval_const_expr(e) {
+                            relocs.retain(|&roff, _| roff + ptr_w <= off || off + elem_sz <= roff);
+                            write_scalar_const_bytes(
+                                buf,
+                                off,
+                                elem_sz,
+                                elem,
+                                cv,
+                                &self.checked.types,
+                                big_endian,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            cursor = end.saturating_add(1);
         }
     }
 
@@ -8511,7 +8766,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             constraints.push(format!("~{{{clob}}}"));
         }
 
-        let template = translate_gcc_asm_template(raw_template, &gcc_to_llvm, &name_to_llvm);
+        let is_basic_asm = asm.outputs.is_empty()
+            && asm.inputs.is_empty()
+            && asm.clobbers.is_empty()
+            && !asm.is_goto
+            && asm.goto_labels.is_empty();
+        let template = if is_basic_asm {
+            raw_template.replace('$', "$$")
+        } else {
+            translate_gcc_asm_template(raw_template, &gcc_to_llvm, &name_to_llvm)
+        };
 
         let payload = InlineAsmPayload {
             template,
@@ -9406,8 +9670,9 @@ fn is_pure_mem_constraint(constraint: &str) -> bool {
     saw_mem && !saw_other
 }
 
-/// Translates GCC x86_64 single-letter fixed register constraints to LLVM `{reg}` syntax
-/// while preserving prefix modifiers (`=`, `+`, `&`, `%`, `*`, `#`, `?`, `!`).
+/// Translates GCC x86_64 fixed register constraints to LLVM `{reg}` syntax
+/// while preserving prefix modifiers (`=`, `+`, `&`, `%`, `*`, `#`, `?`, `!`),
+/// `{...}` register specs, and 2-char `Y*`/`W*`/`C*`/`k*`/`e*` x86 constraints.
 fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
     if arch != "x86_64" {
         return constraint.to_owned();
@@ -9420,22 +9685,38 @@ fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
             .take_while(|b| matches!(b, b'=' | b'+' | b'&' | b'%' | b'*' | b'#' | b'?' | b'!'))
             .count();
         let (prefix, body) = trimmed.split_at(prefix_len);
-        let mapped = match body {
-            "a" => "{ax}",
-            "b" => "{bx}",
-            "c" => "{cx}",
-            "d" => "{dx}",
-            "S" => "{si}",
-            "D" => "{di}",
-            "t" => "{st}",
-            "u" => "{st(1)}",
-            _ => body,
-        };
-        if mapped == body {
-            parts.push(trimmed.to_owned());
-        } else {
-            parts.push(format!("{prefix}{mapped}"));
+        let mut out = String::with_capacity(trimmed.len() + 8);
+        out.push_str(prefix);
+        let mut chars = body.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '{' => {
+                    out.push('{');
+                    for inner in chars.by_ref() {
+                        out.push(inner);
+                        if inner == '}' {
+                            break;
+                        }
+                    }
+                }
+                'Y' | 'W' | 'C' | 'k' | 'e' => {
+                    out.push(ch);
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                'a' => out.push_str("{ax}"),
+                'b' => out.push_str("{bx}"),
+                'c' => out.push_str("{cx}"),
+                'd' => out.push_str("{dx}"),
+                'S' => out.push_str("{si}"),
+                'D' => out.push_str("{di}"),
+                't' => out.push_str("{st}"),
+                'u' => out.push_str("{st(1)}"),
+                other => out.push(other),
+            }
         }
+        parts.push(out);
     }
     parts.join(",")
 }
@@ -9461,9 +9742,10 @@ enum TiedRef {
 
 /// Translates GCC inline asm template escapes to LLVM inline asm syntax.
 ///
-/// Handles `%%reg` -> `%reg`, `%=` -> `${:uid}`, `%[name]` -> `$<idx>`,
-/// `%lN` / `%l[name]` -> `${<idx>:l}`, `%<mod>N` / `%<mod>[name]` -> `${<idx>:<mod>}`,
-/// and `%N` -> `$<idx>`.
+/// Escapes literal `$` -> `$$`, handles `%%reg` -> `%reg`, `%=` -> `${:uid}`,
+/// `%{` / `%}` / `%|` -> literal `{` / `}` / `|`, dialect `{a|b}` -> `$(a$|b$)`,
+/// `%[name]` -> `$<idx>`, `%lN` / `%l[name]` -> `${<idx>:l}`,
+/// `%<mod>N` / `%<mod>[name]` -> `${<idx>:<mod>}`, and `%N` -> `$<idx>`.
 fn translate_gcc_asm_template(
     template: &str,
     gcc_to_llvm: &[usize],
@@ -9471,8 +9753,31 @@ fn translate_gcc_asm_template(
 ) -> String {
     let bytes = template.as_bytes();
     let mut out = String::with_capacity(template.len() + 16);
+    let mut dialect_depth = 0usize;
     let mut i = 0;
     while i < bytes.len() {
+        if bytes[i] == b'$' {
+            out.push_str("$$");
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'{' {
+            dialect_depth += 1;
+            out.push_str("$(");
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'|' && dialect_depth > 0 {
+            out.push_str("$|");
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'}' && dialect_depth > 0 {
+            dialect_depth -= 1;
+            out.push_str("$)");
+            i += 1;
+            continue;
+        }
         if bytes[i] != b'%' || i + 1 >= bytes.len() {
             out.push(bytes[i] as char);
             i += 1;
@@ -9486,6 +9791,11 @@ fn translate_gcc_asm_template(
         }
         if next == b'=' {
             out.push_str("${:uid}");
+            i += 2;
+            continue;
+        }
+        if matches!(next, b'{' | b'}' | b'|') {
+            out.push(next as char);
             i += 2;
             continue;
         }

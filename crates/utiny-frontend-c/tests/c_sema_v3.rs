@@ -1495,10 +1495,17 @@ int bad_switch_arm(int k) {
     return out;
 }
 "#;
+    let r2_c11 = check_src(bad_switch, CStandard::C11);
+    assert!(
+        error_codes(&r2_c11).contains(&"E-CHECK-UNINIT-READ"),
+        "switch break arm missing init under C11 must emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r2_c11.diagnostics.items()
+    );
     let r2 = check_src(bad_switch, CStandard::Gnu11);
     assert!(
-        error_codes(&r2).contains(&"E-CHECK-UNINIT-READ"),
-        "switch break arm missing init must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        !error_codes(&r2).contains(&"E-CHECK-UNINIT-READ")
+            && warning_codes(&r2).contains(&"W-CHECK-MAYBE-UNINIT"),
+        "switch break arm missing init under Gnu11 must emit W-CHECK-MAYBE-UNINIT warning, got: {:#?}",
         r2.diagnostics.items()
     );
 
@@ -1514,10 +1521,17 @@ fail:
     return err;
 }
 "#;
+    let r3_c11 = check_src(bad_goto, CStandard::C11);
+    assert!(
+        error_codes(&r3_c11).contains(&"E-CHECK-UNINIT-READ"),
+        "goto path missing init under C11 must emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r3_c11.diagnostics.items()
+    );
     let r3 = check_src(bad_goto, CStandard::Gnu11);
     assert!(
-        error_codes(&r3).contains(&"E-CHECK-UNINIT-READ"),
-        "goto path missing init must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        !error_codes(&r3).contains(&"E-CHECK-UNINIT-READ")
+            && warning_codes(&r3).contains(&"W-CHECK-MAYBE-UNINIT"),
+        "goto path missing init under Gnu11 must emit W-CHECK-MAYBE-UNINIT warning, got: {:#?}",
         r3.diagnostics.items()
     );
 }
@@ -1635,10 +1649,17 @@ int bad_for_forever(int c) {
     return x;
 }
 "#;
+    let r1_c11 = check_src(bad_forever, CStandard::C11);
+    assert!(
+        error_codes(&r1_c11).contains(&"E-CHECK-UNINIT-READ"),
+        "for(;;) with uninit break path under C11 must emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r1_c11.diagnostics.items()
+    );
     let r1 = check_src(bad_forever, CStandard::Gnu11);
     assert!(
-        error_codes(&r1).contains(&"E-CHECK-UNINIT-READ"),
-        "for(;;) with uninit break path must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        !error_codes(&r1).contains(&"E-CHECK-UNINIT-READ")
+            && warning_codes(&r1).contains(&"W-CHECK-MAYBE-UNINIT"),
+        "for(;;) with uninit break path under Gnu11 must emit W-CHECK-MAYBE-UNINIT warning, got: {:#?}",
         r1.diagnostics.items()
     );
 
@@ -1658,10 +1679,17 @@ fail:
     unmap_buf(sq, maxlen);
 }
 "#;
+    let r2_c11 = check_src(bad_unguarded, CStandard::C11);
+    assert!(
+        error_codes(&r2_c11).contains(&"E-CHECK-UNINIT-READ"),
+        "unguarded read after goto fail under C11 must emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r2_c11.diagnostics.items()
+    );
     let r2 = check_src(bad_unguarded, CStandard::Gnu11);
     assert!(
-        error_codes(&r2).contains(&"E-CHECK-UNINIT-READ"),
-        "unguarded read after goto fail must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        !error_codes(&r2).contains(&"E-CHECK-UNINIT-READ")
+            && warning_codes(&r2).contains(&"W-CHECK-MAYBE-UNINIT"),
+        "unguarded read after goto fail under Gnu11 must emit W-CHECK-MAYBE-UNINIT warning, got: {:#?}",
         r2.diagnostics.items()
     );
 }
@@ -1883,9 +1911,19 @@ int f(int k) {
 
     let mut missed = Vec::new();
     for (label, src) in uninit_cases {
-        let res = check_src(src, CStandard::Gnu11);
-        if !error_codes(&res).contains(&"E-CHECK-UNINIT-READ") {
-            missed.push(format!("{label}: got {:?}", error_codes(&res)));
+        let c11 = check_src(src, CStandard::C11);
+        if !error_codes(&c11).contains(&"E-CHECK-UNINIT-READ") {
+            missed.push(format!("{label} (C11): got {:?}", error_codes(&c11)));
+        }
+        let gnu11 = check_src(src, CStandard::Gnu11);
+        if error_codes(&gnu11).contains(&"E-CHECK-UNINIT-READ")
+            || !warning_codes(&gnu11).contains(&"W-CHECK-MAYBE-UNINIT")
+        {
+            missed.push(format!(
+                "{label} (Gnu11): got errors={:?} warns={:?}",
+                error_codes(&gnu11),
+                warning_codes(&gnu11)
+            ));
         }
     }
 
@@ -1905,13 +1943,30 @@ int f(int k) {
     }
 }
 "#;
-    let cl_res = check_src(case_label_src, CStandard::Gnu11);
-    if !error_codes(&cl_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "P1#5 case followed by label: got {:?}",
-            error_codes(&cl_res)
-        ));
-    }
+    let check_maybe = |missed: &mut Vec<String>, label: &str, src: &str, check_c11: bool| {
+        if check_c11 {
+            let c11 = check_src(src, CStandard::C11);
+            if !error_codes(&c11).contains(&"E-CHECK-UNINIT-READ") {
+                missed.push(format!("{label} (C11): got {:?}", error_codes(&c11)));
+            }
+        }
+        let gnu11 = check_src(src, CStandard::Gnu11);
+        if error_codes(&gnu11).contains(&"E-CHECK-UNINIT-READ")
+            || !warning_codes(&gnu11).contains(&"W-CHECK-MAYBE-UNINIT")
+        {
+            missed.push(format!(
+                "{label} (Gnu11): got errors={:?} warns={:?}",
+                error_codes(&gnu11),
+                warning_codes(&gnu11)
+            ));
+        }
+    };
+    check_maybe(
+        &mut missed,
+        "P1#5 case followed by label",
+        case_label_src,
+        true,
+    );
 
     // P1#8: do-while with continue and do-while with goto escaping body.
     let do_continue = r#"
@@ -1965,13 +2020,12 @@ fail:
     return 0;
 }
 "#;
-    let dp_res = check_src(decl_postinc, CStandard::Gnu11);
-    if !error_codes(&dp_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "Residual P1 BlockItem::Decl sq++: got {:?}",
-            error_codes(&dp_res)
-        ));
-    }
+    check_maybe(
+        &mut missed,
+        "Residual P1 BlockItem::Decl sq++",
+        decl_postinc,
+        true,
+    );
 
     let decl_assign = r#"
 void use(unsigned long v);
@@ -1989,13 +2043,12 @@ fail:
     return 0;
 }
 "#;
-    let da_res = check_src(decl_assign, CStandard::Gnu11);
-    if !error_codes(&da_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "Residual P1 BlockItem::Decl (sq = 10): got {:?}",
-            error_codes(&da_res)
-        ));
-    }
+    check_maybe(
+        &mut missed,
+        "Residual P1 BlockItem::Decl (sq = 10)",
+        decl_assign,
+        true,
+    );
 
     let for_init_decl = r#"
 void use(unsigned long v);
@@ -2012,13 +2065,12 @@ fail:
     return 0;
 }
 "#;
-    let fd_res = check_src(for_init_decl, CStandard::Gnu11);
-    if !error_codes(&fd_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "Residual P1 ForInit::Decl (sq = 10): got {:?}",
-            error_codes(&fd_res)
-        ));
-    }
+    check_maybe(
+        &mut missed,
+        "Residual P1 ForInit::Decl (sq = 10)",
+        for_init_decl,
+        true,
+    );
 
     let stmts_expr_decl = r#"
 void use(unsigned long v);
@@ -2036,13 +2088,12 @@ fail:
     return 0;
 }
 "#;
-    let se_res = check_src(stmts_expr_decl, CStandard::Gnu11);
-    if !error_codes(&se_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "Residual P1 StmtExpr BlockItem::Decl (sq = 10): got {:?}",
-            error_codes(&se_res)
-        ));
-    }
+    check_maybe(
+        &mut missed,
+        "Residual P1 StmtExpr BlockItem::Decl (sq = 10)",
+        stmts_expr_decl,
+        false,
+    );
 
     let generic_assign = r#"
 void use(unsigned long v);
@@ -2060,13 +2111,12 @@ fail:
     return 0;
 }
 "#;
-    let ga_res = check_src(generic_assign, CStandard::Gnu11);
-    if !error_codes(&ga_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "Residual P2 _Generic (sq = 10): got {:?}",
-            error_codes(&ga_res)
-        ));
-    }
+    check_maybe(
+        &mut missed,
+        "Residual P2 _Generic (sq = 10)",
+        generic_assign,
+        true,
+    );
 
     let choose_assign = r#"
 void use(unsigned long v);
@@ -2084,13 +2134,12 @@ fail:
     return 0;
 }
 "#;
-    let ca_res = check_src(choose_assign, CStandard::Gnu11);
-    if !error_codes(&ca_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "Residual P2 __builtin_choose_expr (sq = 10): got {:?}",
-            error_codes(&ca_res)
-        ));
-    }
+    check_maybe(
+        &mut missed,
+        "Residual P2 __builtin_choose_expr (sq = 10)",
+        choose_assign,
+        true,
+    );
 
     let clit_assign = r#"
 void use(unsigned long v);
@@ -2108,13 +2157,12 @@ fail:
     return 0;
 }
 "#;
-    let cl_res = check_src(clit_assign, CStandard::Gnu11);
-    if !error_codes(&cl_res).contains(&"E-CHECK-UNINIT-READ") {
-        missed.push(format!(
-            "Residual P2 CompoundLiteral (sq = 10): got {:?}",
-            error_codes(&cl_res)
-        ));
-    }
+    check_maybe(
+        &mut missed,
+        "Residual P2 CompoundLiteral (sq = 10)",
+        clit_assign,
+        true,
+    );
 
     // Exercise stmt_exits_or_jumps for Stmt::DoWhile:
     // If then_jumps were falsely true, null_ptr_locals would take after_else_null ({p})
@@ -2324,4 +2372,287 @@ int f(struct Buf *d, union U *u) {
         "expected E-CHECK-ARRAY-BOUNDS on non-trailing m->data[2], got {:?}",
         error_codes(&non_trailing)
     );
+}
+
+#[test]
+fn test_v2_3a3_10_unnamed_typedef_array_and_func_params() {
+    let src = r#"
+typedef struct S { int x; } jb[1];
+typedef jb sjb;
+_Noreturn void siglongjmp(sjb, int);
+_Noreturn void siglongjmp(sjb buf, int ret) {
+    (void)buf;
+    (void)ret;
+    for (;;) {}
+}
+
+typedef void fn_t(int);
+void reg(fn_t);
+void reg(fn_t f) {
+    (void)f;
+}
+"#;
+    let _ = check_ok(src, CStandard::Gnu11);
+    let _ = check_ok(src, CStandard::C11);
+}
+
+#[test]
+fn test_v2_3a3_11_asm_write_only_mem_output_inits_bare_local() {
+    let ok_src = r#"
+long long fistpll_demo(double x) {
+    long long r;
+    __asm__("fistpll %0" : "=m"(r) : "t"(x) : "st");
+    return r;
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let uninit_ptr = check_src(
+        r#"
+void bad_ptr(double x) {
+    long long *p;
+    __asm__("fistpll %0" : "=m"(*p) : "t"(x) : "st");
+}
+"#,
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&uninit_ptr).contains(&"E-CHECK-UNINIT-READ"),
+        "\"=m\"(*p) with uninit p must still emit E-CHECK-UNINIT-READ, got {:?}",
+        error_codes(&uninit_ptr)
+    );
+
+    let rw_mem = check_src(
+        r#"
+long long bad_rw_mem(void) {
+    long long r;
+    __asm__("addq $1, %0" : "+m"(r));
+    return r;
+}
+"#,
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&rw_mem).contains(&"E-CHECK-UNINIT-READ"),
+        "\"+m\"(r) with uninit r must still emit E-CHECK-UNINIT-READ, got {:?}",
+        error_codes(&rw_mem)
+    );
+}
+
+#[test]
+fn test_v2_3a3_13_const_cond_dead_branch_and_goto_cfg_return() {
+    let ok_src = r#"
+enum { FALSE = 0, TRUE = 1, NY = 2 };
+extern void use_int(int x);
+extern int cond_fn(void);
+
+int dead_bounds_and_sizeof(void) {
+    int ty[2] = {1, 2};
+    int w = 0;
+    if (0) {
+        w += ty[2];
+    }
+    if (NY == 3) {
+        w += ty[2];
+    }
+    return w + (int)sizeof(ty[99]);
+}
+
+int short_circuit_dead_uninit(void) {
+    int flags;
+    if (0 && (flags & 1)) {
+        return flags;
+    }
+    return 0;
+}
+
+int short_circuit_always_return(int ucs) {
+    if (1 || ucs < 0x300) {
+        return 1;
+    }
+}
+
+int if_else_continue_init(int n, int a, int b) {
+    int total = 0;
+    for (int i = 0; i < n; i++) {
+        int x;
+        if (a) {
+            x = 1;
+        } else if (b) {
+            x = 2;
+        } else {
+            continue;
+        }
+        use_int(x);
+        total += x;
+    }
+    return total;
+}
+
+const char *while_enum_true_switch(const char *cp, int k) {
+    while (TRUE) {
+        switch (k) {
+        case 1:
+            k = cond_fn();
+            break;
+        default:
+            return cp;
+        }
+    }
+}
+
+int cyclic_goto_again(void) {
+again:
+    if (cond_fn()) {
+        return 1;
+    }
+    goto again;
+}
+
+int nested_cyclic_goto(int k) {
+start_over:
+    switch (k) {
+    case 0:
+        return 0;
+    default:
+        k = cond_fn();
+        goto start_over;
+    }
+}
+
+int process_sig_goto(int n) {
+process_sig_list:
+    if (n <= 0) {
+        return 0;
+    }
+    n--;
+    goto process_sig_list;
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    // Dead `if (0)` containing a label MUST still check the labeled body.
+    let dead_if_with_label = check_src(
+        r#"
+int f(int c) {
+    if (c) goto inside;
+    if (0) {
+    inside:
+        {
+            int a[2] = {0};
+            return a[5];
+        }
+    }
+    return 0;
+}
+"#,
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&dead_if_with_label).contains(&"E-CHECK-ARRAY-BOUNDS"),
+        "labeled body inside if(0) must still be checked, got {:?}",
+        error_codes(&dead_if_with_label)
+    );
+
+    // Genuine missing returns MUST still emit E-CHECK-MISSING-RETURN.
+    for (name, src) in [
+        (
+            "goto out",
+            "int f(int c) { if (c) goto out; return 1; out: ; }",
+        ),
+        (
+            "do-while continue",
+            "int f(int c) { do { if (c) continue; return 1; } while (0); }",
+        ),
+        (
+            "do-while goto out",
+            "int f(int c) { do { if (c) goto out; return 1; } while (0); out: ; }",
+        ),
+    ] {
+        let res = check_src(src, CStandard::Gnu11);
+        assert!(
+            error_codes(&res).contains(&"E-CHECK-MISSING-RETURN"),
+            "{name} must emit E-CHECK-MISSING-RETURN, got {:?}",
+            error_codes(&res)
+        );
+    }
+}
+
+#[test]
+fn test_v2_3a3_14_definite_vs_maybe_uninit_policy() {
+    let definite_cases = [
+        ("direct", "int f(void) { int x; return x; }"),
+        ("inc", "int f(void) { int x; x++; return x; }"),
+        (
+            "asm rw",
+            "int f(void) { int x; __asm__(\"\" : \"+r\"(x)); return x; }",
+        ),
+        ("self init add", "int f(void) { int x = x + 1; return x; }"),
+        (
+            "straight-line read-before-write",
+            "int f(void) { int x; int y = x; x = 1; return y + x; }",
+        ),
+        (
+            "asm out and input same uninit",
+            "int f(void) { int x; __asm__(\"mov %1, %0\" : \"=r\"(x) : \"r\"(x)); return x; }",
+        ),
+    ];
+    for (label, src) in definite_cases {
+        for std in [CStandard::C11, CStandard::Gnu11] {
+            let res = check_src(src, std);
+            assert!(
+                error_codes(&res).contains(&"E-CHECK-UNINIT-READ"),
+                "definite uninit `{label}` under {std:?} must emit E-CHECK-UNINIT-READ, got errors={:?} warns={:?}",
+                error_codes(&res),
+                warning_codes(&res)
+            );
+        }
+    }
+
+    let maybe_cases = [
+        (
+            "if branch",
+            "int f(int c) { int x; if (c) x = 1; return x; }",
+        ),
+        (
+            "non-default switch",
+            "int f(int k) { int x; switch (k) { case 1: x = 1; break; default: break; } return x; }",
+        ),
+        (
+            "correlated flag",
+            "int f(int flag, int c) { int x; if (flag) x = c; if (flag) return x; return 0; }",
+        ),
+        (
+            "goto into loop",
+            "int f(int c) { int x; int i = 0; if (c) goto L; for (; i < 2; i++) { x = i; L: if (x) return x; } return 0; }",
+        ),
+    ];
+    for (label, src) in maybe_cases {
+        let c11 = check_src(src, CStandard::C11);
+        assert!(
+            error_codes(&c11).contains(&"E-CHECK-UNINIT-READ"),
+            "maybe uninit `{label}` under C11 must emit E-CHECK-UNINIT-READ, got errors={:?} warns={:?}",
+            error_codes(&c11),
+            warning_codes(&c11)
+        );
+        let gnu11 = check_src(src, CStandard::Gnu11);
+        assert!(
+            !error_codes(&gnu11).contains(&"E-CHECK-UNINIT-READ")
+                && warning_codes(&gnu11).contains(&"W-CHECK-MAYBE-UNINIT"),
+            "maybe uninit `{label}` under Gnu11 must emit W-CHECK-MAYBE-UNINIT warning only, got errors={:?} warns={:?}",
+            error_codes(&gnu11),
+            warning_codes(&gnu11)
+        );
+        let warn = gnu11
+            .diagnostics
+            .items()
+            .iter()
+            .find(|d| d.code == "W-CHECK-MAYBE-UNINIT")
+            .expect("W-CHECK-MAYBE-UNINIT diagnostic");
+        assert_eq!(warn.severity, "warning");
+        assert!(
+            !warn.related.is_empty(),
+            "W-CHECK-MAYBE-UNINIT must attach declaration RelatedSpan"
+        );
+    }
 }

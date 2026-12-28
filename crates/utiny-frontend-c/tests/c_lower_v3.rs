@@ -2429,3 +2429,160 @@ int a_cas(volatile int *p, int t, int s) {
         "wasm32 __c11_atomic_is_lock_free(8) must fold to 1:\n{wm}"
     );
 }
+
+#[test]
+fn test_v2_3a3_07_inline_asm_dollar_and_brace_escapes() {
+    let src = r#"
+void asm_lock_or(int *dst, int src) {
+    __asm__ __volatile__("mov %1, %0 ; lock ; orl $0,(%%rsp)" : "=r"(*dst) : "r"(src) : "memory");
+}
+unsigned long asm_bsr_xor(unsigned long x) {
+    unsigned long r;
+    __asm__("bsr %1,%0 ; xor $63,%0" : "=r"(r) : "r"(x));
+    return r;
+}
+void asm_variants(int *dst, int src) {
+    __asm__ __volatile__("{mov %1, %0|nop}" : "=r"(*dst) : "r"(src));
+}
+void asm_literal_braces(int *dst, int src) {
+    __asm__ __volatile__("/* %{foo%|bar%} */" : "=r"(*dst) : "r"(src));
+}
+void asm_basic_literal_dollar(void) {
+    __asm__ __volatile__("mov $0, %eax");
+}
+"#;
+    let m = lower_src("test-3a3-07", "asm_esc.c", src, CStandard::Gnu11);
+    let get_tpl = |fname: &str| {
+        find_func(&m, fname)
+            .blocks
+            .iter()
+            .flat_map(|(_, b)| b.insts.iter())
+            .find_map(|n| match &n.inst {
+                Inst::InlineAsm(p) => Some(p.template.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing InlineAsm in {fname}"))
+    };
+    assert_eq!(get_tpl("asm_lock_or"), "mov $1, $0 ; lock ; orl $$0,(%rsp)");
+    assert_eq!(get_tpl("asm_bsr_xor"), "bsr $1,$0 ; xor $$63,$0");
+    assert_eq!(get_tpl("asm_variants"), "$(mov $1, $0$|nop$)");
+    assert_eq!(get_tpl("asm_literal_braces"), "/* {foo|bar} */");
+    assert_eq!(get_tpl("asm_basic_literal_dollar"), "mov $$0, %eax");
+}
+
+#[test]
+fn test_v2_3a3_08_inline_asm_compound_x86_constraints() {
+    let src = r#"
+static inline void outb(unsigned char v, unsigned short port) {
+    __asm__ __volatile__("outb %0,%1" : : "a"(v), "dN"(port));
+}
+static inline unsigned char inb(unsigned short port) {
+    unsigned char v;
+    __asm__ __volatile__("inb %1,%0" : "=a"(v) : "dN"(port));
+    return v;
+}
+static inline void outsb(unsigned short port, const void *buf, unsigned long n) {
+    __asm__ __volatile__("rep outsb" : "+S"(buf), "+c"(n) : "d"(port));
+}
+unsigned char io_demo(unsigned short port, const unsigned char *buf, unsigned long n) {
+    outb(1, port);
+    outsb(port, buf, n);
+    return inb(port);
+}
+void other_constraints(int *dst, int a, int b, int c) {
+    __asm__ __volatile__("/* Nd */" : : "Nd"(a));
+    __asm__ __volatile__("/* rm */" : "=rm"(*dst) : "ri"(b), "Yz"(c), "{rax}"(a));
+}
+"#;
+    let m = lower_src("test-3a3-08", "io.c", src, CStandard::Gnu11);
+    let get_asm_c = |fname: &str| {
+        find_func(&m, fname)
+            .blocks
+            .iter()
+            .flat_map(|(_, b)| b.insts.iter())
+            .find_map(|n| match &n.inst {
+                Inst::InlineAsm(p) => Some(p.constraints.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing InlineAsm in {fname}"))
+    };
+    let outb_c = get_asm_c("outb");
+    let inb_c = get_asm_c("inb");
+    let outsb_c = get_asm_c("outsb");
+    assert!(
+        outb_c.starts_with("{ax},{dx}N"),
+        "expected outb constraints {{ax}},{{dx}}N, got {outb_c:?}"
+    );
+    assert!(
+        inb_c.starts_with("={ax},{dx}N"),
+        "expected inb constraints ={{ax}},{{dx}}N, got {inb_c:?}"
+    );
+    assert!(
+        outsb_c.starts_with("={si},={cx},{dx},0,1"),
+        "expected outsb constraints ={{si}},={{cx}},{{dx}},0,1, got {outsb_c:?}"
+    );
+
+    let other_fn = find_func(&m, "other_constraints");
+    let o_asms: Vec<String> = other_fn
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some(p.constraints.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        o_asms.iter().any(|c| c.starts_with("N{dx}")),
+        "expected Nd -> N{{dx}}, got {o_asms:?}"
+    );
+    assert!(
+        o_asms.iter().any(|c| c.contains("=rm")
+            && c.contains("ri")
+            && c.contains("Yz")
+            && c.contains("{rax}")),
+        "expected rm, ri, Yz, {{rax}} preserved verbatim, got {o_asms:?}"
+    );
+}
+
+#[test]
+fn test_v2_3a3_12_global_bitfield_struct_array_and_nested_relocs() {
+    let src = r#"
+struct OptEntry {
+    const char *name;
+    const unsigned int flags : 6;
+    const unsigned int arg_flags : 10;
+    const unsigned short selector;
+};
+const struct OptEntry uniform_opts[] = {
+    { "metric", 1, 2, 10 },
+    { "mtu",    3, 4, 20 },
+};
+const struct OptEntry mixed_opts[] = {
+    { "metric", 1, 2, 10 },
+    { (const char *)0, 5, 6, 30 },
+    { "pointopoint", 7, 8, 40 },
+};
+struct OuterNested {
+    int tag;
+    struct OptEntry single;
+    struct OptEntry arr[2];
+};
+const struct OuterNested outer_val = {
+    99,
+    { "nested", 9, 10, 50 },
+    {
+        { "first", 11, 12, 60 },
+        { (const char *)0, 13, 14, 70 },
+    },
+};
+const char *get_mixed_name(int i) { return mixed_opts[i].name; }
+unsigned int get_mixed_flags(int i) { return mixed_opts[i].flags; }
+"#;
+    let m = lower_src("test-3a3-12", "ifconfig_opts.c", src, CStandard::Gnu11);
+    let _ = find_global(&m, "uniform_opts");
+    let _ = find_global(&m, "mixed_opts");
+    let _ = find_global(&m, "outer_val");
+    let dump = dump_ssa_module(m.data());
+    assert!(dump.contains("mixed_opts"), "{dump}");
+}

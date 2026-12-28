@@ -324,6 +324,9 @@ struct Sema<'a> {
     break_stack: Vec<BreakTarget>,
     const_locals: BTreeMap<SymbolId, u128>,
     addr_taken_locals: BTreeSet<SymbolId>,
+    fn_pure_written_decls: BTreeSet<(u32, usize)>,
+    fn_pure_written_or_addr_taken: BTreeSet<SymbolId>,
+    fn_has_goto_or_label: bool,
     label_goto_edges: BTreeMap<String, Vec<EdgeState>>,
     active_label_edges: Option<Vec<EdgeState>>,
     entering_after_terminated: bool,
@@ -489,6 +492,9 @@ impl<'a> Sema<'a> {
             break_stack: Vec::new(),
             const_locals: BTreeMap::new(),
             addr_taken_locals: BTreeSet::new(),
+            fn_pure_written_decls: BTreeSet::new(),
+            fn_pure_written_or_addr_taken: BTreeSet::new(),
+            fn_has_goto_or_label: false,
             label_goto_edges: BTreeMap::new(),
             active_label_edges: None,
             entering_after_terminated: false,
@@ -1118,7 +1124,15 @@ impl<'a> Sema<'a> {
         is_param: bool,
     ) -> TypeId {
         let Some(d) = decl else {
-            return base;
+            return if is_param {
+                match self.types.get(base).kind.clone() {
+                    CTypeKind::Array { elem, .. } => self.types.ptr_to(elem),
+                    CTypeKind::Func { .. } => self.types.ptr_to(base),
+                    _ => base,
+                }
+            } else {
+                base
+            };
         };
         if !self.enter_depth(&d.span) {
             return CTypeArena::ERROR;
@@ -1716,7 +1730,7 @@ impl<'a> Sema<'a> {
 
         let mut first_sym = None;
         let mut all_syms = Vec::with_capacity(decl.declarators.len());
-        for id_decl in &decl.declarators {
+        for (decl_idx, id_decl) in decl.declarators.iter().enumerate() {
             let sym_id = self.check_init_declarator(
                 decl,
                 id_decl,
@@ -1728,6 +1742,14 @@ impl<'a> Sema<'a> {
                 spec_align,
                 is_file_scope,
             );
+            if let Some(sid) = sym_id {
+                if self
+                    .fn_pure_written_decls
+                    .contains(&(decl.decl_id as u32, decl_idx))
+                {
+                    self.fn_pure_written_or_addr_taken.insert(sid);
+                }
+            }
             if first_sym.is_none() {
                 first_sym = sym_id;
             }
@@ -2707,6 +2729,9 @@ impl<'a> Sema<'a> {
         let prev_break_stack = std::mem::take(&mut self.break_stack);
         let prev_const_locals = std::mem::take(&mut self.const_locals);
         let prev_addr_taken = std::mem::take(&mut self.addr_taken_locals);
+        let prev_pure_written_decls = std::mem::take(&mut self.fn_pure_written_decls);
+        let prev_pure_written_syms = std::mem::take(&mut self.fn_pure_written_or_addr_taken);
+        let prev_has_goto_or_label = std::mem::replace(&mut self.fn_has_goto_or_label, false);
         let prev_label_goto_edges = std::mem::take(&mut self.label_goto_edges);
         let prev_active_label_edges = std::mem::take(&mut self.active_label_edges);
         let prev_entering_term = self.entering_after_terminated;
@@ -2973,6 +2998,7 @@ impl<'a> Sema<'a> {
         self.current_ret_type = Some(ret_ty);
 
         let errs_before = self.diags.error_count();
+        self.prescan_fn_uninit_info(&fdef.body);
         self.check_stmt(&fdef.body, false);
         let errs_after = self.diags.error_count();
 
@@ -2984,7 +3010,11 @@ impl<'a> Sema<'a> {
                 self.types.get(ret_ty).kind,
                 CTypeKind::Void | CTypeKind::Error
             )
-            && !self.stmt_definitely_exits(&fdef.body)
+            && if stmt_has_goto(&fdef.body) {
+                self.can_reach_func_exit(&fdef.body)
+            } else {
+                !self.stmt_definitely_exits(&fdef.body)
+            }
         {
             let fn_name = self.symbols[sym_id.0 as usize].name.clone();
             let mut diag = Diagnostic::user_source_with_span(
@@ -3019,6 +3049,9 @@ impl<'a> Sema<'a> {
         self.break_stack = prev_break_stack;
         self.const_locals = prev_const_locals;
         self.addr_taken_locals = prev_addr_taken;
+        self.fn_pure_written_decls = prev_pure_written_decls;
+        self.fn_pure_written_or_addr_taken = prev_pure_written_syms;
+        self.fn_has_goto_or_label = prev_has_goto_or_label;
         self.label_goto_edges = prev_label_goto_edges;
         self.active_label_edges = prev_active_label_edges;
         self.entering_after_terminated = prev_entering_term;
@@ -3111,15 +3144,174 @@ impl<'a> Sema<'a> {
         self.leave_depth();
     }
 
+    fn check_if_stmt(&mut self, cond: &Expr, then_branch: &Stmt, else_branch: Option<&Stmt>) {
+        let _ = self.check_expr_decayed(cond);
+        let const_cond = self.eval_const_bool(cond);
+        if self.eval_const_expr_quiet(cond).is_some() {
+            self.emit_warning(
+                "W-CONST-CONDITION",
+                "condition is always constant",
+                cond.span.clone(),
+                "remove the redundant branch or use a runtime condition",
+            );
+        }
+        let mut then_non_null = BTreeSet::new();
+        let mut else_non_null = BTreeSet::new();
+        self.non_null_syms_for_branch(cond, true, &mut then_non_null);
+        self.non_null_syms_for_branch(cond, false, &mut else_non_null);
+        let before = self.initialized_locals.clone();
+        let before_const = self.const_locals.clone();
+        let before_edges = self.active_label_edges.clone();
+        let before_null = self.null_ptr_locals.clone();
+        let mut mutated_in_if = BTreeSet::new();
+        self.collect_assigned_syms_in_stmt(then_branch, &mut mutated_in_if);
+        if let Some(el) = else_branch {
+            self.collect_assigned_syms_in_stmt(el, &mut mutated_in_if);
+        }
+
+        let apply_branch_filter =
+            |sema: &mut Self, on_true: bool, non_null: &BTreeSet<SymbolId>| {
+                for s in non_null {
+                    sema.null_ptr_locals.remove(s);
+                }
+                if let (Some((sym, bits, must_eq)), Some(edges)) =
+                    (sema.branch_edge_filter(cond, on_true), &before_edges)
+                {
+                    let feasible = Self::filter_feasible_edges(edges, sym, bits, must_eq);
+                    if !feasible.is_empty() {
+                        sema.initialized_locals = Self::intersect_edge_inits(&feasible)
+                            .union(&before)
+                            .copied()
+                            .collect();
+                        sema.active_label_edges = Some(feasible);
+                    }
+                }
+            };
+
+        let check_dead = |sema: &mut Self, dead: &Stmt| {
+            if stmt_has_label(dead) {
+                sema.initialized_locals = before.clone();
+                sema.const_locals = before_const.clone();
+                sema.active_label_edges = before_edges.clone();
+                sema.null_ptr_locals = before_null.clone();
+                sema.entering_after_terminated = true;
+                sema.check_stmt(dead, true);
+                sema.entering_after_terminated = false;
+            } else {
+                sema.with_unevaluated(|s| s.check_stmt(dead, true));
+            }
+        };
+
+        match const_cond {
+            Some(true) => {
+                apply_branch_filter(self, true, &then_non_null);
+                self.check_stmt(then_branch, true);
+                let after_then = self.initialized_locals.clone();
+                let after_then_const = self.const_locals.clone();
+                let after_then_null = self.null_ptr_locals.clone();
+                if let Some(el) = else_branch {
+                    check_dead(self, el);
+                }
+                self.initialized_locals = after_then;
+                self.const_locals = after_then_const;
+                self.null_ptr_locals = after_then_null;
+            }
+            Some(false) => {
+                check_dead(self, then_branch);
+                self.initialized_locals = before.clone();
+                self.const_locals = before_const.clone();
+                self.active_label_edges = before_edges.clone();
+                self.null_ptr_locals = before_null.clone();
+                if let Some(el) = else_branch {
+                    apply_branch_filter(self, false, &else_non_null);
+                    self.check_stmt(el, true);
+                }
+            }
+            None => {
+                apply_branch_filter(self, true, &then_non_null);
+                self.check_stmt(then_branch, true);
+                let after_then = self.initialized_locals.clone();
+                let after_then_const = self.const_locals.clone();
+                let after_then_null = self.null_ptr_locals.clone();
+                let then_exits = self.stmt_definitely_exits(then_branch);
+                let then_jumps = self.stmt_exits_or_jumps(then_branch);
+                if let Some(el) = else_branch {
+                    self.initialized_locals = before.clone();
+                    self.const_locals = before_const;
+                    self.active_label_edges = before_edges.clone();
+                    self.null_ptr_locals = before_null;
+                    apply_branch_filter(self, false, &else_non_null);
+                    self.check_stmt(el, true);
+                    let after_else = self.initialized_locals.clone();
+                    let after_else_const = self.const_locals.clone();
+                    let after_else_null = self.null_ptr_locals.clone();
+                    let else_jumps = self.stmt_exits_or_jumps(el);
+                    self.initialized_locals = match (then_jumps, else_jumps) {
+                        (true, false) => after_else,
+                        (false, true) | (true, true) => after_then,
+                        (false, false) => after_then.intersection(&after_else).copied().collect(),
+                    };
+                    self.const_locals = match (then_jumps, else_jumps) {
+                        (true, false) => after_else_const,
+                        (false, true) | (true, true) => after_then_const,
+                        (false, false) => {
+                            let mut merged = after_then_const;
+                            merged.retain(|k, v| after_else_const.get(k) == Some(v));
+                            merged
+                        }
+                    };
+                    self.null_ptr_locals = match (then_jumps, else_jumps) {
+                        (true, false) => after_else_null,
+                        (false, true) | (true, true) => after_then_null,
+                        (false, false) => after_then_null
+                            .intersection(&after_else_null)
+                            .copied()
+                            .collect(),
+                    };
+                } else {
+                    self.initialized_locals = before;
+                    self.const_locals = before_const;
+                    if !then_exits {
+                        for s in &mutated_in_if {
+                            self.const_locals.remove(s);
+                        }
+                        self.const_locals
+                            .retain(|k, v| after_then_const.get(k) == Some(v));
+                    }
+                    let mut fallthrough_null = before_null;
+                    for s in &else_non_null {
+                        fallthrough_null.remove(s);
+                    }
+                    self.null_ptr_locals = if then_jumps {
+                        fallthrough_null
+                    } else {
+                        after_then_null
+                            .intersection(&fallthrough_null)
+                            .copied()
+                            .collect()
+                    };
+                }
+            }
+        }
+        self.active_label_edges = before_edges.map(|mut edges| {
+            for (_, consts) in &mut edges {
+                for s in &mutated_in_if {
+                    consts.remove(s);
+                }
+            }
+            edges
+        });
+    }
+
     fn check_stmt_inner(&mut self, stmt: &Stmt, open_scope: bool) {
         match stmt {
             Stmt::Compound(items, _) => {
+                let mut terminated = self.entering_after_terminated;
                 self.entering_after_terminated = false;
                 if open_scope {
                     self.sym_scopes.push();
                     self.tag_scopes.push();
                 }
-                let mut terminated = false;
                 let mut warned_unreachable = false;
                 for item in items {
                     let was_terminated = terminated;
@@ -3191,131 +3383,7 @@ impl<'a> Sema<'a> {
                 then_branch,
                 else_branch,
                 ..
-            } => {
-                let _ = self.check_expr_decayed(cond);
-                if self.eval_const_expr_quiet(cond).is_some() {
-                    self.emit_warning(
-                        "W-CONST-CONDITION",
-                        "condition is always constant",
-                        cond.span.clone(),
-                        "remove the redundant branch or use a runtime condition",
-                    );
-                }
-                let mut then_non_null = BTreeSet::new();
-                let mut else_non_null = BTreeSet::new();
-                self.non_null_syms_for_branch(cond, true, &mut then_non_null);
-                self.non_null_syms_for_branch(cond, false, &mut else_non_null);
-                let before = self.initialized_locals.clone();
-                let before_const = self.const_locals.clone();
-                let before_edges = self.active_label_edges.clone();
-                let before_null = self.null_ptr_locals.clone();
-                for s in &then_non_null {
-                    self.null_ptr_locals.remove(s);
-                }
-                if let (Some((sym, bits, must_eq)), Some(edges)) =
-                    (self.branch_edge_filter(cond, true), &before_edges)
-                {
-                    let feasible = Self::filter_feasible_edges(edges, sym, bits, must_eq);
-                    if !feasible.is_empty() {
-                        self.initialized_locals = Self::intersect_edge_inits(&feasible)
-                            .union(&before)
-                            .copied()
-                            .collect();
-                        self.active_label_edges = Some(feasible);
-                    }
-                }
-                self.check_stmt(then_branch, true);
-                let after_then = self.initialized_locals.clone();
-                let after_then_const = self.const_locals.clone();
-                let after_then_null = self.null_ptr_locals.clone();
-                let then_exits = self.stmt_definitely_exits(then_branch);
-                let then_jumps = self.stmt_exits_or_jumps(then_branch);
-                let mut mutated_in_if = BTreeSet::new();
-                self.collect_assigned_syms_in_stmt(then_branch, &mut mutated_in_if);
-                if let Some(el) = else_branch {
-                    self.collect_assigned_syms_in_stmt(el, &mut mutated_in_if);
-                    self.initialized_locals = before.clone();
-                    self.const_locals = before_const;
-                    self.active_label_edges = before_edges.clone();
-                    self.null_ptr_locals = before_null;
-                    for s in &else_non_null {
-                        self.null_ptr_locals.remove(s);
-                    }
-                    if let (Some((sym, bits, must_eq)), Some(edges)) =
-                        (self.branch_edge_filter(cond, false), &before_edges)
-                    {
-                        let feasible = Self::filter_feasible_edges(edges, sym, bits, must_eq);
-                        if !feasible.is_empty() {
-                            self.initialized_locals = Self::intersect_edge_inits(&feasible)
-                                .union(&before)
-                                .copied()
-                                .collect();
-                            self.active_label_edges = Some(feasible);
-                        }
-                    }
-                    self.check_stmt(el, true);
-                    let after_else = self.initialized_locals.clone();
-                    let after_else_const = self.const_locals.clone();
-                    let after_else_null = self.null_ptr_locals.clone();
-                    let else_exits = self.stmt_definitely_exits(el);
-                    let else_jumps = self.stmt_exits_or_jumps(el);
-                    self.initialized_locals = match (then_exits, else_exits) {
-                        (true, false) => after_else,
-                        (false, true) => after_then,
-                        (true, true) => after_then,
-                        (false, false) => after_then.intersection(&after_else).copied().collect(),
-                    };
-                    self.const_locals = match (then_exits, else_exits) {
-                        (true, false) => after_else_const,
-                        (false, true) => after_then_const,
-                        (true, true) => after_then_const,
-                        (false, false) => {
-                            let mut merged = after_then_const;
-                            merged.retain(|k, v| after_else_const.get(k) == Some(v));
-                            merged
-                        }
-                    };
-                    self.null_ptr_locals = match (then_jumps, else_jumps) {
-                        (true, false) => after_else_null,
-                        (false, true) => after_then_null,
-                        (true, true) => after_then_null,
-                        (false, false) => after_then_null
-                            .intersection(&after_else_null)
-                            .copied()
-                            .collect(),
-                    };
-                } else {
-                    self.initialized_locals = before;
-                    self.const_locals = before_const;
-                    if !then_exits {
-                        for s in &mutated_in_if {
-                            self.const_locals.remove(s);
-                        }
-                        self.const_locals
-                            .retain(|k, v| after_then_const.get(k) == Some(v));
-                    }
-                    let mut fallthrough_null = before_null;
-                    for s in &else_non_null {
-                        fallthrough_null.remove(s);
-                    }
-                    self.null_ptr_locals = if then_jumps {
-                        fallthrough_null
-                    } else {
-                        after_then_null
-                            .intersection(&fallthrough_null)
-                            .copied()
-                            .collect()
-                    };
-                }
-                self.active_label_edges = before_edges.map(|mut edges| {
-                    for (_, consts) in &mut edges {
-                        for s in &mutated_in_if {
-                            consts.remove(s);
-                        }
-                    }
-                    edges
-                });
-            }
+            } => self.check_if_stmt(cond, then_branch, else_branch.as_deref()),
             Stmt::Switch { cond, body, span } => {
                 let _ = self.check_expr_decayed(cond);
                 let mut has_default = false;
@@ -3467,7 +3535,7 @@ impl<'a> Sema<'a> {
                     _ => None,
                 };
                 self.loop_depth -= 1;
-                if is_always_true_expr(cond) {
+                if self.eval_const_bool(cond) == Some(true) {
                     self.initialized_locals = break_inits.unwrap_or(before_init);
                 }
                 for s in &loop_assigned {
@@ -3563,7 +3631,11 @@ impl<'a> Sema<'a> {
                 if let Some(s) = step {
                     let _ = self.check_expr_raw(s);
                 }
-                if cond.is_none() || cond.as_ref().is_some_and(is_always_true_expr) {
+                if cond.is_none()
+                    || cond
+                        .as_ref()
+                        .is_some_and(|c| self.eval_const_bool(c) == Some(true))
+                {
                     self.initialized_locals = break_inits.unwrap_or(after_cond_init);
                 } else {
                     self.initialized_locals = after_cond_init;
@@ -3784,8 +3856,8 @@ impl<'a> Sema<'a> {
         }
         for op in &asm.outputs {
             let trimmed = op.constraint.trim_start();
-            let is_write_only_reg = trimmed.starts_with('=') && !trimmed.contains('m');
-            if is_write_only_reg {
+            let is_write_only = trimmed.starts_with('=');
+            if is_write_only {
                 let mut target = &op.expr;
                 while let ExprKind::Paren(inner) = &target.kind {
                     target = inner;
@@ -4023,7 +4095,7 @@ impl<'a> Sema<'a> {
                                         }
                                     }
                                 }
-                                if !exempt {
+                                if self.unevaluated_depth == 0 && !exempt {
                                     self.diags.push_boxed(type_error(
                                         "E-CHECK-ARRAY-BOUNDS",
                                         format!(
@@ -4352,13 +4424,29 @@ impl<'a> Sema<'a> {
                     && !self.poisoned_locals.contains(&sym_id)
                 {
                     let decl_span = sym.span.clone();
-                    let mut diag = Diagnostic::user_source_with_span(
-                        "E-CHECK-UNINIT-READ",
-                        "type_check",
-                        format!("read of uninitialized local variable `{name}`"),
-                        expr.span.clone(),
-                        "initialize the variable on all paths before reading it",
-                    );
+                    let is_definite = !self.fn_pure_written_or_addr_taken.contains(&sym_id)
+                        || (!self.written_locals.contains(&sym_id)
+                            && !self.addr_taken_locals.contains(&sym_id)
+                            && self.loop_depth == 0
+                            && self.switch_depth == 0
+                            && !self.fn_has_goto_or_label);
+                    let mut diag = if is_definite || !self.config.standard.is_gnu() {
+                        Diagnostic::user_source_with_span(
+                            "E-CHECK-UNINIT-READ",
+                            "type_check",
+                            format!("read of uninitialized local variable `{name}`"),
+                            expr.span.clone(),
+                            "initialize the variable on all paths before reading it",
+                        )
+                    } else {
+                        Diagnostic::warning_with_span(
+                            "W-CHECK-MAYBE-UNINIT",
+                            "type_check",
+                            format!("variable `{name}` may be uninitialized on this path"),
+                            expr.span.clone(),
+                            "initialize the variable on all paths before reading it",
+                        )
+                    };
                     diag.related.push(utiny_base::diagnostic::RelatedSpan::new(
                         decl_span.file,
                         decl_span.start,
@@ -4561,6 +4649,11 @@ impl<'a> Sema<'a> {
 
     fn check_binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> TypeId {
         let lt = self.check_expr_decayed(lhs);
+        let short_circuit = match op {
+            BinaryOp::LogAnd => self.eval_const_bool(lhs) == Some(false),
+            BinaryOp::LogOr => self.eval_const_bool(lhs) == Some(true),
+            _ => false,
+        };
         let saved_null = if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
             let saved = self.null_ptr_locals.clone();
             let mut non_null = BTreeSet::new();
@@ -4572,7 +4665,11 @@ impl<'a> Sema<'a> {
         } else {
             None
         };
-        let rt = self.check_expr_decayed(rhs);
+        let rt = if short_circuit {
+            self.with_unevaluated(|s| s.check_expr_decayed(rhs))
+        } else {
+            self.check_expr_decayed(rhs)
+        };
         if let Some(saved) = saved_null {
             self.null_ptr_locals = saved;
         }
@@ -5100,6 +5197,120 @@ impl<'a> Sema<'a> {
             }
             ExprKind::Unary(UnaryOp::Plus, sub) => self.eval_const_expr_quiet(sub),
             _ => None,
+        }
+    }
+
+    fn eval_const_int_readonly_depth(&self, expr: &Expr, mut depth: usize) -> Option<i128> {
+        if depth > MAX_SEMA_DEPTH {
+            return None;
+        }
+        let mut inner = expr;
+        while let ExprKind::Paren(e) = &inner.kind {
+            depth += 1;
+            if depth > MAX_SEMA_DEPTH {
+                return None;
+            }
+            inner = e;
+        }
+        if let Some(cv) = self.const_values.get(&(inner.expr_id as u32)) {
+            if let Some(v) = cv.as_i128() {
+                return Some(v);
+            }
+        }
+        let next = depth + 1;
+        match &inner.kind {
+            ExprKind::Int(lit) => Some(lit.value as i128),
+            ExprKind::Char(ch) => Some(i128::from(ch.value)),
+            ExprKind::Bool(b) => Some(i128::from(*b)),
+            ExprKind::Nullptr => Some(0),
+            ExprKind::Ident(name) => {
+                let sym_id = self.sym_scopes.lookup(name).copied()?;
+                let sym = &self.symbols[sym_id.0 as usize];
+                if sym.kind == SymbolKind::EnumConst || self.constexpr_syms.contains(&sym_id) {
+                    sym.const_val
+                } else {
+                    None
+                }
+            }
+            ExprKind::Unary(UnaryOp::Plus, sub) => self.eval_const_int_readonly_depth(sub, next),
+            ExprKind::Unary(UnaryOp::Minus, sub) => {
+                self.eval_const_int_readonly_depth(sub, next)?.checked_neg()
+            }
+            ExprKind::Unary(UnaryOp::BitNot, sub) => {
+                Some(!self.eval_const_int_readonly_depth(sub, next)?)
+            }
+            ExprKind::Unary(UnaryOp::LogNot, sub) => {
+                Some(i128::from(!self.eval_const_bool_depth(sub, next)?))
+            }
+            ExprKind::Cast(_, sub) => self.eval_const_int_readonly_depth(sub, next),
+            ExprKind::Binary(op, l, r) => {
+                if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
+                    return self.eval_const_bool_depth(inner, depth).map(i128::from);
+                }
+                let lv = self.eval_const_int_readonly_depth(l, next)?;
+                let rv = self.eval_const_int_readonly_depth(r, next)?;
+                match op {
+                    BinaryOp::Add => lv.checked_add(rv),
+                    BinaryOp::Sub => lv.checked_sub(rv),
+                    BinaryOp::Mul => lv.checked_mul(rv),
+                    BinaryOp::Div => (rv != 0).then(|| lv.wrapping_div(rv)),
+                    BinaryOp::Rem => (rv != 0).then(|| lv.wrapping_rem(rv)),
+                    BinaryOp::BitAnd => Some(lv & rv),
+                    BinaryOp::BitOr => Some(lv | rv),
+                    BinaryOp::BitXor => Some(lv ^ rv),
+                    BinaryOp::Shl => (0..128).contains(&rv).then(|| lv.wrapping_shl(rv as u32)),
+                    BinaryOp::Shr => (0..128).contains(&rv).then(|| lv.wrapping_shr(rv as u32)),
+                    BinaryOp::Eq => Some(i128::from(lv == rv)),
+                    BinaryOp::Ne => Some(i128::from(lv != rv)),
+                    BinaryOp::Lt => Some(i128::from(lv < rv)),
+                    BinaryOp::Le => Some(i128::from(lv <= rv)),
+                    BinaryOp::Gt => Some(i128::from(lv > rv)),
+                    BinaryOp::Ge => Some(i128::from(lv >= rv)),
+                    BinaryOp::LogAnd | BinaryOp::LogOr => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_const_bool(&self, expr: &Expr) -> Option<bool> {
+        self.eval_const_bool_depth(expr, 0)
+    }
+
+    fn eval_const_bool_depth(&self, expr: &Expr, mut depth: usize) -> Option<bool> {
+        if depth > MAX_SEMA_DEPTH {
+            return None;
+        }
+        let mut inner = expr;
+        while let ExprKind::Paren(e) = &inner.kind {
+            depth += 1;
+            if depth > MAX_SEMA_DEPTH {
+                return None;
+            }
+            inner = e;
+        }
+        let next = depth + 1;
+        match &inner.kind {
+            ExprKind::Unary(UnaryOp::LogNot, sub) => {
+                self.eval_const_bool_depth(sub, next).map(|b| !b)
+            }
+            ExprKind::Binary(BinaryOp::LogOr, l, r) => match self.eval_const_bool_depth(l, next) {
+                Some(true) => Some(true),
+                Some(false) => self.eval_const_bool_depth(r, next),
+                None => None,
+            },
+            ExprKind::Binary(BinaryOp::LogAnd, l, r) => match self.eval_const_bool_depth(l, next) {
+                Some(false) => Some(false),
+                Some(true) => self.eval_const_bool_depth(r, next),
+                None => None,
+            },
+            _ => {
+                if let Some(cv) = self.const_values.get(&(inner.expr_id as u32)) {
+                    return Some(cv.is_nonzero());
+                }
+                self.eval_const_int_readonly_depth(inner, depth)
+                    .map(|v| v != 0)
+            }
         }
     }
 
@@ -6368,21 +6579,38 @@ impl<'a> Sema<'a> {
                 _ => false,
             }),
             Stmt::If {
+                cond,
                 then_branch,
-                else_branch: Some(el),
+                else_branch,
                 ..
-            } => self.stmt_definitely_exits(then_branch) && self.stmt_definitely_exits(el),
-            Stmt::While { cond, body, .. } => is_always_true_expr(cond) && !stmt_has_break(body),
+            } => match self.eval_const_bool(cond) {
+                Some(true) => self.stmt_definitely_exits(then_branch),
+                Some(false) => else_branch
+                    .as_deref()
+                    .is_some_and(|el| self.stmt_definitely_exits(el)),
+                None => {
+                    self.stmt_definitely_exits(then_branch)
+                        && else_branch
+                            .as_deref()
+                            .is_some_and(|el| self.stmt_definitely_exits(el))
+                }
+            },
+            Stmt::While { cond, body, .. } => {
+                self.eval_const_bool(cond) == Some(true) && !stmt_has_break(body)
+            }
             Stmt::DoWhile { body, cond, .. } => {
                 !stmt_has_break(body)
-                    && (is_always_true_expr(cond)
+                    && (self.eval_const_bool(cond) == Some(true)
                         || (!stmt_has_continue(body)
                             && !stmt_has_goto(body)
                             && self.stmt_definitely_exits(body)))
             }
-            Stmt::For {
-                cond: None, body, ..
-            } => !stmt_has_break(body),
+            Stmt::For { cond, body, .. } => {
+                !stmt_has_break(body)
+                    && cond
+                        .as_ref()
+                        .is_none_or(|c| self.eval_const_bool(c) == Some(true))
+            }
             Stmt::Label(_, _, inner, _)
             | Stmt::Case { stmt: inner, .. }
             | Stmt::Default(inner, _) => self.stmt_definitely_exits(inner),
@@ -6415,10 +6643,22 @@ impl<'a> Sema<'a> {
                 _ => false,
             }),
             Stmt::If {
+                cond,
                 then_branch,
-                else_branch: Some(el),
+                else_branch,
                 ..
-            } => self.stmt_exits_or_jumps(then_branch) && self.stmt_exits_or_jumps(el),
+            } => match self.eval_const_bool(cond) {
+                Some(true) => self.stmt_exits_or_jumps(then_branch),
+                Some(false) => else_branch
+                    .as_deref()
+                    .is_some_and(|el| self.stmt_exits_or_jumps(el)),
+                None => {
+                    self.stmt_exits_or_jumps(then_branch)
+                        && else_branch
+                            .as_deref()
+                            .is_some_and(|el| self.stmt_exits_or_jumps(el))
+                }
+            },
             Stmt::DoWhile { body, .. } => {
                 !stmt_has_break(body)
                     && !stmt_has_continue(body)
@@ -6451,6 +6691,598 @@ impl<'a> Sema<'a> {
             }
         }
     }
+
+    fn prescan_fn_uninit_info(&mut self, body: &Stmt) {
+        let mut scopes: ScopeStack<(u32, usize)> = ScopeStack::new();
+        scopes.push();
+        let mut pure_written = BTreeSet::new();
+        let mut has_goto_or_label = false;
+        Self::prescan_uninit_stmt(
+            body,
+            &mut scopes,
+            &mut pure_written,
+            &mut has_goto_or_label,
+            0,
+        );
+        self.fn_pure_written_decls = pure_written;
+        self.fn_has_goto_or_label = has_goto_or_label;
+    }
+
+    fn prescan_uninit_decl(
+        decl: &Declaration,
+        scopes: &mut ScopeStack<(u32, usize)>,
+        out: &mut BTreeSet<(u32, usize)>,
+        has_goto_or_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let skip_scope = decl
+            .specs
+            .storage
+            .iter()
+            .any(|sc| matches!(sc, StorageClass::Typedef | StorageClass::Extern));
+        for (idx, id_decl) in decl.declarators.iter().enumerate() {
+            if !skip_scope {
+                if let Some(name) = &id_decl.declarator.name {
+                    scopes.define(name.clone(), (decl.decl_id as u32, idx));
+                }
+            }
+            if let Some(init) = &id_decl.init {
+                Self::prescan_uninit_init(init, scopes, out, has_goto_or_label, depth + 1);
+            }
+        }
+    }
+
+    fn prescan_uninit_init(
+        init: &Initializer,
+        scopes: &mut ScopeStack<(u32, usize)>,
+        out: &mut BTreeSet<(u32, usize)>,
+        has_goto_or_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        match init {
+            Initializer::Expr(e) => {
+                Self::prescan_uninit_expr(e, scopes, out, has_goto_or_label, depth + 1)
+            }
+            Initializer::List(items, _) => {
+                for item in items {
+                    Self::prescan_uninit_init(
+                        &item.init,
+                        scopes,
+                        out,
+                        has_goto_or_label,
+                        depth + 1,
+                    );
+                }
+            }
+        }
+    }
+
+    fn prescan_uninit_stmt(
+        stmt: &Stmt,
+        scopes: &mut ScopeStack<(u32, usize)>,
+        out: &mut BTreeSet<(u32, usize)>,
+        has_goto_or_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match stmt {
+            Stmt::Compound(items, _) => {
+                scopes.push();
+                for item in items {
+                    match item {
+                        BlockItem::Decl(d) => {
+                            Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next);
+                        }
+                        BlockItem::Stmt(s) => {
+                            Self::prescan_uninit_stmt(s, scopes, out, has_goto_or_label, next);
+                        }
+                        BlockItem::StaticAssert(_) => {}
+                    }
+                }
+                scopes.pop();
+            }
+            Stmt::Decl(d) => Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next),
+            Stmt::Expr(Some(e), _) | Stmt::Return(Some(e), _) => {
+                Self::prescan_uninit_expr(e, scopes, out, has_goto_or_label, next);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
+                Self::prescan_uninit_stmt(then_branch, scopes, out, has_goto_or_label, next);
+                if let Some(el) = else_branch {
+                    Self::prescan_uninit_stmt(el, scopes, out, has_goto_or_label, next);
+                }
+            }
+            Stmt::Switch { cond, body, .. } | Stmt::While { cond, body, .. } => {
+                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
+                Self::prescan_uninit_stmt(body, scopes, out, has_goto_or_label, next);
+            }
+            Stmt::DoWhile { body, cond, .. } => {
+                Self::prescan_uninit_stmt(body, scopes, out, has_goto_or_label, next);
+                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                scopes.push();
+                if let Some(fi) = init {
+                    match &**fi {
+                        ForInit::Decl(d) => {
+                            Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next);
+                        }
+                        ForInit::Expr(e) => {
+                            Self::prescan_uninit_expr(e, scopes, out, has_goto_or_label, next);
+                        }
+                    }
+                }
+                if let Some(c) = cond {
+                    Self::prescan_uninit_expr(c, scopes, out, has_goto_or_label, next);
+                }
+                if let Some(st) = step {
+                    Self::prescan_uninit_expr(st, scopes, out, has_goto_or_label, next);
+                }
+                Self::prescan_uninit_stmt(body, scopes, out, has_goto_or_label, next);
+                scopes.pop();
+            }
+            Stmt::Label(_, _, inner, _) => {
+                *has_goto_or_label = true;
+                Self::prescan_uninit_stmt(inner, scopes, out, has_goto_or_label, next);
+            }
+            Stmt::Goto(..) | Stmt::GotoExpr(..) => {
+                *has_goto_or_label = true;
+            }
+            Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+                Self::prescan_uninit_stmt(inner, scopes, out, has_goto_or_label, next);
+            }
+            Stmt::Asm(asm) => {
+                if asm.is_goto {
+                    *has_goto_or_label = true;
+                }
+                for op in &asm.outputs {
+                    if op.constraint.trim_start().starts_with('=') {
+                        let mut inner = &op.expr;
+                        while let ExprKind::Paren(e) = &inner.kind {
+                            inner = e;
+                        }
+                        if let ExprKind::Ident(name) = &inner.kind {
+                            if let Some(&key) = scopes.lookup(name) {
+                                out.insert(key);
+                            }
+                        }
+                    }
+                    Self::prescan_uninit_expr(&op.expr, scopes, out, has_goto_or_label, next);
+                }
+                for op in &asm.inputs {
+                    Self::prescan_uninit_expr(&op.expr, scopes, out, has_goto_or_label, next);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn prescan_uninit_expr(
+        expr: &Expr,
+        scopes: &mut ScopeStack<(u32, usize)>,
+        out: &mut BTreeSet<(u32, usize)>,
+        has_goto_or_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match &expr.kind {
+            ExprKind::SizeofExpr(_)
+            | ExprKind::SizeofType(_)
+            | ExprKind::AlignofExpr(_)
+            | ExprKind::AlignofType(_)
+            | ExprKind::TypesCompatibleP(_, _) => {}
+            ExprKind::Assign(AssignOp::Assign, lhs, rhs) => {
+                let mut inner = lhs.as_ref();
+                while let ExprKind::Paren(e) = &inner.kind {
+                    inner = e;
+                }
+                if let ExprKind::Ident(name) = &inner.kind {
+                    if let Some(&key) = scopes.lookup(name) {
+                        out.insert(key);
+                    }
+                }
+                Self::prescan_uninit_expr(lhs, scopes, out, has_goto_or_label, next);
+                Self::prescan_uninit_expr(rhs, scopes, out, has_goto_or_label, next);
+            }
+            ExprKind::Assign(_, lhs, rhs)
+            | ExprKind::Binary(_, lhs, rhs)
+            | ExprKind::Comma(lhs, rhs)
+            | ExprKind::Index(lhs, rhs) => {
+                Self::prescan_uninit_expr(lhs, scopes, out, has_goto_or_label, next);
+                Self::prescan_uninit_expr(rhs, scopes, out, has_goto_or_label, next);
+            }
+            ExprKind::Unary(UnaryOp::AddrOf, sub) => {
+                let mut inner = sub.as_ref();
+                while let ExprKind::Paren(e) = &inner.kind {
+                    inner = e;
+                }
+                if let ExprKind::Ident(name) = &inner.kind {
+                    if let Some(&key) = scopes.lookup(name) {
+                        out.insert(key);
+                    }
+                }
+                Self::prescan_uninit_expr(sub, scopes, out, has_goto_or_label, next);
+            }
+            ExprKind::Unary(_, sub)
+            | ExprKind::PostInc(sub)
+            | ExprKind::PostDec(sub)
+            | ExprKind::Paren(sub)
+            | ExprKind::Cast(_, sub)
+            | ExprKind::Member(sub, _)
+            | ExprKind::PtrMember(sub, _)
+            | ExprKind::VaArg(sub, _) => {
+                Self::prescan_uninit_expr(sub, scopes, out, has_goto_or_label, next);
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
+                if let Some(t) = then_expr {
+                    Self::prescan_uninit_expr(t, scopes, out, has_goto_or_label, next);
+                }
+                Self::prescan_uninit_expr(else_expr, scopes, out, has_goto_or_label, next);
+            }
+            ExprKind::Call(callee, args) => {
+                Self::prescan_uninit_expr(callee, scopes, out, has_goto_or_label, next);
+                for a in args {
+                    Self::prescan_uninit_expr(a, scopes, out, has_goto_or_label, next);
+                }
+            }
+            ExprKind::Generic { assocs, .. } => {
+                for assoc in assocs {
+                    Self::prescan_uninit_expr(&assoc.expr, scopes, out, has_goto_or_label, next);
+                }
+            }
+            ExprKind::ChooseExpr(cond, a, b) => {
+                Self::prescan_uninit_expr(cond, scopes, out, has_goto_or_label, next);
+                Self::prescan_uninit_expr(a, scopes, out, has_goto_or_label, next);
+                Self::prescan_uninit_expr(b, scopes, out, has_goto_or_label, next);
+            }
+            ExprKind::CompoundLiteral(_, init) => {
+                Self::prescan_uninit_init(init, scopes, out, has_goto_or_label, next);
+            }
+            ExprKind::StmtExpr(items) => {
+                scopes.push();
+                for item in items {
+                    match item {
+                        BlockItem::Decl(d) => {
+                            Self::prescan_uninit_decl(d, scopes, out, has_goto_or_label, next);
+                        }
+                        BlockItem::Stmt(s) => {
+                            Self::prescan_uninit_stmt(s, scopes, out, has_goto_or_label, next);
+                        }
+                        BlockItem::StaticAssert(_) => {}
+                    }
+                }
+                scopes.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn can_reach_func_exit(&self, body: &Stmt) -> bool {
+        struct CfgBuilder<'a, 'b> {
+            sema: &'a Sema<'b>,
+            adj: Vec<Vec<usize>>,
+            labels: BTreeMap<String, usize>,
+            all_labels: Vec<usize>,
+        }
+        impl CfgBuilder<'_, '_> {
+            fn new_node(&mut self) -> usize {
+                let id = self.adj.len();
+                self.adj.push(Vec::new());
+                id
+            }
+
+            fn edge(&mut self, from: usize, to: usize) {
+                self.adj[from].push(to);
+            }
+
+            fn collect_labels(&mut self, stmt: &Stmt, depth: usize) {
+                if depth > MAX_SEMA_DEPTH {
+                    return;
+                }
+                let next = depth + 1;
+                match stmt {
+                    Stmt::Label(name, _, inner, _) => {
+                        if !self.labels.contains_key(name) {
+                            let id = self.new_node();
+                            self.labels.insert(name.clone(), id);
+                            self.all_labels.push(id);
+                        }
+                        self.collect_labels(inner, next);
+                    }
+                    Stmt::Compound(items, _) => {
+                        for item in items {
+                            if let BlockItem::Stmt(s) = item {
+                                self.collect_labels(s, next);
+                            }
+                        }
+                    }
+                    Stmt::If {
+                        then_branch,
+                        else_branch,
+                        ..
+                    } => {
+                        self.collect_labels(then_branch, next);
+                        if let Some(el) = else_branch {
+                            self.collect_labels(el, next);
+                        }
+                    }
+                    Stmt::Switch { body, .. }
+                    | Stmt::While { body, .. }
+                    | Stmt::DoWhile { body, .. }
+                    | Stmt::For { body, .. } => self.collect_labels(body, next),
+                    Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+                        self.collect_labels(inner, next);
+                    }
+                    _ => {}
+                }
+            }
+
+            fn build(
+                &mut self,
+                stmt: &Stmt,
+                fall: usize,
+                brk: Option<usize>,
+                cont: Option<usize>,
+                sw_cases: &mut Option<(Vec<usize>, bool)>,
+                depth: usize,
+            ) -> usize {
+                let entry = self.new_node();
+                if depth > MAX_SEMA_DEPTH {
+                    self.edge(entry, fall);
+                    return entry;
+                }
+                let next = depth + 1;
+                match stmt {
+                    Stmt::Return(..) => {}
+                    Stmt::Expr(Some(e), _) if self.sema.call_is_noreturn(e) => {}
+                    Stmt::Break(_) => {
+                        if let Some(t) = brk {
+                            self.edge(entry, t);
+                        }
+                    }
+                    Stmt::Continue(_) => {
+                        if let Some(t) = cont {
+                            self.edge(entry, t);
+                        }
+                    }
+                    Stmt::Goto(name, _) => {
+                        if let Some(&lid) = self.labels.get(name) {
+                            self.edge(entry, lid);
+                        }
+                    }
+                    Stmt::GotoExpr(..) => {
+                        let targets = self.all_labels.clone();
+                        for lid in targets {
+                            self.edge(entry, lid);
+                        }
+                    }
+                    Stmt::Asm(asm) => {
+                        self.edge(entry, fall);
+                        if asm.is_goto {
+                            for lbl in &asm.goto_labels {
+                                if let Some(&lid) = self.labels.get(lbl) {
+                                    self.edge(entry, lid);
+                                }
+                            }
+                        }
+                    }
+                    Stmt::Label(name, _, inner, _) => {
+                        let inner_entry = self.build(inner, fall, brk, cont, sw_cases, next);
+                        if let Some(&lid) = self.labels.get(name) {
+                            self.edge(entry, lid);
+                            self.edge(lid, inner_entry);
+                        } else {
+                            self.edge(entry, inner_entry);
+                        }
+                    }
+                    Stmt::Case { stmt: inner, .. } => {
+                        let cnode = self.new_node();
+                        if let Some((cases, _)) = sw_cases.as_mut() {
+                            cases.push(cnode);
+                        }
+                        let inner_entry = self.build(inner, fall, brk, cont, sw_cases, next);
+                        self.edge(entry, cnode);
+                        self.edge(cnode, inner_entry);
+                    }
+                    Stmt::Default(inner, _) => {
+                        let cnode = self.new_node();
+                        if let Some((cases, has_def)) = sw_cases.as_mut() {
+                            cases.push(cnode);
+                            *has_def = true;
+                        }
+                        let inner_entry = self.build(inner, fall, brk, cont, sw_cases, next);
+                        self.edge(entry, cnode);
+                        self.edge(cnode, inner_entry);
+                    }
+                    Stmt::Compound(items, _) => {
+                        let mut cur = fall;
+                        for item in items.iter().rev() {
+                            if let BlockItem::Stmt(s) = item {
+                                cur = self.build(s, cur, brk, cont, sw_cases, next);
+                            }
+                        }
+                        self.edge(entry, cur);
+                    }
+                    Stmt::If {
+                        cond,
+                        then_branch,
+                        else_branch,
+                        ..
+                    } => {
+                        let cc = self.sema.eval_const_bool(cond);
+                        let then_entry = self.build(then_branch, fall, brk, cont, sw_cases, next);
+                        let else_entry = else_branch
+                            .as_deref()
+                            .map(|el| self.build(el, fall, brk, cont, sw_cases, next));
+                        match cc {
+                            Some(true) => self.edge(entry, then_entry),
+                            Some(false) => self.edge(entry, else_entry.unwrap_or(fall)),
+                            None => {
+                                self.edge(entry, then_entry);
+                                self.edge(entry, else_entry.unwrap_or(fall));
+                            }
+                        }
+                    }
+                    Stmt::While { cond, body, .. } => {
+                        let cond_node = self.new_node();
+                        let cc = self.sema.eval_const_bool(cond);
+                        let body_entry = self.build(
+                            body,
+                            cond_node,
+                            Some(fall),
+                            Some(cond_node),
+                            sw_cases,
+                            next,
+                        );
+                        self.edge(entry, cond_node);
+                        if cc != Some(true) {
+                            self.edge(cond_node, fall);
+                        }
+                        if cc != Some(false) {
+                            self.edge(cond_node, body_entry);
+                        }
+                    }
+                    Stmt::DoWhile { body, cond, .. } => {
+                        let cond_node = self.new_node();
+                        let cc = self.sema.eval_const_bool(cond);
+                        let body_entry = self.build(
+                            body,
+                            cond_node,
+                            Some(fall),
+                            Some(cond_node),
+                            sw_cases,
+                            next,
+                        );
+                        self.edge(entry, body_entry);
+                        if cc != Some(true) {
+                            self.edge(cond_node, fall);
+                        }
+                        if cc != Some(false) {
+                            self.edge(cond_node, body_entry);
+                        }
+                    }
+                    Stmt::For { cond, body, .. } => {
+                        let cond_node = self.new_node();
+                        let cc = cond.as_ref().and_then(|c| self.sema.eval_const_bool(c));
+                        let body_entry = self.build(
+                            body,
+                            cond_node,
+                            Some(fall),
+                            Some(cond_node),
+                            sw_cases,
+                            next,
+                        );
+                        self.edge(entry, cond_node);
+                        if cond.is_some() && cc != Some(true) {
+                            self.edge(cond_node, fall);
+                        }
+                        if cc != Some(false) {
+                            self.edge(cond_node, body_entry);
+                        }
+                    }
+                    Stmt::Switch { body, .. } => {
+                        let mut inner_cases = Some((Vec::new(), false));
+                        let _body_entry =
+                            self.build(body, fall, Some(fall), cont, &mut inner_cases, next);
+                        if let Some((cases, has_def)) = inner_cases {
+                            for cnode in cases {
+                                self.edge(entry, cnode);
+                            }
+                            if !has_def {
+                                self.edge(entry, fall);
+                            }
+                        }
+                    }
+                    _ => self.edge(entry, fall),
+                }
+                entry
+            }
+        }
+
+        const EXIT: usize = 0;
+        let mut cfg = CfgBuilder {
+            sema: self,
+            adj: vec![Vec::new()],
+            labels: BTreeMap::new(),
+            all_labels: Vec::new(),
+        };
+        cfg.collect_labels(body, 0);
+        let mut sw = None;
+        let root = cfg.build(body, EXIT, None, None, &mut sw, 0);
+        let mut visited = vec![false; cfg.adj.len()];
+        let mut stack = vec![root];
+        while let Some(u) = stack.pop() {
+            if u == EXIT {
+                return true;
+            }
+            if visited[u] {
+                continue;
+            }
+            visited[u] = true;
+            for &v in &cfg.adj[u] {
+                if !visited[v] {
+                    stack.push(v);
+                }
+            }
+        }
+        false
+    }
+}
+
+fn stmt_has_label(stmt: &Stmt) -> bool {
+    fn inner(stmt: &Stmt, depth: usize) -> bool {
+        if depth > MAX_SEMA_DEPTH {
+            return false;
+        }
+        let next = depth + 1;
+        match stmt {
+            Stmt::Label(..) => true,
+            Stmt::Compound(items, _) => items.iter().any(|item| match item {
+                BlockItem::Stmt(s) => inner(s, next),
+                _ => false,
+            }),
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => inner(then_branch, next) || else_branch.as_deref().is_some_and(|e| inner(e, next)),
+            Stmt::Switch { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::For { body, .. } => inner(body, next),
+            Stmt::Case { stmt: s, .. } | Stmt::Default(s, _) => inner(s, next),
+            _ => false,
+        }
+    }
+    inner(stmt, 0)
 }
 
 fn switch_has_default(stmt: &Stmt) -> bool {
@@ -6469,18 +7301,6 @@ fn switch_has_default(stmt: &Stmt) -> bool {
             switch_has_default(then_branch)
                 || else_branch.as_deref().is_some_and(switch_has_default)
         }
-        _ => false,
-    }
-}
-
-fn is_always_true_expr(expr: &Expr) -> bool {
-    let mut inner = expr;
-    while let ExprKind::Paren(e) = &inner.kind {
-        inner = e;
-    }
-    match &inner.kind {
-        ExprKind::Int(lit) => lit.value != 0,
-        ExprKind::Bool(b) => *b,
         _ => false,
     }
 }

@@ -744,3 +744,159 @@ fn test_oss_diagnostic_bag_errors_not_starved_by_warnings() {
     assert_eq!(finalized.error_count, 1);
     assert_eq!(finalized.diagnostics[0].code, "E-LINK-UNRESOLVED");
 }
+
+#[test]
+fn test_v2_3a3_07_08_12_native_and_14_catalog_deny_warnings() {
+    // 1. TEST-V2-3A3-07 & TEST-V2-3A3-08: compile inline asm C snippets to native .o via clang.
+    let p_asm = TempProject::new();
+    p_asm.write(
+        "asm_io.c",
+        r#"
+void asm_lock_or(int *dst, int src) {
+    __asm__ __volatile__("mov %1, %0 ; lock ; orl $0,(%%rsp)" : "=r"(*dst) : "r"(src) : "memory");
+}
+unsigned long asm_bsr_xor(unsigned long x) {
+    unsigned long r;
+    __asm__("bsr %1,%0 ; xor $63,%0" : "=r"(r) : "r"(x));
+    return r;
+}
+void asm_variants(int *dst, int src) {
+    __asm__ __volatile__("{mov %1, %0|nop}" : "=r"(*dst) : "r"(src));
+}
+void asm_literal_braces(int *dst, int src) {
+    __asm__ __volatile__("/* %{foo%|bar%} */" : "=r"(*dst) : "r"(src));
+}
+void asm_basic_literal_dollar(void) {
+    __asm__ __volatile__("mov $0, %eax");
+}
+void outb_wrap(unsigned char v, unsigned short port) {
+    __asm__ __volatile__("outb %0,%1" : : "a"(v), "dN"(port));
+}
+unsigned char inb_wrap(unsigned short port) {
+    unsigned char v;
+    __asm__ __volatile__("inb %1,%0" : "=a"(v) : "dN"(port));
+    return v;
+}
+void outsb_wrap(unsigned short port, const void *buf, unsigned long n) {
+    __asm__ __volatile__("rep outsb" : "+S"(buf), "+c"(n) : "d"(port));
+}
+"#,
+    );
+    let asm_input = p_asm.manifest("c11-native/0.5", &["asm_io.c"]);
+    let asm_built = Session::new().check(&asm_input);
+    assert!(
+        asm_built.ok,
+        "asm_io.c check failed: {:#?}",
+        asm_built.diagnostics
+    );
+    let asm_compile = Session::new().build(&asm_input).expect("build asm_io.c");
+    let utiny_compiler::CompiledProgram::V3 {
+        module: asm_mod, ..
+    } = &asm_compile.program
+    else {
+        panic!("expected V3 SSA module");
+    };
+    let asm_ll =
+        utiny_backend_llvm::emit_ssa_module(asm_mod, &utiny_backend_llvm::spi::EmitOpts::default())
+            .expect("emit asm_io LLVM IR")
+            .llvm_ir;
+    let ll_path = p_asm.0.join("asm_io.ll");
+    let obj_path = p_asm.0.join("asm_io.o");
+    fs::write(&ll_path, &asm_ll).expect("write asm_io.ll");
+    let status = std::process::Command::new("clang")
+        .args([
+            "-x",
+            "ir",
+            "-c",
+            ll_path.to_str().unwrap(),
+            "-o",
+            obj_path.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run clang on asm_io.ll");
+    assert!(status.success(), "clang failed on asm_io.ll:\n{asm_ll}");
+
+    // 2. TEST-V2-3A3-12: compile & run global bitfield struct arrays + nested relocs.
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+extern int strcmp(const char *a, const char *b);
+struct OptEntry {
+    const char *name;
+    const unsigned int flags : 6;
+    const unsigned int arg_flags : 10;
+    const unsigned short selector;
+};
+static const struct OptEntry uniform_opts[] = {
+    { "metric", 1, 2, 10 },
+    { "mtu",    3, 4, 20 },
+};
+static const struct OptEntry mixed_opts[] = {
+    { "metric", 1, 2, 10 },
+    { (const char *)0, 5, 6, 30 },
+    { "pointopoint", 7, 8, 40 },
+};
+struct OuterNested {
+    int tag;
+    struct OptEntry single;
+    struct OptEntry arr[2];
+};
+static const struct OuterNested outer_val = {
+    99,
+    { "nested", 9, 10, 50 },
+    {
+        { "first", 11, 12, 60 },
+        { (const char *)0, 13, 14, 70 },
+    },
+};
+int main(void) {
+    if (strcmp(uniform_opts[0].name, "metric") != 0) return 1;
+    if (uniform_opts[1].flags != 3 || uniform_opts[1].arg_flags != 4 || uniform_opts[1].selector != 20) return 2;
+    if (strcmp(mixed_opts[0].name, "metric") != 0) return 3;
+    if (mixed_opts[1].name != 0 || mixed_opts[1].flags != 5 || mixed_opts[1].arg_flags != 6 || mixed_opts[1].selector != 30) return 4;
+    if (strcmp(mixed_opts[2].name, "pointopoint") != 0 || mixed_opts[2].flags != 7 || mixed_opts[2].selector != 40) return 5;
+    if (outer_val.tag != 99) return 6;
+    if (strcmp(outer_val.single.name, "nested") != 0 || outer_val.single.flags != 9 || outer_val.single.selector != 50) return 7;
+    if (strcmp(outer_val.arr[0].name, "first") != 0 || outer_val.arr[0].arg_flags != 12) return 8;
+    if (outer_val.arr[1].name != 0 || outer_val.arr[1].flags != 13 || outer_val.arr[1].selector != 70) return 9;
+    return 42;
+}
+"#,
+    );
+    assert_eq!(ret, 42);
+
+    // 3. TEST-V2-3A3-14: catalog registration + --deny-warnings promotes W-CHECK-MAYBE-UNINIT.
+    let rule = Session::new()
+        .explain("W-CHECK-MAYBE-UNINIT", None)
+        .expect("W-CHECK-MAYBE-UNINIT must be registered in diagnostic catalog");
+    assert_eq!(rule.code, "W-CHECK-MAYBE-UNINIT");
+
+    let p_warn = TempProject::new();
+    p_warn.write(
+        "main.c",
+        "int f(int c) { int x; if (c) x = 1; return x; }\nint main(void) { return f(1); }\n",
+    );
+    let warn_input = p_warn.manifest("c11-native/0.5", &["main.c"]);
+    let ok_warn = Session::new().check(&warn_input);
+    assert!(
+        ok_warn.ok
+            && ok_warn
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "W-CHECK-MAYBE-UNINIT" && d.severity == "warning"),
+        "expected W-CHECK-MAYBE-UNINIT warning without --deny-warnings: {:#?}",
+        ok_warn.diagnostics
+    );
+    let denied = Session::new()
+        .with_deny_warnings(true)
+        .build(&warn_input)
+        .expect_err("--deny-warnings must block W-CHECK-MAYBE-UNINIT build");
+    assert!(
+        denied
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W-CHECK-MAYBE-UNINIT"),
+        "expected W-CHECK-MAYBE-UNINIT under --deny-warnings: {:#?}",
+        denied.diagnostics
+    );
+}

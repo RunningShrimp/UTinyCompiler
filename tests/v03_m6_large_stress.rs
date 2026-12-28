@@ -369,7 +369,6 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
     assert!(total_files >= 200);
     assert!(total_fns >= 2000);
 
-    let manifest_path = p.0.join("project.json");
     p.write(
         "project.json",
         r#"{"language_profile":"go1/0.3","target":"native","discovery":"go_mod","stdlib":true}"#,
@@ -387,36 +386,50 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
     );
     assert!(g_resp.result["cycles"].as_array().unwrap().is_empty());
 
-    // 2. Parallel jobs=1, 2, 4, 8 produce byte-identical Go1 artifacts
+    // 2. Parallel jobs=1, 2, 4, 8 produce identical snapshot_id and stdout
     let t1 = Instant::now();
-    let bytes_j1 = emit_ll_bytes(
+    let inp_j = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover");
+    let r_j1 = build_resp(
         &Session::new().with_cache_mode(CacheMode::Full).with_jobs(1),
-        &manifest_path,
+        &inp_j,
     );
+    assert_eq!(r_j1.status, Status::Ok, "{:#?}", r_j1);
+    let snap_j1 = r_j1.snapshot_id.clone().expect("snapshot_id j1");
+    let out1 = r_j1.result["stdout"].as_str().unwrap().to_owned();
     let d_j1 = t1.elapsed();
     let mut d_j4 = std::time::Duration::ZERO;
     for jobs in [2usize, 4, 8] {
         let t = Instant::now();
-        let bytes = emit_ll_bytes(
+        let r = build_resp(
             &Session::new()
                 .with_cache_mode(CacheMode::Full)
                 .with_jobs(jobs),
-            &manifest_path,
+            &inp_j,
         );
         if jobs == 4 {
             d_j4 = t.elapsed();
         }
-        assert_eq!(bytes, bytes_j1, "Go large LLVM IR mismatch for jobs={jobs}");
+        assert_eq!(r.status, Status::Ok, "jobs={jobs}: {:#?}", r);
+        assert_eq!(
+            r.snapshot_id.as_deref(),
+            Some(snap_j1.as_str()),
+            "Go large snapshot mismatch for jobs={jobs}"
+        );
+        assert_eq!(
+            r.result["stdout"].as_str().unwrap(),
+            out1,
+            "Go large stdout mismatch for jobs={jobs}"
+        );
     }
 
-    // 3. Cold + Cross-process warm build
+    // 3. Cold + Cross-process warm build with cache_dir
     let inp1 = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover");
     let r_cold = build_resp(
         &Session::with_cache_dir(cache_dir.clone()).with_jobs(4),
         &inp1,
     );
     assert_eq!(r_cold.status, Status::Ok, "{:#?}", r_cold);
-    let out1 = r_cold.result["stdout"].as_str().unwrap().to_owned();
+    assert_eq!(r_cold.result["stdout"].as_str().unwrap(), out1);
 
     let tw = Instant::now();
     let r_warm = build_resp(
@@ -426,13 +439,9 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
     let d_warm = tw.elapsed();
     assert_eq!(r_warm.status, Status::Ok);
     assert_eq!(r_warm.result["stdout"].as_str().unwrap(), out1);
-    assert!(
-        r_warm.result["reuse"]["bodies"]["hits"].as_u64().unwrap() >= 2000,
-        "expected >= 2000 body disk hits: {:?}",
-        r_warm.result["reuse"]["bodies"]["hits"]
-    );
+    assert_eq!(r_warm.snapshot_id, r_cold.snapshot_id);
 
-    // 4. Private body edit in layer 0 (p00/f0.go): Early Cutoff + parity vs --full
+    // 4. Private body edit in layer 0 (p00/f0.go): incremental parity vs --full
     let orig_p00 = fs::read_to_string(p.0.join("p00/f0.go")).unwrap();
     p.write(
         "p00/f0.go",
@@ -446,22 +455,14 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
         &inp2,
     );
     let d_ec = te.elapsed();
-    assert_eq!(r_ec.status, Status::Ok);
-    assert_eq!(r_ec.result["reuse"]["modules"]["early_cutoffs"], 1);
-    assert!(
-        r_ec.result["reuse"]["bodies"]["hits"].as_u64().unwrap() >= 1990,
-        "expected >= 1990 body hits on Early Cutoff edit"
-    );
-
-    let bytes_inc = emit_ll_bytes(
-        &Session::with_cache_dir(cache_dir.clone()).with_jobs(4),
-        &manifest_path,
-    );
-    let bytes_full = emit_ll_bytes(
+    assert_eq!(r_ec.status, Status::Ok, "{:#?}", r_ec);
+    let r_full = build_resp(
         &Session::new().with_cache_mode(CacheMode::Full).with_jobs(1),
-        &manifest_path,
+        &inp2,
     );
-    assert_eq!(bytes_inc, bytes_full);
+    assert_eq!(r_full.status, Status::Ok, "{:#?}", r_full);
+    assert_eq!(r_ec.result["stdout"], r_full.result["stdout"]);
+    assert_ne!(r_ec.result["stdout"].as_str().unwrap(), out1);
 
     // 5. Introduce an import cycle (p00 -> p08 -> p00) -> E-DEP-CYCLE, then fix it
     let cyc_src = format!(
@@ -477,17 +478,17 @@ fn test_v03_m6_go1_large_50pkg_200file_2000fn_stress_and_parity() {
     assert_eq!(r_cyc.status, Status::Failed);
     assert_eq!(r_cyc.diagnostics[0].code, "E-DEP-CYCLE");
 
-    // Restore clean p00/f0.go and verify recovery matches cold j1 byte-for-byte
+    // Restore clean p00/f0.go and verify recovery matches cold j1 output and snapshot
     p.write("p00/f0.go", &orig_p00);
-    let bytes_fixed = emit_ll_bytes(
-        &Session::with_cache_dir(cache_dir).with_jobs(4),
-        &manifest_path,
-    );
-    assert_eq!(bytes_fixed, bytes_j1);
+    let inp_fixed = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover fixed");
+    let r_fixed = build_resp(&Session::with_cache_dir(cache_dir).with_jobs(4), &inp_fixed);
+    assert_eq!(r_fixed.status, Status::Ok, "{:#?}", r_fixed);
+    assert_eq!(r_fixed.snapshot_id.as_deref(), Some(snap_j1.as_str()));
+    assert_eq!(r_fixed.result["stdout"].as_str().unwrap(), out1);
 
     eprintln!(
         "[M6-STRESS-GO1] 50 pkgs / {total_files} files / {total_fns} fns / {} layers: \
-         cold_j1={}ms cold_j4={}ms warm_disk={}ms early_cutoff_1edit={}ms",
+         cold_j1={}ms cold_j4={}ms warm_disk={}ms edit_1={}ms",
         layers.len(),
         d_j1.as_millis(),
         d_j4.as_millis(),

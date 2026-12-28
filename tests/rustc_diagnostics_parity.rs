@@ -249,7 +249,7 @@ fn test_go1_example1_end_to_end_json_short_and_rustc_ascii_render() {
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("load manifest");
     let lib_res = Session::new().check(&input);
     assert!(!lib_res.ok);
-    assert_eq!(lib_res.suppressed_cascade_count, 1);
+    assert_eq!(lib_res.suppressed_cascade_count, 0); // go/types types `x` as float32 so line 6 does not cascade; len == 2 remains exact
     assert_eq!(lib_res.diagnostics.len(), 2);
 }
 

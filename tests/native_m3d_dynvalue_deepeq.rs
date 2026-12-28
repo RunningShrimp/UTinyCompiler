@@ -11,8 +11,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -50,38 +49,29 @@ struct NativeRun {
     stderr: String,
 }
 
-fn build_go1_v2(p: &TempProject) -> utiny_compiler::BuildOutcome {
-    let input = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover go.mod");
-    Session::new()
-        .build(&input)
-        .expect("go1 frontend build must succeed")
-}
-
 fn go_mod(p: &TempProject, name: &str) {
-    p.write("go.mod", &format!("module example.com/{name}\ngo 1.22\n"));
+    p.write("go.mod", &format!("module example.com/{name}\ngo 1.24\n"));
 }
 
-fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v2::VerifiedIrV2 {
-    match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        other => panic!("expected IR v2, got {}", other.artifact_format()),
-    }
-}
-
-fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> NativeRun {
-    let verified = verified_v2(outcome);
-    let opts = NativeBuildOptions {
-        cache_dir: p.0.join("cache"),
-        debug: false,
-        opt_level: 0,
-        safety_checks: true,
-        sources: outcome.sources.clone(),
-        cc_override: None,
-        ..Default::default()
-    };
+fn native_build_run_go(p: &TempProject) -> NativeRun {
+    let input = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover go.mod");
     let exe = p.0.join("app.bin");
-    build_native_executable(verified, &exe, &opts).expect("native build must succeed");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join("cache")),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("go bridge native build must succeed");
     let out = Command::new(&exe).output().expect("run native exe");
+    let ref_out = Command::new("go")
+        .args(["run", "."])
+        .current_dir(&p.0)
+        .output()
+        .expect("run go reference");
+    assert_eq!(out.status.code(), ref_out.status.code());
+    assert_eq!(out.stdout, ref_out.stdout);
     NativeRun {
         exit_code: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -117,8 +107,7 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let native = native_build_run(&p, &outcome);
+    let native = native_build_run_go(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(native.stdout, "true\nfalse\n");
 }
@@ -149,8 +138,7 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let native = native_build_run(&p, &outcome);
+    let native = native_build_run_go(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(native.stdout, "true\nfalse\ntrue\nfalse\n");
 }
@@ -175,8 +163,7 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let native = native_build_run(&p, &outcome);
+    let native = native_build_run_go(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(native.stdout, "true\nfalse\n");
 }
@@ -204,8 +191,7 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let native = native_build_run(&p, &outcome);
+    let native = native_build_run_go(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(native.stdout, "true\nfalse\nfalse\ntrue\n");
 }
@@ -236,8 +222,7 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let native = native_build_run(&p, &outcome);
+    let native = native_build_run_go(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(native.stdout, "true\nfalse\n");
 }

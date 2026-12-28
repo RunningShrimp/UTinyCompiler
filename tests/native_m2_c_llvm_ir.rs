@@ -71,11 +71,39 @@ fn build_c11_v2(p: &TempProject, files: &[&str]) -> utiny_compiler::BuildOutcome
         .expect("c11 frontend build must succeed")
 }
 
-fn build_go1_v2(p: &TempProject) -> utiny_compiler::BuildOutcome {
+fn go_bridge_build_run(p: &TempProject) -> NativeRun {
     let input = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover go.mod");
+    let exe = p.0.join("app.bin");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join("cache")),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    };
     Session::new()
-        .build(&input)
-        .expect("go1 frontend build must succeed")
+        .build_native_artifact(&input, &exe, &req)
+        .expect("go bridge native build must succeed");
+    assert!(
+        exe.is_file(),
+        "native executable must exist at {}",
+        exe.display()
+    );
+    let out = Command::new(&exe).output().expect("run native go exe");
+    NativeRun {
+        exit_code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+    }
+}
+
+fn go_run_ref(p: &TempProject) -> NativeRun {
+    let out = Command::new("go")
+        .args(["run", "."])
+        .current_dir(&p.0)
+        .output()
+        .expect("invoke go run");
+    NativeRun {
+        exit_code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+    }
 }
 
 fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String) {
@@ -423,19 +451,14 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (vm_exit, _) = vm_exec(&outcome);
-    assert_eq!(vm_exit, 0);
-    let opts = native_opts(&p, &outcome);
-    let (native, info) = native_build_run(&p, &outcome, &opts);
+    let native = go_bridge_build_run(&p);
+    let go_ref = go_run_ref(&p);
     assert_eq!(
         native.exit_code, 0,
         "native Go program must exit cleanly (bounds assertions passed)"
     );
-    assert!(
-        info.llvm_ir.contains("$clo"),
-        "expected closure trampoline in .ll"
-    );
+    assert_eq!(native.exit_code, go_ref.exit_code);
+    assert_eq!(native.stdout, go_ref.stdout);
 }
 
 // M2-07: zero-runtime pure C path (--safety-checks off, scalar-only code)
@@ -591,13 +614,11 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (vm_exit, _) = vm_exec(&outcome);
-    assert_eq!(vm_exit, 0);
-    let opts = native_opts(&p, &outcome);
-    let (native, info) = native_build_run(&p, &outcome, &opts);
+    let native = go_bridge_build_run(&p);
+    let go_ref = go_run_ref(&p);
     assert_eq!(native.exit_code, 0);
-    assert!(info.llvm_ir.contains("utiny_format_i64"));
+    assert_eq!(native.exit_code, go_ref.exit_code);
+    assert_eq!(native.stdout, go_ref.stdout);
 }
 
 // M2-13: CodegenOptions defaults & V3 C11 printf/pure-C LLVM IR emission scan
@@ -751,12 +772,11 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (vm_exit, _) = vm_exec(&outcome);
-    assert_eq!(vm_exit, 0);
-    let opts = native_opts(&p, &outcome);
-    let (native, _) = native_build_run(&p, &outcome, &opts);
+    let native = go_bridge_build_run(&p);
+    let go_ref = go_run_ref(&p);
     assert_eq!(native.exit_code, 0);
+    assert_eq!(native.exit_code, go_ref.exit_code);
+    assert_eq!(native.stdout, go_ref.stdout);
 }
 
 // M2-17: stderr builtin via hand-built IR module (WriteStderrStr/WriteStdoutStr)
@@ -851,10 +871,10 @@ import (
 
 func main() {
 	u := strconv.FormatInt(12345678901, 10)
-	f, fok := strconv.ParseFloat("2.5", 64)
+	f, ferr := strconv.ParseFloat("2.5", 64)
 	n := utf8.RuneCountInString("héllo")
 	probe := [32]int{}
-	if fok {
+	if ferr == nil {
 		probe[int(f*4)] = 1 // 10
 	}
 	probe[len(u)] = 2     // 11
@@ -863,12 +883,11 @@ func main() {
 }
 "#,
     );
-    let outcome2 = build_go1_v2(&p2);
-    let (vm_exit2, _) = vm_exec(&outcome2);
-    assert_eq!(vm_exit2, 0);
-    let opts2 = native_opts(&p2, &outcome2);
-    let (native2, _) = native_build_run(&p2, &outcome2, &opts2);
+    let native2 = go_bridge_build_run(&p2);
+    let go_ref2 = go_run_ref(&p2);
     assert_eq!(native2.exit_code, 0);
+    assert_eq!(native2.exit_code, go_ref2.exit_code);
+    assert_eq!(native2.stdout, go_ref2.stdout);
 }
 
 // M2-18: module-level emission with extern import declarations + full TyLower
@@ -1164,12 +1183,11 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (vm_exit, _) = vm_exec(&outcome);
-    assert_eq!(vm_exit, 0);
-    let opts = native_opts(&p, &outcome);
-    let (native, _) = native_build_run(&p, &outcome, &opts);
+    let native = go_bridge_build_run(&p);
+    let go_ref = go_run_ref(&p);
     assert_eq!(native.exit_code, 0);
+    assert_eq!(native.exit_code, go_ref.exit_code);
+    assert_eq!(native.stdout, go_ref.stdout);
 }
 
 // M2-21: C11 VLA, float->int cast trap, volatile/atomic accesses

@@ -29,9 +29,9 @@ const HOST_TRIPLE: &str = match (cfg!(target_os = "macos"), cfg!(target_arch = "
 
 const CPP_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"plugin","language_profile":"cpp20/0.1","files":["src/impl.cpp"]}]"#;
 const C23_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"cplug","language_profile":"c23/0.4","files":["src/plugin.c"]}]"#;
-// P3.2d promoted go1/0.3 to ModularV2, so the negative fixture must use the
-// remaining whole-project go profile (go1.27/0.4) to exercise ABI-BOUND-16.
-const GO_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"svc","language_profile":"go1.27/0.4","files":["src/svc.go"]}]"#;
+// go1.27/0.4 migrated to NativeBridge in 3B.2, so the negative fixture registers
+// a custom WholeProjectV2 mock frontend to keep exercising ABI-BOUND-16.
+const WHOLE_MOCK_MODULES: &str = r#"[{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]},{"id":"svc","language_profile":"mock-whole/0.1","files":["src/svc.mock"]}]"#;
 
 const API_H: &str = r#"#ifndef ABI_MIXED_API_H
 #define ABI_MIXED_API_H
@@ -206,18 +206,71 @@ fn test_abi_mixed_02_dispatches_each_module_to_its_own_frontend() {
 
 #[test]
 fn test_abi_mixed_03_rejects_a_profile_without_module_boundary() {
-    ensure_profiles();
+    use std::sync::Arc;
+    use utiny_base::diagnostic_bag::DiagnosticBag;
+    use utiny_base::workspace_model::{
+        EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE, WorkspaceSnapshot,
+    };
+    use utiny_frontends::registry::FrontendRegistry;
+    use utiny_frontends::spi::{
+        CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendMetadata,
+        LanguageFrontend, WorkspaceDiscoverer,
+    };
+
+    struct WholeProjectMockFrontend;
+
+    impl FrontendMetadata for WholeProjectMockFrontend {
+        fn descriptor(&self) -> ProfileDescriptor {
+            ProfileDescriptor {
+                profile: "mock-whole/0.1".to_owned(),
+                language_family: "mock-whole".to_owned(),
+                target: TARGET_NATIVE.to_owned(),
+                ir_version: IrVersion::V2,
+                supports_workspace_manifest: true,
+                allow_inserted_lex_spans: false,
+                header_extensions: Vec::new(),
+                source_extensions: vec![".mock".to_owned()],
+                entry_policy: EntrySignaturePolicy::UnitReturn,
+                supports_stdlib: false,
+                supports_parallel_modules: false,
+                supports_multi_error_recovery: false,
+            }
+        }
+
+        fn compilation_mode(&self) -> CompilationMode {
+            CompilationMode::WholeProjectV2
+        }
+    }
+
+    impl WorkspaceDiscoverer for WholeProjectMockFrontend {
+        fn extract_dependencies(
+            &self,
+            _ws: &WorkspaceSnapshot,
+        ) -> Result<FrontendDependencyGraph, DiagnosticBag> {
+            Ok(FrontendDependencyGraph::default())
+        }
+    }
+
+    impl DiagnosticCatalog for WholeProjectMockFrontend {}
+    impl LanguageFrontend for WholeProjectMockFrontend {}
+
+    let mut reg = FrontendRegistry::builtin_copy();
+    reg.register(Arc::new(WholeProjectMockFrontend))
+        .expect("register mock whole-project frontend");
+    let reg = Arc::new(reg);
+
     let p = TempProject::new(
         "03",
-        &manifest(GO_MODULES, "native", Some(HOST_TRIPLE)),
+        &manifest(WHOLE_MOCK_MODULES, "native", Some(HOST_TRIPLE)),
         &[
             ("include/api.h", API_H),
             ("src/main.c", CPP_MAIN_C),
-            ("src/svc.go", "package main\n\nfunc main() {}\n"),
+            ("src/svc.mock", "entry\n"),
         ],
     );
-    let input = p.load();
-    let out = Session::new().check(&input);
+    let input = ProjectInput::from_manifest_file_with_registry(p.path("project.json"), &reg)
+        .expect("manifest must load with custom registry");
+    let out = Session::new().with_registry(reg).check(&input);
     assert!(
         !out.ok,
         "a whole-project profile cannot join a mixed workspace"
@@ -234,7 +287,7 @@ fn test_abi_mixed_03_rejects_a_profile_without_module_boundary() {
         diagnostic.message
     );
     assert!(
-        diagnostic.message.contains("go1.27/0.4"),
+        diagnostic.message.contains("mock-whole/0.1"),
         "message must name the offending profile: {}",
         diagnostic.message
     );

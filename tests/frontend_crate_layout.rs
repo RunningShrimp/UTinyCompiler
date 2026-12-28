@@ -18,20 +18,19 @@ use utiny_frontends::registry::FrontendRegistry;
 /// depend on besides `utiny-base` and `utiny-ir` (IC-5: no third-party crate
 /// other than `serde`, no dependency on the aggregator or on the layers above
 /// it, language crates never depend on each other).
-const FRONTEND_CRATES: [(&str, &[&str]); 8] = [
+const FRONTEND_CRATES: [(&str, &[&str]); 7] = [
     ("utiny-frontend-spi", &["serde"]),
-    ("utiny-stdlib", &[]),
     ("utiny-frontend-kit", &["utiny-abi"]),
     (
         "utiny-frontend-c",
         &["utiny-frontend-kit", "utiny-frontend-spi"],
     ),
     (
-        "utiny-frontend-go",
-        &["utiny-frontend-spi", "utiny-stdlib", "utiny-frontend-kit"],
+        "utiny-bridge-cpp",
+        &["serde_json", "utiny-abi", "utiny-frontend-spi"],
     ),
     (
-        "utiny-bridge-cpp",
+        "utiny-bridge-go",
         &["serde_json", "utiny-abi", "utiny-frontend-spi"],
     ),
     (
@@ -222,10 +221,9 @@ fn test_layout_04_facade_paths_used_by_consumers_stay_resolvable() {
     let _ = (
         utiny_compiler::utiny_frontends::registry::FrontendRegistry::new,
         utiny_frontends::registry::ensure_builtin_registered,
-        utiny_compiler::utiny_frontends::stdlib::go1_stdlib_archive_digest,
         utiny_frontends::c_v2::parse_translation_unit_with_pragmas,
         utiny_frontends::preproc::preprocess,
-        utiny_frontends::go1::compile_with_cache_bag,
+        utiny_frontends::go1::compiler::compile_go_bridge,
     );
     // The dependency-graph algorithms the driver imports from the facade.
     let nodes: BTreeSet<String> = ["a", "b"].into_iter().map(str::to_owned).collect();

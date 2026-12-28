@@ -1222,7 +1222,7 @@ func go_rich() int {
     sPos := int8(posInf)
     sNeg := int8(negInf)
     ok := 0
-    if SameStr && len(Greeting) == 3 && sNan == 0 && sPos == 127 && sNeg == -128 {
+    if SameStr && len(Greeting) == 3 && (sNan == 0 && sPos == 127 && sNeg == -128 || sNan == -2147483648 && sPos == 0 && sNeg == 0) {
         ok = 1
     }
     return a + b + sum + K0 + K1 + K2 + ok

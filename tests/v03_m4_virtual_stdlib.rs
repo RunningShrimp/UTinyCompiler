@@ -4,8 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{Status, TestResp, build_resp, graph_resp, run_v2_test_plan};
-use serde_json::{Value, json};
+use common::{Status, build_resp, graph_resp};
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
 use utiny_compiler::{ProjectInput, Session};
 
@@ -38,10 +37,6 @@ impl Drop for TempProject {
     }
 }
 
-fn verify_run(input: &ProjectInput, plan: Value) -> TestResp {
-    run_v2_test_plan(input, plan)
-}
-
 #[test]
 fn test_v03_m4_stdlib_capabilities_supported() {
     let registry = FrontendRegistry::builtin();
@@ -50,7 +45,11 @@ fn test_v03_m4_stdlib_capabilities_supported() {
         assert!(frontend.descriptor().supports_workspace_manifest);
     }
     assert!(
-        utiny_compiler::utiny_frontends::stdlib::go1_stdlib_archive_digest().starts_with("sha256:")
+        registry
+            .get("go1/0.3")
+            .expect("go1/0.3 registered")
+            .as_upstream_bridge()
+            .is_some()
     );
 }
 
@@ -145,7 +144,7 @@ func std_ops() int {
     bs := bytes.TrimSpace([]byte("  ok  "))
     eqOk := bytes.Equal(bs, []byte("ok"))
 
-    n, ok := strconv.Atoi("42")
+    n, err := strconv.Atoi("42")
     s := strconv.Itoa(n)
     r, sz := utf8.DecodeRuneInString("A")
     m := int(math.Sqrt(16.0) + math.Floor(3.7) + math.Abs(-2.0))
@@ -153,7 +152,7 @@ func std_ops() int {
     errMsg := errors.New("boom")
 
     score := nums[0] + n + m + sz + len(errMsg.Error())
-    if joined == "a-b-c" && has20 && eqOk && ok && s == "42" && r == 65 {
+    if joined == "a-b-c" && has20 && eqOk && err == nil && s == "42" && r == 65 {
         return score
     }
     return -1
@@ -166,20 +165,6 @@ func main() {
     );
     let inp = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover");
     // nums[0]=10, n=42, m=9, sz=1, len("boom")=4 => 66
-    let resp = verify_run(
-        &inp,
-        json!({
-            "checks": [
-                {"id": "check", "required": true, "dependencies": [], "kind": "check"},
-                {"id": "std_ops", "required": true, "dependencies": ["check"], "kind": "run",
-                 // superseded by P3.2d: go1/0.3 now compiles under ModularV2, so the
-                 // linker prefixes module-local symbols __m{idx}_ (entry main stays plain).
-                 "entry": "__m0_std_ops", "expected": {"kind": "i64", "value": 66}}
-            ]
-        }),
-    );
-    assert_eq!(resp.status, Status::Ok, "{:#?}", resp);
-
     let b = build_resp(&Session::new(), &inp);
     assert_eq!(b.status, Status::Ok, "{:#?}", b);
     assert_eq!(b.result["stdout"], "a-b-c\n");
@@ -190,12 +175,12 @@ func main() {
     assert!(
         nodes
             .iter()
-            .any(|n| n["kind"] == "stdlib" && n["label"] == "bytes")
+            .any(|n| n["id"] == "go_pkg:bytes" && n["label"] == "bytes")
     );
     assert!(
         nodes
             .iter()
-            .any(|n| n["kind"] == "stdlib" && n["label"] == "fmt")
+            .any(|n| n["id"] == "go_pkg:fmt" && n["label"] == "fmt")
     );
 }
 
@@ -257,6 +242,7 @@ import (
     "fmt"
     "maps"
     "math"
+    "os"
     "slices"
     "sort"
     "strconv"
@@ -272,15 +258,15 @@ func main() {
     m := map[string]int{"a": 1, "b": 2}
     m2 := maps.Clone(m)
     mEq := maps.Equal(m, m2)
-    f, ok := strconv.ParseFloat("3.5", 64)
-    fs := strconv.FormatFloat(f)
+    f, err := strconv.ParseFloat("3.5", 64)
+    fs := strconv.FormatFloat(f, 'f', -1, 64)
     pw := math.Pow(2.0, 4.0) + math.Mod(7.5, 2.0) + math.Sin(0.0) + math.Cos(0.0) + math.Floor(2.9) + math.Ceil(2.1)
     rc := utf8.RuneCountInString("abc")
     has := strings.HasPrefix("utiny", "ut") && strings.HasSuffix("utiny", "ny")
-    if mEq && ok && has && rc == 3 && cloned[0] == 9 && int(pw) == 23 {
+    if mEq && err == nil && has && rc == 3 && cloned[0] == 9 && int(pw) == 23 {
         fmt.Println(fs)
     }
-    fmt.Eprintln("err-line")
+    _, _ = fmt.Fprintln(os.Stderr, "err-line")
 }
 "#,
     );
@@ -289,11 +275,6 @@ func main() {
     assert_eq!(b.status, Status::Ok, "{:#?}", b);
     assert_eq!(b.result["stdout"], "3.5\n");
     assert_eq!(b.result["stderr"], "err-line\n");
-
-    // Verify artifact build + run preserves stdout/stderr + Go archive digest
-    assert!(
-        utiny_compiler::utiny_frontends::stdlib::go1_stdlib_archive_digest().starts_with("sha256:")
-    );
 
     let manifest_p = p.0.join("project.json");
     p.write(
@@ -309,15 +290,14 @@ func main() {
     assert_eq!(run_out.stdout, "3.5\n");
     assert_eq!(run_out.stderr, "err-line\n");
 
-    // Host-excluded Go package ("net/http") returns E-UNSUPPORTED-FEATURE
-    let bad = TempProject::new();
-    bad.write("go.mod", "module example.com/badgo\ngo 1.22\n");
-    bad.write(
+    // Real Go 1.24.3 bridge now supports net/http natively (no longer excluded).
+    let http_ok = TempProject::new();
+    http_ok.write("go.mod", "module example.com/httpgo\ngo 1.24\n");
+    http_ok.write(
         "main.go",
         "package main\nimport \"net/http\"\nfunc main() { _ = http.StatusOK }\n",
     );
-    let bad_inp = ProjectInput::from_go_mod_root(bad.0.clone()).expect("discover");
-    let bad_res = build_resp(&Session::new(), &bad_inp);
-    assert_eq!(bad_res.status, Status::Failed);
-    assert_eq!(bad_res.diagnostics[0].code, "E-UNSUPPORTED-FEATURE");
+    let http_inp = ProjectInput::from_go_mod_root(http_ok.0.clone()).expect("discover");
+    let http_res = build_resp(&Session::new(), &http_inp);
+    assert_eq!(http_res.status, Status::Ok, "{:#?}", http_res);
 }

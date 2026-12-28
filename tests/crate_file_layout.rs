@@ -413,30 +413,17 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "utiny-frontend-c",
-        &[
-            "utiny-base",
-            "utiny-frontend-kit",
-            "utiny-frontend-spi",
-            "utiny-ir",
-        ],
-    ),
-    (
-        "utiny-frontend-go",
-        &[
-            "utiny-base",
-            "utiny-frontend-kit",
-            "utiny-frontend-spi",
-            "utiny-ir",
-            "utiny-stdlib",
-        ],
-    ),
-    (
-        "utiny-frontend-kit",
-        &["utiny-abi", "utiny-base", "utiny-ir"],
-    ),
-    (
         "utiny-bridge-cpp",
+        &[
+            "serde_json",
+            "utiny-abi",
+            "utiny-base",
+            "utiny-frontend-spi",
+            "utiny-ir",
+        ],
+    ),
+    (
+        "utiny-bridge-go",
         &[
             "serde_json",
             "utiny-abi",
@@ -465,26 +452,37 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-ir",
         ],
     ),
+    (
+        "utiny-frontend-c",
+        &[
+            "utiny-base",
+            "utiny-frontend-kit",
+            "utiny-frontend-spi",
+            "utiny-ir",
+        ],
+    ),
+    (
+        "utiny-frontend-kit",
+        &["utiny-abi", "utiny-base", "utiny-ir"],
+    ),
     ("utiny-frontend-spi", &["serde", "utiny-base", "utiny-ir"]),
     (
         "utiny-frontends",
         &[
             "utiny-base",
             "utiny-bridge-cpp",
+            "utiny-bridge-go",
             "utiny-bridge-python",
             "utiny-bridge-rust",
             "utiny-frontend-c",
-            "utiny-frontend-go",
             "utiny-frontend-spi",
             "utiny-ir",
-            "utiny-stdlib",
         ],
     ),
     (
         "utiny-ir",
         &["serde", "serde_json", "sha2", "utiny-abi", "utiny-base"],
     ),
-    ("utiny-stdlib", &["utiny-base", "utiny-ir"]),
 ];
 
 /// Every dependency name a member manifest declares, in any

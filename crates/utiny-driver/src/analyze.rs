@@ -267,6 +267,30 @@ pub(crate) fn analyze_workspace_bag(
                     outcome.bridge_outputs,
                     outcome.diagnostics,
                 )
+            } else if profile == utiny_frontends::profiles::GO1_PROFILE {
+                let mut missed_files = Vec::new();
+                for file in &ws.snapshot.files {
+                    if utiny_frontends::LexCache::load(cache, file).is_none() {
+                        missed_files.push(file);
+                    }
+                }
+                let result = parallel::compile_native_bridge_group(
+                    frontend.as_ref(),
+                    ws,
+                    profile,
+                    ssa_cfg,
+                    false,
+                    limits,
+                );
+                if !result.2.has_errors() {
+                    for file in missed_files {
+                        if let Ok(src) = std::str::from_utf8(&file.bytes) {
+                            let spans = scan_go_lex_spans(src);
+                            utiny_frontends::LexCache::store(cache, file, spans);
+                        }
+                    }
+                }
+                result
             } else {
                 parallel::compile_native_bridge_group(
                     frontend.as_ref(),
@@ -1105,4 +1129,32 @@ fn check_bridge_abi_contract(
             }
         }
     }
+}
+
+fn scan_go_lex_spans(src: &str) -> utiny_frontends::TokenSpans {
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    let mut spans = Vec::new();
+    while i < bytes.len() {
+        let ch = src[i..].chars().next().expect("valid utf8 boundary");
+        if ch.is_whitespace() {
+            i += ch.len_utf8();
+            continue;
+        }
+        let start = i;
+        if ch.is_alphanumeric() || ch == '_' {
+            while i < bytes.len() {
+                let c = src[i..].chars().next().expect("valid utf8 boundary");
+                if c.is_alphanumeric() || c == '_' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        } else {
+            i += ch.len_utf8();
+        }
+        spans.push((start, i));
+    }
+    spans
 }

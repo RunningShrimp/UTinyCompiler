@@ -362,6 +362,9 @@ impl Session {
                 })
             }
             CompiledProgram::V3 { module, .. } => {
+                let _backend = utiny_backend::registry::BackendRegistry::builtin()
+                    .get(&request.backend)
+                    .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
                 let llvm_emit = map_emit_kind(request.emit);
                 let emit_opts = utiny_backend_llvm::EmitOpts {
                     debug: request.debug,

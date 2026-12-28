@@ -96,13 +96,13 @@ fn test_p31d_01_supported_triple_emits_llvm_ir() {
         "host is outside the ABI target table"
     );
     let p = TempProject::new("ok");
-    write_go_hello(&p);
+    write_c_unit(&p);
     let out = run_cli(
         &p.0,
         &[
             "build",
-            "--root",
-            ".",
+            "--manifest",
+            "project.json",
             "--target",
             "native",
             "--target-triple",
@@ -190,13 +190,13 @@ fn test_p31d_03_explain_covers_target_code() {
 #[test]
 fn test_p31d_04_works_with_default_native_target() {
     let p = TempProject::new("usage");
-    write_go_hello(&p);
+    write_c_unit(&p);
     let out = run_cli(
         &p.0,
         &[
             "build",
-            "--root",
-            ".",
+            "--manifest",
+            "project.json",
             "--target-triple",
             HOST_TRIPLE,
             "--emit",

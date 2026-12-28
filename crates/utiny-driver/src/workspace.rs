@@ -2563,11 +2563,11 @@ fn validate_language_standard(profile: &str, std_flag: &str) -> DiagnosticResult
             )),
         },
         "go" => match std_flag {
-            "go1.22" | "go122" | "go1.27" | "go127" => Ok(()),
+            "go1.22" | "go122" | "go1.24" | "go124" | "go1.27" | "go127" => Ok(()),
             _ => Err(Diagnostic::project_config(
                 "E-PROJECT-MANIFEST",
                 format!("unsupported `--std {std_flag}` for language profile `{profile}`"),
-                "supported Go standards are `go1.22`, `go122`, `go1.27`, or `go127`",
+                "supported Go standards are `go1.22`, `go122`, `go1.24`, `go124`, `go1.27`, or `go127`",
             )),
         },
         "rust" => match std_flag {

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -52,48 +52,30 @@ struct NativeRun {
     stderr: String,
 }
 
-fn build_go1_v2(p: &TempProject) -> utiny_compiler::BuildOutcome {
-    let input = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover go.mod");
-    Session::new()
-        .build(&input)
-        .expect("go1 frontend build must succeed")
-}
-
-fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v2::VerifiedIrV2 {
-    match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        other => panic!("expected IR v2, got {}", other.artifact_format()),
+fn go_ref_run(p: &TempProject) -> NativeRun {
+    let out = Command::new("go")
+        .args(["run", "."])
+        .current_dir(&p.0)
+        .output()
+        .expect("go run must spawn");
+    NativeRun {
+        exit_code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
 }
 
-fn vm_exec(outcome: &utiny_compiler::BuildOutcome) -> (i32, String, String) {
-    let verified = verified_v2(outcome);
-    let result = native_oracle::run_verified_ir_native(verified, None, &[], true)
-        .expect("VM execution must succeed");
-    let exit = match result.values.first() {
-        Some(native_oracle::ScalarVal::Int { bits, .. }) => *bits as i64 as i32,
-        _ => 0,
-    };
-    (
-        exit,
-        String::from_utf8(result.stdout).expect("utf8 stdout"),
-        String::from_utf8(result.stderr).expect("utf8 stderr"),
-    )
-}
-
-fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> NativeRun {
-    let verified = verified_v2(outcome);
-    let opts = NativeBuildOptions {
-        cache_dir: p.0.join("cache"),
-        debug: false,
-        opt_level: 0,
-        safety_checks: true,
-        sources: outcome.sources.clone(),
-        cc_override: None,
-        ..Default::default()
-    };
+fn go_native_build_run(p: &TempProject) -> NativeRun {
+    let input = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover go.mod");
     let exe = p.0.join("app.bin");
-    build_native_executable(verified, &exe, &opts).expect("native build must succeed");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join("cache")),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("go bridge native build must succeed");
     let out = Command::new(&exe).output().expect("run native exe");
     NativeRun {
         exit_code: out.status.code().unwrap_or(-1),
@@ -103,7 +85,7 @@ fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> 
 }
 
 fn go_mod(p: &TempProject, name: &str) {
-    p.write("go.mod", &format!("module example.com/{name}\ngo 1.22\n"));
+    p.write("go.mod", &format!("module example.com/{name}\ngo 1.24\n"));
 }
 
 // M3-A-01: fmt.Println full stdout parity via interface type switches (string/int/bool/float)
@@ -124,9 +106,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(
         vm_stdout, native.stdout,
@@ -174,9 +156,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("rect 12"));
@@ -219,9 +201,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
 }
@@ -235,19 +217,27 @@ fn test_native_m3a_04_map_int_sorted_iteration() {
         "main.go",
         r#"package main
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 func main() {
 	m := map[int]string{7: "seven", -3: "neg", 42: "ans", 0: "zero"}
+	keys := make([]int, 0, len(m))
 	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
 		fmt.Println(k, m[k])
 	}
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     // canonical sorted int key order: -3, 0, 7, 42
@@ -292,9 +282,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("string hello"));
@@ -320,14 +310,22 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
-        .expect_err("VM must fault on failed type assertion");
-    assert_eq!(vm_err.category, "runtime_fault");
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    assert_ne!(go_ref.exit_code, 0);
+    assert!(
+        go_ref.stderr.contains("interface conversion:"),
+        "{}",
+        go_ref.stderr
+    );
+    let native = go_native_build_run(&p);
     assert_ne!(
         native.exit_code, 0,
         "native must trap non-zero on failed assertion"
+    );
+    assert!(
+        native.stderr.contains("interface conversion:"),
+        "{}",
+        native.stderr
     );
 }
 
@@ -358,9 +356,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
 }
@@ -398,9 +396,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("got 21"));
@@ -439,9 +437,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("total 55"));
@@ -476,9 +474,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("true false"));
@@ -513,9 +511,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("default-taken"));
@@ -550,9 +548,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("from-b 99"));
@@ -573,13 +571,24 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
-        .expect_err("VM must detect deadlock");
-    assert_eq!(vm_err.category, "runtime_fault");
-    assert!(vm_err.code.contains("DEADLOCK"));
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    assert_ne!(go_ref.exit_code, 0);
+    assert!(
+        go_ref
+            .stderr
+            .contains("all goroutines are asleep - deadlock!"),
+        "{}",
+        go_ref.stderr
+    );
+    let native = go_native_build_run(&p);
     assert_ne!(native.exit_code, 0, "native must trap on deadlock");
+    assert!(
+        native
+            .stderr
+            .contains("all goroutines are asleep - deadlock!"),
+        "{}",
+        native.stderr
+    );
 }
 
 // M3-B-07: fan-out fan-in with N workers
@@ -610,9 +619,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("total 30"));
@@ -634,12 +643,20 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
-        .expect_err("VM must fault on close of closed channel");
-    assert_eq!(vm_err.category, "runtime_fault");
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    assert_ne!(go_ref.exit_code, 0);
+    assert!(
+        go_ref.stderr.contains("close of closed channel"),
+        "{}",
+        go_ref.stderr
+    );
+    let native = go_native_build_run(&p);
     assert_ne!(native.exit_code, 0);
+    assert!(
+        native.stderr.contains("close of closed channel"),
+        "{}",
+        native.stderr
+    );
 }
 
 // ============================================================================
@@ -677,9 +694,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("defer second"));
@@ -714,12 +731,12 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
-    assert!(native.stdout.contains("recovered: boom"));
+    assert!(native.stdout.contains("recovered:boom"));
     assert!(native.stdout.contains("after"));
 }
 
@@ -758,9 +775,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("cleanup-run"));
@@ -781,13 +798,12 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let vm_err = native_oracle::run_verified_ir_native(verified_v2(&outcome), None, &[], true)
-        .expect_err("VM must fault on unrecovered panic");
-    assert_eq!(vm_err.category, "runtime_fault");
-    assert!(vm_err.code.contains("PANIC"));
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    assert_ne!(go_ref.exit_code, 0);
+    assert!(go_ref.stderr.contains("panic: fatal"), "{}", go_ref.stderr);
+    let native = go_native_build_run(&p);
     assert_ne!(native.exit_code, 0);
+    assert!(native.stderr.contains("panic: fatal"), "{}", native.stderr);
 }
 
 // M3-C-05: multiple defers all run on panic unwind (LIFO) even when one recovers
@@ -818,9 +834,9 @@ func main() {
 }
 "#,
     );
-    let outcome = build_go1_v2(&p);
-    let (_, vm_stdout, _) = vm_exec(&outcome);
-    let native = native_build_run(&p, &outcome);
+    let go_ref = go_ref_run(&p);
+    let vm_stdout = go_ref.stdout;
+    let native = go_native_build_run(&p);
     assert_eq!(native.exit_code, 0);
     assert_eq!(vm_stdout, native.stdout);
     assert!(native.stdout.contains("d3"));

@@ -85,10 +85,22 @@ func map_ops() int {
     v1, ok1 := m["a"]
     v2, ok2 := m["missing"]
     delete(m, "b")
-    // Deterministic ascending key order: "a"(10), "c"(30)
+    // Deterministic ascending key order via slices.Sort: "a"(10), "c"(30)
+    keys := make([]string, 0, len(m))
+    for k := range m {
+        keys = append(keys, k)
+    }
+    for i := 0; i < len(keys); i++ {
+        for j := i + 1; j < len(keys); j++ {
+            if keys[j] < keys[i] {
+                keys[i], keys[j] = keys[j], keys[i]
+            }
+        }
+    }
     weighted := 0
     step := 1
-    for k, v := range m {
+    for _, k := range keys {
+        v := m[k]
         weighted = weighted + v * step + len(k)
         step = step + 1
     }

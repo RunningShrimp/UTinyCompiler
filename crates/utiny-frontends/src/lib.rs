@@ -5,13 +5,12 @@
 //! crates and are re-exported unchanged; [`registry`] and [`stdlib`] stay.
 
 pub use utiny_bridge_cpp as cpp20;
+pub use utiny_bridge_go as go1;
 pub use utiny_bridge_python as py3;
 pub use utiny_bridge_rust as rust2024;
 pub use utiny_frontend_c::{c_v2, preproc};
-pub use utiny_frontend_go::go1;
 pub use utiny_frontend_spi::{
     BodyCacheV2, CachedBodyV2, LexCache, TokenSpans, facts, graph, profiles, spi,
 };
-pub use utiny_stdlib as stdlib;
 
 pub mod registry;

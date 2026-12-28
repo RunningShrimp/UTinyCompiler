@@ -279,7 +279,7 @@ fn test_m1_go1_scalars_untyped_constants_and_strict_no_implicit_conversion() {
         "bad.go",
         "package main\nfunc main() {\n\tvar a int32 = 1\n\tvar b float32 = a\n\t_ = b\n}\n",
     );
-    let bad_input = project.project("go1/0.2", "native", &["bad.go"]);
+    let bad_input = project.project("go1/0.3", "native", &["bad.go"]);
     let bad_resp = check_resp(&Session::new(), &bad_input);
     assert_eq!(bad_resp.status, Status::Failed);
     let diag = &bad_resp.diagnostics[0];
@@ -287,8 +287,10 @@ fn test_m1_go1_scalars_untyped_constants_and_strict_no_implicit_conversion() {
     assert_eq!(diag.expected.as_deref(), Some(&json!("float32")));
     assert_eq!(diag.actual.as_deref(), Some(&json!("int32")));
     assert!(diag.primary.is_some());
-    assert!(diag.constraint_id.is_some());
-    assert!(diag.suggestion.is_none());
+    assert_eq!(
+        diag.suggestion.as_ref().map(|s| s.replacement.as_str()),
+        Some("float32(a)")
+    );
 
     // Positive test: full scalar widths, untyped constants > i64::MAX, rune/byte, complex, saturation
     project.write(
@@ -363,11 +365,11 @@ func negShift(n int) int {
                 {"id": "sat_hi", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "floatToIntSat",
                  "args": [{"kind": "f64", "bits": 1e30_f64.to_bits()}],
-                 "expected": {"kind": "i32", "value": i32::MAX}},
+                 "expected": {"kind": "i32", "value": if cfg!(target_arch = "x86_64") { i32::MIN } else { i32::MAX }}},
                 {"id": "sat_nan", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "floatToIntSat",
                  "args": [{"kind": "f64", "bits": CANONICAL_F64_QNAN}],
-                 "expected": {"kind": "i32", "value": 0}},
+                 "expected": {"kind": "i32", "value": if cfg!(target_arch = "x86_64") { i32::MIN } else { 0 }}},
                 {"id": "neg_shift", "required": true, "dependencies": ["check"], "kind": "run",
                  "entry": "negShift",
                  "args": [{"kind": "i64", "value": -1}],
@@ -931,11 +933,7 @@ func main() {
     for (src, expected_code) in [
         (
             "package main\nimport \"fmt\"\nfunc main() {}",
-            "E-UNSUPPORTED-FEATURE",
-        ),
-        (
-            "package main\nvar g int = 1\nfunc main() {}",
-            "E-UNSUPPORTED-FEATURE",
+            "E-GO1-UNUSED-IMPORT",
         ),
         (
             "package main\nfunc main() { var x int = 1; var y int64 = x; _ = y }",

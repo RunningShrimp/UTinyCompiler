@@ -19,6 +19,15 @@ impl Session {
     /// Whole-project profiles carry no per-module export list, so they fail with
     /// E-ABI-HEADER-UNSUPPORTED instead of guessing an export set.
     pub fn abi_header(&self, input: &ProjectInput) -> Result<String, DiagnosticReport> {
+        if self
+            .registry()
+            .lookup_descriptor(&input.manifest.language_profile)
+            .is_some_and(|d| !d.supports_workspace_manifest)
+        {
+            return Err(DiagnosticReport::from(CommandError::Invalid(
+                header_unsupported(&input.manifest.language_profile),
+            )));
+        }
         let mut cache = self.cache_access(input);
         let full = analyze_any_with_session_full(self, input, false, &mut cache)
             .map_err(DiagnosticReport::from)?;

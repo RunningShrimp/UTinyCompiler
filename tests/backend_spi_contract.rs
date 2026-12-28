@@ -20,12 +20,10 @@ use utiny_backend::spi::{
 };
 use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_compiler::ir::v2::{VerifiedIrV2, VerifiedModuleIrV2};
-use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use utiny_compiler::{BuildOutcome, ProjectInput, Session};
 
 const C11_MANIFEST: &str = "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}";
 const HELLO: &str = "#include <stdio.h>\nint main(void) { puts(\"hello c11\"); return 7; }\n";
-
-const GO_HELLO: &str = "package main\nfunc main() {}\n";
 
 fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
     p.write("main.c", src);
@@ -36,23 +34,45 @@ fn build_c11(p: &TempProject, src: &str) -> BuildOutcome {
         .expect("c11 frontend build must succeed")
 }
 
-fn build_go_v2(p: &TempProject) -> BuildOutcome {
-    p.write("main.go", GO_HELLO);
-    p.write(
-        "project.json",
-        "{\"language_profile\":\"go1/0.3\",\"target\":\"native\",\"files\":[\"main.go\"],\"stdlib\":true}",
-    );
-    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
-    Session::new()
-        .build(&input)
-        .expect("go1 frontend build must succeed")
-}
+fn synthetic_v2(p: &TempProject) -> VerifiedIrV2 {
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    use utiny_base::workspace_model::TARGET_NATIVE;
+    use utiny_ir::v2::{
+        BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2, TypeId, TypeTable,
+        verify_ir_v2,
+    };
 
-fn verified_v2(outcome: &BuildOutcome) -> &VerifiedIrV2 {
-    match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        other => panic!("expected IR v2, got {}", other.artifact_format()),
-    }
+    p.write("main.c", "int main(void) { return 0; }\n");
+    p.write("project.json", C11_MANIFEST);
+    let i32_ty = TypeId(6);
+    let table = TypeTable::new_v2();
+    let prog = ProgramIrV2 {
+        target: TARGET_NATIVE.to_owned(),
+        snapshot_id: "sha256:backend-spi-synthetic".to_owned(),
+        data_model_version: DATA_MODEL_VERSION.to_owned(),
+        type_rules_version: TYPE_RULES_VERSION.to_owned(),
+        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
+        type_table_digest: table.digest(),
+        aggregate_layout_digest: table.aggregate_layout_digest(),
+        type_table: table,
+        functions: vec![FunctionIrV2 {
+            name: "main".to_owned(),
+            params: vec![],
+            results: vec![i32_ty],
+            entry: 0,
+            blocks: vec![BlockIrV2 {
+                instructions: vec![InstructionV2::ConstInt {
+                    ty: i32_ty,
+                    bits: 0,
+                }],
+                terminator: TerminatorV2::Return { count: 1 },
+            }],
+        }],
+        itables: vec![],
+        extern_imports: Vec::new(),
+        exports: Default::default(),
+    };
+    verify_ir_v2(prog, "synthetic/0.1").expect("synthetic verified IR v2")
 }
 
 fn vm_exit_and_stdout(outcome: &BuildOutcome) -> (i32, Vec<u8>) {
@@ -158,22 +178,18 @@ fn test_backend_p2_4_02_llvm_ir_descriptor() {
 #[test]
 fn test_backend_p2_4_03_spi_dispatch() {
     let p = TempProject::new("p24-03");
-    let outcome = build_go_v2(&p);
+    let v2 = synthetic_v2(&p);
     let llvm = BackendRegistry::builtin().get(LLVM_IR_BACKEND).unwrap();
     let opts = CodegenOptions::default();
 
     let ll = llvm
-        .compile_program_ir(verified_v2(&outcome), EmitKind::LlvmIr, &opts)
+        .compile_program_ir(&v2, EmitKind::LlvmIr, &opts)
         .expect("llvm-ir emits .ll");
     assert_eq!(ll.backend_id, "llvm-ir");
     assert_eq!(ll.emit, EmitKind::LlvmIr);
     assert!(ll.text.contains("define i32 @main("), "{}", ll.text);
 
-    assert_emit_unsupported(llvm.compile_program_ir(
-        verified_v2(&outcome),
-        EmitKind::Executable,
-        &opts,
-    ));
+    assert_emit_unsupported(llvm.compile_program_ir(&v2, EmitKind::Executable, &opts));
 }
 
 // P2-4-04: `--emit llvm-ir` is pure offline - it works with a compiler path
@@ -181,33 +197,21 @@ fn test_backend_p2_4_03_spi_dispatch() {
 #[test]
 fn test_backend_p2_4_04_llvm_ir_emit_is_pure_offline_and_deterministic() {
     let p = TempProject::new("p24-04");
-    let outcome = build_go_v2(&p);
+    let v2 = synthetic_v2(&p);
     let llvm = BackendRegistry::builtin().get(LLVM_IR_BACKEND).unwrap();
     let opts = NativeBuildOptions {
         cc_override: Some(Path::new("/nonexistent/utiny-no-cc").to_path_buf()),
         ..cache_opts(&p)
     };
     let (a, b) = (p.0.join("a.ll"), p.0.join("b.ll"));
-    let info = build_native_artifact_with_backend(
-        verified_v2(&outcome),
-        &a,
-        EmitKind::LlvmIr,
-        &opts,
-        llvm.as_ref(),
-    )
-    .expect("emitting LLVM IR text needs no toolchain");
+    let info = build_native_artifact_with_backend(&v2, &a, EmitKind::LlvmIr, &opts, llvm.as_ref())
+        .expect("emitting LLVM IR text needs no toolchain");
     assert_eq!(info.emit, EmitKind::LlvmIr);
     assert_eq!(info.artifact_path, a);
     assert!(info.toolchain_fingerprint.is_empty());
     assert!(info.runtime_archives.is_empty());
-    build_native_artifact_with_backend(
-        verified_v2(&outcome),
-        &b,
-        EmitKind::LlvmIr,
-        &opts,
-        llvm.as_ref(),
-    )
-    .expect("second emission");
+    build_native_artifact_with_backend(&v2, &b, EmitKind::LlvmIr, &opts, llvm.as_ref())
+        .expect("second emission");
     let (ta, tb) = (
         fs::read_to_string(&a).unwrap(),
         fs::read_to_string(&b).unwrap(),
@@ -221,11 +225,11 @@ fn test_backend_p2_4_04_llvm_ir_emit_is_pure_offline_and_deterministic() {
 #[test]
 fn test_backend_p2_4_05_pipeline_rejects_unsupported_emit_and_unknown_backend() {
     let p = TempProject::new("p24-05");
-    let outcome = build_go_v2(&p);
+    let v2 = synthetic_v2(&p);
     let opts = cache_opts(&p);
     let out = p.0.join("x.out");
     let err = build_native_artifact_with_backend(
-        verified_v2(&outcome),
+        &v2,
         &out,
         EmitKind::Executable,
         &opts,
@@ -279,19 +283,14 @@ fn test_backend_p2_4_06_native_request_uses_llvm_ir() {
 #[test]
 fn test_backend_p2_4_07_llvm_ir_toolchain_emit_forms() {
     let p = TempProject::new("p24-07");
-    let outcome = build_go_v2(&p);
+    let v2 = synthetic_v2(&p);
     let llvm = BackendRegistry::builtin().get(LLVM_IR_BACKEND).unwrap();
     let opts = cache_opts(&p);
 
     let obj = p.0.join("form.o");
-    let info = build_native_artifact_with_backend(
-        verified_v2(&outcome),
-        &obj,
-        EmitKind::Object,
-        &opts,
-        llvm.as_ref(),
-    )
-    .expect("obj");
+    let info =
+        build_native_artifact_with_backend(&v2, &obj, EmitKind::Object, &opts, llvm.as_ref())
+            .expect("obj");
     assert!(
         is_native_object(&fs::read(&obj).unwrap()),
         "relocatable object"
@@ -299,42 +298,24 @@ fn test_backend_p2_4_07_llvm_ir_toolchain_emit_forms() {
     assert!(!info.llvm_ir.is_empty());
 
     let lib = p.0.join("form.a");
-    build_native_artifact_with_backend(
-        verified_v2(&outcome),
-        &lib,
-        EmitKind::StaticLib,
-        &opts,
-        llvm.as_ref(),
-    )
-    .expect("staticlib");
+    build_native_artifact_with_backend(&v2, &lib, EmitKind::StaticLib, &opts, llvm.as_ref())
+        .expect("staticlib");
     assert!(
         fs::read(&lib).unwrap().starts_with(b"!<arch>\n"),
         "ar archive"
     );
 
     let dylib = p.0.join("form.dylib");
-    build_native_artifact_with_backend(
-        verified_v2(&outcome),
-        &dylib,
-        EmitKind::SharedLib,
-        &opts,
-        llvm.as_ref(),
-    )
-    .expect("cdylib");
+    build_native_artifact_with_backend(&v2, &dylib, EmitKind::SharedLib, &opts, llvm.as_ref())
+        .expect("cdylib");
     assert!(
         is_native_object(&fs::read(&dylib).unwrap()),
         "shared library"
     );
 
     let exe = p.0.join("form.bin");
-    build_native_artifact_with_backend(
-        verified_v2(&outcome),
-        &exe,
-        EmitKind::Executable,
-        &opts,
-        llvm.as_ref(),
-    )
-    .expect("exe");
+    build_native_artifact_with_backend(&v2, &exe, EmitKind::Executable, &opts, llvm.as_ref())
+        .expect("exe");
     let run = expect_native(NativeOutcome::Run(run_binary(&exe)), "llvm-ir exe");
     assert_eq!((run.exit_code, run.stdout), (0, Vec::new()));
 }

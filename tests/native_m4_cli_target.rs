@@ -68,6 +68,17 @@ func main() {
     );
 }
 
+fn write_c_hello(p: &TempProject) {
+    p.write(
+        "main.c",
+        "#include <stdio.h>\nint helper(int x) {\n    return x + 1;\n}\nint main(void) {\n    puts(\"m4-native\");\n    return helper(-1);\n}\n",
+    );
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"c11/0.3\",\"target\":\"native\",\"files\":[\"main.c\"],\"stdlib\":true}\n",
+    );
+}
+
 // M4-A-01: `utiny build --target native --out app` produces a runnable native exe
 // with the documented defaults (llvm-ir backend, exe emit, opt 0, safety on).
 #[test]
@@ -92,15 +103,24 @@ fn test_native_m4_a01_target_native_exe_runs() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "m4-native\n");
 }
 
-// M4-A-02: `--emit llvm-ir` writes a pure-offline `.ll` text (no toolchain needed).
+// M4-A-02: `--emit llvm-ir` writes a pure-offline `.ll` text on C11 and fails
+// closed honestly on Go NativeBridge.
 #[test]
 fn test_native_m4_a02_emit_llvm_ir_offline() {
     let p = TempProject::new("a02");
-    write_go_hello(&p);
+    write_c_hello(&p);
     let out = run_cli(
         &p.0,
         &[
-            "build", "--root", ".", "--target", "native", "--emit", "llvm-ir", "--out", "app.ll",
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--emit",
+            "llvm-ir",
+            "--out",
+            "app.ll",
         ],
     );
     assert!(
@@ -110,17 +130,42 @@ fn test_native_m4_a02_emit_llvm_ir_offline() {
     );
     let ll = fs::read_to_string(p.0.join("app.ll")).expect("read app.ll");
     assert!(ll.contains("target triple"), "must be valid LLVM IR text");
+
+    let pg = TempProject::new("a02-go");
+    write_go_hello(&pg);
+    let gout = run_cli(
+        &pg.0,
+        &[
+            "build", "--root", ".", "--target", "native", "--emit", "llvm-ir", "--out", "app.ll",
+        ],
+    );
+    assert!(!gout.status.success());
+    assert!(
+        String::from_utf8_lossy(&gout.stderr).contains("E-NATIVE-EMIT-UNSUPPORTED"),
+        "{}",
+        String::from_utf8_lossy(&gout.stderr)
+    );
+    assert!(!pg.0.join("app.ll").exists());
 }
 
-// M4-A-03: `--emit obj` produces a relocatable object via the CLI.
+// M4-A-03: `--emit obj` produces a relocatable object on C11 and fails closed
+// honestly on Go NativeBridge.
 #[test]
 fn test_native_m4_a03_emit_obj() {
     let p = TempProject::new("a03");
-    write_go_hello(&p);
+    write_c_hello(&p);
     let out = run_cli(
         &p.0,
         &[
-            "build", "--root", ".", "--target", "native", "--emit", "obj", "--out", "app.o",
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--emit",
+            "obj",
+            "--out",
+            "app.o",
         ],
     );
     assert!(
@@ -138,19 +183,41 @@ fn test_native_m4_a03_emit_obj() {
     } else {
         assert_eq!(&bytes[0..4], b"\x7fELF", "ELF object magic");
     }
+
+    let pg = TempProject::new("a03-go");
+    write_go_hello(&pg);
+    let gout = run_cli(
+        &pg.0,
+        &[
+            "build", "--root", ".", "--target", "native", "--emit", "obj", "--out", "app.o",
+        ],
+    );
+    assert!(!gout.status.success());
+    assert!(
+        String::from_utf8_lossy(&gout.stderr).contains("E-NATIVE-EMIT-UNSUPPORTED"),
+        "{}",
+        String::from_utf8_lossy(&gout.stderr)
+    );
+    assert!(!pg.0.join("app.o").exists());
 }
 
-// M4-A-04: `--debug` emits DWARF line tables into the IR (the source of lldb
-// breakpoints). Verifying via `--emit llvm-ir` is the deterministic, cross-platform
-// oracle (macOS/Linux linkers place DWARF in .o/.dSYM, not always inline in exe).
+// M4-A-04: `--debug` emits DWARF line tables into the C11 IR.
 #[test]
 fn test_native_m4_a04_debug_dwarf() {
     let p = TempProject::new("a04");
-    write_go_hello(&p);
+    write_c_hello(&p);
     let out = run_cli(
         &p.0,
         &[
-            "build", "--root", ".", "--target", "native", "--debug", "--emit", "llvm-ir", "--out",
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--debug",
+            "--emit",
+            "llvm-ir",
+            "--out",
             "app.ll",
         ],
     );

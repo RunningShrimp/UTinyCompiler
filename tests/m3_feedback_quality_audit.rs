@@ -541,10 +541,10 @@ func main() {
     assert_eq!(b.status.code(), Some(0));
 
     let rh = Command::new(&exe).output().expect("run native exe");
-    assert_eq!(rh.status.code(), Some(1));
+    assert_eq!(rh.status.code(), Some(2));
     let h_err = String::from_utf8(rh.stderr).expect("UTF-8");
     assert!(
-        h_err.contains("utiny runtime trap:") && h_err.contains("division by zero"),
+        h_err.contains("panic: runtime error:") && h_err.contains("integer divide by zero"),
         "{h_err}"
     );
 }

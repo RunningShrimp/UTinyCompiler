@@ -7,10 +7,9 @@ rust-version.workspace = true
 [dependencies]
 utiny-base.workspace = true
 utiny-frontend-c.workspace = true
-utiny-frontend-go.workspace = true
 utiny-bridge-cpp.workspace = true
+utiny-bridge-go.workspace = true
 utiny-bridge-python.workspace = true
 utiny-bridge-rust.workspace = true
 utiny-frontend-spi.workspace = true
 utiny-ir.workspace = true
-utiny-stdlib.workspace = true

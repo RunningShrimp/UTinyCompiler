@@ -8,34 +8,53 @@
 
 mod common;
 
-use common::native_oracle;
-use common::native_testkit::{LLVM_IR_BACKEND, TempProject, expect_run, native_for};
-use utiny_compiler::{BuildOutcome, CompiledProgram, ProjectInput, Session};
+use std::fs;
+use std::process::Command;
+
+use common::native_testkit::TempProject;
+use utiny_compiler::{ProjectInput, Session};
 
 const GO_MANIFEST: &str = "{\"language_profile\":\"go1/0.3\",\"target\":\"native\",\"files\":[\"main.go\"],\"stdlib\":true}";
 
-fn vm_stdout(tag: &str, src: &str) -> String {
+fn go_ref_stdout(tag: &str, src: &str) -> String {
     let p = TempProject::new(tag);
+    p.write("go.mod", "module example.com/r205\n\ngo 1.24\n");
     p.write("main.go", src);
-    p.write("project.json", GO_MANIFEST);
-    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
-    let outcome: BuildOutcome = Session::new()
-        .build(&input)
-        .expect("go1 VM build must succeed");
-    let CompiledProgram::V2(verified) = &outcome.program else {
-        panic!("expected IR v2");
-    };
-    let exec =
-        native_oracle::run_verified_ir_native(verified, None, &[], true).expect("VM must run");
-    String::from_utf8(exec.stdout).expect("VM stdout must be utf-8")
+    let out = Command::new("go")
+        .args(["run", "."])
+        .current_dir(&p.0)
+        .output()
+        .expect("go run must succeed");
+    assert!(
+        out.status.success(),
+        "go run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("go run stdout must be utf-8")
 }
 
 fn native_stdout(tag: &str, src: &str) -> String {
     let p = TempProject::new(tag);
     p.write("main.go", src);
     p.write("project.json", GO_MANIFEST);
-    let run = expect_run(native_for(&p, LLVM_IR_BACKEND, 0, true, tag), tag);
-    assert_eq!(run.exit_code, 0, "native run must not trap: {}", run.stderr);
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let exe = p.0.join("app.bin");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        cache_dir: Some(p.0.join("cache")),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("go bridge native build must succeed");
+    let _ = fs::metadata(&exe).expect("exe must exist");
+    let run = Command::new(&exe).output().expect("run native exe");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "native run must not trap: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     String::from_utf8(run.stdout).expect("native stdout must be utf-8")
 }
 
@@ -53,13 +72,12 @@ func main() {
 }
 "#;
 
-/// Single live header: every append reassigns xs, so growth parity is the
-/// baseline that already holds.
+/// Single live header: every append reassigns xs, so growth parity matches `go run`.
 #[test]
 fn go_append_growth_matches_vm_on_native_backend() {
-    let vm = vm_stdout("r205-vm-grow", GROW_SRC);
-    assert_eq!(vm, "0 25 6\n1 16\n");
-    assert_eq!(native_stdout("r205-grow", GROW_SRC), vm);
+    let ref_out = go_ref_stdout("r205-ref-grow", GROW_SRC);
+    assert_eq!(ref_out, "0 25 6\n1 16\n");
+    assert_eq!(native_stdout("r205-grow", GROW_SRC), ref_out);
 }
 
 const ALIAS_SRC: &str = r#"package main
@@ -77,11 +95,10 @@ func main() {
 }
 "#;
 
-/// Two live headers over one exhausted backing: the native emitter must copy
-/// on grow like the VM instead of reallocating the shared backing.
+/// Two live headers over one exhausted backing: copy-on-grow matches `go run`.
 #[test]
 fn go_append_copy_on_grow_matches_vm_on_native_backend() {
-    let vm = vm_stdout("r205-vm-alias", ALIAS_SRC);
-    assert_eq!(vm, "1 2 3 4\n3 3\n", "VM oracle must copy on grow");
-    assert_eq!(native_stdout("r205-alias", ALIAS_SRC), vm);
+    let ref_out = go_ref_stdout("r205-ref-alias", ALIAS_SRC);
+    assert_eq!(ref_out, "1 2 3 4\n3 3\n", "go run oracle must copy on grow");
+    assert_eq!(native_stdout("r205-alias", ALIAS_SRC), ref_out);
 }

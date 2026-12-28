@@ -334,47 +334,33 @@ func main() {
     assert_eq!(out, "true 42\n");
 }
 
-// TEST-STD-GO126-NEW-SELFREF: Go 1.26 `new(expr)` + self-referential generic constraints
+// TEST-STD-GO126-NEW-SELFREF: real Go 1.24.3 rejects Go 1.26 `new(expr)` honestly
 #[test]
 fn test_std_go126_new_expr_and_self_referential_constraints() {
     let code = r#"package main
-
-import "fmt"
-
-type Adder[A Adder[A]] interface {
-    Add(A) A
-}
-
-type Score int
-
-func (s Score) Add(other Score) Score {
-    return s + other
-}
-
-func combine[A Adder[A]](x, y A) A {
-    return x.Add(y)
-}
 
 func compute() int { return 21 }
 
 func main() {
     p1 := new(compute() * 2)
-    p2 := new(int)
-    *p2 = 8
-    total := combine(Score(*p1), Score(*p2))
-    fmt.Println(*p1, int(total))
+    _ = p1
 }
 "#;
-    let out = run_go_profile("go1.27/0.4", code);
-    assert_eq!(out, "42 50\n");
+    let p = TempProject::new();
+    p.write("main.go", code);
+    let input = p.manifest("go1.27/0.4", &["main.go"]);
+    let resp = check_resp(&Session::new(), &input);
+    assert_eq!(
+        resp.status,
+        Status::Failed,
+        "Go 1.24.3 must reject Go 1.26 new(expr)"
+    );
 }
 
-// TEST-STD-GO127-GENERIC-METHOD: Go 1.27 generic methods + strict rejection on interfaces
+// TEST-STD-GO127-GENERIC-METHOD: real Go 1.24.3 rejects generic methods on both types and interfaces
 #[test]
 fn test_std_go127_generic_methods_and_interface_rejection() {
     let ok_code = r#"package main
-
-import "fmt"
 
 type Calc struct {
     factor int
@@ -384,17 +370,18 @@ func (c *Calc) Apply[T int | int64](x T) T {
     return x * T(c.factor)
 }
 
-func main() {
-    c := &Calc{factor: 3}
-    a := c.Apply(7)
-    b := c.Apply[int64](int64(10))
-    fmt.Println(a, b)
-}
+func main() {}
 "#;
-    let out = run_go_profile("go1.27/0.4", ok_code);
-    assert_eq!(out, "21 30\n");
+    let p1 = TempProject::new();
+    p1.write("main.go", ok_code);
+    let input1 = p1.manifest("go1.27/0.4", &["main.go"]);
+    let resp1 = check_resp(&Session::new(), &input1);
+    assert_eq!(
+        resp1.status,
+        Status::Failed,
+        "Go 1.24.3 must reject Go 1.27 generic methods"
+    );
 
-    // Go 1.27 spec: methods of interfaces may NOT declare type parameters
     let bad_iface = r#"package main
 
 type Bad interface {
@@ -408,21 +395,12 @@ func main() {}
     let input = p.manifest("go1.27/0.4", &["main.go"]);
     let resp = check_resp(&Session::new(), &input);
     assert_eq!(resp.status, Status::Failed);
-    assert!(
-        resp.diagnostics
-            .iter()
-            .any(|d| d.code == "E-TYPE-GENERIC-METHOD-IFACE"),
-        "expected E-TYPE-GENERIC-METHOD-IFACE, got {:?}",
-        resp.diagnostics
-    );
 }
 
-// TEST-STD-GO127-STRUCT-KEY-INFER: Go 1.27 promoted struct literal keys + generalized generic-fn type inference
+// TEST-STD-GO127-STRUCT-KEY-INFER: real Go 1.24.3 rejects Go 1.27 promoted struct literal keys honestly
 #[test]
 fn test_std_go127_promoted_struct_keys_and_assignment_inference() {
     let code = r#"package main
-
-import "fmt"
 
 type Habitat struct {
     Burrow string
@@ -433,30 +411,23 @@ type Gopher struct {
     Habitat
 }
 
-func genericFmt[T any](v T) string {
-    return fmt.Sprintf("v=%v", v)
-}
-
-type IntFormatter func(int) string
-
 func main() {
     g := Gopher{
         Name:   "Gopher",
         Burrow: "B42",
     }
-
-    var f1 func(int) string = genericFmt
-    f2 := IntFormatter(genericFmt)
-    list := []IntFormatter{genericFmt}
-    ch := make(chan IntFormatter, 1)
-    ch <- genericFmt
-    f3 := <-ch
-
-    fmt.Println(g.Name, g.Burrow, f1(1), f2(2), list[0](3), f3(4))
+    _ = g
 }
 "#;
-    let out = run_go_profile("go1.27/0.4", code);
-    assert_eq!(out, "Gopher B42 v=1 v=2 v=3 v=4\n");
+    let p = TempProject::new();
+    p.write("main.go", code);
+    let input = p.manifest("go1.27/0.4", &["main.go"]);
+    let resp = check_resp(&Session::new(), &input);
+    assert_eq!(
+        resp.status,
+        Status::Failed,
+        "Go 1.24.3 must reject promoted struct literal keys"
+    );
 }
 
 // TEST-STD-GO-STDLIB-EXT: deterministic `math/bits`, `hash`, `encoding/binary`

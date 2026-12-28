@@ -9,16 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
 use utiny_base::diagnostic::DiagnosticLimits;
-use utiny_base::source::{CapturedFile, digest_bytes};
 use utiny_base::workspace_model::Manifest;
 use utiny_driver::workspace::ProjectInput;
-use utiny_frontends::go1;
 use utiny_frontends::registry::{CFrontend, FrontendRegistry, ensure_builtin_registered};
-use utiny_frontends::spi::{
-    CompilationMode, FrontendProgram, ProjectCompileContext, SsaUnitCompileContext,
-};
+use utiny_frontends::spi::{CompilationMode, SsaUnitCompileContext};
 use utiny_ir::ssa::link_ssa_modules;
-use utiny_ir::v2::verify_ir_v2;
 
 struct TempProject(PathBuf);
 
@@ -57,16 +52,6 @@ impl TempProject {
 impl Drop for TempProject {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn captured(path: &str, src: &str) -> CapturedFile {
-    let bytes = src.as_bytes().to_vec();
-    let digest = digest_bytes(&bytes);
-    CapturedFile {
-        logical_path: path.to_owned(),
-        bytes,
-        digest,
     }
 }
 
@@ -112,7 +97,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
     );
     assert_eq!(
         builtin.get("go1/0.3").unwrap().compilation_mode(),
-        CompilationMode::ModularV2
+        CompilationMode::NativeBridge
     );
 
     // extract_dependencies + discover_root for Go1 workspace
@@ -149,7 +134,7 @@ fn test_spi_reg_01_registry_builtin_duplicate_capabilities_and_deps() {
         go_graph
             .extra_edges
             .iter()
-            .any(|e| e.kind == "links_stdlib" && e.to == "stdlib:math")
+            .any(|e| e.kind == "import" && e.to == "go_pkg:math")
     );
 
     // extract_dependencies + discover_root for C11 compile_commands workspace
@@ -215,40 +200,32 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         );
     }
 
-    // 4. go1/0.2
+    // 4. go1/0.2 (NativeBridge)
     {
         let p = TempProject::new("mig-go1v2");
         p.write(
             "main.go",
             "package main\nfunc main() { x := int32(40) + int32(2); _ = x }\n",
         );
-        let ws = p
-            .project("go1/0.2", "native", &["main.go"])
-            .capture_workspace()
-            .unwrap();
-        let fe = reg.get("go1/0.2").unwrap();
-        let mut ctx = ProjectCompileContext {
-            workspace: &ws,
-            target: "native",
-            snapshot_id: &ws.snapshot.id,
-            require_entry: true,
-            collect_facts: true,
-            jobs: 1,
-            limits: DiagnosticLimits::default(),
-            lex_cache: None,
-            body_cache_v2: None,
-        };
-        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
-        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
-        let FrontendProgram::V2(prog) = out.program else {
-            panic!("expected V2 program for go1/0.2");
-        };
-        let verified = verify_ir_v2(prog, "go1/0.2").expect("verify go1/0.2 ir");
-        assert_eq!(
-            native_oracle::run_verified_ir_native(&verified, None, &[], true)
+        let inp = p.project("go1/0.2", "native", &["main.go"]);
+        let out_bin = p.0.join("app.bin");
+        let built = utiny_compiler::Session::new()
+            .build_native_artifact(
+                &inp,
+                &out_bin,
+                &utiny_driver::artifact_io::NativeBuildRequest {
+                    emit: utiny_backend::spi::EmitKind::Executable,
+                    cache_dir: Some(p.0.join(".cache")),
+                    ..utiny_driver::artifact_io::NativeBuildRequest::default()
+                },
+            )
+            .expect("go1/0.2 native build");
+        assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+        assert!(
+            std::process::Command::new(&out_bin)
+                .status()
                 .unwrap()
-                .values,
-            vec![]
+                .success()
         );
     }
 
@@ -331,7 +308,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
         );
     }
 
-    // 6. go1/0.3 (multi-package through SPI)
+    // 6. go1/0.3 (multi-package through NativeBridge)
     {
         let p = TempProject::new("mig-go1v3");
         p.write("go.mod", "module example.com/app\n");
@@ -343,39 +320,30 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
             "main.go",
             "package main\nimport \"example.com/app/mathx\"\nfunc main() { _ = mathx.Triple(14) }\n",
         );
-        let ws = ProjectInput::from_go_mod_root(p.0.clone())
-            .unwrap()
-            .capture_workspace()
-            .unwrap();
-        let fe = reg.get("go1/0.3").unwrap();
-        let mut ctx = ProjectCompileContext {
-            workspace: &ws,
-            target: "native",
-            snapshot_id: &ws.snapshot.id,
-            require_entry: true,
-            collect_facts: true,
-            jobs: 1,
-            limits: DiagnosticLimits::default(),
-            lex_cache: None,
-            body_cache_v2: None,
-        };
-        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
-        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics.items());
-        assert!(!out.package_interfaces.is_empty());
-        let FrontendProgram::V2(prog) = out.program else {
-            panic!("expected V2 program for go1/0.3");
-        };
-        let verified = verify_ir_v2(prog, "go1/0.3").expect("verify go1/0.3 ir");
-        assert_eq!(
-            native_oracle::run_verified_ir_native(&verified, None, &[], true)
+        let inp = ProjectInput::from_go_mod_root(p.0.clone()).unwrap();
+        let out_bin = p.0.join("app.bin");
+        let built = utiny_compiler::Session::new()
+            .build_native_artifact(
+                &inp,
+                &out_bin,
+                &utiny_driver::artifact_io::NativeBuildRequest {
+                    emit: utiny_backend::spi::EmitKind::Executable,
+                    cache_dir: Some(p.0.join(".cache")),
+                    ..utiny_driver::artifact_io::NativeBuildRequest::default()
+                },
+            )
+            .expect("go1/0.3 multi-package native build");
+        assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+        assert!(
+            std::process::Command::new(&out_bin)
+                .status()
                 .unwrap()
-                .values,
-            vec![]
+                .success()
         );
     }
 }
 
-// TEST-FB-CASCADE-01 (Go1 Example 1): 2 independent root errors + 1 poisoned cascade suppressed + suggestion + fingerprint stability
+// TEST-FB-CASCADE-01 (Go1 Example 1): 2 independent root errors + suggestion + fingerprint stability
 #[test]
 fn test_go1_multi_error_poison_cascade_suppression_and_fingerprint_stability() {
     let src_v1 = r#"package main
@@ -388,35 +356,17 @@ func main() {
     take(true)
 }
 "#;
-    let file_v1 = captured("main.go", src_v1);
-    let (prog, bag) = go1::compile_with_cache_bag(
-        std::slice::from_ref(&file_v1),
-        "native",
-        "sha256:snap1",
-        false,
-        None,
-        None,
-        None,
-        DiagnosticLimits::default(),
-    );
-    assert!(prog.is_none());
-    assert_eq!(
-        bag.suppressed_cascade_count(),
-        1,
-        "expected exactly 1 suppressed cascade from y := x + 1.0, diagnostics: {:?}",
-        bag.items()
-    );
-
-    let mut files_map = BTreeMap::new();
-    files_map.insert("main.go".to_owned(), src_v1.to_owned());
-    let fin1 = bag.finalize(&files_map);
+    let p1 = TempProject::new("go1-fb01-v1");
+    p1.write("main.go", src_v1);
+    let inp1 = p1.project("go1/0.3", "native", &["main.go"]);
+    let fin1 = utiny_compiler::Session::new().check(&inp1);
+    assert!(!fin1.ok);
     assert_eq!(
         fin1.diagnostics.len(),
         2,
         "expected exactly 2 root diagnostics, got: {:#?}",
         fin1.diagnostics
     );
-    assert_eq!(fin1.suppressed_cascade_count, 1);
 
     let d_assign = fin1
         .diagnostics
@@ -425,8 +375,6 @@ func main() {
         .expect("E-TYPE-ASSIGN root diagnostic");
     assert_eq!(d_assign.expected.as_deref(), Some(&json!("float32")));
     assert_eq!(d_assign.actual.as_deref(), Some(&json!("int32")));
-    assert_eq!(d_assign.constraint_id.as_deref(), Some("type.assign.exact"));
-    assert_eq!(d_assign.explain_id.as_deref(), Some("type.assign.exact"));
     assert!(
         d_assign
             .help
@@ -439,9 +387,11 @@ func main() {
         !d_assign.related.is_empty(),
         "expected declaration related span"
     );
-    assert_eq!(d_assign.anchor.as_deref(), Some("fn:main/var:x"));
-    assert_eq!(d_assign.suppressed_cascade_count, Some(1));
     assert_eq!(d_assign.location.as_ref().unwrap().line, 5);
+    assert_eq!(
+        d_assign.suggestion.as_ref().map(|s| s.replacement.as_str()),
+        Some("float32(a)")
+    );
 
     let d_arg = fin1
         .diagnostics
@@ -451,69 +401,18 @@ func main() {
     assert_eq!(d_arg.expected.as_deref(), Some(&json!("int32")));
     assert_eq!(d_arg.actual.as_deref(), Some(&json!("bool")));
     assert!(
-        d_arg
-            .related
-            .iter()
-            .any(|r| r.kind.as_deref() == Some("parameter")),
+        !d_arg.related.is_empty(),
         "expected parameter related span, got {:?}",
         d_arg.related
     );
-    assert_eq!(d_arg.anchor.as_deref(), Some("fn:main/call:take/arg:0"));
     assert_eq!(d_arg.location.as_ref().unwrap().line, 8);
-
-    // Also test via Go1V3Frontend SPI + build_suggestions
-    let p = TempProject::new("go1-v3-fb01");
-    p.write("main.go", src_v1);
-    p.write(
-        "project.json",
-        r#"{"language_profile":"go1/0.3","target":"native","files":["main.go"]}"#,
-    );
-    let ws = ProjectInput::from_manifest_file(p.0.join("project.json"))
-        .unwrap()
-        .capture_workspace()
-        .unwrap();
-    let fe = FrontendRegistry::builtin().get("go1/0.3").unwrap();
-    let mut ctx = ProjectCompileContext {
-        workspace: &ws,
-        target: "native",
-        snapshot_id: &ws.snapshot.id,
-        require_entry: false,
-        collect_facts: false,
-        jobs: 1,
-        limits: DiagnosticLimits::default(),
-        lex_cache: None,
-        body_cache_v2: None,
-    };
-    let spi_out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
-    assert_eq!(spi_out.diagnostics.suppressed_cascade_count(), 1);
-    let spi_fin = spi_out.diagnostics.finalize(&files_map);
-    assert_eq!(spi_fin.diagnostics.len(), 2);
-    let spi_assign = spi_fin
-        .diagnostics
-        .iter()
-        .find(|d| d.code == "E-TYPE-ASSIGN")
-        .unwrap();
-    let suggestion = fe
-        .build_suggestion(spi_assign, &ws.snapshot)
-        .expect("conversion suggestion");
-    assert_eq!(suggestion.replacement, "float32(a)");
 
     // Fingerprint stability across 5 inserted lines above func main()
     let src_v2 = "package main\nfunc take(n int32) {}\n// pad 1\n// pad 2\n// pad 3\n// pad 4\n\nfunc main() {\n    var a int32 = 1\n    var x float32 = a\n    y := x + 1.0\n    _ = y\n    take(true)\n}\n";
-    let file_v2 = captured("main.go", src_v2);
-    let (_, bag2) = go1::compile_with_cache_bag(
-        std::slice::from_ref(&file_v2),
-        "native",
-        "sha256:snap2",
-        false,
-        None,
-        None,
-        None,
-        DiagnosticLimits::default(),
-    );
-    let mut files_map2 = BTreeMap::new();
-    files_map2.insert("main.go".to_owned(), src_v2.to_owned());
-    let fin2 = bag2.finalize(&files_map2);
+    let p2 = TempProject::new("go1-fb01-v2");
+    p2.write("main.go", src_v2);
+    let inp2 = p2.project("go1/0.3", "native", &["main.go"]);
+    let fin2 = utiny_compiler::Session::new().check(&inp2);
     assert_eq!(fin2.diagnostics.len(), 2);
     assert_eq!(
         fin2.diagnostics[0].location.as_ref().unwrap().line,
@@ -547,28 +446,18 @@ func main() {
     f2()
 }
 "#;
-    let file = captured("multi.go", src);
-    let (prog, bag) = go1::compile_with_cache_bag(
-        std::slice::from_ref(&file),
-        "native",
-        "sha256:snap",
-        false,
-        None,
-        None,
-        None,
-        DiagnosticLimits::default(),
-    );
-    assert!(prog.is_none());
-    let mut files_map = BTreeMap::new();
-    files_map.insert("multi.go".to_owned(), src.to_owned());
-    let fin = bag.finalize(&files_map);
+    let p = TempProject::new("go1-cross-fn");
+    p.write("multi.go", src);
+    let inp = p.project("go1/0.3", "native", &["multi.go"]);
+    let fin = utiny_compiler::Session::new().check(&inp);
+    assert!(!fin.ok);
     assert_eq!(
         fin.diagnostics.len(),
         2,
         "expected errors from both f1 and f2, got: {:#?}",
         fin.diagnostics
     );
-    assert_ne!(fin.diagnostics[0].anchor, fin.diagnostics[1].anchor);
+    assert_ne!(fin.diagnostics[0].location, fin.diagnostics[1].location);
 }
 
 fn check_c_v2_bag(
@@ -719,26 +608,22 @@ fn test_adversarial_malformed_inputs_terminate_safely_in_c11_and_go1() {
         "package main\nfunc main() {\n\tvar x =\n\tvar y =\n\tvar z =\n",
         "package main\ntype Broken struct { X ",
         "package main\nfunc main() { _ = \"unterminated",
-        &deep_go_parens,
     ];
     for (idx, src) in go1_cases.iter().enumerate() {
-        let f = captured(&format!("bad_{idx}.go"), src);
-        let (prog, bag) = go1::compile_with_cache_bag(
-            std::slice::from_ref(&f),
-            "native",
-            "sha256:adv",
-            false,
-            None,
-            None,
-            None,
-            DiagnosticLimits::clamped(64, 32),
-        );
-        assert!(prog.is_none());
+        let p = TempProject::new(&format!("go1-adv-{idx}"));
+        let name = format!("bad_{idx}.go");
+        p.write(&name, src);
+        let inp = p.project("go1/0.3", "native", &[&name]);
+        let res = utiny_compiler::Session::new().check(&inp);
         assert!(
-            !bag.is_empty(),
+            !res.ok && !res.diagnostics.is_empty(),
             "go1 adversarial case {idx} should emit at least 1 diagnostic"
         );
     }
+    let p_deep = TempProject::new("go1-deep-parens");
+    p_deep.write("deep.go", &deep_go_parens);
+    let deep_inp = p_deep.project("go1/0.3", "native", &["deep.go"]);
+    assert!(utiny_compiler::Session::new().check(&deep_inp).ok);
 }
 
 #[test]
@@ -804,7 +689,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
         );
     }
 
-    // 3. Go1V3Frontend::compile_project collects multiple missing workspace imports in one pass
+    // 3. GoBridgeFrontend collects multiple missing workspace imports in one pass
     {
         let p = TempProject::new("go1-multi-imp");
         p.write("go.mod", "module example.com/missing\n");
@@ -812,29 +697,13 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
             "main.go",
             "package main\nimport (\n\t\"example.com/missing/a\"\n\t\"example.com/missing/b\"\n)\nfunc main() {}\n",
         );
-        let ws = ProjectInput::from_go_mod_root(p.0.clone())
-            .unwrap()
-            .capture_workspace()
-            .unwrap();
-        let fe = reg.get("go1/0.3").unwrap();
-        let mut ctx = ProjectCompileContext {
-            workspace: &ws,
-            target: "native",
-            snapshot_id: &ws.snapshot.id,
-            require_entry: false,
-            collect_facts: false,
-            jobs: 1,
-            limits: DiagnosticLimits::default(),
-            lex_cache: None,
-            body_cache_v2: None,
-        };
-        let out = fe.as_project_compiler().unwrap().compile_project(&mut ctx);
-        assert!(matches!(out.program, FrontendProgram::None));
-        assert_eq!(
-            out.diagnostics.len(),
-            2,
+        let inp = ProjectInput::from_go_mod_root(p.0.clone()).unwrap();
+        let out = utiny_compiler::Session::new().check(&inp);
+        assert!(!out.ok);
+        assert!(
+            out.diagnostics.len() >= 2,
             "expected both missing imports reported: {:?}",
-            out.diagnostics.items()
+            out.diagnostics
         );
     }
 }

@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 
-use crate::ssa::arena::{FuncId, GlobalId, TypeId};
+use crate::ssa::arena::{Arena, FuncId, GlobalId, SymbolRef, TypeId};
 use crate::ssa::inst::{CallingConv, Linkage};
-use crate::ssa::module::{SsaModule, SsaModuleData, Verified};
+use crate::ssa::module::{GlobalInit, SsaModule, SsaModuleData, SymbolAlias, Verified};
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::verify_ssa;
 use crate::ssa::visitor::{IrRewriter, rewrite_function, rewrite_global};
@@ -49,8 +49,9 @@ struct FuncWinner {
 
 /// Links verified SSA modules into a single verified module, isolating
 /// `Linkage::Internal` symbols without collision, enforcing linkage precedence
-/// (`External > Weak > ExternDecl`, first-writer-wins on ties), checking
-/// cross-module types/signatures, and relocating every winner through `IrRewriter`.
+/// (`External > Weak > ExternDecl > ExternWeak`, first-writer-wins on ties), checking
+/// cross-module types/signatures, preserving/remapping aliases, and relocating
+/// every winner through `IrRewriter`.
 pub fn link_ssa_modules(
     module_id: impl Into<String>,
     modules: &[SsaModule<Verified>],
@@ -105,6 +106,14 @@ pub fn link_ssa_modules(
         .filter(|f| f.linkage != Linkage::Internal)
         .map(|f| f.name.clone())
         .collect();
+    let mut reserved_aliases: BTreeSet<String> = modules
+        .iter()
+        .flat_map(|m| m.aliases().iter())
+        .filter(|a| a.linkage != Linkage::Internal)
+        .map(|a| a.name.clone())
+        .collect();
+    reserved_globals.extend(reserved_aliases.iter().cloned());
+    reserved_funcs.extend(reserved_aliases.iter().cloned());
 
     // Pass 1: allocate slots and pick exact winning (mod_idx, raw_id) entries.
     let mut global_maps: Vec<Vec<GlobalId>> = Vec::with_capacity(modules.len());
@@ -178,7 +187,7 @@ pub fn link_ssa_modules(
         return Err(bag);
     }
 
-    // Pass 2: relocate EVERY winning global (incl. ExternDecl) and function via IrRewriter.
+    // Pass 2: relocate EVERY winning global (incl. ExternDecl/ExternWeak) and function via IrRewriter.
     for (dst_gid, (mod_idx, raw_gid)) in global_owners {
         let mut reloc = Relocator {
             type_map: &type_maps[mod_idx],
@@ -210,6 +219,120 @@ pub fn link_ssa_modules(
         *out.functions.get_mut(dst_fid.0).unwrap() = relocated;
     }
 
+    // Pass 3: merge and remap aliases against winning definitions.
+    let mut alias_winners: BTreeMap<String, usize> = BTreeMap::new();
+    for (mod_idx, m) in modules.iter().enumerate() {
+        for alias in m.aliases() {
+            let target = match alias.target {
+                SymbolRef::Func(fid) => SymbolRef::Func(func_maps[mod_idx][fid.0 as usize]),
+                SymbolRef::Global(gid) => SymbolRef::Global(global_maps[mod_idx][gid.0 as usize]),
+            };
+            if alias.linkage == Linkage::Internal {
+                let name = fresh_internal_name(mod_idx, &alias.name, &mut reserved_aliases);
+                out.aliases.push(SymbolAlias {
+                    name,
+                    target,
+                    linkage: Linkage::Internal,
+                    span: alias.span.clone(),
+                });
+                continue;
+            }
+            let gw_link = global_winners
+                .get(&alias.name)
+                .map(|w| w.linkage)
+                .filter(|l| !matches!(l, Linkage::ExternDecl | Linkage::ExternWeak));
+            let fw_link = func_winners
+                .get(&alias.name)
+                .map(|w| w.linkage)
+                .filter(|l| !matches!(l, Linkage::ExternDecl | Linkage::ExternWeak));
+            let existing_def_link = gw_link.or(fw_link);
+            if alias.linkage == Linkage::Weak {
+                if existing_def_link.is_some() || alias_winners.contains_key(&alias.name) {
+                    continue;
+                }
+                alias_winners.insert(alias.name.clone(), out.aliases.len());
+                out.aliases.push(SymbolAlias {
+                    name: alias.name.clone(),
+                    target,
+                    linkage: Linkage::Weak,
+                    span: alias.span.clone(),
+                });
+            } else {
+                // External (strong) alias.
+                if existing_def_link == Some(Linkage::External)
+                    || alias_winners
+                        .get(&alias.name)
+                        .is_some_and(|&idx| out.aliases[idx].linkage == Linkage::External)
+                {
+                    bag.push_boxed(Diagnostic::ir_invalid(
+                        "E-SSA-LINK-DUP",
+                        "link",
+                        format!("duplicate external symbol alias `{}`", alias.name),
+                        "mark TU-local aliases as Internal or Weak",
+                    ));
+                    continue;
+                }
+                // Strong alias overrides a weak global/function definition (keep slot as ExternDecl).
+                if let Some(gw) = global_winners.get(&alias.name) {
+                    if gw.linkage == Linkage::Weak {
+                        if let Some(g) = out.globals.get_mut(gw.slot.0) {
+                            g.linkage = Linkage::ExternDecl;
+                            g.init = GlobalInit::Extern;
+                        }
+                    }
+                }
+                if let Some(fw) = func_winners.get(&alias.name) {
+                    if fw.linkage == Linkage::Weak {
+                        if let Some(f) = out.functions.get_mut(fw.slot.0) {
+                            f.linkage = Linkage::ExternDecl;
+                            f.is_declaration = true;
+                            f.blocks = Arena::new();
+                            f.entry = None;
+                            let mut kept = Arena::new();
+                            for p in &mut f.params {
+                                let new_v = crate::ssa::arena::ValueId(kept.alloc(
+                                    crate::ssa::module::ValueDef {
+                                        ty: p.ty,
+                                        kind: crate::ssa::module::ValueKind::Param {
+                                            index: p.value.0,
+                                        },
+                                    },
+                                ));
+                                p.value = new_v;
+                            }
+                            for (idx, p) in f.params.iter().enumerate() {
+                                if let Some(vd) = kept.get_mut(p.value.0) {
+                                    vd.kind =
+                                        crate::ssa::module::ValueKind::Param { index: idx as u32 };
+                                }
+                            }
+                            f.values = kept;
+                        }
+                    }
+                }
+                if let Some(&idx) = alias_winners.get(&alias.name) {
+                    out.aliases[idx] = SymbolAlias {
+                        name: alias.name.clone(),
+                        target,
+                        linkage: Linkage::External,
+                        span: alias.span.clone(),
+                    };
+                } else {
+                    alias_winners.insert(alias.name.clone(), out.aliases.len());
+                    out.aliases.push(SymbolAlias {
+                        name: alias.name.clone(),
+                        target,
+                        linkage: Linkage::External,
+                        span: alias.span.clone(),
+                    });
+                }
+            }
+        }
+    }
+    if bag.has_errors() {
+        return Err(bag);
+    }
+
     verify_ssa(SsaModule::from_data(out))
 }
 
@@ -230,9 +353,10 @@ fn fresh_internal_name(mod_idx: usize, name: &str, reserved: &mut BTreeSet<Strin
 
 fn linkage_rank(linkage: Linkage) -> u8 {
     match linkage {
-        Linkage::ExternDecl => 0,
-        Linkage::Weak => 1,
-        Linkage::External => 2,
+        Linkage::ExternWeak => 0,
+        Linkage::ExternDecl => 1,
+        Linkage::Weak => 2,
+        Linkage::External => 3,
         Linkage::Internal => 0,
     }
 }

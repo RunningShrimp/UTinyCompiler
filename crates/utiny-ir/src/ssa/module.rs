@@ -102,6 +102,15 @@ pub struct SsaFunction {
     pub debug_subprogram: Option<DebugSubprogram>,
 }
 
+/// Module-level alias pointing to a concrete function or global definition in the same module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolAlias {
+    pub name: String,
+    pub target: SymbolRef,
+    pub linkage: Linkage,
+    pub span: Option<SourceSpan>,
+}
+
 /// Backing data container shared by `SsaModule<Unverified>` and `SsaModule<Verified>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SsaModuleData {
@@ -111,6 +120,8 @@ pub struct SsaModuleData {
     pub types: SsaTypeTable,
     pub globals: Arena<GlobalData>,
     pub functions: Arena<SsaFunction>,
+    #[serde(default)]
+    pub aliases: Vec<SymbolAlias>,
     #[serde(default)]
     pub module_asm: Vec<String>,
 }
@@ -124,6 +135,7 @@ impl SsaModuleData {
             types: SsaTypeTable::new(),
             globals: Arena::new(),
             functions: Arena::new(),
+            aliases: Vec::new(),
             module_asm: Vec::new(),
         }
     }
@@ -191,6 +203,14 @@ impl SsaModule<Unverified> {
     pub fn functions_mut(&mut self) -> &mut Arena<SsaFunction> {
         &mut self.data.functions
     }
+
+    pub fn aliases(&self) -> &[SymbolAlias] {
+        &self.data.aliases
+    }
+
+    pub fn aliases_mut(&mut self) -> &mut Vec<SymbolAlias> {
+        &mut self.data.aliases
+    }
 }
 
 impl SsaModule<Verified> {
@@ -215,6 +235,10 @@ impl SsaModule<Verified> {
 
     pub fn functions(&self) -> &Arena<SsaFunction> {
         &self.data.functions
+    }
+
+    pub fn aliases(&self) -> &[SymbolAlias] {
+        &self.data.aliases
     }
 
     pub fn module_id(&self) -> &str {

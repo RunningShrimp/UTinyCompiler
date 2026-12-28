@@ -6,7 +6,7 @@ use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, TypeId, ValueId};
 use crate::ssa::inst::{CallingConv, DebugLoc, Inst, InstNode, Linkage, Term};
 use crate::ssa::module::{
     DebugSubprogram, GlobalData, SsaBlock, SsaFunction, SsaModule, SsaModuleData, SsaParam,
-    Unverified, ValueDef, ValueKind,
+    SymbolAlias, Unverified, ValueDef, ValueKind,
 };
 use crate::ssa::types::SsaType;
 
@@ -36,6 +36,10 @@ impl SsaModuleBuilder {
 
     pub fn add_global(&mut self, global: GlobalData) -> GlobalId {
         GlobalId(self.data.globals.alloc(global))
+    }
+
+    pub fn add_alias(&mut self, alias: SymbolAlias) {
+        self.data.aliases.push(alias);
     }
 
     pub fn declare_function(

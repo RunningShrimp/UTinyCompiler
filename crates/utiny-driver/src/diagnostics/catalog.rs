@@ -258,6 +258,7 @@ define_diagnostics! {
         ("E-PROJECT-UNKNOWN-PROFILE", "project_config", "project_input", ALL, "unrecognized language_profile in manifest or query", "language_profile must match a built-in or SPI-registered profile ID"),
         ("E-SPI-DUPLICATE-PROFILE", "project_config", "project_input", ALL, "duplicate language profile registered in SPI", "each `LanguageFrontend` registered in `FrontendRegistry` must declare a unique `profile` identifier"),
         ("E-SPI-MODE", "compiler_limitation", "project_input", ALL, "frontend does not support requested compilation mode", "verify `ProfileDescriptor` capabilities before invoking workspace or modular compilation modes"),
+        ("E-SSA-ALIAS", "ir_invalid", "ir_verify", ALL, "invalid SSA IR v3 symbol alias definition", "SymbolAlias entries require a unique non-empty name, External/Weak/Internal linkage, no collision with concrete definitions, and a target pointing to a defined function or global"),
         ("E-SSA-ASM", "ir_invalid", "ir_verify", ALL, "invalid inline assembly template in SSA IR v3", "InlineAsm and CallBr instructions require a non-empty template string"),
         ("E-SSA-ASM-TYPE", "ir_invalid", "ir_verify", ALL, "inline assembly operand count or type mismatch in SSA IR v3", "InlineAsmPayload.args and arg_types must have equal length and matching SSA value types"),
         ("E-SSA-BLOCK-OOB", "ir_invalid", "ir_verify", ALL, "SSA IR v3 block reference out of bounds", "every BlockId in entry, terminators, CallBr indirect targets, and Phi edges must exist in func.blocks"),

@@ -35,7 +35,16 @@ fn target() -> TargetSpec {
 }
 
 fn lower_src(module_id: &str, file: &str, src: &str, standard: CStandard) -> SsaModule<Verified> {
-    let t = target();
+    lower_src_for_target(module_id, file, src, standard, target())
+}
+
+fn lower_src_for_target(
+    module_id: &str,
+    file: &str,
+    src: &str,
+    standard: CStandard,
+    t: TargetSpec,
+) -> SsaModule<Verified> {
     let pp_cfg = PreprocConfig::new(t, standard);
     let pp = preprocess(file, src, &pp_cfg, &MemoryHeaderProvider::default());
     assert!(
@@ -2585,4 +2594,310 @@ unsigned int get_mixed_flags(int i) { return mixed_opts[i].flags; }
     let _ = find_global(&m, "outer_val");
     let dump = dump_ssa_module(m.data());
     assert!(dump.contains("mixed_opts"), "{dump}");
+}
+
+#[test]
+fn test_v2_3a3_15_c_lower_extern_weak_and_aliases() {
+    let src = r#"
+extern __attribute__((weak)) const unsigned long _DYNAMIC[];
+extern int later_weak_fn(int x);
+extern int later_weak_fn(int x) __attribute__((weak));
+extern int later_weak_var;
+extern int later_weak_var __attribute__((weak));
+
+static void dummy(void) {}
+extern __typeof(dummy) __init_tls __attribute__((__weak__, __alias__("dummy")));
+
+int base_fn(int x) { return x + 41; }
+int strong_alias_fn(int x) __attribute__((alias("base_fn")));
+extern int weak_alias_fn(int x) __attribute__((weak, alias("base_fn")));
+extern int chain_b(int x) __attribute__((alias("base_fn")));
+extern int chain_c(int x) __attribute__((weak, alias("chain_b")));
+
+int base_global = 7;
+extern int alias_global __attribute__((weak, alias("base_global")));
+extern int strong_alias_global __attribute__((alias("base_global")));
+
+int use_all(void) {
+    int r = strong_alias_fn(1) + weak_alias_fn(2) + chain_c(3);
+    r += alias_global + strong_alias_global;
+    if (_DYNAMIC) r += (int)_DYNAMIC[0];
+    r += later_weak_fn(0) + later_weak_var;
+    __init_tls();
+    return r;
+}
+"#;
+    let m = lower_src("test-3a3-15", "aliases.c", src, CStandard::Gnu11);
+    let dyn_g = find_global(&m, "_DYNAMIC");
+    assert_eq!(dyn_g.linkage, Linkage::ExternWeak);
+    assert_eq!(dyn_g.init, GlobalInit::Extern);
+
+    let lwf = find_func(&m, "later_weak_fn");
+    assert!(lwf.is_declaration);
+    assert_eq!(lwf.linkage, Linkage::ExternWeak);
+
+    let lwv = find_global(&m, "later_weak_var");
+    assert_eq!(lwv.linkage, Linkage::ExternWeak);
+    assert_eq!(lwv.init, GlobalInit::Extern);
+
+    let alias = |name: &str| {
+        m.aliases()
+            .iter()
+            .find(|a| a.name == name)
+            .unwrap_or_else(|| panic!("missing alias `{name}` in {:?}", m.aliases()))
+    };
+    assert_eq!(alias("__init_tls").linkage, Linkage::Weak);
+    assert_eq!(alias("strong_alias_fn").linkage, Linkage::External);
+    assert_eq!(alias("weak_alias_fn").linkage, Linkage::Weak);
+    assert_eq!(alias("chain_b").linkage, Linkage::External);
+    assert_eq!(alias("chain_c").linkage, Linkage::Weak);
+    assert_eq!(alias("alias_global").linkage, Linkage::Weak);
+    assert_eq!(alias("strong_alias_global").linkage, Linkage::External);
+
+    let dump = dump_ssa_module(m.data());
+    assert!(dump.contains("extern_weak"), "{dump}");
+    assert!(dump.contains("alias @__init_tls"), "{dump}");
+}
+
+#[test]
+fn test_v2_3a3_16_c_lower_const_dead_branch_pruning() {
+    let src = r#"
+extern int BUG_undefined(void);
+extern int BUG_dead_then(void);
+extern int BUG_dead_else(void);
+extern int BUG_dead_while(void);
+extern int BUG_dead_for(void);
+extern int BUG_wrong_size(void);
+extern int BUG_cond_a(void);
+extern int BUG_elvis(void);
+extern int BUG_and_rhs(void);
+extern int BUG_or_rhs(void);
+extern int ok(void);
+extern int side_effect(void);
+
+int f_after_if(void) {
+    if (sizeof(unsigned) == 4)
+        return 1;
+    return BUG_undefined();
+}
+
+int f_if_else(void) {
+    int r = 0;
+    if (0) { r = BUG_dead_then(); } else { r = ok(); }
+    if (1) { r += ok(); } else { r += BUG_dead_else(); }
+    return r;
+}
+
+int f_loops(void) {
+    int i = 0;
+    while (0) { BUG_dead_while(); }
+    for (i = 0; 0; i++) { BUG_dead_for(); }
+    return i;
+}
+
+int f_cond_and_logic(void) {
+    int a = (sizeof(int) == 4 ? 42 : BUG_wrong_size());
+    int b = (0 ? BUG_cond_a() : 7);
+    int c = (1 ?: BUG_elvis());
+    int d = (0 && BUG_and_rhs());
+    int e = (1 || BUG_or_rhs());
+    int f = (side_effect() && 0);
+    return a + b + c + d + e + f;
+}
+
+int f_goto_if_zero(int take) {
+    if (take) goto target;
+    if (0) {
+target:
+        return 99;
+    }
+    return 1;
+}
+
+int f_goto_after_ret(int take) {
+    if (take) goto target;
+    return 1;
+target:
+    return 99;
+}
+"#;
+    let m = lower_src("test-3a3-16", "dead_prune.c", src, CStandard::Gnu11);
+    let dump = dump_ssa_module(m.data());
+    for sym in [
+        "BUG_undefined",
+        "BUG_dead_then",
+        "BUG_dead_else",
+        "BUG_dead_while",
+        "BUG_dead_for",
+        "BUG_wrong_size",
+        "BUG_cond_a",
+        "BUG_elvis",
+        "BUG_and_rhs",
+        "BUG_or_rhs",
+    ] {
+        let called = m.functions().iter().any(|(_, f)| {
+            !f.is_declaration
+                && f.blocks.iter().any(|(_, b)| {
+                    b.insts.iter().any(|n| match n.inst {
+                        Inst::Call { callee, .. } => {
+                            m.functions().get(callee.0).is_some_and(|cf| cf.name == sym)
+                        }
+                        _ => false,
+                    })
+                })
+        });
+        assert!(!called, "dead callee `{sym}` must not be called:\n{dump}");
+    }
+    // side_effect() in `(side_effect() && 0)` MUST be preserved.
+    let se_called = m.functions().iter().any(|(_, f)| {
+        f.name == "f_cond_and_logic"
+            && f.blocks.iter().any(|(_, b)| {
+                b.insts.iter().any(|n| match n.inst {
+                    Inst::Call { callee, .. } => m
+                        .functions()
+                        .get(callee.0)
+                        .is_some_and(|cf| cf.name == "side_effect"),
+                    _ => false,
+                })
+            })
+    });
+    assert!(se_called, "side_effect() must be preserved:\n{dump}");
+    // Soundness guard: labeled blocks inside `if (0)` and after `return` must survive.
+    for fname in ["f_goto_if_zero", "f_goto_after_ret"] {
+        let f = find_func(&m, fname);
+        let has_lbl = f.blocks.iter().any(|(_, b)| b.name.contains("target"));
+        assert!(has_lbl, "`target` block missing in {fname}:\n{dump}");
+    }
+}
+
+#[test]
+fn test_v2_3a3_17_c_lower_const_expr_folding_accuracy() {
+    let src = r#"
+extern int BUG_bad_fold(void);
+
+int check_all(void) {
+    struct S { char a; int b; double c; };
+    if (sizeof(struct S) != 16) return BUG_bad_fold();
+    int x = 0;
+    if (sizeof(x) != 4) return BUG_bad_fold();
+    if (_Alignof(double) != 8) return BUG_bad_fold();
+    if (_Alignof(x) != 4) return BUG_bad_fold();
+    if (!((1 + 2) * 3 == 9 && 10 - 3 != 6 && 2 < 3 && 3 <= 3 && 5 > 4 && 4 >= 4))
+        return BUG_bad_fold();
+    if (!(((0x0f & 0x33) == 0x03) && ((0x05 | 0x0a) == 0x0f) && ((0x0f ^ 0x05) == 0x0a)))
+        return BUG_bad_fold();
+    if (!(((1 << 4) == 16) && ((32 >> 2) == 8) && (~0 == -1)))
+        return BUG_bad_fold();
+    if (!(!0 && (1 && 2) && (0 || 1)))
+        return BUG_bad_fold();
+    /* Width-truncating casts MUST fold with exact C widths. */
+    if (!((unsigned char)0x100 == 0)) return BUG_bad_fold();
+    if (!((signed char)0xff == -1)) return BUG_bad_fold();
+    if (!((unsigned short)0x10001 == 1)) return BUG_bad_fold();
+    if (!((_Bool)2 == 1)) return BUG_bad_fold();
+    if ((-1 < 1U)) return BUG_bad_fold();
+    if (((unsigned int)-1) != 0xffffffffU) return BUG_bad_fold();
+    return 0;
+}
+"#;
+    let m = lower_src("test-3a3-17", "const_fold.c", src, CStandard::Gnu11);
+    let called = m.functions().iter().any(|(_, f)| {
+        f.name == "check_all"
+            && f.blocks.iter().any(|(_, b)| {
+                b.insts.iter().any(|n| match n.inst {
+                    Inst::Call { callee, .. } => m
+                        .functions()
+                        .get(callee.0)
+                        .is_some_and(|cf| cf.name == "BUG_bad_fold"),
+                    _ => false,
+                })
+            })
+    });
+    assert!(
+        !called,
+        "BUG_bad_fold must be completely pruned:\n{}",
+        dump_ssa_module(m.data())
+    );
+}
+
+#[test]
+fn test_v2_3a3_18_local_register_asm_bindings() {
+    let src = r#"
+long sys6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+    unsigned long ret;
+    register long r10 __asm__("r10") = a4;
+    register long r8 __asm__("%r8") = a5;
+    register long r9 __asm__("r9") = a6;
+    __asm__ __volatile__("syscall"
+        : "=a"(ret)
+        : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+        : "rcx", "r11", "memory");
+    return (long)ret;
+}
+
+long out_rw_and_preserved(long v) {
+    register long r10 __asm__("r10") = 0;
+    register long r8 __asm__("r8") = v;
+    long mem = 3;
+    __asm__ __volatile__("nop"
+        : "=r"(r10), "+r"(r8)
+        : "m"(r10), "i"(42), "0"(mem));
+    return r10 + r8;
+}
+"#;
+    let m = lower_src("test-3a3-18", "reg_asm.c", src, CStandard::Gnu11);
+    let dump = dump_ssa_module(m.data());
+    assert!(
+        dump.contains("={ax},{ax},{di},{si},{dx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"),
+        "sys6 constraints must bind r10/r8/r9:\n{dump}"
+    );
+    assert!(
+        dump.contains("={r10},={r8},*m,i,0,1"),
+        "out/rw constraints must bind r10/r8 while leaving *m, i, and tied 0 intact:\n{dump}"
+    );
+}
+
+#[test]
+fn test_v2_3a3_19_sysv_va_list_pointer_decay() {
+    let src = r#"
+typedef __builtin_va_list va_list;
+extern int vsnprintf(char *buf, unsigned long n, const char *fmt, va_list ap);
+int vsum(int n, va_list ap) {
+    return __builtin_va_arg(ap, int);
+}
+int vfwd(char *buf, unsigned long n, const char *fmt, va_list ap) {
+    va_list ap2;
+    __builtin_va_copy(ap2, ap);
+    int r = vsnprintf(buf, n, fmt, ap);
+    __builtin_va_end(ap2);
+    return r;
+}
+int take_ptr(va_list *ap) {
+    return __builtin_va_arg(*ap, int);
+}
+"#;
+    let m_x64 = lower_src("test-3a3-19-x64", "va.c", src, CStandard::Gnu11);
+    let vsum_x64 = find_func(&m_x64, "vsum");
+    assert_eq!(
+        m_x64.types().get(vsum_x64.params[1].ty),
+        Some(&SsaType::Ptr),
+        "SysV x86_64 va_list param must decay to ptr:\n{}",
+        dump_ssa_module(m_x64.data())
+    );
+    let vsnp_x64 = find_func(&m_x64, "vsnprintf");
+    assert_eq!(
+        m_x64.types().get(vsnp_x64.params[3].ty),
+        Some(&SsaType::Ptr),
+        "SysV x86_64 vsnprintf va_list param must decay to ptr"
+    );
+
+    let aarch64 = TargetSpec::from_triple("aarch64-unknown-linux-gnu").unwrap();
+    let m_arm = lower_src_for_target("test-3a3-19-arm", "va.c", src, CStandard::Gnu11, aarch64);
+    let vsum_arm = find_func(&m_arm, "vsum");
+    assert_ne!(
+        m_arm.types().get(vsum_arm.params[1].ty),
+        Some(&SsaType::Ptr),
+        "non-SysV-x86_64 aarch64 va_list param must keep non-decayed ABI:\n{}",
+        dump_ssa_module(m_arm.data())
+    );
 }

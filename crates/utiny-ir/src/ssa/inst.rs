@@ -140,6 +140,7 @@ pub enum Linkage {
     Internal,
     Weak,
     ExternDecl,
+    ExternWeak,
 }
 
 /// Function calling convention.

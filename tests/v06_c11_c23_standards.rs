@@ -900,3 +900,198 @@ int main(void) {
         denied.diagnostics
     );
 }
+
+#[test]
+fn test_v2_3a3_16_native_dead_branch_pruning_and_goto_label() {
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+extern int BUG_undefined(void);
+extern int BUG_dead_then(void);
+extern int BUG_dead_else(void);
+extern int BUG_dead_while(void);
+extern int BUG_dead_for(void);
+extern int BUG_wrong_size(void);
+extern int BUG_a(void);
+extern int BUG_elvis(void);
+extern int BUG_and_rhs(void);
+extern int BUG_or_rhs(void);
+
+static int g_hits = 0;
+static int side_effect(void) { g_hits++; return 1; }
+static int ok(void) { return 5; }
+
+static int test_if_ret(void) {
+    if (sizeof(unsigned) == 4) return 1;
+    return BUG_undefined();
+}
+
+static int test_goto_if0(int take) {
+    if (take) goto target;
+    if (0) {
+target:
+        return 99;
+    }
+    return 1;
+}
+
+static int test_goto_after_ret(int take) {
+    if (take) goto target;
+    return 1;
+target:
+    return 99;
+}
+
+int main(void) {
+    if (test_if_ret() != 1) return 10;
+    int r = 0;
+    if (0) { r = BUG_dead_then(); } else { r = ok(); }
+    if (r != 5) return 11;
+    if (1) { r = ok(); } else { r = BUG_dead_else(); }
+    if (r != 5) return 12;
+    while (0) { BUG_dead_while(); }
+    int i;
+    for (i = 0; 0; i++) { BUG_dead_for(); }
+    if (i != 0) return 13;
+    if ((sizeof(int) == 4 ? 42 : BUG_wrong_size()) != 42) return 14;
+    if ((0 ? BUG_a() : 7) != 7) return 15;
+    if ((1 ?: BUG_elvis()) != 1) return 16;
+    if ((0 && BUG_and_rhs()) != 0) return 17;
+    if ((1 || BUG_or_rhs()) != 1) return 18;
+    if ((side_effect() && 0) != 0) return 19;
+    if (g_hits != 1) return 20;
+    if (test_goto_if0(0) != 1 || test_goto_if0(1) != 99) return 21;
+    if (test_goto_after_ret(0) != 1 || test_goto_after_ret(1) != 99) return 22;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}
+
+#[test]
+fn test_v2_3a3_18_native_local_register_asm_bindings() {
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+static long probe_regs(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+    long ret;
+    register long r10 __asm__("r10") = a4;
+    register long r8 __asm__("%r8") = a5;
+    register long r9 __asm__("r9") = a6;
+    __asm__ __volatile__(
+        "addq %%r10, %%rax\n\t"
+        "addq %%r8, %%rax\n\t"
+        "addq %%r9, %%rax\n\t"
+        "imulq $10, %%r10, %%r10\n\t"
+        "addq %%r10, %%rax"
+        : "=a"(ret)
+        : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+        : "cc"
+    );
+    return ret;
+}
+
+static long probe_out_rw(long v) {
+    register long r10 __asm__("r10") = 0;
+    register long r8 __asm__("r8") = v;
+    __asm__ __volatile__(
+        "movq $77, %%r10\n\t"
+        "addq $11, %%r8"
+        : "=r"(r10), "+r"(r8)
+        :
+        : "cc"
+    );
+    return r10 * 100 + r8;
+}
+
+int main(void) {
+    long s = probe_regs(1, 2, 3, 4, 100, 200, 300);
+    if (s != 1 + 100 + 200 + 300 + 1000) return 1;
+    long o = probe_out_rw(5);
+    if (o != 7716) return 2;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}
+
+#[test]
+fn test_v2_3a3_19_native_sysv_va_list_pointer_decay() {
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+#include <stdarg.h>
+#include <stddef.h>
+extern int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
+extern int strcmp(const char *a, const char *b);
+
+static int vsum(int n, va_list ap) {
+    int total = 0;
+    for (int i = 0; i < n; i++) {
+        total += va_arg(ap, int);
+    }
+    return total;
+}
+
+static int take_ptr(va_list *ap) {
+    return va_arg(*ap, int);
+}
+
+static int call_vsum(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int r = vsum(n, ap);
+    va_end(ap);
+    return r;
+}
+
+static int call_take_ptr(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int a = take_ptr(&ap);
+    int b = take_ptr(&ap);
+    va_end(ap);
+    return a * 10 + b + n;
+}
+
+static int fmt_local(char *buf, size_t n, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(buf, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+static int fmt_forward_and_copy(char *buf1, char *buf2, size_t n, const char *fmt, va_list ap) {
+    va_list ap2;
+    va_copy(ap2, ap);
+    int r1 = vsnprintf(buf1, n, fmt, ap);
+    int r2 = vsnprintf(buf2, n, fmt, ap2);
+    va_end(ap2);
+    return (r1 == r2) ? r1 : -1;
+}
+
+static int call_forward(char *buf1, char *buf2, size_t n, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = fmt_forward_and_copy(buf1, buf2, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int main(void) {
+    if (call_vsum(4, 10, 20, 30, 40) != 100) return 1;
+    if (call_take_ptr(5, 3, 7) != 42) return 2;
+    char b1[64], b2[64], b3[64];
+    if (fmt_local(b1, sizeof(b1), "%d:%s:%u", -7, "ok", 99u) < 0) return 3;
+    if (strcmp(b1, "-7:ok:99") != 0) return 4;
+    if (call_forward(b2, b3, sizeof(b2), "%s=%d", "ans", 42) < 0) return 5;
+    if (strcmp(b2, "ans=42") != 0 || strcmp(b3, "ans=42") != 0) return 6;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}

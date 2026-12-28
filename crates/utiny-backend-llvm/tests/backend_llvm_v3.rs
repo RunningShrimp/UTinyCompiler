@@ -32,8 +32,8 @@ use utiny_backend_llvm::toolchain::{
 use utiny_base::diagnostic::DiagnosticResult;
 use utiny_ir::ssa::{
     AsmDialect, BinOp, CallingConv, DebugLoc, DebugSubprogram, GepIndex, GlobalData, GlobalInit,
-    ICmpPred, InlineAsmPayload, Linkage, SsaModuleBuilder, SsaType, SsaTypeTable, SymbolRef, Term,
-    ValueKind, link_ssa_modules, verify_ssa,
+    ICmpPred, InlineAsmPayload, Linkage, SsaModuleBuilder, SsaType, SsaTypeTable, SymbolAlias,
+    SymbolRef, Term, ValueKind, link_ssa_modules, verify_ssa,
 };
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
@@ -2361,8 +2361,8 @@ fn test_v2_backend_v3_alloca_dyn_memmove_va_module_asm_path_and_header_dedup() {
         "missing va_copy decl:\n{ir}"
     );
     assert!(
-        ir.contains("va_arg ptr "),
-        "missing va_arg instruction:\n{ir}"
+        ir.contains("call ptr @__utiny_va_arg_x86_64_gp(ptr "),
+        "missing SysV64 va_arg helper call:\n{ir}"
     );
 
     // 2. Verify clang -x ir -c accepts the emitted LLVM 18 IR cleanly.
@@ -2874,5 +2874,359 @@ int main(void) {
         Command::new(&exe).status().expect("run va_agg_exe").code(),
         Some(0),
         "va_arg aggregate runtime values must match SysV64 ABI"
+    );
+}
+
+#[test]
+fn test_v2_3a3_15_native_two_tu_extern_weak_and_aliases() {
+    let tmp = TempDir::new("3a3-15-aliases");
+    // TU1: _DYNAMIC (ExternWeak), static target, weak alias overridden by TU2,
+    // unoverridden weak alias, global alias, and sret struct-returning function alias.
+    let mut b1 = SsaModuleBuilder::new("tu1_alias", X86_64);
+    let pair24 = b1.intern_type(SsaType::Struct {
+        name: Some("Pair24".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+    let dyn_g = b1.add_global(GlobalData {
+        name: "_DYNAMIC".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::ExternWeak,
+        is_const: true,
+        align: 8,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let static_g = b1.add_global(GlobalData {
+        name: "static_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 31,
+        },
+        span: None,
+    });
+    let mut dummy_fn = b1.begin_function(
+        "dummy_impl",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let de = dummy_fn.new_block("entry");
+    dummy_fn.set_entry(de);
+    let dx = dummy_fn.param_value(0);
+    let c10 = dummy_fn.emit(
+        de,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 10,
+        },
+    );
+    let sum = dummy_fn.emit(
+        de,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: dx,
+            rhs: c10,
+        },
+    );
+    dummy_fn.terminate(de, Term::Ret(Some(sum)));
+    let dummy_id = b1.finish_function(dummy_fn);
+
+    let mut sret_fn = b1.begin_function(
+        "make_pair24_impl",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![("v", SsaTypeTable::I64)],
+        pair24,
+        false,
+    );
+    let se = sret_fn.new_block("entry");
+    sret_fn.set_entry(se);
+    let sv = sret_fn.param_value(0);
+    let sp = sret_fn.emit(
+        se,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: pair24,
+            align: 8,
+            count: None,
+        },
+    );
+    let f0 = sret_fn.emit(
+        se,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Gep {
+            base: sp,
+            base_ty: pair24,
+            indices: vec![GepIndex::Field(0)],
+        },
+    );
+    sret_fn.emit(
+        se,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Store {
+            ptr: f0,
+            val: sv,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let f1 = sret_fn.emit(
+        se,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Gep {
+            base: sp,
+            base_ty: pair24,
+            indices: vec![GepIndex::Field(1)],
+        },
+    );
+    sret_fn.emit(
+        se,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Store {
+            ptr: f1,
+            val: sv,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let f2 = sret_fn.emit(
+        se,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Gep {
+            base: sp,
+            base_ty: pair24,
+            indices: vec![GepIndex::Field(2)],
+        },
+    );
+    sret_fn.emit(
+        se,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Store {
+            ptr: f2,
+            val: sv,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let sval = sret_fn.emit(
+        se,
+        pair24,
+        utiny_ir::ssa::Inst::Load {
+            ptr: sp,
+            ty: pair24,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    sret_fn.terminate(se, Term::Ret(Some(sval)));
+    let sret_id = b1.finish_function(sret_fn);
+
+    let unovr_decl = b1.declare_function(
+        "unoverridden_fn",
+        CallingConv::C,
+        vec![SsaTypeTable::I32],
+        SsaTypeTable::I32,
+        false,
+    );
+    b1.add_alias(SymbolAlias {
+        name: "unoverridden_fn".to_owned(),
+        target: SymbolRef::Func(dummy_id),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    b1.add_alias(SymbolAlias {
+        name: "overridden_fn".to_owned(),
+        target: SymbolRef::Func(dummy_id),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    b1.add_alias(SymbolAlias {
+        name: "alias_g".to_owned(),
+        target: SymbolRef::Global(static_g),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    b1.add_alias(SymbolAlias {
+        name: "make_pair24_alias".to_owned(),
+        target: SymbolRef::Func(sret_id),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+
+    let mut caller = b1.begin_function(
+        "tu1_check",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let ce = caller.new_block("entry");
+    caller.set_entry(ce);
+    let dyn_addr = caller.emit(
+        ce,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: SymbolRef::Global(dyn_g),
+        },
+    );
+    let null_p = caller.emit(ce, SsaTypeTable::PTR, utiny_ir::ssa::Inst::ConstNull);
+    let is_null = caller.emit(
+        ce,
+        SsaTypeTable::I1,
+        utiny_ir::ssa::Inst::ICmp {
+            pred: ICmpPred::Eq,
+            lhs: dyn_addr,
+            rhs: null_p,
+        },
+    );
+    let c5 = caller.emit(
+        ce,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 5,
+        },
+    );
+    let unovr_res = caller.emit(
+        ce,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Call {
+            callee: unovr_decl,
+            args: vec![c5],
+        },
+    );
+    let is_null_i32 = caller.emit(
+        ce,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ZExt {
+            val: is_null,
+            to: SsaTypeTable::I32,
+        },
+    );
+    let combined = caller.emit(
+        ce,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: is_null_i32,
+            rhs: unovr_res,
+        },
+    );
+    caller.terminate(ce, Term::Ret(Some(combined)));
+    b1.finish_function(caller);
+    let m1 = verify_ssa(b1.finish()).expect("verify tu1_alias");
+
+    // TU2: strong override for `overridden_fn`.
+    let mut b2 = SsaModuleBuilder::new("tu2_strong", X86_64);
+    let mut ovr = b2.begin_function(
+        "overridden_fn",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let oe = ovr.new_block("entry");
+    ovr.set_entry(oe);
+    let ox = ovr.param_value(0);
+    let c100 = ovr.emit(
+        oe,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 100,
+        },
+    );
+    let osum = ovr.emit(
+        oe,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: ox,
+            rhs: c100,
+        },
+    );
+    ovr.terminate(oe, Term::Ret(Some(osum)));
+    b2.finish_function(ovr);
+    let m2 = verify_ssa(b2.finish()).expect("verify tu2_strong");
+
+    let emitter = LlvmSsaEmitter;
+    let opts = EmitOpts {
+        target_triple: Some(X86_64.to_owned()),
+        ..Default::default()
+    };
+    let ir1 = emitter.emit(&m1, &opts).expect("emit tu1").llvm_ir;
+    let ir2 = emitter.emit(&m2, &opts).expect("emit tu2").llvm_ir;
+    assert!(ir1.contains("extern_weak"), "{ir1}");
+    assert!(
+        ir1.contains("@unoverridden_fn = weak alias i32 (i32), ptr @dummy_impl"),
+        "{ir1}"
+    );
+    assert!(
+        ir1.contains("@make_pair24_alias = weak alias void (ptr, i64), ptr @make_pair24_impl"),
+        "{ir1}"
+    );
+    assert!(!ir1.contains("declare i32 @unoverridden_fn"), "{ir1}");
+
+    let ll1 = tmp.path("tu1.ll");
+    let ll2 = tmp.path("tu2.ll");
+    let main_c = tmp.path("main.c");
+    fs::write(&ll1, &ir1).unwrap();
+    fs::write(&ll2, &ir2).unwrap();
+    fs::write(
+        &main_c,
+        r#"
+struct Pair24 { long a, b, c; };
+extern int tu1_check(void);
+extern int overridden_fn(int x);
+extern int unoverridden_fn(int x);
+extern int alias_g;
+extern struct Pair24 make_pair24_alias(long v);
+int main(void) {
+    if (tu1_check() != 16) return 1;
+    if (overridden_fn(7) != 107) return 2;
+    if (unoverridden_fn(7) != 17) return 3;
+    if (alias_g != 31) return 4;
+    struct Pair24 p = make_pair24_alias(42);
+    if (p.a != 42 || p.b != 42 || p.c != 42) return 5;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = tmp.path("alias_exe");
+    let status = Command::new("clang")
+        .args([
+            "-static",
+            "-Wno-override-module",
+            ll1.to_str().unwrap(),
+            ll2.to_str().unwrap(),
+            main_c.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .status()
+        .expect("clang link alias_exe");
+    assert!(status.success(), "clang link failed for alias_exe");
+    assert_eq!(
+        Command::new(&exe).status().expect("run alias_exe").code(),
+        Some(0),
+        "ExternWeak + SymbolAlias runtime check failed"
     );
 }

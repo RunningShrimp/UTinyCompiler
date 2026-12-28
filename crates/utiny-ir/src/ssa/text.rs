@@ -28,13 +28,30 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
         let _ = writeln!(out, "module_asm {asm:?}");
     }
     for (id, g) in module.globals.iter() {
+        let link = match g.linkage {
+            crate::ssa::inst::Linkage::ExternWeak => "extern_weak".to_owned(),
+            other => format!("{other:?}"),
+        };
         let _ = writeln!(
             out,
-            "global @{} (g{id}) {:?} {}",
+            "global @{} (g{id}) {link} {}",
             g.name,
-            g.linkage,
             fmt_ty(&module.types, g.ty, &name_counts)
         );
+    }
+    for alias in &module.aliases {
+        let link = match alias.linkage {
+            crate::ssa::inst::Linkage::External => "external",
+            crate::ssa::inst::Linkage::Weak => "weak",
+            crate::ssa::inst::Linkage::Internal => "internal",
+            crate::ssa::inst::Linkage::ExternDecl => "extern_decl",
+            crate::ssa::inst::Linkage::ExternWeak => "extern_weak",
+        };
+        let target = match alias.target {
+            SymbolRef::Func(fid) => format!("f{}", fid.0),
+            SymbolRef::Global(gid) => format!("g{}", gid.0),
+        };
+        let _ = writeln!(out, "alias @{} = {link} {target}", alias.name);
     }
     for (fid, f) in module.functions.iter() {
         let params = f
@@ -50,9 +67,13 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let link_prefix = match f.linkage {
+            crate::ssa::inst::Linkage::ExternWeak => "extern_weak ",
+            _ => "",
+        };
         let _ = writeln!(
             out,
-            "func @{} (f{fid}) ({params}) -> {} {{",
+            "{link_prefix}func @{} (f{fid}) ({params}) -> {} {{",
             f.name,
             fmt_ty(&module.types, f.ret_ty, &name_counts)
         );

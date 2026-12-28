@@ -442,6 +442,10 @@ impl<'a> ModuleLowerer<'a> {
         (ssa, ret, var)
     }
 
+    fn va_list_decays_to_ptr(&self) -> bool {
+        self.config.target.is_linux() && self.config.target.arch == "x86_64"
+    }
+
     fn lower_func_sig_with_c(
         &mut self,
         func_ty: CTypeId,
@@ -461,6 +465,7 @@ impl<'a> ModuleLowerer<'a> {
                 };
                 let mut ssa_params = Vec::with_capacity(params.len());
                 let mut c_params = Vec::with_capacity(params.len());
+                let decay_va = self.va_list_decays_to_ptr();
                 for p in params {
                     if matches!(self.checked.types.get(p).kind, CTypeKind::Void) {
                         continue;
@@ -469,6 +474,7 @@ impl<'a> ModuleLowerer<'a> {
                         CTypeKind::Array { .. } | CTypeKind::Func { .. } => {
                             (SsaTypeTable::PTR, CTypeArena::VOID_PTR)
                         }
+                        CTypeKind::VaList if decay_va => (SsaTypeTable::PTR, CTypeArena::VOID_PTR),
                         _ => (self.lower_value_type(p), p),
                     };
                     ssa_params.push(adjusted_ssa);
@@ -558,8 +564,19 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn finish_module(mut self) -> (SsaModule<utiny_ir::ssa::Unverified>, DiagnosticBag) {
+        struct PendingAlias {
+            name: String,
+            target: String,
+            linkage: Linkage,
+            is_func: bool,
+            span: SourceSpan,
+        }
+
         let mut pending_globals: BTreeMap<String, PendingGlobal<'a>> = BTreeMap::new();
         let mut pending_funcs: BTreeMap<String, PendingFunc<'a>> = BTreeMap::new();
+        let mut pending_aliases: BTreeMap<String, PendingAlias> = BTreeMap::new();
+        let mut alias_order: Vec<String> = Vec::new();
+        let mut sym_to_ir_name: BTreeMap<String, String> = BTreeMap::new();
         let mut func_order: Vec<String> = Vec::new();
         let mut global_order: Vec<String> = Vec::new();
 
@@ -577,6 +594,10 @@ impl<'a> ModuleLowerer<'a> {
                         continue;
                     };
                     let name = sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                    sym_to_ir_name.insert(sym.name.clone(), name.clone());
+                    if let Some(lbl) = &sym.asm_label {
+                        sym_to_ir_name.insert(lbl.clone(), name.clone());
+                    }
                     let is_extern_gnu_inline = sym.is_inline
                         && sym.is_gnu_inline
                         && fdef.specs.storage.contains(&StorageClass::Extern);
@@ -590,6 +611,7 @@ impl<'a> ModuleLowerer<'a> {
                     if !pending_funcs.contains_key(&name) {
                         func_order.push(name.clone());
                     }
+                    pending_aliases.remove(&name);
                     pending_funcs.insert(
                         name.clone(),
                         PendingFunc {
@@ -614,10 +636,70 @@ impl<'a> ModuleLowerer<'a> {
                             SymbolKind::Func => {
                                 let name =
                                     sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                                sym_to_ir_name.insert(sym.name.clone(), name.clone());
+                                if let Some(lbl) = &sym.asm_label {
+                                    sym_to_ir_name.insert(lbl.clone(), name.clone());
+                                }
                                 if pending_funcs.get(&name).is_some_and(|p| p.def.is_some()) {
                                     continue;
                                 }
-                                if !pending_funcs.contains_key(&name) {
+                                if let Some(target) = &sym.alias_target {
+                                    let alias_linkage = if sym.storage == SymbolStorage::Static {
+                                        Linkage::Internal
+                                    } else if sym.is_weak {
+                                        Linkage::Weak
+                                    } else {
+                                        Linkage::External
+                                    };
+                                    if !pending_aliases.contains_key(&name) {
+                                        alias_order.push(name.clone());
+                                    }
+                                    pending_aliases.insert(
+                                        name.clone(),
+                                        PendingAlias {
+                                            name: name.clone(),
+                                            target: target.clone(),
+                                            linkage: alias_linkage,
+                                            is_func: true,
+                                            span: init_decl.span.clone(),
+                                        },
+                                    );
+                                    let decl_linkage = if sym.is_weak {
+                                        Linkage::ExternWeak
+                                    } else {
+                                        Linkage::ExternDecl
+                                    };
+                                    if let Some(existing) = pending_funcs.get_mut(&name) {
+                                        if decl_linkage == Linkage::ExternWeak {
+                                            existing.linkage = Linkage::ExternWeak;
+                                        }
+                                    } else {
+                                        func_order.push(name.clone());
+                                        pending_funcs.insert(
+                                            name.clone(),
+                                            PendingFunc {
+                                                name,
+                                                sym_id,
+                                                func_ty: sym.ty,
+                                                linkage: decl_linkage,
+                                                section: sym.section.clone(),
+                                                def: None,
+                                                span: init_decl.span.clone(),
+                                            },
+                                        );
+                                    }
+                                    continue;
+                                }
+                                let decl_linkage = if sym.is_weak {
+                                    Linkage::ExternWeak
+                                } else {
+                                    Linkage::ExternDecl
+                                };
+                                if let Some(existing) = pending_funcs.get_mut(&name) {
+                                    if decl_linkage == Linkage::ExternWeak {
+                                        existing.linkage = Linkage::ExternWeak;
+                                    }
+                                } else {
                                     func_order.push(name.clone());
                                     pending_funcs.insert(
                                         name.clone(),
@@ -625,7 +707,7 @@ impl<'a> ModuleLowerer<'a> {
                                             name,
                                             sym_id,
                                             func_ty: sym.ty,
-                                            linkage: Linkage::ExternDecl,
+                                            linkage: decl_linkage,
                                             section: sym.section.clone(),
                                             def: None,
                                             span: init_decl.span.clone(),
@@ -636,6 +718,10 @@ impl<'a> ModuleLowerer<'a> {
                             SymbolKind::Var => {
                                 let name =
                                     sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                                sym_to_ir_name.insert(sym.name.clone(), name.clone());
+                                if let Some(lbl) = &sym.asm_label {
+                                    sym_to_ir_name.insert(lbl.clone(), name.clone());
+                                }
                                 let has_init = init_decl.init.is_some();
                                 let is_extern = sym.storage == SymbolStorage::Extern && !has_init;
                                 let is_static = sym.storage == SymbolStorage::Static;
@@ -644,10 +730,66 @@ impl<'a> ModuleLowerer<'a> {
                                 let align = (sym.min_align as u32)
                                     .max(natural_align)
                                     .next_power_of_two();
+                                if let Some(target) = &sym.alias_target {
+                                    let alias_linkage = if is_static {
+                                        Linkage::Internal
+                                    } else if sym.is_weak {
+                                        Linkage::Weak
+                                    } else {
+                                        Linkage::External
+                                    };
+                                    if !pending_aliases.contains_key(&name) {
+                                        alias_order.push(name.clone());
+                                    }
+                                    pending_aliases.insert(
+                                        name.clone(),
+                                        PendingAlias {
+                                            name: name.clone(),
+                                            target: target.clone(),
+                                            linkage: alias_linkage,
+                                            is_func: false,
+                                            span: init_decl.span.clone(),
+                                        },
+                                    );
+                                    let decl_linkage = if sym.is_weak {
+                                        Linkage::ExternWeak
+                                    } else {
+                                        Linkage::ExternDecl
+                                    };
+                                    if !pending_globals.contains_key(&name) {
+                                        global_order.push(name.clone());
+                                    }
+                                    let existing_is_concrete = pending_globals
+                                        .get(&name)
+                                        .is_some_and(|g| g.init.is_some());
+                                    if !existing_is_concrete {
+                                        pending_globals.insert(
+                                            name.clone(),
+                                            PendingGlobal {
+                                                name,
+                                                sym_id,
+                                                c_ty: sym.ty,
+                                                linkage: decl_linkage,
+                                                is_const,
+                                                align,
+                                                section: sym.section.clone(),
+                                                init: None,
+                                                span: init_decl.span.clone(),
+                                            },
+                                        );
+                                    }
+                                    continue;
+                                }
+                                let is_extern_decl =
+                                    is_extern && !sym.is_defined && !sym.is_tentative;
                                 let linkage = if is_static {
                                     Linkage::Internal
-                                } else if is_extern && !sym.is_defined && !sym.is_tentative {
-                                    Linkage::ExternDecl
+                                } else if is_extern_decl {
+                                    if sym.is_weak {
+                                        Linkage::ExternWeak
+                                    } else {
+                                        Linkage::ExternDecl
+                                    }
                                 } else if sym.is_weak {
                                     Linkage::Weak
                                 } else {
@@ -658,14 +800,29 @@ impl<'a> ModuleLowerer<'a> {
                                 }
                                 let existing_has_init =
                                     pending_globals.get(&name).is_some_and(|g| g.init.is_some());
+                                let existing_linkage =
+                                    pending_globals.get(&name).map(|g| g.linkage);
+                                let existing_is_extern = matches!(
+                                    existing_linkage,
+                                    Some(Linkage::ExternDecl | Linkage::ExternWeak)
+                                );
+                                let is_cur_extern =
+                                    matches!(linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+                                let is_alias_placeholder = pending_aliases.contains_key(&name);
+                                let upgrade_to_extern_weak = existing_linkage
+                                    == Some(Linkage::ExternDecl)
+                                    && linkage == Linkage::ExternWeak;
                                 let should_update = !pending_globals.contains_key(&name)
                                     || has_init
-                                    || (!existing_has_init
-                                        && linkage != Linkage::ExternDecl
-                                        && pending_globals
-                                            .get(&name)
-                                            .is_some_and(|g| g.linkage == Linkage::ExternDecl));
+                                    || (!is_alias_placeholder
+                                        && !existing_has_init
+                                        && !is_cur_extern
+                                        && existing_is_extern)
+                                    || upgrade_to_extern_weak;
                                 if should_update {
+                                    if has_init {
+                                        pending_aliases.remove(&name);
+                                    }
                                     pending_globals.insert(
                                         name.clone(),
                                         PendingGlobal {
@@ -703,7 +860,8 @@ impl<'a> ModuleLowerer<'a> {
                 continue;
             };
             let ssa_ty = self.lower_value_type(pg.c_ty);
-            let placeholder_init = if pg.linkage == Linkage::ExternDecl {
+            let is_extern_link = matches!(pg.linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+            let placeholder_init = if is_extern_link {
                 GlobalInit::Extern
             } else {
                 GlobalInit::ZeroInit
@@ -723,7 +881,7 @@ impl<'a> ModuleLowerer<'a> {
             if let Some(sid) = pg.sym_id {
                 self.sym_globals.insert(sid, gid);
             }
-            if pg.linkage != Linkage::ExternDecl {
+            if !is_extern_link {
                 self.deferred_globals
                     .push((gid, pg.c_ty, pg.init, pg.span.clone()));
             }
@@ -801,6 +959,81 @@ impl<'a> ModuleLowerer<'a> {
         for (fid, func) in built_funcs {
             if let Some(slot) = module.functions_mut().get_mut(fid.0) {
                 *slot = func;
+            }
+        }
+        for name in &func_order {
+            let Some(pf) = pending_funcs.get(name) else {
+                continue;
+            };
+            if pf.def.is_none() && pf.linkage == Linkage::ExternWeak {
+                if let Some(&fid) = self.file_funcs.get(name) {
+                    if let Some(slot) = module.functions_mut().get_mut(fid.0) {
+                        slot.linkage = Linkage::ExternWeak;
+                    }
+                }
+            }
+        }
+
+        // Resolve symbol alias chains to concrete defined FuncId / GlobalId targets.
+        for name in &alias_order {
+            let Some(pa) = pending_aliases.get(name) else {
+                continue;
+            };
+            let mut visited = BTreeSet::new();
+            visited.insert(pa.name.clone());
+            let mut cur = sym_to_ir_name
+                .get(&pa.target)
+                .cloned()
+                .unwrap_or_else(|| pa.target.clone());
+            let mut cycled = false;
+            loop {
+                if !visited.insert(cur.clone()) {
+                    cycled = true;
+                    break;
+                }
+                if let Some(next_pa) = pending_aliases.get(&cur) {
+                    cur = sym_to_ir_name
+                        .get(&next_pa.target)
+                        .cloned()
+                        .unwrap_or_else(|| next_pa.target.clone());
+                    continue;
+                }
+                break;
+            }
+            if cycled {
+                continue;
+            }
+            let lookup_func = |n: &str| {
+                self.file_funcs.get(n).copied().filter(|fid| {
+                    module
+                        .functions()
+                        .get(fid.0)
+                        .is_some_and(|f| !f.is_declaration)
+                })
+            };
+            let lookup_global = |n: &str| {
+                self.file_globals.get(n).copied().filter(|gid| {
+                    module.globals().get(gid.0).is_some_and(|g| {
+                        !matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak)
+                    })
+                })
+            };
+            let target_ref = if pa.is_func {
+                lookup_func(&cur)
+                    .map(SymbolRef::Func)
+                    .or_else(|| lookup_global(&cur).map(SymbolRef::Global))
+            } else {
+                lookup_global(&cur)
+                    .map(SymbolRef::Global)
+                    .or_else(|| lookup_func(&cur).map(SymbolRef::Func))
+            };
+            if let Some(target) = target_ref {
+                module.aliases_mut().push(utiny_ir::ssa::SymbolAlias {
+                    name: pa.name.clone(),
+                    target,
+                    linkage: pa.linkage,
+                    span: Some(pa.span.clone()),
+                });
             }
         }
         (module, self.diagnostics)
@@ -2124,11 +2357,120 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn eval_const_expr(&self, e: &Expr) -> Option<ConstVal> {
-        if let Some(&v) = self.checked.const_values.get(&(e.expr_id as u32)) {
-            return Some(v);
+        self.eval_const_expr_depth(e, 0)
+    }
+
+    fn eval_const_bool(&self, e: &Expr) -> Option<bool> {
+        self.eval_const_bool_depth(e, 0)
+    }
+
+    fn eval_const_bool_depth(&self, e: &Expr, depth: usize) -> Option<bool> {
+        if depth > 128 {
+            return None;
         }
         match &e.kind {
-            ExprKind::Paren(inner) => self.eval_const_expr(inner),
+            ExprKind::Paren(inner) => self.eval_const_bool_depth(inner, depth + 1),
+            ExprKind::Unary(UnaryOp::LogNot, inner) => {
+                self.eval_const_bool_depth(inner, depth + 1).map(|b| !b)
+            }
+            ExprKind::Binary(BinaryOp::LogAnd, l, r) => {
+                match self.eval_const_bool_depth(l, depth + 1) {
+                    Some(false) => Some(false),
+                    Some(true) => self.eval_const_bool_depth(r, depth + 1),
+                    None => None,
+                }
+            }
+            ExprKind::Binary(BinaryOp::LogOr, l, r) => {
+                match self.eval_const_bool_depth(l, depth + 1) {
+                    Some(true) => Some(true),
+                    Some(false) => self.eval_const_bool_depth(r, depth + 1),
+                    None => None,
+                }
+            }
+            _ => self.eval_const_expr_depth(e, depth).map(|v| v.is_nonzero()),
+        }
+    }
+
+    fn wrap_const_int(bits: u32, signed: bool, raw: u128) -> ConstVal {
+        let w = bits.clamp(1, 128);
+        let mask = if w >= 128 {
+            u128::MAX
+        } else {
+            (1_u128 << w) - 1
+        };
+        let trunc = raw & mask;
+        if signed {
+            if w < 128 && (trunc & (1_u128 << (w - 1))) != 0 {
+                ConstVal::Int((trunc | !mask) as i128)
+            } else {
+                ConstVal::Int(trunc as i128)
+            }
+        } else {
+            ConstVal::UInt(trunc)
+        }
+    }
+
+    fn cast_const_val(&self, v: ConstVal, dst_c_ty: CTypeId) -> Option<ConstVal> {
+        let kind = &self.checked.types.get(dst_c_ty).kind;
+        match kind {
+            CTypeKind::Bool => Some(ConstVal::Int(i128::from(v.is_nonzero()))),
+            CTypeKind::Float => Some(ConstVal::Float(f64::from(v.as_f64() as f32))),
+            CTypeKind::Double | CTypeKind::LongDouble => Some(ConstVal::Float(v.as_f64())),
+            CTypeKind::Ptr(_) => {
+                let ptr_bits = u32::from(self.config.target.pointer_width) * 8;
+                let raw = match v {
+                    ConstVal::Int(i) => i as u128,
+                    ConstVal::UInt(u) => u,
+                    ConstVal::Float(_) => return None,
+                };
+                Some(Self::wrap_const_int(ptr_bits, false, raw))
+            }
+            _ if self.checked.types.is_int(dst_c_ty) => {
+                let bits = self.checked.types.int_bit_width(dst_c_ty);
+                let signed = self.c_is_signed(dst_c_ty);
+                let raw = match v {
+                    ConstVal::Int(i) => i as u128,
+                    ConstVal::UInt(u) => u,
+                    ConstVal::Float(f) => {
+                        if !f.is_finite() {
+                            return None;
+                        }
+                        if signed {
+                            (f as i128) as u128
+                        } else {
+                            f as u128
+                        }
+                    }
+                };
+                Some(Self::wrap_const_int(bits, signed, raw))
+            }
+            _ => None,
+        }
+    }
+
+    fn promoted_const_int_info(&self, c_ty: CTypeId, v: ConstVal) -> (u32, bool) {
+        if self.checked.types.is_int(c_ty) {
+            let b = self.checked.types.int_bit_width(c_ty);
+            if b < 32 {
+                (32, true)
+            } else {
+                (b, self.c_is_signed(c_ty))
+            }
+        } else {
+            match v {
+                ConstVal::UInt(_) => (64, false),
+                _ => (64, true),
+            }
+        }
+    }
+
+    fn eval_const_expr_depth(&self, e: &Expr, depth: usize) -> Option<ConstVal> {
+        if depth > 128 {
+            return None;
+        }
+        let next = depth + 1;
+        match &e.kind {
+            ExprKind::Paren(inner) => self.eval_const_expr_depth(inner, next),
             ExprKind::Int(lit) => Some(if lit.unsigned {
                 ConstVal::UInt(lit.value)
             } else {
@@ -2138,24 +2480,207 @@ impl<'a> ModuleLowerer<'a> {
             ExprKind::Bool(b) => Some(ConstVal::Int(i128::from(*b))),
             ExprKind::Nullptr => Some(ConstVal::UInt(0)),
             ExprKind::Float(f) => Some(ConstVal::Float(f.value)),
-            ExprKind::Unary(UnaryOp::Minus, inner) => match self.eval_const_expr(inner)? {
-                ConstVal::Int(i) => Some(ConstVal::Int(i.wrapping_neg())),
-                ConstVal::UInt(u) => Some(ConstVal::UInt(u.wrapping_neg())),
-                ConstVal::Float(f) => Some(ConstVal::Float(-f)),
-            },
-            ExprKind::Unary(UnaryOp::Plus, inner) => self.eval_const_expr(inner),
-            ExprKind::Unary(UnaryOp::BitNot, inner) => match self.eval_const_expr(inner)? {
-                ConstVal::Int(i) => Some(ConstVal::Int(!i)),
-                ConstVal::UInt(u) => Some(ConstVal::UInt(!u)),
-                ConstVal::Float(_) => None,
-            },
-            ExprKind::Cast(_, inner) => self.eval_const_expr(inner),
+            ExprKind::SizeofType(tn) => {
+                let ty = self.checked.type_name_type(tn.type_name_id);
+                let sz = self.checked.types.sizeof(ty)?;
+                Some(ConstVal::UInt(u128::from(sz)))
+            }
+            ExprKind::SizeofExpr(inner) => {
+                let ty = self.checked.expr_type(inner.expr_id);
+                let sz = self.checked.types.sizeof(ty)?;
+                Some(ConstVal::UInt(u128::from(sz)))
+            }
+            ExprKind::AlignofType(tn) => {
+                let ty = self.checked.type_name_type(tn.type_name_id);
+                let al = self.checked.types.alignof(ty)?;
+                Some(ConstVal::UInt(u128::from(al)))
+            }
+            ExprKind::AlignofExpr(inner) => {
+                let ty = self.checked.expr_type(inner.expr_id);
+                let al = self.checked.types.alignof(ty)?;
+                Some(ConstVal::UInt(u128::from(al)))
+            }
+            ExprKind::Unary(UnaryOp::Plus, inner) => {
+                let v = self.eval_const_expr_depth(inner, next)?;
+                if matches!(v, ConstVal::Float(_)) {
+                    return Some(v);
+                }
+                let (bits, signed) =
+                    self.promoted_const_int_info(self.checked.expr_type(inner.expr_id), v);
+                Some(Self::wrap_const_int(bits, signed, v.as_u128()?))
+            }
+            ExprKind::Unary(UnaryOp::Minus, inner) => {
+                match self.eval_const_expr_depth(inner, next)? {
+                    ConstVal::Float(f) => Some(ConstVal::Float(-f)),
+                    v => {
+                        let (bits, signed) =
+                            self.promoted_const_int_info(self.checked.expr_type(inner.expr_id), v);
+                        Some(Self::wrap_const_int(
+                            bits,
+                            signed,
+                            v.as_u128()?.wrapping_neg(),
+                        ))
+                    }
+                }
+            }
+            ExprKind::Unary(UnaryOp::BitNot, inner) => {
+                let v = self.eval_const_expr_depth(inner, next)?;
+                let (bits, signed) =
+                    self.promoted_const_int_info(self.checked.expr_type(inner.expr_id), v);
+                Some(Self::wrap_const_int(bits, signed, !v.as_u128()?))
+            }
+            ExprKind::Unary(UnaryOp::LogNot, inner) => self
+                .eval_const_bool_depth(inner, next)
+                .map(|b| ConstVal::Int(i128::from(!b))),
+            ExprKind::Cast(tn, inner) => {
+                let dst_c_ty = self.checked.type_name_type(tn.type_name_id);
+                let v = self.eval_const_expr_depth(inner, next)?;
+                self.cast_const_val(v, dst_c_ty)
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                if self.eval_const_bool_depth(cond, next)? {
+                    self.eval_const_expr_depth(then_expr.as_deref().unwrap_or(cond), next)
+                } else {
+                    self.eval_const_expr_depth(else_expr, next)
+                }
+            }
+            ExprKind::Binary(BinaryOp::LogAnd | BinaryOp::LogOr, _, _) => self
+                .eval_const_bool_depth(e, depth)
+                .map(|b| ConstVal::Int(i128::from(b))),
+            ExprKind::Binary(op, l, r) => {
+                let lv = self.eval_const_expr_depth(l, next)?;
+                let rv = self.eval_const_expr_depth(r, next)?;
+                if matches!(lv, ConstVal::Float(_)) || matches!(rv, ConstVal::Float(_)) {
+                    let lf = lv.as_f64();
+                    let rf = rv.as_f64();
+                    return match op {
+                        BinaryOp::Add => Some(ConstVal::Float(lf + rf)),
+                        BinaryOp::Sub => Some(ConstVal::Float(lf - rf)),
+                        BinaryOp::Mul => Some(ConstVal::Float(lf * rf)),
+                        BinaryOp::Div => (rf != 0.0).then_some(ConstVal::Float(lf / rf)),
+                        BinaryOp::Eq => Some(ConstVal::Int(i128::from(lf == rf))),
+                        BinaryOp::Ne => Some(ConstVal::Int(i128::from(lf != rf))),
+                        BinaryOp::Lt => Some(ConstVal::Int(i128::from(lf < rf))),
+                        BinaryOp::Le => Some(ConstVal::Int(i128::from(lf <= rf))),
+                        BinaryOp::Gt => Some(ConstVal::Int(i128::from(lf > rf))),
+                        BinaryOp::Ge => Some(ConstVal::Int(i128::from(lf >= rf))),
+                        _ => None,
+                    };
+                }
+                let (lb, ls) = self.promoted_const_int_info(self.checked.expr_type(l.expr_id), lv);
+                let (rb, rs) = self.promoted_const_int_info(self.checked.expr_type(r.expr_id), rv);
+                if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    let sh = rv.as_i128()?;
+                    if sh < 0 || sh >= i128::from(lb) {
+                        return None;
+                    }
+                    let lw = Self::wrap_const_int(lb, ls, lv.as_u128()?);
+                    let raw = if matches!(op, BinaryOp::Shl) {
+                        lw.as_u128()?.wrapping_shl(sh as u32)
+                    } else if ls {
+                        lw.as_i128()?.wrapping_shr(sh as u32) as u128
+                    } else {
+                        lw.as_u128()?.wrapping_shr(sh as u32)
+                    };
+                    return Some(Self::wrap_const_int(lb, ls, raw));
+                }
+                let common_bits = lb.max(rb);
+                let common_signed = if lb == rb {
+                    ls && rs
+                } else if lb > rb {
+                    ls
+                } else {
+                    rs
+                };
+                let ln = Self::wrap_const_int(common_bits, common_signed, lv.as_u128()?);
+                let rn = Self::wrap_const_int(common_bits, common_signed, rv.as_u128()?);
+                let (lu, ru) = (ln.as_u128()?, rn.as_u128()?);
+                let (li, ri) = (ln.as_i128()?, rn.as_i128()?);
+                match op {
+                    BinaryOp::Add => Some(Self::wrap_const_int(
+                        common_bits,
+                        common_signed,
+                        lu.wrapping_add(ru),
+                    )),
+                    BinaryOp::Sub => Some(Self::wrap_const_int(
+                        common_bits,
+                        common_signed,
+                        lu.wrapping_sub(ru),
+                    )),
+                    BinaryOp::Mul => Some(Self::wrap_const_int(
+                        common_bits,
+                        common_signed,
+                        lu.wrapping_mul(ru),
+                    )),
+                    BinaryOp::Div => {
+                        if ru == 0 {
+                            return None;
+                        }
+                        let raw = if common_signed {
+                            li.checked_div(ri)? as u128
+                        } else {
+                            lu / ru
+                        };
+                        Some(Self::wrap_const_int(common_bits, common_signed, raw))
+                    }
+                    BinaryOp::Rem => {
+                        if ru == 0 {
+                            return None;
+                        }
+                        let raw = if common_signed {
+                            li.checked_rem(ri)? as u128
+                        } else {
+                            lu % ru
+                        };
+                        Some(Self::wrap_const_int(common_bits, common_signed, raw))
+                    }
+                    BinaryOp::BitAnd => {
+                        Some(Self::wrap_const_int(common_bits, common_signed, lu & ru))
+                    }
+                    BinaryOp::BitOr => {
+                        Some(Self::wrap_const_int(common_bits, common_signed, lu | ru))
+                    }
+                    BinaryOp::BitXor => {
+                        Some(Self::wrap_const_int(common_bits, common_signed, lu ^ ru))
+                    }
+                    BinaryOp::Eq => Some(ConstVal::Int(i128::from(lu == ru))),
+                    BinaryOp::Ne => Some(ConstVal::Int(i128::from(lu != ru))),
+                    BinaryOp::Lt => Some(ConstVal::Int(i128::from(if common_signed {
+                        li < ri
+                    } else {
+                        lu < ru
+                    }))),
+                    BinaryOp::Le => Some(ConstVal::Int(i128::from(if common_signed {
+                        li <= ri
+                    } else {
+                        lu <= ru
+                    }))),
+                    BinaryOp::Gt => Some(ConstVal::Int(i128::from(if common_signed {
+                        li > ri
+                    } else {
+                        lu > ru
+                    }))),
+                    BinaryOp::Ge => Some(ConstVal::Int(i128::from(if common_signed {
+                        li >= ri
+                    } else {
+                        lu >= ru
+                    }))),
+                    BinaryOp::Shl | BinaryOp::Shr | BinaryOp::LogAnd | BinaryOp::LogOr => None,
+                }
+            }
             ExprKind::Ident(_) => {
+                if let Some(&v) = self.checked.const_values.get(&(e.expr_id as u32)) {
+                    return Some(v);
+                }
                 let sid = self.checked.expr_symbol(e.expr_id)?;
                 let sym = self.checked.symbols.get(sid.0 as usize)?;
                 sym.const_val.map(ConstVal::Int)
             }
-            _ => None,
+            _ => self.checked.const_values.get(&(e.expr_id as u32)).copied(),
         }
     }
 
@@ -2266,6 +2791,7 @@ impl<'a> ModuleLowerer<'a> {
             cleanup_stack: Vec::new(),
             loop_stack: Vec::new(),
             switch_stack: Vec::new(),
+            decayed_va_list_params: BTreeSet::new(),
             next_bb_id: 0,
             next_label_tag: 1,
         };
@@ -2273,14 +2799,25 @@ impl<'a> ModuleLowerer<'a> {
         // Pre-scan labels so forward `goto` and `asm goto` have valid BlockIds immediately.
         fl.prescan_labels(&fdef.body);
 
+        let decay_va = fl.ml.va_list_decays_to_ptr();
         // Allocate entry-block slots for all parameters and store incoming values.
         for (i, &sid) in param_syms.iter().enumerate() {
             if i >= param_tys.len() {
                 break;
             }
             let sym = fl.ml.checked.symbols[sid.0 as usize].clone();
-            let ssa_ty = param_tys[i];
-            let align = fl.ml.c_alignof(sym.ty);
+            let is_decayed_va =
+                decay_va && matches!(fl.ml.checked.types.get(sym.ty).kind, CTypeKind::VaList);
+            let ssa_ty = if is_decayed_va {
+                SsaTypeTable::PTR
+            } else {
+                param_tys[i]
+            };
+            let align = if is_decayed_va {
+                fl.ml.c_alignof(CTypeArena::VOID_PTR)
+            } else {
+                fl.ml.c_alignof(sym.ty)
+            };
             let slot = fl.emit_entry_alloca(ssa_ty, align);
             let pval = fl.fb.param_value(i);
             let loc = fl.ml.resolve_debug_loc(&sym.span);
@@ -2297,13 +2834,18 @@ impl<'a> ModuleLowerer<'a> {
                 Some(sym.span.clone()),
                 loc,
             );
-            let param_c_ty = match fl.ml.checked.types.get(sym.ty).kind.clone() {
-                CTypeKind::Array { elem, .. } => {
-                    // Already adjusted to ptr by C ABI; treat slot as holding a Ptr.
-                    let _ = elem;
-                    CTypeArena::VOID_PTR
+            let param_c_ty = if is_decayed_va {
+                fl.decayed_va_list_params.insert(sid);
+                CTypeArena::VOID_PTR
+            } else {
+                match fl.ml.checked.types.get(sym.ty).kind.clone() {
+                    CTypeKind::Array { elem, .. } => {
+                        // Already adjusted to ptr by C ABI; treat slot as holding a Ptr.
+                        let _ = elem;
+                        CTypeArena::VOID_PTR
+                    }
+                    _ => sym.ty,
                 }
-                _ => sym.ty,
             };
             fl.locals.insert(
                 sid,
@@ -2360,6 +2902,7 @@ struct FuncLower<'a, 'b> {
     cleanup_stack: Vec<CleanupScope>,
     loop_stack: Vec<LoopTargets>,
     switch_stack: Vec<SwitchCtx>,
+    decayed_va_list_params: BTreeSet<SymbolId>,
     next_bb_id: u32,
     next_label_tag: u64,
 }
@@ -2706,6 +3249,69 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn alloc_dead_decl_slots(&mut self, decl: &Declaration) {
+        for (idx, init_decl) in decl.declarators.iter().enumerate() {
+            let Some(sym_id) = self.ml.checked.init_decl_symbol(decl.decl_id as u32, idx) else {
+                continue;
+            };
+            let sym = self.ml.checked.symbols[sym_id.0 as usize].clone();
+            match sym.kind {
+                SymbolKind::Typedef | SymbolKind::EnumConst | SymbolKind::Func => continue,
+                SymbolKind::Var | SymbolKind::Param => {}
+            }
+            if sym.storage == SymbolStorage::Extern {
+                continue;
+            }
+            if sym.storage == SymbolStorage::Static {
+                let mangled = format!("{}.{}.{}", self.fn_name, sym.name, self.ml.next_static_id);
+                self.ml.next_static_id += 1;
+                let ssa_ty = self.ml.lower_value_type(sym.ty);
+                let align = (sym.min_align as u32)
+                    .max(self.ml.c_alignof(sym.ty))
+                    .next_power_of_two();
+                let is_const = self.ml.checked.types.get(sym.ty).is_const;
+                let (eff_ty, ginit) = match &init_decl.init {
+                    Some(init) => self.ml.lower_global_init(sym.ty, ssa_ty, init),
+                    None => (ssa_ty, GlobalInit::ZeroInit),
+                };
+                let gid = self.ml.mb.add_global(GlobalData {
+                    name: mangled,
+                    ty: eff_ty,
+                    linkage: Linkage::Internal,
+                    is_const,
+                    align,
+                    section: sym.section.clone(),
+                    init: ginit,
+                    span: Some(init_decl.span.clone()),
+                });
+                self.ml.global_types.insert(gid, eff_ty);
+                self.ml.sym_globals.insert(sym_id, gid);
+                continue;
+            }
+            if matches!(
+                self.ml.checked.types.get(sym.ty).kind,
+                CTypeKind::Array { len: None, .. }
+            ) {
+                continue;
+            }
+            let ssa_ty = self.ml.lower_value_type(sym.ty);
+            let align = (sym.min_align as u32)
+                .max(self.ml.c_alignof(sym.ty))
+                .next_power_of_two();
+            let slot = self.emit_entry_alloca(ssa_ty, align);
+            self.locals.insert(
+                sym_id,
+                LocalVar {
+                    ptr: slot,
+                    c_ty: sym.ty,
+                    align,
+                    is_volatile: self.ml.checked.types.get(sym.ty).is_volatile,
+                    is_atomic: self.ml.checked.types.get(sym.ty).is_atomic,
+                },
+            );
+        }
+    }
+
     fn lower_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Compound(items, span) => {
@@ -2714,7 +3320,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_switch: false,
                     items: Vec::new(),
                 });
-                for item in items {
+                for (idx, item) in items.iter().enumerate() {
+                    if self.terminated {
+                        if !items[idx..].iter().any(block_item_has_target_label) {
+                            break;
+                        }
+                        if !block_item_has_target_label(item) {
+                            if let BlockItem::Decl(d) = item {
+                                self.alloc_dead_decl_slots(d);
+                            }
+                            continue;
+                        }
+                    }
                     match item {
                         BlockItem::Decl(d) => self.lower_local_decl(d),
                         BlockItem::Stmt(s) => self.lower_stmt(s),
@@ -2738,6 +3355,65 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 else_branch,
                 span,
             } => {
+                let _ = span;
+                if let Some(cv) = self.ml.eval_const_bool(cond) {
+                    let then_lbl = stmt_has_target_label(then_branch);
+                    let else_lbl = else_branch.as_deref().is_some_and(stmt_has_target_label);
+                    if cv {
+                        if !else_lbl {
+                            self.lower_stmt(then_branch);
+                            return;
+                        }
+                        let end_bb = self.new_block("if.end");
+                        self.lower_stmt(then_branch);
+                        if !self.terminated {
+                            self.terminate(Term::Br(end_bb));
+                        }
+                        self.terminated = true;
+                        if let Some(el) = else_branch {
+                            self.lower_stmt(el);
+                            if !self.terminated {
+                                self.terminate(Term::Br(end_bb));
+                            }
+                        }
+                        self.switch_to_block(end_bb);
+                        return;
+                    } else {
+                        if !then_lbl {
+                            if let Some(el) = else_branch {
+                                self.lower_stmt(el);
+                            }
+                            return;
+                        }
+                        let else_bb = if else_branch.is_some() {
+                            self.new_block("if.else")
+                        } else {
+                            self.new_block("if.end")
+                        };
+                        let end_bb = if else_branch.is_some() {
+                            self.new_block("if.end")
+                        } else {
+                            else_bb
+                        };
+                        if !self.terminated {
+                            self.terminate(Term::Br(else_bb));
+                        }
+                        self.terminated = true;
+                        self.lower_stmt(then_branch);
+                        if !self.terminated {
+                            self.terminate(Term::Br(end_bb));
+                        }
+                        if let Some(el) = else_branch {
+                            self.switch_to_block(else_bb);
+                            self.lower_stmt(el);
+                            if !self.terminated {
+                                self.terminate(Term::Br(end_bb));
+                            }
+                        }
+                        self.switch_to_block(end_bb);
+                        return;
+                    }
+                }
                 let c = self.lower_cond_i1(cond);
                 let then_bb = self.new_block("if.then");
                 let else_bb = if else_branch.is_some() {
@@ -2767,10 +3443,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         self.terminate(Term::Br(end_bb));
                     }
                 }
-                let _ = span;
                 self.switch_to_block(end_bb);
             }
             Stmt::While { cond, body, .. } => {
+                if self.ml.eval_const_bool(cond) == Some(false) && !stmt_has_target_label(body) {
+                    return;
+                }
                 let cond_bb = self.new_block("while.cond");
                 let body_bb = self.new_block("while.body");
                 let end_bb = self.new_block("while.end");
@@ -2863,6 +3541,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             let _ = self.lower_expr_rvalue(e);
                         }
                     }
+                }
+                if cond.as_ref().and_then(|c| self.ml.eval_const_bool(c)) == Some(false)
+                    && !stmt_has_target_label(body)
+                {
+                    if let Some(init_scope) = self.cleanup_stack.pop() {
+                        if !self.terminated {
+                            self.emit_cleanups_in_scope(&init_scope.items, None);
+                        }
+                    }
+                    return;
                 }
                 let cond_bb = self.new_block("for.cond");
                 let body_bb = self.new_block("for.body");
@@ -4443,6 +5131,42 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
     fn lower_expr_rvalue(&mut self, expr: &Expr) -> RValue {
         let expr_c_ty = self.ml.checked.expr_type(expr.expr_id);
+        if self.ml.va_list_decays_to_ptr()
+            && matches!(self.ml.checked.types.get(expr_c_ty).kind, CTypeKind::VaList)
+        {
+            let inner = unwrap_paren(expr);
+            if let ExprKind::Ident(_) = &inner.kind {
+                if let Some(sid) = self.ml.checked.expr_symbol(inner.expr_id) {
+                    if self.decayed_va_list_params.contains(&sid) {
+                        if let Some(lv) = self.locals.get(&sid).cloned() {
+                            let val = self.emit(
+                                SsaTypeTable::PTR,
+                                Inst::Load {
+                                    ptr: lv.ptr,
+                                    ty: SsaTypeTable::PTR,
+                                    align: lv.align,
+                                    volatile: lv.is_volatile,
+                                    atomic: None,
+                                },
+                                Some(&expr.span),
+                            );
+                            return RValue {
+                                val,
+                                c_ty: CTypeArena::VOID_PTR,
+                                ssa_ty: SsaTypeTable::PTR,
+                            };
+                        }
+                    }
+                }
+            }
+            if let Some(lv) = self.try_lower_lvalue(expr) {
+                return RValue {
+                    val: lv.ptr,
+                    c_ty: CTypeArena::VOID_PTR,
+                    ssa_ty: SsaTypeTable::PTR,
+                };
+            }
+        }
         match &expr.kind {
             ExprKind::Paren(inner) => self.lower_expr_rvalue(inner),
             ExprKind::Int(lit) => {
@@ -5287,6 +6011,40 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         rhs: &Expr,
         span: &SourceSpan,
     ) -> RValue {
+        if let Some(lv) = self.ml.eval_const_bool(lhs) {
+            if !expr_has_target_label(rhs) {
+                if is_and && !lv {
+                    let v = self.emit_const_int(SsaTypeTable::I32, 0, Some(span));
+                    return RValue {
+                        val: v,
+                        c_ty: CTypeArena::INT,
+                        ssa_ty: SsaTypeTable::I32,
+                    };
+                }
+                if !is_and && lv {
+                    let v = self.emit_const_int(SsaTypeTable::I32, 1, Some(span));
+                    return RValue {
+                        val: v,
+                        c_ty: CTypeArena::INT,
+                        ssa_ty: SsaTypeTable::I32,
+                    };
+                }
+                let rcond = self.lower_cond_i1(rhs);
+                let rval = self.emit(
+                    SsaTypeTable::I32,
+                    Inst::ZExt {
+                        val: rcond,
+                        to: SsaTypeTable::I32,
+                    },
+                    Some(span),
+                );
+                return RValue {
+                    val: rval,
+                    c_ty: CTypeArena::INT,
+                    ssa_ty: SsaTypeTable::I32,
+                };
+            }
+        }
         let slot = self.emit_entry_alloca(SsaTypeTable::I32, 4);
         let lcond = self.lower_cond_i1(lhs);
         let rhs_bb = self.new_block(if is_and { "and.rhs" } else { "or.rhs" });
@@ -5374,6 +6132,48 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     ) -> RValue {
         let is_void = matches!(self.ml.checked.types.get(res_c_ty).kind, CTypeKind::Void);
         let res_ssa = self.ml.lower_value_type(res_c_ty);
+        if let Some(cv) = self.ml.eval_const_bool(cond) {
+            if cv && !expr_has_target_label(else_expr) {
+                let tv = if let Some(te) = then_expr {
+                    self.lower_expr_rvalue(te)
+                } else {
+                    self.lower_expr_rvalue(cond)
+                };
+                return if is_void {
+                    let z = self.emit_const_int(SsaTypeTable::I8, 0, Some(span));
+                    RValue {
+                        val: z,
+                        c_ty: CTypeArena::VOID,
+                        ssa_ty: SsaTypeTable::I8,
+                    }
+                } else {
+                    let coerced = self.cast_to_ssa(tv, res_c_ty, res_ssa, Some(span));
+                    RValue {
+                        val: coerced,
+                        c_ty: res_c_ty,
+                        ssa_ty: res_ssa,
+                    }
+                };
+            }
+            if !cv && !then_expr.is_some_and(expr_has_target_label) {
+                let ev = self.lower_expr_rvalue(else_expr);
+                return if is_void {
+                    let z = self.emit_const_int(SsaTypeTable::I8, 0, Some(span));
+                    RValue {
+                        val: z,
+                        c_ty: CTypeArena::VOID,
+                        ssa_ty: SsaTypeTable::I8,
+                    }
+                } else {
+                    let coerced = self.cast_to_ssa(ev, res_c_ty, res_ssa, Some(span));
+                    RValue {
+                        val: coerced,
+                        c_ty: res_c_ty,
+                        ssa_ty: res_ssa,
+                    }
+                };
+            }
+        }
         let slot = if is_void {
             None
         } else {
@@ -6121,6 +6921,28 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         if matches!(self.ml.checked.types.get(c_ty).kind, CTypeKind::Ptr(_)) {
             let rv = self.lower_expr_rvalue(expr);
             return self.ensure_ptr(rv, &expr.span);
+        }
+        if self.ml.va_list_decays_to_ptr() {
+            let inner = unwrap_paren(expr);
+            if let ExprKind::Ident(_) = &inner.kind {
+                if let Some(sid) = self.ml.checked.expr_symbol(inner.expr_id) {
+                    if self.decayed_va_list_params.contains(&sid) {
+                        if let Some(lv) = self.locals.get(&sid).cloned() {
+                            return self.emit(
+                                SsaTypeTable::PTR,
+                                Inst::Load {
+                                    ptr: lv.ptr,
+                                    ty: SsaTypeTable::PTR,
+                                    align: lv.align,
+                                    volatile: lv.is_volatile,
+                                    atomic: None,
+                                },
+                                Some(&expr.span),
+                            );
+                        }
+                    }
+                }
+            }
         }
         if let Some(lv) = self.try_lower_lvalue(expr) {
             lv.ptr
@@ -8559,6 +9381,22 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn local_asm_reg(&self, expr: &Expr) -> Option<&str> {
+        let inner = unwrap_paren(expr);
+        if !matches!(inner.kind, ExprKind::Ident(_)) {
+            return None;
+        }
+        let sid = self.ml.checked.expr_symbol(inner.expr_id)?;
+        let sym = self.ml.checked.symbols.get(sid.0 as usize)?;
+        if sym.is_file_scope {
+            return None;
+        }
+        sym.asm_label
+            .as_deref()
+            .map(|r| r.trim_start_matches('%'))
+            .filter(|r| !r.is_empty())
+    }
+
     fn lower_asm_stmt(&mut self, asm: &AsmStmt) {
         if asm.template.trim().is_empty()
             && !asm.is_goto
@@ -8617,7 +9455,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 } else {
                     format!("={trimmed}")
                 };
-                ret_constraints.push(translate_asm_constraint(&rewritten, arch));
+                let bound = apply_local_asm_reg(&rewritten, self.local_asm_reg(&out.expr));
+                ret_constraints.push(translate_asm_constraint(&bound, arch));
                 let lv = self.try_lower_lvalue(&out.expr);
                 let c_ty = self.ml.checked.expr_type(out.expr.expr_id);
                 let ty = self.ml.lower_value_type(c_ty);
@@ -8735,7 +9574,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 arg_elem_types.push(None);
             } else {
                 let rv = self.lower_expr_rvalue(&inp.expr);
-                arg_constraints.push(translate_asm_constraint(trimmed, arch));
+                let bound = apply_local_asm_reg(trimmed, self.local_asm_reg(&inp.expr));
+                arg_constraints.push(translate_asm_constraint(&bound, arch));
                 args.push(rv.val);
                 arg_types.push(rv.ssa_ty);
                 arg_elem_types.push(None);
@@ -9670,6 +10510,35 @@ fn is_pure_mem_constraint(constraint: &str) -> bool {
     saw_mem && !saw_other
 }
 
+fn apply_local_asm_reg(constraint: &str, reg: Option<&str>) -> String {
+    let Some(r) = reg else {
+        return constraint.to_owned();
+    };
+    let trimmed = constraint.trim();
+    let prefix_len = trimmed
+        .bytes()
+        .take_while(|b| matches!(b, b'=' | b'+' | b'&' | b'%' | b'*' | b'#' | b'?' | b'!'))
+        .count();
+    let (prefix, body) = trimmed.split_at(prefix_len);
+    if body.is_empty()
+        || body.starts_with('{')
+        || is_pure_mem_constraint(body)
+        || parse_tied_constraint_ref(body).is_some()
+        || body.chars().all(|c| {
+            matches!(
+                c,
+                'i' | 'I' | 'n' | 'N' | 'e' | 'E' | 's' | 'X' | 'p' | 'K' | 'M' | 'O' | 'J' | 'L'
+            )
+        })
+        || !body
+            .chars()
+            .any(|c| matches!(c, 'r' | 'q' | 'Q' | 'R' | 'l' | 'g'))
+    {
+        return constraint.to_owned();
+    }
+    format!("{prefix}{{{r}}}")
+}
+
 /// Translates GCC x86_64 fixed register constraints to LLVM `{reg}` syntax
 /// while preserving prefix modifiers (`=`, `+`, `&`, `%`, `*`, `#`, `?`, `!`),
 /// `{...}` register specs, and 2-char `Y*`/`W*`/`C*`/`k*`/`e*` x86 constraints.
@@ -9856,4 +10725,159 @@ fn translate_gcc_asm_template(
         i += 1;
     }
     out
+}
+
+const MAX_LABEL_SCAN_DEPTH: usize = 256;
+
+fn stmt_has_target_label(stmt: &Stmt) -> bool {
+    stmt_has_target_label_depth(stmt, 0)
+}
+
+fn stmt_has_target_label_depth(stmt: &Stmt, depth: usize) -> bool {
+    if depth > MAX_LABEL_SCAN_DEPTH {
+        return true;
+    }
+    let next = depth + 1;
+    match stmt {
+        Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..) => true,
+        Stmt::Compound(items, _) => items
+            .iter()
+            .any(|it| block_item_has_target_label_depth(it, next)),
+        Stmt::Decl(d) => d.declarators.iter().any(|id| {
+            id.init
+                .as_ref()
+                .is_some_and(|i| init_has_target_label_depth(i, next))
+        }),
+        Stmt::Expr(Some(e), _) | Stmt::Return(Some(e), _) | Stmt::GotoExpr(e, _) => {
+            expr_has_target_label_depth(e, next)
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            expr_has_target_label_depth(cond, next)
+                || stmt_has_target_label_depth(then_branch, next)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|el| stmt_has_target_label_depth(el, next))
+        }
+        Stmt::Switch { cond, body, .. }
+        | Stmt::While { cond, body, .. }
+        | Stmt::DoWhile { body, cond, .. } => {
+            expr_has_target_label_depth(cond, next) || stmt_has_target_label_depth(body, next)
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+            ..
+        } => {
+            let init_has = init.as_deref().is_some_and(|fi| match fi {
+                ForInit::Decl(d) => d.declarators.iter().any(|id| {
+                    id.init
+                        .as_ref()
+                        .is_some_and(|i| init_has_target_label_depth(i, next))
+                }),
+                ForInit::Expr(e) => expr_has_target_label_depth(e, next),
+            });
+            init_has
+                || cond
+                    .as_ref()
+                    .is_some_and(|c| expr_has_target_label_depth(c, next))
+                || step
+                    .as_ref()
+                    .is_some_and(|s| expr_has_target_label_depth(s, next))
+                || stmt_has_target_label_depth(body, next)
+        }
+        Stmt::Expr(None, _)
+        | Stmt::Goto(..)
+        | Stmt::Break(_)
+        | Stmt::Continue(_)
+        | Stmt::Return(None, _)
+        | Stmt::Asm(_)
+        | Stmt::Error(_) => false,
+    }
+}
+
+fn block_item_has_target_label(item: &BlockItem) -> bool {
+    block_item_has_target_label_depth(item, 0)
+}
+
+fn block_item_has_target_label_depth(item: &BlockItem, depth: usize) -> bool {
+    if depth > MAX_LABEL_SCAN_DEPTH {
+        return true;
+    }
+    let next = depth + 1;
+    match item {
+        BlockItem::Stmt(s) => stmt_has_target_label_depth(s, next),
+        BlockItem::Decl(d) => d.declarators.iter().any(|id| {
+            id.init
+                .as_ref()
+                .is_some_and(|i| init_has_target_label_depth(i, next))
+        }),
+        BlockItem::StaticAssert(_) => false,
+    }
+}
+
+fn init_has_target_label_depth(init: &Initializer, depth: usize) -> bool {
+    if depth > MAX_LABEL_SCAN_DEPTH {
+        return true;
+    }
+    let next = depth + 1;
+    match init {
+        Initializer::Expr(e) => expr_has_target_label_depth(e, next),
+        Initializer::List(items, _) => items
+            .iter()
+            .any(|it| init_has_target_label_depth(&it.init, next)),
+    }
+}
+
+fn expr_has_target_label(expr: &Expr) -> bool {
+    expr_has_target_label_depth(expr, 0)
+}
+
+fn expr_has_target_label_depth(expr: &Expr, depth: usize) -> bool {
+    if depth > MAX_LABEL_SCAN_DEPTH {
+        return true;
+    }
+    let next = depth + 1;
+    match &expr.kind {
+        ExprKind::StmtExpr(items) => items
+            .iter()
+            .any(|it| block_item_has_target_label_depth(it, next)),
+        ExprKind::Paren(e)
+        | ExprKind::Unary(_, e)
+        | ExprKind::PostInc(e)
+        | ExprKind::PostDec(e)
+        | ExprKind::Cast(_, e)
+        | ExprKind::VaArg(e, _)
+        | ExprKind::Member(e, _)
+        | ExprKind::PtrMember(e, _) => expr_has_target_label_depth(e, next),
+        ExprKind::Binary(_, a, b)
+        | ExprKind::Assign(_, a, b)
+        | ExprKind::Comma(a, b)
+        | ExprKind::Index(a, b) => {
+            expr_has_target_label_depth(a, next) || expr_has_target_label_depth(b, next)
+        }
+        ExprKind::Conditional {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_has_target_label_depth(cond, next)
+                || then_expr
+                    .as_deref()
+                    .is_some_and(|t| expr_has_target_label_depth(t, next))
+                || expr_has_target_label_depth(else_expr, next)
+        }
+        ExprKind::Call(callee, args) => {
+            expr_has_target_label_depth(callee, next)
+                || args.iter().any(|a| expr_has_target_label_depth(a, next))
+        }
+        ExprKind::CompoundLiteral(_, init) => init_has_target_label_depth(init, next),
+        _ => false,
+    }
 }

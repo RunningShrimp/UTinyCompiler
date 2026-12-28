@@ -14,8 +14,8 @@ use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, BlockId, CallingConv, DebugLoc, FuncId,
     GepIndex, GlobalData, GlobalId, GlobalInit, ICmpPred, InlineAsmPayload, Inst, InstNode,
     Linkage, MAX_SSA_INST_VARIANTS, SSA_INST_VARIANT_COUNT, SsaBlock, SsaModuleBuilder, SsaType,
-    SsaTypeTable, SymbolRef, Term, TrapCode, ValueDef, ValueId, ValueKind, link_ssa_modules,
-    verify_ssa,
+    SsaTypeTable, SymbolAlias, SymbolRef, Term, TrapCode, ValueDef, ValueId, ValueKind,
+    link_ssa_modules, verify_ssa,
 };
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
@@ -1612,4 +1612,319 @@ fn test_v2_ir_v3_verify_rejects_invalid_alloca_count_vactl_and_vaarg() {
     f.terminate(entry, Term::Ret(None));
     b.finish_function(f);
     assert!(codes(&verify_ssa(b.finish()).unwrap_err()).contains(&"E-SSA-TYPE"));
+}
+
+#[test]
+fn test_v2_3a3_15_extern_weak_and_symbol_alias_verify_and_link() {
+    // 1. Valid ExternWeak global/func + Internal/Weak/External aliases (including placeholder decl name reuse).
+    let mut b = SsaModuleBuilder::new("alias-ok", X86_64);
+    let dyn_g = b.add_global(GlobalData {
+        name: "_DYNAMIC".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::ExternWeak,
+        is_const: true,
+        align: 8,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let base_g = b.add_global(GlobalData {
+        name: "base_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 7,
+        },
+        span: None,
+    });
+    let mut tf = b.begin_function(
+        "dummy_static",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let te = tf.new_block("entry");
+    tf.set_entry(te);
+    let tx = tf.param_value(0);
+    tf.terminate(te, Term::Ret(Some(tx)));
+    let tf_id = b.finish_function(tf);
+    let _decl_placeholder = b.declare_function(
+        "weak_fn_alias",
+        CallingConv::C,
+        vec![SsaTypeTable::I32],
+        SsaTypeTable::I32,
+        false,
+    );
+    let decl_ew = b.declare_function(
+        "opt_hook",
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    b.add_alias(SymbolAlias {
+        name: "weak_fn_alias".to_owned(),
+        target: SymbolRef::Func(tf_id),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    b.add_alias(SymbolAlias {
+        name: "strong_g_alias".to_owned(),
+        target: SymbolRef::Global(base_g),
+        linkage: Linkage::External,
+        span: None,
+    });
+    b.add_alias(SymbolAlias {
+        name: "int_g_alias".to_owned(),
+        target: SymbolRef::Global(base_g),
+        linkage: Linkage::Internal,
+        span: None,
+    });
+    let mut m_ok = b.finish();
+    m_ok.functions_mut().get_mut(decl_ew.0).unwrap().linkage = Linkage::ExternWeak;
+    let verified = verify_ssa(m_ok).expect("valid ExternWeak + aliases must verify");
+    let _ = dyn_g;
+    let dumped = utiny_ir::ssa::dump_ssa_module(verified.data());
+    assert!(dumped.contains("extern_weak"), "{dumped}");
+    assert!(dumped.contains("alias @weak_fn_alias"), "{dumped}");
+
+    // 2. Reject alias targeting extern declaration.
+    let mut bad1 = SsaModuleBuilder::new("alias-ext-target", X86_64);
+    let ext_f = bad1.declare_function("ext_f", CallingConv::C, vec![], SsaTypeTable::VOID, false);
+    bad1.add_alias(SymbolAlias {
+        name: "bad_alias".to_owned(),
+        target: SymbolRef::Func(ext_f),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    assert!(codes(&verify_ssa(bad1.finish()).unwrap_err()).contains(&"E-SSA-ALIAS"));
+
+    // 3. Reject duplicate alias name.
+    let mut bad2 = SsaModuleBuilder::new("alias-dup", X86_64);
+    let g2 = bad2.add_global(GlobalData {
+        name: "g2".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    bad2.add_alias(SymbolAlias {
+        name: "dup_a".to_owned(),
+        target: SymbolRef::Global(g2),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    bad2.add_alias(SymbolAlias {
+        name: "dup_a".to_owned(),
+        target: SymbolRef::Global(g2),
+        linkage: Linkage::External,
+        span: None,
+    });
+    assert!(codes(&verify_ssa(bad2.finish()).unwrap_err()).contains(&"E-SSA-ALIAS"));
+
+    // 4. Reject alias colliding with concrete definition.
+    let mut bad3 = SsaModuleBuilder::new("alias-collide-def", X86_64);
+    let g3 = bad3.add_global(GlobalData {
+        name: "g3".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    bad3.add_alias(SymbolAlias {
+        name: "g3".to_owned(),
+        target: SymbolRef::Global(g3),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    assert!(codes(&verify_ssa(bad3.finish()).unwrap_err()).contains(&"E-SSA-ALIAS"));
+
+    // 5. Reject ExternWeak paired with concrete initializer or is_declaration=false.
+    let mut bad4 = SsaModuleBuilder::new("ew-bad-global", X86_64);
+    bad4.add_global(GlobalData {
+        name: "ewg".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternWeak,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    assert!(codes(&verify_ssa(bad4.finish()).unwrap_err()).contains(&"E-SSA-GLOBAL"));
+
+    // 6. Multi-TU linker precedence for ExternWeak and SymbolAlias.
+    let mut m0b = SsaModuleBuilder::new("m0", X86_64);
+    m0b.add_global(GlobalData {
+        name: "ew_vs_def".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternWeak,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    m0b.add_global(GlobalData {
+        name: "ew_vs_decl".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternWeak,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let mut st0 = m0b.begin_function(
+        "helper",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let e0 = st0.new_block("entry");
+    st0.set_entry(e0);
+    let c10 = st0.emit(
+        e0,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 10,
+        },
+    );
+    st0.terminate(e0, Term::Ret(Some(c10)));
+    let st0_id = m0b.finish_function(st0);
+    m0b.add_alias(SymbolAlias {
+        name: "overridden_alias".to_owned(),
+        target: SymbolRef::Func(st0_id),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    m0b.add_alias(SymbolAlias {
+        name: "kept_weak_alias".to_owned(),
+        target: SymbolRef::Func(st0_id),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    m0b.add_alias(SymbolAlias {
+        name: "strong_alias_wins".to_owned(),
+        target: SymbolRef::Func(st0_id),
+        linkage: Linkage::External,
+        span: None,
+    });
+    let m0 = verify_ssa(m0b.finish()).unwrap();
+
+    let mut m1b = SsaModuleBuilder::new("m1", X86_64);
+    m1b.add_global(GlobalData {
+        name: "ew_vs_def".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 55,
+        },
+        span: None,
+    });
+    m1b.add_global(GlobalData {
+        name: "ew_vs_decl".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let mut ov = m1b.begin_function(
+        "overridden_alias",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let eo = ov.new_block("entry");
+    ov.set_entry(eo);
+    let c99 = ov.emit(
+        eo,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 99,
+        },
+    );
+    ov.terminate(eo, Term::Ret(Some(c99)));
+    m1b.finish_function(ov);
+
+    let mut wk = m1b.begin_function(
+        "strong_alias_wins",
+        Linkage::Weak,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let ew = wk.new_block("entry");
+    wk.set_entry(ew);
+    let c2 = wk.emit(
+        ew,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 2,
+        },
+    );
+    wk.terminate(ew, Term::Ret(Some(c2)));
+    m1b.finish_function(wk);
+    let m1 = verify_ssa(m1b.finish()).unwrap();
+
+    let linked = link_ssa_modules("linked-alias", &[m0, m1]).expect("link alias modules");
+    let g_def = linked
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "ew_vs_def")
+        .unwrap()
+        .1;
+    assert_eq!(g_def.linkage, Linkage::External);
+    let g_decl = linked
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "ew_vs_decl")
+        .unwrap()
+        .1;
+    assert_eq!(g_decl.linkage, Linkage::ExternDecl);
+    assert!(
+        linked
+            .aliases()
+            .iter()
+            .all(|a| a.name != "overridden_alias"),
+        "strong def must drop weak alias"
+    );
+    assert!(
+        linked.aliases().iter().any(|a| a.name == "kept_weak_alias"),
+        "unoverridden weak alias must survive"
+    );
+    assert!(
+        linked
+            .aliases()
+            .iter()
+            .any(|a| a.name == "strong_alias_wins" && a.linkage == Linkage::External),
+        "strong alias must beat weak def"
+    );
 }

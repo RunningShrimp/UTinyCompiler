@@ -20,7 +20,7 @@ pub use inst::{
 pub use linker::link_ssa_modules;
 pub use module::{
     DebugSubprogram, GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModule, SsaModuleData,
-    SsaParam, Unverified, ValueDef, ValueKind, Verified,
+    SsaParam, SymbolAlias, Unverified, ValueDef, ValueKind, Verified,
 };
 pub use text::dump_ssa_module;
 pub use types::{FloatKind, MAX_SSA_TYPE_DEPTH, SsaType, SsaTypeTable};

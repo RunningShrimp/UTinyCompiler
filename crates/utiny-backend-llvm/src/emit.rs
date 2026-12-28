@@ -63,17 +63,23 @@ pub fn emit_ssa_module(
         dwarf,
         intrinsics: BTreeSet::new(),
         va_arg_agg16_helper: false,
+        va_arg_gp_helper: false,
+        va_arg_fp_helper: false,
         scratch_seq: 0,
     };
 
+    let alias_names: BTreeSet<&str> = data.aliases.iter().map(|a| a.name.as_str()).collect();
     let mut body = String::new();
     ctx.emit_struct_typedefs(&mut body);
-    ctx.emit_globals(&mut body, &mut bag);
+    ctx.emit_globals(&mut body, &alias_names, &mut bag);
     if bag.has_errors() {
         return Err(bag);
     }
     let mut fn_body = String::new();
     for (raw_id, func) in data.functions.iter() {
+        if func.is_declaration && alias_names.contains(func.name.as_str()) {
+            continue;
+        }
         let res = if func.is_declaration {
             ctx.emit_declaration(&mut fn_body, func)
         } else {
@@ -82,6 +88,9 @@ pub fn emit_ssa_module(
         if let Err(d) = res {
             bag.push(*d);
         }
+    }
+    if let Err(d) = ctx.emit_aliases(&mut fn_body) {
+        bag.push(*d);
     }
     if bag.has_errors() {
         return Err(bag);
@@ -190,6 +199,8 @@ struct ModuleEmitter<'a> {
     dwarf: Option<DwarfEmitter>,
     intrinsics: BTreeSet<String>,
     va_arg_agg16_helper: bool,
+    va_arg_gp_helper: bool,
+    va_arg_fp_helper: bool,
     scratch_seq: u32,
 }
 
@@ -259,9 +270,19 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
-    fn emit_globals(&self, out: &mut String, bag: &mut DiagnosticBag) {
+    fn emit_globals(
+        &self,
+        out: &mut String,
+        alias_names: &BTreeSet<&str>,
+        bag: &mut DiagnosticBag,
+    ) {
         let mut any = false;
         for (_, g) in self.data.globals.iter() {
+            if matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak)
+                && alias_names.contains(g.name.as_str())
+            {
+                continue;
+            }
             any = true;
             if let Err(d) = self.emit_one_global(out, g) {
                 bag.push(*d);
@@ -281,6 +302,7 @@ impl<'a> ModuleEmitter<'a> {
             Linkage::Internal => "internal ",
             Linkage::Weak => "weak ",
             Linkage::ExternDecl => "external ",
+            Linkage::ExternWeak => "extern_weak ",
         };
         let sec = g
             .section
@@ -292,7 +314,7 @@ impl<'a> ModuleEmitter<'a> {
         } else {
             self.data.types.align_of(&self.target, g.ty).unwrap_or(1) as u32
         };
-        if g.linkage == Linkage::ExternDecl {
+        if matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak) {
             let _ = writeln!(out, "{name} = {link}{kind} {ty}{sec}, align {align_val}");
         } else {
             let init = self.format_global_init(g.ty, &g.init)?;
@@ -301,6 +323,69 @@ impl<'a> ModuleEmitter<'a> {
                 "{name} = {link}{kind} {ty} {init}{sec}, align {align_val}"
             );
         }
+        Ok(())
+    }
+
+    fn emit_aliases(&self, out: &mut String) -> DiagnosticResult<()> {
+        if self.data.aliases.is_empty() {
+            return Ok(());
+        }
+        for alias in &self.data.aliases {
+            let link = match alias.linkage {
+                Linkage::External => "",
+                Linkage::Weak => "weak ",
+                Linkage::Internal => "internal ",
+                other => {
+                    return Err(backend_codegen_error(
+                        "E-NATIVE-UNSUPPORTED-TYPE",
+                        format!("invalid alias linkage {other:?} on `{}`", alias.name),
+                        "use External, Weak, or Internal linkage for SymbolAlias",
+                    ));
+                }
+            };
+            let aname = llvm_global_name(&alias.name);
+            match alias.target {
+                SymbolRef::Func(fid) => {
+                    let target = self.data.functions.get(fid.0).ok_or_else(|| {
+                        backend_codegen_error(
+                            "E-NATIVE-UNSUPPORTED-TYPE",
+                            format!(
+                                "alias `{}` references missing FuncId f{}",
+                                alias.name, fid.0
+                            ),
+                            "verify SSA module before emitting LLVM IR",
+                        )
+                    })?;
+                    let param_tys: Vec<TypeId> = target.params.iter().map(|p| p.ty).collect();
+                    let sig = self.classify_fn_sig(
+                        target.calling_conv,
+                        &param_tys,
+                        target.ret_ty,
+                        target.variadic,
+                    )?;
+                    let ret = self.sig_ret_llvm(&sig);
+                    let params = self.sig_param_types_only(&sig).join(", ");
+                    let tname = llvm_global_name(&target.name);
+                    let _ = writeln!(out, "{aname} = {link}alias {ret} ({params}), ptr {tname}");
+                }
+                SymbolRef::Global(gid) => {
+                    let target = self.data.globals.get(gid.0).ok_or_else(|| {
+                        backend_codegen_error(
+                            "E-NATIVE-UNSUPPORTED-TYPE",
+                            format!(
+                                "alias `{}` references missing GlobalId g{}",
+                                alias.name, gid.0
+                            ),
+                            "verify SSA module before emitting LLVM IR",
+                        )
+                    })?;
+                    let ty = self.ty_str(target.ty);
+                    let tname = llvm_global_name(&target.name);
+                    let _ = writeln!(out, "{aname} = {link}alias {ty}, ptr {tname}");
+                }
+            }
+        }
+        let _ = writeln!(out);
         Ok(())
     }
 
@@ -395,6 +480,55 @@ copy:\n\
   %src = phi ptr [ %reg_src, %from_reg ], [ %ovf_src, %from_ovf ]\n\
   call void @llvm.memcpy.p0.p0.i64(ptr align 1 %out, ptr align 1 %src, i64 %sz, i1 false)\n\
   ret void\n\
+}\n\n",
+            );
+        }
+        if self.va_arg_gp_helper {
+            out.push_str(
+                "define private ptr @__utiny_va_arg_x86_64_gp(ptr %ap) {\n\
+entry:\n\
+  %gp_off = load i32, ptr %ap, align 4\n\
+  %in_reg = icmp ule i32 %gp_off, 40\n\
+  br i1 %in_reg, label %from_reg, label %from_ovf\n\
+from_reg:\n\
+  %rsa_p = getelementptr i8, ptr %ap, i64 16\n\
+  %rsa = load ptr, ptr %rsa_p, align 8\n\
+  %gp_ext = zext i32 %gp_off to i64\n\
+  %reg_src = getelementptr i8, ptr %rsa, i64 %gp_ext\n\
+  %gp_next = add i32 %gp_off, 8\n\
+  store i32 %gp_next, ptr %ap, align 4\n\
+  ret ptr %reg_src\n\
+from_ovf:\n\
+  %ovf_p = getelementptr i8, ptr %ap, i64 8\n\
+  %ovf_src = load ptr, ptr %ovf_p, align 8\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 8\n\
+  store ptr %ovf_next, ptr %ovf_p, align 8\n\
+  ret ptr %ovf_src\n\
+}\n\n",
+            );
+        }
+        if self.va_arg_fp_helper {
+            out.push_str(
+                "define private ptr @__utiny_va_arg_x86_64_fp(ptr %ap) {\n\
+entry:\n\
+  %fp_off_p = getelementptr i8, ptr %ap, i64 4\n\
+  %fp_off = load i32, ptr %fp_off_p, align 4\n\
+  %in_reg = icmp ule i32 %fp_off, 160\n\
+  br i1 %in_reg, label %from_reg, label %from_ovf\n\
+from_reg:\n\
+  %rsa_p = getelementptr i8, ptr %ap, i64 16\n\
+  %rsa = load ptr, ptr %rsa_p, align 8\n\
+  %fp_ext = zext i32 %fp_off to i64\n\
+  %reg_src = getelementptr i8, ptr %rsa, i64 %fp_ext\n\
+  %fp_next = add i32 %fp_off, 16\n\
+  store i32 %fp_next, ptr %fp_off_p, align 4\n\
+  ret ptr %reg_src\n\
+from_ovf:\n\
+  %ovf_p = getelementptr i8, ptr %ap, i64 8\n\
+  %ovf_src = load ptr, ptr %ovf_p, align 8\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 8\n\
+  store ptr %ovf_next, ptr %ovf_p, align 8\n\
+  ret ptr %ovf_src\n\
 }\n\n",
             );
         }
@@ -703,10 +837,15 @@ copy:\n\
             self.classify_fn_sig(func.calling_conv, &param_tys, func.ret_ty, func.variadic)?;
         let ret = self.sig_ret_llvm(&sig);
         let params = self.sig_param_types_llvm(&sig, None).join(", ");
+        let link = if func.linkage == Linkage::ExternWeak {
+            "extern_weak "
+        } else {
+            ""
+        };
         let cc = cc_prefix(func.calling_conv);
         let _ = writeln!(
             out,
-            "declare {cc}{ret} {}({params})",
+            "declare {link}{cc}{ret} {}({params})",
             llvm_global_name(&func.name)
         );
         let _ = writeln!(out);
@@ -749,6 +888,7 @@ copy:\n\
             Linkage::Internal => "internal ",
             Linkage::Weak => "weak ",
             Linkage::ExternDecl => "external ",
+            Linkage::ExternWeak => "extern_weak ",
         };
         let cc = cc_prefix(func.calling_conv);
         let sec = func
@@ -1512,8 +1652,55 @@ copy:\n\
             Inst::VaArg { ap, ty } => {
                 let ap_v = self.val_str(vals, *ap);
                 let arg_ty = self.ty_str(*ty);
+                let sysv_x64 = self.target.is_linux() && self.target.arch == "x86_64";
                 if !is_aggregate(&self.data.types, *ty) {
-                    let _ = writeln!(out, "  {res} = va_arg ptr {ap_v}, {arg_ty}{dbg}");
+                    if sysv_x64 {
+                        match self.data.types.get(*ty) {
+                            Some(SsaType::Float(_)) => {
+                                self.va_arg_fp_helper = true;
+                                let vp = self.next_tmp();
+                                let _ = writeln!(
+                                    out,
+                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_fp(ptr {ap_v}){dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = load {arg_ty}, ptr {vp}, align 1{dbg}"
+                                );
+                            }
+                            Some(SsaType::Int { bits: 128 }) => {
+                                self.intrinsics.insert(
+                                    "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)"
+                                        .to_owned(),
+                                );
+                                self.va_arg_agg16_helper = true;
+                                let slot = self.next_tmp();
+                                let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align 8");
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @__utiny_va_arg_x86_64_agg16(ptr {ap_v}, ptr {slot}, i64 16){dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = load {arg_ty}, ptr {slot}, align 8{dbg}"
+                                );
+                            }
+                            _ => {
+                                self.va_arg_gp_helper = true;
+                                let vp = self.next_tmp();
+                                let _ = writeln!(
+                                    out,
+                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_gp(ptr {ap_v}){dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = load {arg_ty}, ptr {vp}, align 1{dbg}"
+                                );
+                            }
+                        }
+                    } else {
+                        let _ = writeln!(out, "  {res} = va_arg ptr {ap_v}, {arg_ty}{dbg}");
+                    }
                 } else {
                     let sz = self.data.types.size_of(&self.target, *ty).unwrap_or(0);
                     let al = self
@@ -1536,7 +1723,17 @@ copy:\n\
                         let slot = self.next_tmp();
                         let raw = self.next_tmp();
                         let _ = writeln!(allocas, "  {slot} = alloca i64, align {slot_al}");
-                        let _ = writeln!(out, "  {raw} = va_arg ptr {ap_v}, i64{dbg}");
+                        if sysv_x64 {
+                            self.va_arg_gp_helper = true;
+                            let vp = self.next_tmp();
+                            let _ = writeln!(
+                                out,
+                                "  {vp} = call ptr @__utiny_va_arg_x86_64_gp(ptr {ap_v}){dbg}"
+                            );
+                            let _ = writeln!(out, "  {raw} = load i64, ptr {vp}, align 1{dbg}");
+                        } else {
+                            let _ = writeln!(out, "  {raw} = va_arg ptr {ap_v}, i64{dbg}");
+                        }
                         let _ = writeln!(out, "  store i64 {raw}, ptr {slot}, align 8{dbg}");
                         let _ =
                             writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");

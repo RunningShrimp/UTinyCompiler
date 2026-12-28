@@ -213,10 +213,91 @@ pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, 
         }
         verify_function(&data, &target, raw_fid, func, &mut bag);
     }
+    verify_aliases(&data, &mut bag);
     if bag.has_errors() {
         Err(bag)
     } else {
         Ok(SsaModule::from_verified_data(data))
+    }
+}
+
+fn verify_aliases(data: &SsaModuleData, bag: &mut DiagnosticBag) {
+    let concrete_globals: BTreeSet<&str> = data
+        .globals
+        .iter()
+        .filter(|(_, g)| !matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak))
+        .map(|(_, g)| g.name.as_str())
+        .collect();
+    let concrete_funcs: BTreeSet<&str> = data
+        .functions
+        .iter()
+        .filter(|(_, f)| !f.is_declaration)
+        .map(|(_, f)| f.name.as_str())
+        .collect();
+    let mut seen_aliases: BTreeSet<&str> = BTreeSet::new();
+    for alias in &data.aliases {
+        if alias.name.is_empty() {
+            err(
+                bag,
+                "E-SSA-ALIAS",
+                "symbol alias name cannot be empty",
+                "assign a non-empty symbol name to SymbolAlias",
+            );
+            continue;
+        }
+        if !seen_aliases.insert(alias.name.as_str()) {
+            err(
+                bag,
+                "E-SSA-ALIAS",
+                format!("duplicate symbol alias in module: {}", alias.name),
+                "give every SymbolAlias a unique name",
+            );
+        }
+        if concrete_globals.contains(alias.name.as_str())
+            || concrete_funcs.contains(alias.name.as_str())
+        {
+            err(
+                bag,
+                "E-SSA-ALIAS",
+                format!(
+                    "symbol alias `{}` collides with a concrete definition",
+                    alias.name
+                ),
+                "allow only declaration placeholders to share a name with an alias",
+            );
+        }
+        if !matches!(
+            alias.linkage,
+            Linkage::External | Linkage::Weak | Linkage::Internal
+        ) {
+            err(
+                bag,
+                "E-SSA-ALIAS",
+                format!(
+                    "symbol alias `{}` has invalid linkage {:?}",
+                    alias.name, alias.linkage
+                ),
+                "use External, Weak, or Internal linkage for SymbolAlias",
+            );
+        }
+        let target_defined = match alias.target {
+            SymbolRef::Func(fid) => data.functions.get(fid.0).is_some_and(|f| !f.is_declaration),
+            SymbolRef::Global(gid) => data
+                .globals
+                .get(gid.0)
+                .is_some_and(|g| !matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak)),
+        };
+        if !target_defined {
+            err(
+                bag,
+                "E-SSA-ALIAS",
+                format!(
+                    "symbol alias `{}` targets an undefined or extern symbol {:?}",
+                    alias.name, alias.target
+                ),
+                "point SymbolAlias::target to a concrete function or global definition in this module",
+            );
+        }
     }
 }
 
@@ -252,16 +333,16 @@ fn verify_globals(data: &SsaModuleData, bag: &mut DiagnosticBag) {
             );
         }
         let is_extern_init = matches!(g.init, GlobalInit::Extern);
-        let is_extern_link = g.linkage == Linkage::ExternDecl;
+        let is_extern_link = matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak);
         if is_extern_init != is_extern_link {
             err(
                 bag,
                 "E-SSA-GLOBAL",
                 format!(
-                    "global `{}` ExternDecl linkage and GlobalInit::Extern mismatch",
-                    g.name
+                    "global `{}` external linkage {:?} and GlobalInit::Extern mismatch",
+                    g.name, g.linkage
                 ),
-                "pair Linkage::ExternDecl exclusively with GlobalInit::Extern",
+                "pair Linkage::ExternDecl/ExternWeak exclusively with GlobalInit::Extern",
             );
         }
         verify_global_init(data, g, &g.init, g.ty, false, bag);
@@ -396,7 +477,8 @@ fn verify_function(
             "return Void or a sized type",
         );
     }
-    if func.is_declaration != (func.linkage == Linkage::ExternDecl) {
+    let is_extern_link = matches!(func.linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+    if func.is_declaration != is_extern_link {
         err(
             bag,
             "E-SSA-FUNC",
@@ -404,7 +486,7 @@ fn verify_function(
                 "func `{}`: is_declaration disagrees with linkage {:?}",
                 func.name, func.linkage
             ),
-            "pair is_declaration=true exclusively with Linkage::ExternDecl",
+            "pair is_declaration=true exclusively with Linkage::ExternDecl/ExternWeak",
         );
     }
     let mut seen_defs = BTreeMap::new();

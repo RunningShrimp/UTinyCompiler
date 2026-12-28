@@ -230,6 +230,7 @@ pub(crate) fn cmd_build(args: BuildArgs, global: &GlobalOpts) -> Result<ExitCode
         link_libs: args.link_libs,
         target_triple: args.target_triple,
         sanitizers,
+        lto: args.lto,
     };
     let res = session
         .build_native_artifact(&input, &args.out, &request)

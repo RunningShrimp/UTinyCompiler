@@ -4,31 +4,36 @@
 use crate::workspace::ProjectInput;
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::source::digest_bytes;
+use utiny_frontends::spi::BridgeAbiSurface;
 use utiny_ir::ssa::{FloatKind, Linkage, SsaModule, SsaType, SsaTypeTable, TypeId, Verified};
 
 use crate::artifact_io::{CommandError, DiagnosticReport};
-use crate::compile::analyze_any_with_session;
+use crate::compile::analyze_any_with_session_full;
 use crate::session::Session;
 
 impl Session {
-    /// Renders the deterministic ABI manifest for a modular v2/v3 project.
+    /// Renders the deterministic ABI manifest for a modular v2/v3 or NativeBridge project.
     ///
     /// Whole-project profiles carry no per-module export list, so they fail with
     /// E-ABI-MANIFEST-UNSUPPORTED instead of guessing an export set.
     pub fn abi_manifest(&self, input: &ProjectInput) -> Result<String, DiagnosticReport> {
         let mut cache = self.cache_access(input);
-        let (_snapshot_id, _analyzed, _warnings, _sources, modules, ssa_modules) =
-            analyze_any_with_session(self, input, false, &mut cache)
-                .map_err(DiagnosticReport::from)?;
-        if !ssa_modules.is_empty() && modules.is_empty() {
-            return Ok(emit_ssa_abi_manifest(&ssa_modules));
+        let full = analyze_any_with_session_full(self, input, false, &mut cache)
+            .map_err(DiagnosticReport::from)?;
+        if (!full.ssa_modules.is_empty() || !full.abi_surfaces.is_empty())
+            && full.modules.is_empty()
+        {
+            return Ok(emit_ssa_and_bridge_abi_manifest(
+                &full.ssa_modules,
+                &full.abi_surfaces,
+            ));
         }
-        if modules.is_empty() {
+        if full.modules.is_empty() {
             return Err(DiagnosticReport::from(CommandError::Invalid(
                 manifest_unsupported(&input.manifest.language_profile),
             )));
         }
-        utiny_backend::abi_manifest::emit_abi_manifest(&modules)
+        utiny_backend::abi_manifest::emit_abi_manifest(&full.modules)
             .map_err(|diagnostic| DiagnosticReport::from(CommandError::Invalid(diagnostic)))
     }
 }
@@ -40,7 +45,7 @@ struct ManifestEntry {
     layout_digest: String,
 }
 
-fn ssa_type_key(tt: &SsaTypeTable, ty: TypeId) -> String {
+pub(crate) fn ssa_type_key(tt: &SsaTypeTable, ty: TypeId) -> String {
     match tt.get(ty) {
         Some(SsaType::Void) => "void".to_owned(),
         Some(SsaType::Int { bits }) => format!("i{bits}"),
@@ -67,7 +72,10 @@ fn ssa_type_key(tt: &SsaTypeTable, ty: TypeId) -> String {
     }
 }
 
-fn emit_ssa_abi_manifest(modules: &[SsaModule<Verified>]) -> String {
+fn emit_ssa_and_bridge_abi_manifest(
+    modules: &[SsaModule<Verified>],
+    abi_surfaces: &[BridgeAbiSurface],
+) -> String {
     let mut entries = Vec::new();
     for module in modules {
         let tt = module.types();
@@ -101,6 +109,25 @@ fn emit_ssa_abi_manifest(modules: &[SsaModule<Verified>]) -> String {
                 symbol: global.name.clone(),
                 params: Vec::new(),
                 results: vec![ty_key],
+                layout_digest: digest_bytes(preimage.as_bytes()),
+            });
+        }
+    }
+    for surface in abi_surfaces {
+        for exp in &surface.exports {
+            if !exp.is_exported || exp.is_hidden {
+                continue;
+            }
+            let params: Vec<String> = exp.params.iter().map(|p| p.key.clone()).collect();
+            let results = match exp.ret.as_ref().map(|r| r.key.trim()) {
+                None | Some("") | Some("void") => Vec::new(),
+                Some(key) => vec![key.to_owned()],
+            };
+            let preimage = format!("utiny.abi.v1|{}|{}", params.join(","), results.join(","));
+            entries.push(ManifestEntry {
+                symbol: exp.symbol.clone(),
+                params,
+                results,
                 layout_digest: digest_bytes(preimage.as_bytes()),
             });
         }

@@ -159,6 +159,11 @@ pub(crate) struct SsaBuildConfig {
     pub(crate) codegen_flags: Vec<String>,
     pub(crate) opt_level: u8,
     pub(crate) debug: bool,
+    pub(crate) pic: bool,
+    pub(crate) lto: bool,
+    pub(crate) bridge_build_kind: utiny_frontends::spi::BridgeBuildKind,
+    pub(crate) link_dirs: Vec<String>,
+    pub(crate) link_libs: Vec<String>,
     pub(crate) safety_checks: bool,
     pub(crate) sanitizers: Vec<String>,
     pub(crate) toolchain_fp: String,
@@ -176,6 +181,11 @@ impl Default for SsaBuildConfig {
             codegen_flags: Vec::new(),
             opt_level: 0,
             debug: false,
+            pic: false,
+            lto: false,
+            bridge_build_kind: utiny_frontends::spi::BridgeBuildKind::CheckOnly,
+            link_dirs: Vec::new(),
+            link_libs: Vec::new(),
             safety_checks: true,
             sanitizers: Vec::new(),
             toolchain_fp: String::new(),
@@ -203,6 +213,7 @@ pub(crate) struct SsaModularCompileOutcome {
 pub(crate) struct MixedModularCompileOutcome {
     pub(crate) v2_modules: Vec<VerifiedModuleIrV2>,
     pub(crate) ssa_modules: Vec<SsaModule<Verified>>,
+    pub(crate) bridge_outputs: Vec<utiny_frontends::spi::BridgeCompileOutput>,
     #[allow(dead_code)]
     pub(crate) facts: AnalysisFacts,
     pub(crate) diagnostics: DiagnosticBag,
@@ -1456,6 +1467,67 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
 ///
 /// Any profile whose frontend is neither `ModularV2` nor `ModularSsaV3` is
 /// rejected with `E-ABI-MIXED-UNSUPPORTED` before any group compiles.
+pub(crate) fn compile_native_bridge_group(
+    frontend: &dyn LanguageFrontend,
+    ws: &WorkspaceSnapshot,
+    profile: &str,
+    ssa_cfg: &SsaBuildConfig,
+    limits: DiagnosticLimits,
+) -> (
+    Vec<SsaModule<Verified>>,
+    Vec<utiny_frontends::spi::BridgeCompileOutput>,
+    DiagnosticBag,
+) {
+    let mut bag = DiagnosticBag::new(limits);
+    let Some(bridge) = frontend.as_upstream_bridge() else {
+        bag.push_boxed(Diagnostic::project_config(
+            "E-SPI-MODE",
+            format!(
+                "frontend `{profile}` declares NativeBridge but does not implement UpstreamBridge"
+            ),
+            "implement `UpstreamBridge` and return `Some(self)` from `as_upstream_bridge()`",
+        ));
+        return (Vec::new(), Vec::new(), bag);
+    };
+    let shared_state = frontend.create_shared_state();
+    let mut modules = ws.modules.clone();
+    modules.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+    let mut dep_interfaces = BTreeMap::new();
+    let mut ssa_modules = Vec::new();
+    let mut outputs = Vec::new();
+    for module in &modules {
+        let ctx = utiny_frontends::spi::BridgeCompileContext {
+            workspace: ws,
+            module,
+            target_triple: &ssa_cfg.target_triple,
+            sysroot: ssa_cfg.sysroot.as_deref(),
+            freestanding: ssa_cfg.freestanding || ws.freestanding,
+            opt_level: ssa_cfg.opt_level,
+            debug: ssa_cfg.debug,
+            pic: ssa_cfg.pic,
+            lto: ssa_cfg.lto,
+            build_kind: ssa_cfg.bridge_build_kind,
+            link_dirs: &ssa_cfg.link_dirs,
+            link_libs: &ssa_cfg.link_libs,
+            sanitizers: &ssa_cfg.sanitizers,
+            snapshot_id: &ws.snapshot.id,
+            dep_interfaces: &dep_interfaces,
+            shared_state: shared_state.as_deref(),
+            limits,
+        };
+        let out = bridge.compile_bridge(&ctx);
+        if !out.interface_digest.is_empty() {
+            dep_interfaces.insert(module.module_id.clone(), out.interface_digest.clone());
+        }
+        ssa_modules.extend(out.ssa_modules.clone());
+        bag.merge(out.diagnostics.clone());
+        outputs.push(out);
+    }
+    outputs.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+    ssa_modules.sort_by(|a, b| a.module_id().cmp(b.module_id()));
+    (ssa_modules, outputs, bag)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_mixed_modular_parallel(
     registry: &FrontendRegistry,
@@ -1479,12 +1551,27 @@ pub(crate) fn compile_mixed_modular_parallel(
     }
 
     let mut total_bag = DiagnosticBag::new(limits);
+    let mut has_v2 = false;
+    let mut has_bridge = false;
     for (profile, modules) in &groups {
         match registry.get(profile) {
             None => total_bag.push_boxed(unknown_profile(profile)),
             Some(frontend) => match frontend.compilation_mode() {
                 CompilationMode::ModularSsaV3 if frontend.as_ssa_unit_compiler().is_some() => {}
+                CompilationMode::NativeBridge => {
+                    has_bridge = true;
+                    if frontend.as_upstream_bridge().is_none() {
+                        total_bag.push_boxed(Diagnostic::project_config(
+                            "E-SPI-MODE",
+                            format!(
+                                "frontend `{profile}` declares NativeBridge but does not implement UpstreamBridge"
+                            ),
+                            "implement `UpstreamBridge` and return `Some(self)` from `as_upstream_bridge()`",
+                        ));
+                    }
+                }
                 CompilationMode::ModularV2 if frontend.as_unit_compiler().is_some() => {
+                    has_v2 = true;
                     let group_ws = group_workspace(ws, modules);
                     if !frontend.supports_modular_workspace(&group_ws) {
                         total_bag.push_boxed(unsupported_profile(profile, modules));
@@ -1496,10 +1583,21 @@ pub(crate) fn compile_mixed_modular_parallel(
             },
         }
     }
+    if has_v2 && has_bridge {
+        for (profile, modules) in &groups {
+            if registry
+                .get(profile)
+                .is_some_and(|fe| fe.compilation_mode() == CompilationMode::NativeBridge)
+            {
+                total_bag.push_boxed(unsupported_profile(profile, modules));
+            }
+        }
+    }
 
     let mut facts = AnalysisFacts::default();
     let mut v2_modules: Vec<VerifiedModuleIrV2> = Vec::new();
     let mut ssa_modules: Vec<SsaModule<Verified>> = Vec::new();
+    let mut bridge_outputs: Vec<utiny_frontends::spi::BridgeCompileOutput> = Vec::new();
     if !total_bag.has_errors() {
         for (profile, group_modules) in &groups {
             let Some(frontend) = registry.get(profile) else {
@@ -1523,6 +1621,18 @@ pub(crate) fn compile_mixed_modular_parallel(
                     );
                     ssa_modules.extend(outcome.modules);
                     total_bag.merge(outcome.diagnostics);
+                }
+                CompilationMode::NativeBridge => {
+                    let (b_ssa, b_out, b_bag) = compile_native_bridge_group(
+                        frontend.as_ref(),
+                        &group_ws,
+                        profile,
+                        ssa_cfg,
+                        limits,
+                    );
+                    ssa_modules.extend(b_ssa);
+                    bridge_outputs.extend(b_out);
+                    total_bag.merge(b_bag);
                 }
                 CompilationMode::ModularV2 => {
                     let Some(unit_compiler) = frontend.as_unit_compiler() else {
@@ -1552,9 +1662,11 @@ pub(crate) fn compile_mixed_modular_parallel(
 
     v2_modules.sort_by(|a, b| a.module().module_id.cmp(&b.module().module_id));
     ssa_modules.sort_by(|a, b| a.module_id().cmp(b.module_id()));
+    bridge_outputs.sort_by(|a, b| a.module_id.cmp(&b.module_id));
     MixedModularCompileOutcome {
         v2_modules,
         ssa_modules,
+        bridge_outputs,
         facts,
         diagnostics: total_bag,
     }

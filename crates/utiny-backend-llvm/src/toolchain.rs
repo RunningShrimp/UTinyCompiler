@@ -120,6 +120,15 @@ pub struct ToolchainConfig {
     pub linker_override: Option<PathBuf>,
     pub sysroot: Option<PathBuf>,
     pub target_triple: Option<String>,
+    pub llvm_link_override: Option<PathBuf>,
+    pub opt_override: Option<PathBuf>,
+}
+
+/// Relocatable object or static archive fed into the native linker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkInput {
+    Object { name: String, bytes: Vec<u8> },
+    Archive { name: String, bytes: Vec<u8> },
 }
 
 /// Options for compiling textual LLVM IR into a relocatable object.
@@ -147,6 +156,8 @@ pub struct LinkOpts {
 pub struct HostToolchain {
     cc_path: PathBuf,
     linker_path: PathBuf,
+    llvm_link_override: Option<PathBuf>,
+    opt_override: Option<PathBuf>,
     cc_is_clang: bool,
     linker_is_clang: bool,
     cc_version: String,
@@ -188,6 +199,8 @@ impl HostToolchain {
         Self {
             cc_path,
             linker_path,
+            llvm_link_override: None,
+            opt_override: None,
             cc_is_clang,
             linker_is_clang,
             cc_version,
@@ -196,6 +209,17 @@ impl HostToolchain {
             fingerprint,
             port,
         }
+    }
+
+    /// Configures optional explicit `llvm-link` and `opt` paths for cross-language LTO.
+    pub fn with_lto_tools(
+        mut self,
+        llvm_link_override: Option<PathBuf>,
+        opt_override: Option<PathBuf>,
+    ) -> Self {
+        self.llvm_link_override = llvm_link_override;
+        self.opt_override = opt_override;
+        self
     }
 
     /// Discovers host `clang`/`cc` (or overrides) and probes version & target triple.
@@ -238,7 +262,8 @@ impl HostToolchain {
             target,
             config.sysroot,
             port,
-        ))
+        )
+        .with_lto_tools(config.llvm_link_override, config.opt_override))
     }
 
     pub fn target(&self) -> TargetSpec {
@@ -336,10 +361,151 @@ impl HostToolchain {
         atomic_write_file(out_path, &bytes, false)
     }
 
+    /// Links textual LLVM 18 IR modules via `llvm-link` and optionally optimizes with `opt`.
+    pub fn link_and_optimize_llvm_ir(
+        &self,
+        ir_modules: &[&str],
+        opt_level: u8,
+    ) -> DiagnosticResult<String> {
+        if ir_modules.is_empty() {
+            return Err(backend_config_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                "no LLVM IR modules supplied for cross-language LTO",
+                "emit at least one LLVM IR module before invoking LTO",
+            ));
+        }
+        if ir_modules.len() == 1 && opt_level == 0 {
+            return Ok(ir_modules[0].to_owned());
+        }
+        let linked_ir = if ir_modules.len() == 1 {
+            ir_modules[0].to_owned()
+        } else {
+            let llvm_link = resolve_lto_tool(&self.llvm_link_override, &self.cc_path, "llvm-link")?;
+            let files: Vec<(String, &[u8])> = ir_modules
+                .iter()
+                .enumerate()
+                .map(|(i, text)| (format!("mod_{i}.ll"), text.as_bytes()))
+                .collect();
+            let staged = StageDir::stage_named_files(&files)?;
+            let mut args = Vec::with_capacity(staged.paths.len() + 3);
+            args.push(OsString::from("-S"));
+            for path in &staged.paths {
+                args.push(path.as_os_str().to_os_string());
+            }
+            args.push(OsString::from("-o"));
+            args.push(OsString::from("-"));
+            let out = self.port.run(&ToolchainCmd {
+                program: llvm_link.clone(),
+                args,
+                stdin: None,
+                env: BTreeMap::new(),
+            })?;
+            if out.exit_code != 0 {
+                return Err(backend_codegen_error(
+                    "E-NATIVE-TOOLCHAIN-FAILED",
+                    format!(
+                        "native LTO linker `{}` exited with {}: {}",
+                        llvm_link.display(),
+                        out.exit_code,
+                        clip_stderr(&out.stderr)
+                    ),
+                    "inspect cross-language LLVM IR declarations and target triples",
+                ));
+            }
+            if out.stdout.is_empty() {
+                return Err(backend_codegen_error(
+                    "E-NATIVE-TOOLCHAIN-FAILED",
+                    format!(
+                        "native LTO linker `{}` exited 0 with empty stdout",
+                        llvm_link.display()
+                    ),
+                    "verify llvm-link supports `-S ... -o -`",
+                ));
+            }
+            String::from_utf8(out.stdout).map_err(|e| {
+                backend_codegen_error(
+                    "E-NATIVE-TOOLCHAIN-FAILED",
+                    format!(
+                        "native LTO linker `{}` produced non-UTF-8 IR: {e}",
+                        llvm_link.display()
+                    ),
+                    "ensure all LLVM IR inputs are valid UTF-8 text",
+                )
+            })?
+        };
+        if opt_level == 0 {
+            return Ok(linked_ir);
+        }
+        let opt = resolve_lto_tool(&self.opt_override, &self.cc_path, "opt")?;
+        let opt_flag = format!("-O{}", opt_level.min(MAX_OPT_LEVEL));
+        let out = self.port.run(&ToolchainCmd {
+            program: opt.clone(),
+            args: vec![
+                OsString::from("-S"),
+                OsString::from(opt_flag),
+                OsString::from("-"),
+                OsString::from("-o"),
+                OsString::from("-"),
+            ],
+            stdin: Some(linked_ir.into_bytes()),
+            env: BTreeMap::new(),
+        })?;
+        if out.exit_code != 0 {
+            return Err(backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!(
+                    "native LTO optimizer `{}` exited with {}: {}",
+                    opt.display(),
+                    out.exit_code,
+                    clip_stderr(&out.stderr)
+                ),
+                "inspect the linked LLVM IR passed to opt",
+            ));
+        }
+        if out.stdout.is_empty() {
+            return Err(backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!(
+                    "native LTO optimizer `{}` exited 0 with empty stdout",
+                    opt.display()
+                ),
+                "verify opt supports `-S -O<N> - -o -`",
+            ));
+        }
+        String::from_utf8(out.stdout).map_err(|e| {
+            backend_codegen_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!(
+                    "native LTO optimizer `{}` produced non-UTF-8 IR: {e}",
+                    opt.display()
+                ),
+                "inspect opt output encoding",
+            )
+        })
+    }
+
     /// Links object files into a shared library (`.so` / `.dylib`).
     pub fn link_shared(
         &self,
         objects: &[Vec<u8>],
+        out_path: &Path,
+        opts: &LinkOpts,
+    ) -> DiagnosticResult<()> {
+        let inputs: Vec<LinkInput> = objects
+            .iter()
+            .enumerate()
+            .map(|(idx, bytes)| LinkInput::Object {
+                name: format!("obj_{idx}.o"),
+                bytes: bytes.clone(),
+            })
+            .collect();
+        self.link_shared_inputs(&inputs, out_path, opts)
+    }
+
+    /// Links mixed object files and static archives into a shared library (`.so` / `.dylib`).
+    pub fn link_shared_inputs(
+        &self,
+        inputs: &[LinkInput],
         out_path: &Path,
         opts: &LinkOpts,
     ) -> DiagnosticResult<()> {
@@ -352,7 +518,7 @@ impl HostToolchain {
         }
         let sanitizers = validate_sanitizers(&opts.sanitizers)?;
         ensure_parent_dir(out_path)?;
-        let staged = StageDir::stage_objects(objects)?;
+        let (_staged, obj_paths, arch_paths) = StageDir::stage_inputs(inputs)?;
         let tmp_guard = TempFileGuard::new(temp_sibling_path(out_path));
         let mut args = Vec::new();
         self.push_target_and_sysroot(&mut args, self.linker_is_clang);
@@ -376,7 +542,8 @@ impl HostToolchain {
             args.push(OsString::from("-Wl,--build-id=none"));
             args.push(OsString::from(format!("-Wl,-soname,{file_name}")));
         }
-        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_guard.path);
+        let ordered = self.order_link_inputs(&obj_paths, &arch_paths);
+        self.push_link_tail(&mut args, &ordered, opts, &sanitizers, &tmp_guard.path);
         let cmd = ToolchainCmd {
             program: self.linker_path.clone(),
             args,
@@ -426,9 +593,27 @@ impl HostToolchain {
         out_path: &Path,
         opts: &LinkOpts,
     ) -> DiagnosticResult<()> {
+        let inputs: Vec<LinkInput> = objects
+            .iter()
+            .enumerate()
+            .map(|(idx, bytes)| LinkInput::Object {
+                name: format!("obj_{idx}.o"),
+                bytes: bytes.clone(),
+            })
+            .collect();
+        self.link_executable_inputs(&inputs, out_path, opts)
+    }
+
+    /// Links mixed object files and static archives into an executable (or freestanding wasm module).
+    pub fn link_executable_inputs(
+        &self,
+        inputs: &[LinkInput],
+        out_path: &Path,
+        opts: &LinkOpts,
+    ) -> DiagnosticResult<()> {
         let sanitizers = validate_sanitizers(&opts.sanitizers)?;
         ensure_parent_dir(out_path)?;
-        let staged = StageDir::stage_objects(objects)?;
+        let (_staged, obj_paths, arch_paths) = StageDir::stage_inputs(inputs)?;
         let tmp_guard = TempFileGuard::new(temp_sibling_path(out_path));
         let mut args = Vec::new();
         self.push_target_and_sysroot(&mut args, self.linker_is_clang);
@@ -441,7 +626,8 @@ impl HostToolchain {
         } else if opts.nostdlib {
             args.push(OsString::from("-nostdlib"));
         }
-        self.push_link_tail(&mut args, &staged.paths, opts, &sanitizers, &tmp_guard.path);
+        let ordered = self.order_link_inputs(&obj_paths, &arch_paths);
+        self.push_link_tail(&mut args, &ordered, opts, &sanitizers, &tmp_guard.path);
         let cmd = ToolchainCmd {
             program: self.linker_path.clone(),
             args,
@@ -599,17 +785,35 @@ impl HostToolchain {
         }
     }
 
+    fn order_link_inputs(&self, obj_paths: &[PathBuf], arch_paths: &[PathBuf]) -> Vec<OsString> {
+        let mut out = Vec::with_capacity(obj_paths.len() + arch_paths.len() + 2);
+        for path in obj_paths {
+            out.push(path.as_os_str().to_os_string());
+        }
+        if !arch_paths.is_empty() {
+            let wrap_group = self.target.is_linux() && arch_paths.len() > 1;
+            if wrap_group {
+                out.push(OsString::from("-Wl,--start-group"));
+            }
+            for path in arch_paths {
+                out.push(path.as_os_str().to_os_string());
+            }
+            if wrap_group {
+                out.push(OsString::from("-Wl,--end-group"));
+            }
+        }
+        out
+    }
+
     fn push_link_tail(
         &self,
         args: &mut Vec<OsString>,
-        obj_paths: &[PathBuf],
+        input_args: &[OsString],
         opts: &LinkOpts,
         sanitizers: &[String],
         tmp_out: &Path,
     ) {
-        for path in obj_paths {
-            args.push(path.as_os_str().to_os_string());
-        }
+        args.extend(input_args.iter().cloned());
         for dir in &opts.link_dirs {
             args.push(OsString::from("-L"));
             args.push(dir.as_os_str().to_os_string());
@@ -667,8 +871,8 @@ struct StageDir {
 }
 
 impl StageDir {
-    fn stage_objects(objects: &[Vec<u8>]) -> DiagnosticResult<Self> {
-        if objects.is_empty() {
+    fn stage_named_files(files: &[(String, &[u8])]) -> DiagnosticResult<Self> {
+        if files.is_empty() {
             return Ok(Self {
                 dir: None,
                 paths: Vec::new(),
@@ -686,14 +890,14 @@ impl StageDir {
         // Arm Drop cleanup immediately so any partial write error deletes `dir`.
         let mut staged = Self {
             dir: Some(dir.clone()),
-            paths: Vec::with_capacity(objects.len()),
+            paths: Vec::with_capacity(files.len()),
         };
-        for (idx, bytes) in objects.iter().enumerate() {
-            let p = dir.join(format!("obj_{idx}.o"));
+        for (name, bytes) in files {
+            let p = dir.join(name);
             std::fs::write(&p, bytes).map_err(|e| {
                 backend_codegen_error(
                     "E-NATIVE-LINKER-FAILED",
-                    format!("failed to stage object `{}`: {e}", p.display()),
+                    format!("failed to stage file `{}`: {e}", p.display()),
                     "check temporary directory permissions",
                 )
             })?;
@@ -701,6 +905,107 @@ impl StageDir {
         }
         Ok(staged)
     }
+
+    fn stage_inputs(inputs: &[LinkInput]) -> DiagnosticResult<(Self, Vec<PathBuf>, Vec<PathBuf>)> {
+        let mut named: Vec<(String, &[u8])> = Vec::with_capacity(inputs.len());
+        let mut is_archive = Vec::with_capacity(inputs.len());
+        for (idx, input) in inputs.iter().enumerate() {
+            match input {
+                LinkInput::Object { name, bytes } => {
+                    named.push((sanitize_staged_name(idx, name, ".o"), bytes.as_slice()));
+                    is_archive.push(false);
+                }
+                LinkInput::Archive { name, bytes } => {
+                    named.push((sanitize_staged_name(idx, name, ".a"), bytes.as_slice()));
+                    is_archive.push(true);
+                }
+            }
+        }
+        let staged = Self::stage_named_files(&named)?;
+        let mut obj_paths = Vec::new();
+        let mut arch_paths = Vec::new();
+        for (path, arch) in staged.paths.iter().zip(is_archive) {
+            if arch {
+                arch_paths.push(path.clone());
+            } else {
+                obj_paths.push(path.clone());
+            }
+        }
+        Ok((staged, obj_paths, arch_paths))
+    }
+}
+
+fn sanitize_staged_name(idx: usize, raw: &str, ext: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "_");
+    }
+    let cleaned = cleaned.trim_start_matches('.').to_owned();
+    let stem = if cleaned.is_empty() {
+        "input".to_owned()
+    } else {
+        cleaned
+    };
+    let final_name = if stem.ends_with(ext) {
+        stem
+    } else {
+        format!("{stem}{ext}")
+    };
+    format!("{idx}_{final_name}")
+}
+
+fn resolve_lto_tool(
+    override_path: &Option<PathBuf>,
+    cc_path: &Path,
+    tool: &str,
+) -> DiagnosticResult<PathBuf> {
+    if let Some(explicit) = override_path {
+        return Ok(explicit.clone());
+    }
+    let cc_name = cc_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let ver_suffix = cc_name
+        .rsplit_once('-')
+        .map(|(_, sfx)| sfx)
+        .filter(|sfx| !sfx.is_empty() && sfx.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let mut candidate_names = Vec::with_capacity(2);
+    if let Some(ver) = ver_suffix {
+        candidate_names.push(format!("{tool}-{ver}"));
+    }
+    candidate_names.push(tool.to_owned());
+    if let Some(parent) = cc_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for name in &candidate_names {
+            let cand = parent.join(name);
+            if is_executable_file(&cand) {
+                return Ok(cand);
+            }
+        }
+    }
+    for name in &candidate_names {
+        if let Some(found) = which_in_path(Path::new(name)) {
+            return Ok(found);
+        }
+    }
+    Err(backend_config_error(
+        "E-NATIVE-TOOLCHAIN-FAILED",
+        format!(
+            "required LTO tool `{tool}` not found near `{}` or on PATH",
+            cc_path.display()
+        ),
+        "install LLVM tools (`llvm-link` and `opt`) matching the host clang version",
+    ))
 }
 
 impl Drop for StageDir {

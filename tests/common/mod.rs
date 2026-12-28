@@ -48,6 +48,7 @@ pub fn build_resp(session: &Session, input: &ProjectInput) -> TestResp {
                     Some(v2.program().type_table.digest()),
                     Some(v2.program().type_table.aggregate_layout_digest()),
                 ),
+                CompiledProgram::Bridge { .. } => (None, None),
             };
             let (lang_res, stdout, stderr) =
                 match run_compiled_program_native(&built.program, None, &[], true) {

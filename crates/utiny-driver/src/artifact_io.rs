@@ -194,6 +194,8 @@ pub struct NativeBuildRequest {
     pub target_triple: Option<String>,
     /// LLVM sanitizers forwarded as `-fsanitize=<csv> -fno-omit-frame-pointer`.
     pub sanitizers: Vec<String>,
+    /// Enable cross-language LLVM 18 IR link-time optimization (`llvm-link` + `opt`).
+    pub lto: bool,
 }
 
 impl Default for NativeBuildRequest {
@@ -212,6 +214,7 @@ impl Default for NativeBuildRequest {
             link_libs: Vec::new(),
             target_triple: None,
             sanitizers: Vec::new(),
+            lto: false,
         }
     }
 }
@@ -248,6 +251,7 @@ impl Session {
                 .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?,
             None => Vec::new(),
         };
+        let llvm_emit = map_emit_kind(request.emit);
         let ssa_cfg = crate::parallel::SsaBuildConfig {
             target_triple: request
                 .target_triple
@@ -264,6 +268,15 @@ impl Session {
             codegen_flags,
             opt_level: request.opt_level,
             debug: request.debug,
+            pic: llvm_emit == utiny_backend_llvm::EmitKind::SharedLib,
+            lto: request.lto,
+            bridge_build_kind: map_bridge_build_kind(request.emit),
+            link_dirs: request
+                .link_dirs
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            link_libs: request.link_libs.clone(),
             safety_checks: request.safety_checks,
             sanitizers: request.sanitizers.clone(),
             toolchain_fp: request
@@ -397,6 +410,8 @@ impl Session {
                             linker_override: request.linker_override.clone(),
                             sysroot: request.sysroot.clone(),
                             target_triple: emit_opts.target_triple.clone(),
+                            llvm_link_override: None,
+                            opt_override: None,
                         },
                         std::sync::Arc::new(utiny_backend_llvm::ProcessToolchainPort),
                     )
@@ -536,6 +551,8 @@ impl Session {
                             linker_override: request.linker_override.clone(),
                             sysroot: request.sysroot.clone(),
                             target_triple: emit_opts.target_triple.clone(),
+                            llvm_link_override: None,
+                            opt_override: None,
                         },
                         std::sync::Arc::new(utiny_backend_llvm::ProcessToolchainPort),
                     )
@@ -646,7 +663,428 @@ impl Session {
                     reuse,
                 })
             }
+            CompiledProgram::Bridge { ssa, bridges, .. } => {
+                publish_bridge_artifact(
+                    compiled.snapshot_id(),
+                    ssa.as_ref(),
+                    bridges,
+                    output,
+                    request,
+                    &ssa_cfg.codegen_flags,
+                    &mut warnings,
+                    &sources,
+                )?;
+                let artifact_bytes = std::fs::read(output).unwrap_or_default();
+                Ok(NativeBuildResult {
+                    identity: NativeArtifactIdentity {
+                        snapshot_id: compiled.snapshot_id().to_owned(),
+                        artifact_digest: digest_bytes(&artifact_bytes),
+                        target: "native".to_owned(),
+                        format: request.emit.as_str().to_owned(),
+                    },
+                    warnings,
+                    sources,
+                    reuse,
+                })
+            }
         }
+    }
+}
+
+fn publish_with_mode(path: &Path, bytes: &[u8], executable: bool) -> Result<(), DiagnosticReport> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| {
+            DiagnosticReport::from(CommandError::Failed(file_error(
+                "E-NATIVE-WRITE",
+                "create dir for",
+                parent,
+                e,
+            )))
+        })?;
+    }
+    let (temp_path, mut file) = loop {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp_path =
+            parent_directory(path).join(format!(".utiny-{}-{sequence}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => break (temp_path, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(DiagnosticReport::from(CommandError::Failed(file_error(
+                    "E-NATIVE-WRITE",
+                    "create temp for",
+                    path,
+                    error,
+                ))));
+            }
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    #[cfg(unix)]
+    if executable && written.is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&temp_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = fs::set_permissions(&temp_path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    let res = written.and_then(|()| fs::rename(&temp_path, path));
+    if let Err(error) = res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(DiagnosticReport::from(CommandError::Failed(file_error(
+            "E-NATIVE-WRITE",
+            "write",
+            path,
+            error,
+        ))));
+    }
+    Ok(())
+}
+
+fn push_unique(dst: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
+    for item in items {
+        if !dst.contains(&item) {
+            dst.push(item);
+        }
+    }
+}
+
+fn bag_report(
+    bag: utiny_base::DiagnosticBag,
+    sources: &BTreeMap<String, String>,
+) -> DiagnosticReport {
+    DiagnosticReport {
+        exit_code: 1,
+        diagnostics: bag.items().to_vec(),
+        sources: sources.clone(),
+        suppressed_cascade_count: 0,
+        truncated_total: None,
+    }
+}
+
+fn emit_unsupported(msg: &str, help: &str) -> DiagnosticReport {
+    DiagnosticReport::from(CommandError::Invalid(Diagnostic::project_config(
+        "E-NATIVE-EMIT-UNSUPPORTED",
+        msg,
+        help,
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_bridge_artifact(
+    _snapshot_id: &str,
+    ssa: Option<&utiny_ir::ssa::SsaModule<utiny_ir::ssa::Verified>>,
+    bridges: &[utiny_frontends::spi::BridgeCompileOutput],
+    output: &Path,
+    request: &NativeBuildRequest,
+    codegen_flags: &[String],
+    warnings: &mut Vec<Diagnostic>,
+    sources: &BTreeMap<String, String>,
+) -> Result<(), DiagnosticReport> {
+    use utiny_backend_llvm::{
+        ArchiveMemberInput, CompileObjectOpts, EmitKind, EmitOpts, HostToolchain, LinkInput,
+        LinkOpts, ProcessToolchainPort, ToolchainConfig,
+    };
+    use utiny_frontends::spi::BridgeArtifact;
+
+    let llvm_emit = map_emit_kind(request.emit);
+    let mut link_libs = request.link_libs.clone();
+    let mut extra_args = Vec::new();
+    let mut artifacts: Vec<&BridgeArtifact> = Vec::new();
+    for br in bridges {
+        push_unique(&mut link_libs, br.extra_link_libs.iter().cloned());
+        push_unique(&mut extra_args, br.extra_link_args.iter().cloned());
+        artifacts.extend(br.artifacts.iter());
+    }
+    let eff_target = request
+        .target_triple
+        .clone()
+        .or_else(|| ssa.map(|m| m.target_triple().to_owned()));
+    let emit_opts = EmitOpts {
+        debug: request.debug,
+        opt_level: request.opt_level,
+        pic: llvm_emit == EmitKind::SharedLib,
+        target_triple: eff_target.clone(),
+        sanitizers: request.sanitizers.clone(),
+        codegen_flags: codegen_flags.to_vec(),
+    };
+    let discover_tc = || -> Result<HostToolchain, DiagnosticReport> {
+        HostToolchain::discover(
+            ToolchainConfig {
+                cc_override: request.cc_override.clone(),
+                linker_override: request.linker_override.clone(),
+                sysroot: request.sysroot.clone(),
+                target_triple: eff_target.clone(),
+                llvm_link_override: None,
+                opt_override: None,
+            },
+            std::sync::Arc::new(ProcessToolchainPort),
+        )
+        .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))
+    };
+
+    // Case 1: --emit llvm-ir
+    if llvm_emit == EmitKind::LlvmIr {
+        if artifacts
+            .iter()
+            .any(|a| !matches!(a, BridgeArtifact::Llvm18Ir { .. }))
+        {
+            return Err(emit_unsupported(
+                "cannot emit llvm-ir when a bridge module produced non-IR binary artifacts",
+                "emit exe, cdylib, or staticlib, or configure the bridge to emit LLVM 18 IR",
+            ));
+        }
+        let mut ir_modules = Vec::new();
+        if let Some(m) = ssa {
+            let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+                .map_err(|bag| bag_report(bag, sources))?;
+            warnings.extend(unit.warnings);
+            ir_modules.push(unit.llvm_ir);
+        }
+        for art in &artifacts {
+            if let BridgeArtifact::Llvm18Ir { ir_text, .. } = art {
+                ir_modules.push(ir_text.clone());
+            }
+        }
+        if ir_modules.is_empty() {
+            return Err(emit_unsupported(
+                "no LLVM 18 IR modules were produced for --emit llvm-ir",
+                "ensure the bridge emits BridgeArtifact::Llvm18Ir or includes an SSA v3 module",
+            ));
+        }
+        let text = if request.lto && (ir_modules.len() > 1 || request.opt_level > 0) {
+            let tc = discover_tc()?;
+            let refs: Vec<&str> = ir_modules.iter().map(String::as_str).collect();
+            let eff_opt = if request.opt_level == 0 {
+                2
+            } else {
+                request.opt_level
+            };
+            tc.link_and_optimize_llvm_ir(&refs, eff_opt)
+                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?
+        } else if ir_modules.len() == 1 {
+            ir_modules.into_iter().next().expect("single IR module")
+        } else {
+            ir_modules.join("\n; === utiny bridge module ===\n")
+        };
+        return publish_with_mode(output, text.as_bytes(), false);
+    }
+
+    // Case 2: single pre-linked binary from a pure bridge module.
+    if ssa.is_none() && artifacts.len() == 1 {
+        if let BridgeArtifact::LinkedBinary { bytes } = artifacts[0] {
+            return publish_with_mode(output, bytes, llvm_emit == EmitKind::Executable);
+        }
+    }
+    if artifacts
+        .iter()
+        .any(|a| matches!(a, BridgeArtifact::LinkedBinary { .. }))
+    {
+        return Err(emit_unsupported(
+            "BridgeArtifact::LinkedBinary cannot be combined with other artifacts or SSA modules",
+            "emit ObjectFile, StaticArchive, or Llvm18Ir for multi-unit linking",
+        ));
+    }
+
+    let link_opts = LinkOpts {
+        debug: request.debug,
+        nostdlib: false,
+        link_dirs: request.link_dirs.clone(),
+        link_libs,
+        sanitizers: request.sanitizers.clone(),
+        extra_args,
+    };
+
+    // Case 3: cross-language LLVM 18 LTO when every bridge artifact is LLVM IR.
+    let all_ir = artifacts
+        .iter()
+        .all(|a| matches!(a, BridgeArtifact::Llvm18Ir { .. }));
+    if request.lto && all_ir && (ssa.is_some() || !artifacts.is_empty()) {
+        let mut ir_modules = Vec::new();
+        if let Some(m) = ssa {
+            let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+                .map_err(|bag| bag_report(bag, sources))?;
+            warnings.extend(unit.warnings);
+            ir_modules.push(unit.llvm_ir);
+        }
+        for art in &artifacts {
+            if let BridgeArtifact::Llvm18Ir { ir_text, .. } = art {
+                ir_modules.push(ir_text.clone());
+            }
+        }
+        let tc = discover_tc()?;
+        let refs: Vec<&str> = ir_modules.iter().map(String::as_str).collect();
+        let eff_opt = if request.opt_level == 0 {
+            2
+        } else {
+            request.opt_level
+        };
+        let merged_ir = tc
+            .link_and_optimize_llvm_ir(&refs, eff_opt)
+            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+        let obj_bytes = tc
+            .compile_ir_to_object(
+                &merged_ir,
+                &CompileObjectOpts {
+                    opt_level: eff_opt,
+                    debug: request.debug,
+                    pic: llvm_emit == EmitKind::SharedLib,
+                    sanitizers: request.sanitizers.clone(),
+                    codegen_flags: codegen_flags.to_vec(),
+                },
+            )
+            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+        return match llvm_emit {
+            EmitKind::LlvmIr => Ok(()),
+            EmitKind::Object => publish_with_mode(output, &obj_bytes, false),
+            EmitKind::StaticLib => tc
+                .build_staticlib(
+                    &[ArchiveMemberInput {
+                        name: "utiny_lto.o",
+                        bytes: &obj_bytes,
+                    }],
+                    output,
+                )
+                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d))),
+            EmitKind::SharedLib => tc
+                .link_shared_inputs(
+                    &[LinkInput::Object {
+                        name: "utiny_lto.o".to_owned(),
+                        bytes: obj_bytes,
+                    }],
+                    output,
+                    &link_opts,
+                )
+                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d))),
+            EmitKind::Executable => tc
+                .link_executable_inputs(
+                    &[LinkInput::Object {
+                        name: "utiny_lto.o".to_owned(),
+                        bytes: obj_bytes,
+                    }],
+                    output,
+                    &link_opts,
+                )
+                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d))),
+        };
+    }
+
+    // Case 4: standard narrow-waist multi-unit compile & link.
+    let tc = discover_tc()?;
+    let obj_opts = CompileObjectOpts {
+        opt_level: request.opt_level,
+        debug: request.debug,
+        pic: llvm_emit == EmitKind::SharedLib,
+        sanitizers: request.sanitizers.clone(),
+        codegen_flags: codegen_flags.to_vec(),
+    };
+    let mut inputs: Vec<LinkInput> = Vec::new();
+    if let Some(m) = ssa {
+        let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+            .map_err(|bag| bag_report(bag, sources))?;
+        warnings.extend(unit.warnings);
+        let bytes = tc
+            .compile_ir_to_object(&unit.llvm_ir, &obj_opts)
+            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+        inputs.push(LinkInput::Object {
+            name: "ssa_linked.o".to_owned(),
+            bytes,
+        });
+    }
+    for art in artifacts {
+        match art {
+            BridgeArtifact::Llvm18Ir { module_id, ir_text } => {
+                let bytes = tc
+                    .compile_ir_to_object(ir_text, &obj_opts)
+                    .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
+                inputs.push(LinkInput::Object {
+                    name: format!("{module_id}.o"),
+                    bytes,
+                });
+            }
+            BridgeArtifact::ObjectFile { name, bytes } => {
+                inputs.push(LinkInput::Object {
+                    name: name.clone(),
+                    bytes: bytes.clone(),
+                });
+            }
+            BridgeArtifact::StaticArchive { name, bytes } => {
+                inputs.push(LinkInput::Archive {
+                    name: name.clone(),
+                    bytes: bytes.clone(),
+                });
+            }
+            BridgeArtifact::LinkedBinary { .. } => {
+                return Err(emit_unsupported(
+                    "BridgeArtifact::LinkedBinary cannot be linked alongside other units",
+                    "emit ObjectFile, StaticArchive, or Llvm18Ir",
+                ));
+            }
+        }
+    }
+    if inputs.is_empty() {
+        return Err(emit_unsupported(
+            "no linkable artifacts were produced by bridge modules",
+            "ensure each bridge module emits at least one object, archive, or LLVM IR artifact",
+        ));
+    }
+
+    match llvm_emit {
+        EmitKind::LlvmIr => Ok(()),
+        EmitKind::Object => {
+            if inputs.len() == 1 {
+                if let LinkInput::Object { bytes, .. } = &inputs[0] {
+                    return publish_with_mode(output, bytes, false);
+                }
+            }
+            Err(emit_unsupported(
+                "cannot emit a single object file from multiple inputs or static archives",
+                "use --emit exe, cdylib, staticlib, or --lto with IR-only modules",
+            ))
+        }
+        EmitKind::StaticLib => {
+            let arch_count = inputs
+                .iter()
+                .filter(|i| matches!(i, LinkInput::Archive { .. }))
+                .count();
+            if arch_count == 1 && inputs.len() == 1 {
+                if let LinkInput::Archive { bytes, .. } = &inputs[0] {
+                    return publish_with_mode(output, bytes, false);
+                }
+            }
+            if arch_count > 0 {
+                return Err(emit_unsupported(
+                    "cannot bundle static archives directly into --emit staticlib",
+                    "emit ObjectFile or Llvm18Ir inputs when targeting staticlib",
+                ));
+            }
+            let members: Vec<ArchiveMemberInput<'_>> = inputs
+                .iter()
+                .filter_map(|i| match i {
+                    LinkInput::Object { name, bytes } => Some(ArchiveMemberInput {
+                        name: name.as_str(),
+                        bytes: bytes.as_slice(),
+                    }),
+                    LinkInput::Archive { .. } => None,
+                })
+                .collect();
+            tc.build_staticlib(&members, output)
+                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))
+        }
+        EmitKind::SharedLib => tc
+            .link_shared_inputs(&inputs, output, &link_opts)
+            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d))),
+        EmitKind::Executable => tc
+            .link_executable_inputs(&inputs, output, &link_opts)
+            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d))),
     }
 }
 
@@ -657,5 +1095,19 @@ fn map_emit_kind(emit: utiny_backend::spi::EmitKind) -> utiny_backend_llvm::Emit
         utiny_backend::spi::EmitKind::StaticLib => utiny_backend_llvm::EmitKind::StaticLib,
         utiny_backend::spi::EmitKind::SharedLib => utiny_backend_llvm::EmitKind::SharedLib,
         utiny_backend::spi::EmitKind::Executable => utiny_backend_llvm::EmitKind::Executable,
+    }
+}
+
+fn map_bridge_build_kind(
+    emit: utiny_backend::spi::EmitKind,
+) -> utiny_frontends::spi::BridgeBuildKind {
+    match emit {
+        utiny_backend::spi::EmitKind::LlvmIr => utiny_frontends::spi::BridgeBuildKind::LlvmIr,
+        utiny_backend::spi::EmitKind::Object => utiny_frontends::spi::BridgeBuildKind::Object,
+        utiny_backend::spi::EmitKind::StaticLib => utiny_frontends::spi::BridgeBuildKind::StaticLib,
+        utiny_backend::spi::EmitKind::SharedLib => utiny_frontends::spi::BridgeBuildKind::SharedLib,
+        utiny_backend::spi::EmitKind::Executable => {
+            utiny_frontends::spi::BridgeBuildKind::Executable
+        }
     }
 }

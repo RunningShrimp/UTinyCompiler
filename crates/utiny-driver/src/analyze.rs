@@ -59,6 +59,7 @@ pub(crate) fn analyze_workspace_bag(
             sources,
             modules: Vec::new(),
             ssa_modules: Vec::new(),
+            abi_surfaces: Vec::new(),
         };
     }
 
@@ -81,6 +82,7 @@ pub(crate) fn analyze_workspace_bag(
             sources,
             modules: Vec::new(),
             ssa_modules: Vec::new(),
+            abi_surfaces: Vec::new(),
         };
     };
 
@@ -92,11 +94,12 @@ pub(crate) fn analyze_workspace_bag(
         mode = CompilationMode::WholeProjectV2;
     }
 
-    let (program, mut bag, modules, ssa_modules): (
+    let (program, mut bag, modules, ssa_modules, abi_surfaces): (
         AnalyzedProgram,
         DiagnosticBag,
         Vec<VerifiedModuleIrV2>,
         Vec<SsaModule<Verified>>,
+        Vec<utiny_frontends::spi::BridgeAbiSurface>,
     ) = match mode {
         CompilationMode::WholeProjectV2 => {
             let Some(project_compiler) = frontend.as_project_compiler() else {
@@ -115,6 +118,7 @@ pub(crate) fn analyze_workspace_bag(
                     sources,
                     modules: Vec::new(),
                     ssa_modules: Vec::new(),
+                    abi_surfaces: Vec::new(),
                 };
             };
             let jobs = cache.jobs;
@@ -148,7 +152,7 @@ pub(crate) fn analyze_workspace_bag(
                 FrontendProgram::V2(p) => AnalyzedProgram::V2(Some(p)),
                 _ => AnalyzedProgram::V2(None),
             };
-            (prog, out.diagnostics, Vec::new(), Vec::new())
+            (prog, out.diagnostics, Vec::new(), Vec::new(), Vec::new())
         }
         CompilationMode::ModularSsaV3 => {
             let jobs = cache.jobs;
@@ -158,39 +162,58 @@ pub(crate) fn analyze_workspace_bag(
                     registry, ws, profile, target, ssa_cfg, cache, jobs, limits, false,
                 );
                 let mut bag = outcome.diagnostics;
-                let linked_v2 = link_v2_modules_if_ready(
-                    registry,
-                    ws,
-                    frontend.as_ref(),
-                    profile,
-                    target,
-                    &outcome.v2_modules,
-                    &outcome.ssa_modules,
-                    true,
-                    true,
-                    require_entry,
-                    limits,
-                    &mut bag,
-                );
-                if !bag.has_errors() {
-                    check_mixed_v2_v3_signatures(
+                let surfaces: Vec<_> = outcome
+                    .bridge_outputs
+                    .iter()
+                    .map(|b| b.abi_surface.clone())
+                    .collect();
+                if !outcome.bridge_outputs.is_empty() && outcome.v2_modules.is_empty() {
+                    if !bag.has_errors() {
+                        check_bridge_abi_contract(&outcome.ssa_modules, &surfaces, &mut bag);
+                        if ws.stdlib && !outcome.ssa_modules.is_empty() {
+                            check_c_stdlib_decl_signatures(&outcome.ssa_modules, &mut bag);
+                        }
+                    }
+                    let prog = AnalyzedProgram::Bridge {
+                        ssa: outcome.ssa_modules.clone(),
+                        bridges: outcome.bridge_outputs,
+                    };
+                    (prog, bag, Vec::new(), outcome.ssa_modules, surfaces)
+                } else {
+                    let linked_v2 = link_v2_modules_if_ready(
+                        registry,
+                        ws,
+                        frontend.as_ref(),
+                        profile,
+                        target,
                         &outcome.v2_modules,
                         &outcome.ssa_modules,
+                        true,
+                        true,
+                        require_entry,
+                        limits,
                         &mut bag,
                     );
-                    if ws.stdlib {
-                        check_c_stdlib_decl_signatures(&outcome.ssa_modules, &mut bag);
+                    if !bag.has_errors() {
+                        check_mixed_v2_v3_signatures(
+                            &outcome.v2_modules,
+                            &outcome.ssa_modules,
+                            &mut bag,
+                        );
+                        if ws.stdlib {
+                            check_c_stdlib_decl_signatures(&outcome.ssa_modules, &mut bag);
+                        }
                     }
+                    let prog = if linked_v2.is_none() && !outcome.ssa_modules.is_empty() {
+                        AnalyzedProgram::V3(outcome.ssa_modules.clone())
+                    } else {
+                        AnalyzedProgram::Mixed {
+                            v2: linked_v2,
+                            v3: outcome.ssa_modules.clone(),
+                        }
+                    };
+                    (prog, bag, outcome.v2_modules, outcome.ssa_modules, surfaces)
                 }
-                let prog = if linked_v2.is_none() && !outcome.ssa_modules.is_empty() {
-                    AnalyzedProgram::V3(outcome.ssa_modules.clone())
-                } else {
-                    AnalyzedProgram::Mixed {
-                        v2: linked_v2,
-                        v3: outcome.ssa_modules.clone(),
-                    }
-                };
-                (prog, bag, outcome.v2_modules, outcome.ssa_modules)
             } else {
                 if frontend.as_ssa_unit_compiler().is_none() {
                     let mut bag = DiagnosticBag::new(limits);
@@ -208,6 +231,7 @@ pub(crate) fn analyze_workspace_bag(
                         sources,
                         modules: Vec::new(),
                         ssa_modules: Vec::new(),
+                        abi_surfaces: Vec::new(),
                     };
                 }
                 let mut outcome = parallel::compile_modular_ssa_v3_parallel(
@@ -228,8 +252,45 @@ pub(crate) fn analyze_workspace_bag(
                     outcome.diagnostics,
                     Vec::new(),
                     outcome.modules,
+                    Vec::new(),
                 )
             }
+        }
+        CompilationMode::NativeBridge => {
+            let jobs = cache.jobs;
+            let (ssa_mods, bridge_outputs, mut bag) = if parallel::is_mixed_workspace(ws, profile) {
+                let outcome = parallel::compile_mixed_modular_parallel(
+                    registry, ws, profile, target, ssa_cfg, cache, jobs, limits, false,
+                );
+                (
+                    outcome.ssa_modules,
+                    outcome.bridge_outputs,
+                    outcome.diagnostics,
+                )
+            } else {
+                parallel::compile_native_bridge_group(
+                    frontend.as_ref(),
+                    ws,
+                    profile,
+                    ssa_cfg,
+                    limits,
+                )
+            };
+            let surfaces: Vec<_> = bridge_outputs
+                .iter()
+                .map(|b| b.abi_surface.clone())
+                .collect();
+            if !bag.has_errors() {
+                check_bridge_abi_contract(&ssa_mods, &surfaces, &mut bag);
+                if ws.stdlib && !ssa_mods.is_empty() {
+                    check_c_stdlib_decl_signatures(&ssa_mods, &mut bag);
+                }
+            }
+            let prog = AnalyzedProgram::Bridge {
+                ssa: ssa_mods.clone(),
+                bridges: bridge_outputs,
+            };
+            (prog, bag, Vec::new(), ssa_mods, surfaces)
         }
         CompilationMode::ModularV2 => {
             let jobs = cache.jobs;
@@ -256,6 +317,7 @@ pub(crate) fn analyze_workspace_bag(
                         sources,
                         modules: Vec::new(),
                         ssa_modules: Vec::new(),
+                        abi_surfaces: Vec::new(),
                     };
                 };
                 let outcome = parallel::compile_modular_v2_parallel(
@@ -298,7 +360,7 @@ pub(crate) fn analyze_workspace_bag(
             } else {
                 AnalyzedProgram::V2(linked_prog)
             };
-            (prog, bag, v2_modules, ssa_modules)
+            (prog, bag, v2_modules, ssa_modules, Vec::new())
         }
     };
 
@@ -320,6 +382,7 @@ pub(crate) fn analyze_workspace_bag(
         sources,
         modules,
         ssa_modules,
+        abi_surfaces,
     }
 }
 
@@ -672,6 +735,261 @@ fn check_c_stdlib_decl_signatures(ssa_modules: &[SsaModule<Verified>], bag: &mut
                     0,
                     format!("canonical ISO C11 signature for {:?}", func.name),
                 ));
+                bag.push_boxed(diag);
+            }
+        }
+    }
+}
+
+fn check_bridge_abi_contract(
+    ssa_modules: &[SsaModule<Verified>],
+    abi_surfaces: &[utiny_frontends::spi::BridgeAbiSurface],
+    bag: &mut DiagnosticBag,
+) {
+    use utiny_base::diagnostic::{RelatedSpan, SourceSpan};
+    use utiny_ir::ssa::{Linkage, SymbolRef, SymbolVisibility};
+
+    struct SigInfo<'a> {
+        module_id: &'a str,
+        params: Vec<String>,
+        ret: Option<String>,
+        source: Option<&'a SourceSpan>,
+    }
+
+    let normalize_ret = |ret: Option<&str>| -> Option<String> {
+        match ret.map(str::trim) {
+            None | Some("") | Some("void") => None,
+            Some(k) => Some(k.to_owned()),
+        }
+    };
+    let span_or_default = |span: Option<&SourceSpan>, fallback_file: &str| -> SourceSpan {
+        span.cloned().unwrap_or_else(|| SourceSpan {
+            file: fallback_file.to_owned(),
+            start: 0,
+            end: 0,
+        })
+    };
+
+    // Seed public definitions from verified SSA modules (functions and globals, excluding Hidden).
+    let mut public_defs: BTreeMap<&str, (&str, Option<&SourceSpan>)> = BTreeMap::new();
+    let mut ssa_func_defs: BTreeMap<&str, SigInfo<'_>> = BTreeMap::new();
+    for sm in ssa_modules {
+        let data = sm.data();
+        let tt = &data.types;
+        for (raw_id, func) in data.functions.iter() {
+            if func.is_declaration || !matches!(func.linkage, Linkage::External | Linkage::Weak) {
+                continue;
+            }
+            if data.symbol_visibility(SymbolRef::Func(utiny_ir::ssa::FuncId(raw_id)))
+                == SymbolVisibility::Hidden
+            {
+                continue;
+            }
+            let params: Vec<String> = func
+                .params
+                .iter()
+                .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
+                .collect();
+            let ret = normalize_ret(Some(
+                crate::abi_manifest::ssa_type_key(tt, func.ret_ty).as_str(),
+            ));
+            public_defs.insert(
+                func.name.as_str(),
+                (data.module_id.as_str(), func.span.as_ref()),
+            );
+            ssa_func_defs.insert(
+                func.name.as_str(),
+                SigInfo {
+                    module_id: data.module_id.as_str(),
+                    params,
+                    ret,
+                    source: func.span.as_ref(),
+                },
+            );
+        }
+        for (raw_id, global) in data.globals.iter() {
+            if matches!(global.init, utiny_ir::ssa::GlobalInit::Extern)
+                || !matches!(global.linkage, Linkage::External | Linkage::Weak)
+            {
+                continue;
+            }
+            if data.symbol_visibility(SymbolRef::Global(utiny_ir::ssa::GlobalId(raw_id)))
+                == SymbolVisibility::Hidden
+            {
+                continue;
+            }
+            public_defs.insert(
+                global.name.as_str(),
+                (data.module_id.as_str(), global.span.as_ref()),
+            );
+        }
+    }
+
+    // Validate BridgeAbiSurface public exports (skipping non-exported and hidden symbols).
+    let mut bridge_exports: BTreeMap<&str, SigInfo<'_>> = BTreeMap::new();
+    for surface in abi_surfaces {
+        for exp in &surface.exports {
+            if !exp.is_exported || exp.is_hidden {
+                continue;
+            }
+            let primary = span_or_default(exp.source.as_ref(), &surface.module_id);
+            if !utiny_abi::is_valid_c_symbol(&exp.symbol) {
+                bag.push_boxed(Diagnostic::user_source_with_span(
+                    "E-ABI-SYMBOL-INVALID",
+                    "link",
+                    format!(
+                        "exported symbol {:?} in module {:?} is not a valid C identifier (ABI-SYM-01)",
+                        exp.symbol, surface.module_id
+                    ),
+                    primary,
+                    "rename the public export to match [A-Za-z_][A-Za-z0-9_]{0,254}",
+                ));
+                continue;
+            }
+            if let Some(prefix) = utiny_abi::reserved_export_prefix(&exp.symbol) {
+                bag.push_boxed(Diagnostic::project_config(
+                    "E-ABI-SYMBOL-RESERVED",
+                    format!(
+                        "exported symbol {:?} in module {:?} uses reserved prefix {:?} (ABI-SYM-02)",
+                        exp.symbol, surface.module_id, prefix
+                    ),
+                    "rename the export or mark internal compiler helpers hidden",
+                ));
+                continue;
+            }
+            if let Some(&(prev_mod, prev_span)) = public_defs.get(exp.symbol.as_str()) {
+                let mut diag = Diagnostic::project_config(
+                    "E-ABI-SYMBOL-COLLISION",
+                    format!(
+                        "public export symbol {:?} is defined in both module {:?} and module {:?} (ABI-SYM-06)",
+                        exp.symbol, prev_mod, surface.module_id
+                    ),
+                    "ensure every default-visible C ABI export is defined exactly once",
+                );
+                diag.stage = "link".to_owned();
+                diag.primary = Some(Box::new(primary));
+                if let Some(src) = prev_span {
+                    diag.related.push(RelatedSpan::new(
+                        src.file.clone(),
+                        src.start,
+                        src.end,
+                        format!(
+                            "previous definition of {:?} in module {:?}",
+                            exp.symbol, prev_mod
+                        ),
+                    ));
+                }
+                bag.push_boxed(diag);
+                continue;
+            }
+            public_defs.insert(
+                exp.symbol.as_str(),
+                (surface.module_id.as_str(), exp.source.as_ref()),
+            );
+            bridge_exports.insert(
+                exp.symbol.as_str(),
+                SigInfo {
+                    module_id: surface.module_id.as_str(),
+                    params: exp.params.iter().map(|p| p.key.trim().to_owned()).collect(),
+                    ret: normalize_ret(exp.ret.as_ref().map(|r| r.key.as_str())),
+                    source: exp.source.as_ref(),
+                },
+            );
+        }
+    }
+
+    // Check SSA extern declarations against BridgeAbiSurface public exports.
+    for sm in ssa_modules {
+        let data = sm.data();
+        let tt = &data.types;
+        let fallback_file = data
+            .source_file
+            .as_deref()
+            .unwrap_or(data.module_id.as_str());
+        for (_, func) in data.functions.iter() {
+            if !func.is_declaration
+                || !matches!(func.linkage, Linkage::ExternDecl | Linkage::ExternWeak)
+            {
+                continue;
+            }
+            let Some(exp) = bridge_exports.get(func.name.as_str()) else {
+                continue;
+            };
+            let decl_params: Vec<String> = func
+                .params
+                .iter()
+                .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
+                .collect();
+            let decl_ret = normalize_ret(Some(
+                crate::abi_manifest::ssa_type_key(tt, func.ret_ty).as_str(),
+            ));
+            if decl_params != exp.params || decl_ret != exp.ret {
+                let mut diag = Diagnostic::user_source_with_span(
+                    "E-ABI-SIGNATURE-MISMATCH",
+                    "link",
+                    format!(
+                        "signature mismatch for external symbol {:?}: module {:?} declares ({}) -> {} but module {:?} exports ({}) -> {} (ABI-BOUND-01)",
+                        func.name,
+                        data.module_id,
+                        decl_params.join(", "),
+                        decl_ret.as_deref().unwrap_or("void"),
+                        exp.module_id,
+                        exp.params.join(", "),
+                        exp.ret.as_deref().unwrap_or("void"),
+                    ),
+                    span_or_default(func.span.as_ref(), fallback_file),
+                    "declare the shared ABI symbol with matching parameter count, types, and return type on both sides",
+                );
+                if let Some(src) = exp.source {
+                    diag.related.push(RelatedSpan::new(
+                        src.file.clone(),
+                        src.start,
+                        src.end,
+                        format!("export of {:?} declared here", func.name),
+                    ));
+                }
+                bag.push_boxed(diag);
+            }
+        }
+    }
+
+    // Check BridgeAbiSurface imports against BridgeAbiSurface exports and SSA public defs.
+    for surface in abi_surfaces {
+        for imp in &surface.imports {
+            let Some(def) = bridge_exports
+                .get(imp.symbol.as_str())
+                .or_else(|| ssa_func_defs.get(imp.symbol.as_str()))
+            else {
+                continue;
+            };
+            let imp_params: Vec<String> =
+                imp.params.iter().map(|p| p.key.trim().to_owned()).collect();
+            let imp_ret = normalize_ret(imp.ret.as_ref().map(|r| r.key.as_str()));
+            if imp_params != def.params || imp_ret != def.ret {
+                let mut diag = Diagnostic::user_source_with_span(
+                    "E-ABI-SIGNATURE-MISMATCH",
+                    "link",
+                    format!(
+                        "signature mismatch for external symbol {:?}: module {:?} imports ({}) -> {} but module {:?} exports ({}) -> {} (ABI-BOUND-01)",
+                        imp.symbol,
+                        surface.module_id,
+                        imp_params.join(", "),
+                        imp_ret.as_deref().unwrap_or("void"),
+                        def.module_id,
+                        def.params.join(", "),
+                        def.ret.as_deref().unwrap_or("void"),
+                    ),
+                    span_or_default(imp.source.as_ref(), &surface.module_id),
+                    "declare the shared ABI symbol with matching parameter count, types, and return type on both sides",
+                );
+                if let Some(src) = def.source {
+                    diag.related.push(RelatedSpan::new(
+                        src.file.clone(),
+                        src.start,
+                        src.end,
+                        format!("definition of {:?} exported here", imp.symbol),
+                    ));
+                }
                 bag.push_boxed(diag);
             }
         }

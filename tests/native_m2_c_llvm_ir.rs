@@ -128,6 +128,8 @@ fn native_build_run(
                     linker_override: opts.linker_override.clone(),
                     sysroot: opts.sysroot.clone(),
                     target_triple: opts.target_triple.clone(),
+                    llvm_link_override: None,
+                    opt_override: None,
                 },
                 Arc::new(utiny_backend_llvm::ProcessToolchainPort),
             )

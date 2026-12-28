@@ -100,6 +100,19 @@ pub(crate) fn compile_any_with_session_extern(
                 v3: linked_v3,
             }
         }
+        AnalyzedProgram::Bridge { ssa, bridges } => {
+            let linked_ssa = if ssa.is_empty() {
+                None
+            } else {
+                Some(link_ssa_units(profile, ssa, &snapshot_id, &sources)?)
+            };
+            CompiledProgram::Bridge {
+                snapshot_id,
+                target,
+                ssa: linked_ssa,
+                bridges,
+            }
+        }
     };
     Ok((verified, warnings, sources))
 }
@@ -124,6 +137,33 @@ fn link_ssa_units(
     })
 }
 
+pub(crate) struct AnalyzedSessionOutput {
+    pub(crate) snapshot_id: String,
+    pub(crate) program: AnalyzedProgram,
+    pub(crate) warnings: Vec<Diagnostic>,
+    pub(crate) sources: BTreeMap<String, String>,
+    pub(crate) modules: Vec<VerifiedModuleIrV2>,
+    pub(crate) ssa_modules: Vec<SsaModule<Verified>>,
+    pub(crate) abi_surfaces: Vec<utiny_frontends::spi::BridgeAbiSurface>,
+}
+
+pub(crate) fn analyze_any_with_session_full(
+    session: &Session,
+    input: &ProjectInput,
+    require_entry: bool,
+    cache: &mut CacheAccess<'_>,
+) -> Result<AnalyzedSessionOutput, Box<CompileFailure>> {
+    let ssa_cfg = SsaBuildConfig::default();
+    analyze_any_with_session_extern_full(
+        session,
+        input,
+        require_entry,
+        cache,
+        session.native_extern,
+        &ssa_cfg,
+    )
+}
+
 #[allow(clippy::type_complexity)]
 pub(crate) fn analyze_any_with_session(
     session: &Session,
@@ -141,15 +181,15 @@ pub(crate) fn analyze_any_with_session(
     ),
     Box<CompileFailure>,
 > {
-    let ssa_cfg = SsaBuildConfig::default();
-    analyze_any_with_session_extern(
-        session,
-        input,
-        require_entry,
-        cache,
-        session.native_extern,
-        &ssa_cfg,
-    )
+    let out = analyze_any_with_session_full(session, input, require_entry, cache)?;
+    Ok((
+        out.snapshot_id,
+        out.program,
+        out.warnings,
+        out.sources,
+        out.modules,
+        out.ssa_modules,
+    ))
 }
 
 #[allow(clippy::type_complexity)]
@@ -171,6 +211,32 @@ pub(crate) fn analyze_any_with_session_extern(
     ),
     Box<CompileFailure>,
 > {
+    let out = analyze_any_with_session_extern_full(
+        session,
+        input,
+        require_entry,
+        cache,
+        native_extern,
+        ssa_cfg,
+    )?;
+    Ok((
+        out.snapshot_id,
+        out.program,
+        out.warnings,
+        out.sources,
+        out.modules,
+        out.ssa_modules,
+    ))
+}
+
+pub(crate) fn analyze_any_with_session_extern_full(
+    session: &Session,
+    input: &ProjectInput,
+    require_entry: bool,
+    cache: &mut CacheAccess<'_>,
+    native_extern: bool,
+    ssa_cfg: &SsaBuildConfig,
+) -> Result<AnalyzedSessionOutput, Box<CompileFailure>> {
     let ws = input
         .capture_workspace_with_registry(session.registry())
         .map_err(|diagnostic| Box::new(CompileFailure::single(None, diagnostic)))?;
@@ -203,12 +269,13 @@ pub(crate) fn analyze_any_with_session_extern(
                 .then_some(outcome.finalized.truncation),
         }));
     }
-    Ok((
-        ws.snapshot.id,
-        outcome.program,
-        outcome.finalized.diagnostics,
-        outcome.sources,
-        outcome.modules,
-        outcome.ssa_modules,
-    ))
+    Ok(AnalyzedSessionOutput {
+        snapshot_id: ws.snapshot.id,
+        program: outcome.program,
+        warnings: outcome.finalized.diagnostics,
+        sources: outcome.sources,
+        modules: outcome.modules,
+        ssa_modules: outcome.ssa_modules,
+        abi_surfaces: outcome.abi_surfaces,
+    })
 }

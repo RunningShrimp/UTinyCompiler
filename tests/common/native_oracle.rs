@@ -362,6 +362,11 @@ pub fn run_compiled_program_native(
                 run_verified_ir_native(v2, entry, args, safety_checks)
             }
         }
+        CompiledProgram::Bridge { .. } => Err(Diagnostic::project_config(
+            "E-NATIVE-EMIT-UNSUPPORTED",
+            "CompiledProgram::Bridge runs via build_native_artifact rather than in-memory oracle",
+            "use Session::build_native_artifact for NativeBridge programs",
+        )),
     }
 }
 

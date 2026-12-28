@@ -26,6 +26,7 @@ pub enum CompilationMode {
     WholeProjectV2,
     ModularV2,
     ModularSsaV3,
+    NativeBridge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +249,96 @@ pub trait ProjectCompiler: Send + Sync {
     fn compile_project(&self, ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput;
 }
 
+/// Requested output form passed to an [`UpstreamBridge`] compiler.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeBuildKind {
+    #[default]
+    CheckOnly,
+    LlvmIr,
+    Object,
+    StaticLib,
+    SharedLib,
+    Executable,
+}
+
+/// Concrete narrow-waist artifact emitted by an [`UpstreamBridge`] frontend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeArtifact {
+    Llvm18Ir { module_id: String, ir_text: String },
+    ObjectFile { name: String, bytes: Vec<u8> },
+    StaticArchive { name: String, bytes: Vec<u8> },
+    LinkedBinary { bytes: Vec<u8> },
+}
+
+/// Canonical ABI type key and C header spelling reported across a bridge boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeAbiType {
+    pub key: String,
+    pub c_spelling: String,
+}
+
+/// Exported or imported function signature reported by an [`UpstreamBridge`] module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeAbiFunc {
+    pub symbol: String,
+    pub params: Vec<BridgeAbiType>,
+    pub ret: Option<BridgeAbiType>,
+    pub is_exported: bool,
+    pub is_hidden: bool,
+    pub source: Option<SourceSpan>,
+}
+
+/// Public ABI export/import surface of a single [`UpstreamBridge`] module.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeAbiSurface {
+    pub module_id: String,
+    pub language_profile: String,
+    pub exports: Vec<BridgeAbiFunc>,
+    pub imports: Vec<BridgeAbiFunc>,
+    pub has_entry_main: bool,
+}
+
+/// Compilation inputs handed to [`UpstreamBridge::compile_bridge`].
+pub struct BridgeCompileContext<'a> {
+    pub workspace: &'a WorkspaceSnapshot,
+    pub module: &'a ModuleSnapshot,
+    pub target_triple: &'a str,
+    pub sysroot: Option<&'a str>,
+    pub freestanding: bool,
+    pub opt_level: u8,
+    pub debug: bool,
+    pub pic: bool,
+    pub lto: bool,
+    pub build_kind: BridgeBuildKind,
+    pub link_dirs: &'a [String],
+    pub link_libs: &'a [String],
+    pub sanitizers: &'a [String],
+    pub snapshot_id: &'a str,
+    pub dep_interfaces: &'a BTreeMap<String, String>,
+    pub shared_state: Option<&'a (dyn Any + Send + Sync)>,
+    pub limits: DiagnosticLimits,
+}
+
+/// Output produced by [`UpstreamBridge::compile_bridge`].
+#[derive(Debug, Clone)]
+pub struct BridgeCompileOutput {
+    pub module_id: String,
+    pub source_digest: String,
+    pub interface_digest: String,
+    pub ssa_modules: Vec<SsaModule<Verified>>,
+    pub artifacts: Vec<BridgeArtifact>,
+    pub abi_surface: BridgeAbiSurface,
+    pub extra_link_libs: Vec<String>,
+    pub extra_link_args: Vec<String>,
+    pub diagnostics: DiagnosticBag,
+}
+
+/// Thin upstream toolchain bridge capability (`CompilationMode::NativeBridge`).
+pub trait UpstreamBridge: Send + Sync {
+    fn compile_bridge(&self, ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput;
+}
+
 /// Frontend-contributed diagnostic explanation rules and fix-it suggestions.
 pub trait DiagnosticCatalog: Send + Sync {
     fn explain_rules(&self) -> Vec<ExplainRule> {
@@ -277,6 +368,10 @@ pub trait LanguageFrontend: FrontendMetadata + WorkspaceDiscoverer + DiagnosticC
     }
 
     fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
+        None
+    }
+
+    fn as_upstream_bridge(&self) -> Option<&dyn UpstreamBridge> {
         None
     }
 

@@ -334,12 +334,23 @@
 
 ---
 
-### Track 3B：薄上游桥接前端（复用同一狭腰，验收通过即按 C11 退役旧残缺玩具前端）
+### Track 3B：Scheme Alpha 三层正交狭腰 + 双轨 Rust（2026-12-28 用户签核，验收通过即按 C11 退役旧残缺 IR v2 玩具前端）
 
-- **Task 3B.1（Rust / `rustc`）**：新建 `crates/rustc_codegen_utiny`（实现 `rustc_codegen_ssa::CodegenBackend`，将 `rustc` MIR 降级至 `utiny-ir` v3）。依次验收：`core` → `anyhow`/`serde` → `pydantic-core` → `rustc` stage2 自举。**达标后删除旧残缺 `utiny-frontend-rust`（`-31K` 级别负债）**。
-- **Task 3B.2（Go / `cmd/compile`）**：新建 `crates/utiny-bridge-go`（消费官方 `go/types` + `go/ssa` 或 `gofrontend` 降级至 `utiny-ir` v3，对接真实 Go runtime：真 GC + M:N 抢占调度 + `.s` 汇编）。验收真实 Go stdlib 与 `cmd/compile`。**达标后删除旧残缺 `utiny-frontend-go` 与 `rt_go.c`**。
-- **Task 3B.3（C++20/23）**：新建 `crates/utiny-bridge-clang`（消费 Clang AST / ClangIR → `utiny-ir` v3）。验收真实 `libstdc++`/`libc++` + `nlohmann/json` + `fmt`。**达标后删除旧残缺 `utiny-frontend-cpp`**。
-- **Task 3B.4（Python / `FastAPI`）**：新建 `crates/utiny-bridge-python`（CPython C-API ABI 兼容层 + 强类型热路径模块 AOT 编译为 `.so` 原生扩展）。宿主机 CPython 运行完整 `FastAPI` + `Starlette` + `Pydantic v2`（含 3B.1 编译的 `pydantic-core`）+ `Uvicorn` 端到端 HTTP 差分通过。**达标后删除旧残缺 `utiny-frontend-python`、`py_core_rt.py` 与 `rt_poly.c`**。
+- **Tier 1（SSA IR 狭腰）**：
+  - C11/C23/GNU11（Track 3A 已完结）直通 `SsaModule<Verified>`。
+  - Python 强类型热路径 AOT（`utiny-bridge-python`）：Python AST → `SsaModule<Verified>` → `.cpython-312-*.so`，对接宿主 CPython 运行真实 `FastAPI` / `Starlette` / `Pydantic v2` / `Uvicorn`。
+  - 独立 nightly 插件 `plugins/rustc_codegen_utiny`（实现 `rustc_codegen_ssa::CodegenBackend`，将 MIR 降级至 `SsaModule<Verified>` → `utiny-backend-llvm`；分阶段验收 `no_std` → `core` → `serde`；置于根 workspace `members` 之外以保持主 workspace 稳定工具链 Rust 1.85）。
+- **Tier 2（LLVM-18 Bitcode / 跨语言 LTO 狭腰）**：
+  - `utiny-backend-llvm` 支持 `--lto`（`llvm-link` + `opt`），打通 C（SSA v3）↔ C++20（`clang++ 18.1.3`）↔ Python-AOT（SSA v3）跨语言内联、常量折叠与死代码消除。
+- **Tier 3（统一增量图 + 强 ABI 狭腰）**：
+  - `utiny-db` + `utiny.abi.v1` 跨语言签名/符号/可见性校验 + `utiny_abi.h` + `rustc` 级结构化诊断映射，经 `utiny-bridge-{rust,python,cpp,go}`（`CompilationMode::NativeBridge` + `UpstreamBridge`）统一接入。
+- **里程碑与退役顺序（退役全部 66 个旧 IR v2 前端文件 / ~128K LOC）**：
+  - **3B.0（当前）**：桥接 SPI（`CompilationMode::NativeBridge` / `UpstreamBridge`）、跨语言 `--lto`、对象/静态库狭腰链接（`LinkInput`）、跨边界 ABI 契约校验。
+  - **3B.1（Rust）**：`utiny-bridge-rust`（stable `rustc`）+ `plugins/rustc_codegen_utiny`（nightly MIR → SSA v3 双轨）。
+  - **3B.4（Python）**：`utiny-bridge-python`（强类型热路径 AOT + CPython C-API `.so` + 真实 `FastAPI`/`Starlette`/`Pydantic v2`/`Uvicorn`）。
+  - **3B.3（C++）**：`utiny-bridge-cpp`（`clang++ 18.1.3` LLVM-18 IR 桥接 + LTO，验收 `libstdc++`/`nlohmann/json`/`fmt`）。
+  - **3B.2（Go）**：`utiny-bridge-go`（官方 `go` 工具链 / `go/types` + cgo 归档桥接，对接真实 Go runtime）。
+  - **3B.5（退役收尾）**：按 C11 集中退役旧残缺 IR v2 前端、虚假 stdlib 与 `utiny-backend` 遗留路径。
 
 ---
 

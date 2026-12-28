@@ -26,7 +26,7 @@ pub(crate) const USAGE: &str = "Usage:
               [--std STD] [--target native] [--target-triple TRIPLE]
               [--backend llvm-ir] [--emit exe|obj|staticlib|cdylib|llvm-ir]
               [--opt-level 0|1|2|3] [--debug|-g] [--safety-checks on|off]
-              [--sanitize address,undefined,thread]
+              [--sanitize address,undefined,thread] [--lto]
               [--cc PATH] [--linker PATH] [--sysroot PATH] [-L DIR]... [-l LIB]...
               [--full] [--jobs N] [--cache-dir PATH] [--cache-max-bytes N]
               [--error-format short|human|json|json-compact] [--max-errors N] [--deny-warnings]
@@ -44,8 +44,9 @@ build defaults to --target native --emit exe; --target-triple picks a
 utiny.abi.v1 triple (aarch64-apple-darwin, wasm32-unknown-unknown,
 x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu), --backend selects
 llvm-ir (default), --std overrides the language standard, --sysroot forwards
---sysroot=<path> to the host driver, and --sanitize forwards address, undefined,
-or thread to clang.";
+--sysroot=<path> to the host driver, --sanitize forwards address, undefined,
+or thread to clang, and --lto enables cross-language LLVM 18 IR link-time
+optimization.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -206,6 +207,10 @@ pub(crate) struct BuildArgs {
     /// Sanitizers (address,undefined,thread).
     #[arg(long = "sanitize", value_name = "LIST", action = ArgAction::Append)]
     pub(crate) sanitize: Vec<String>,
+
+    /// Enable cross-language LLVM 18 IR link-time optimization (`llvm-link` + `opt`).
+    #[arg(long = "lto")]
+    pub(crate) lto: bool,
 
     /// Native compiler path.
     #[arg(long = "cc", value_name = "PATH")]

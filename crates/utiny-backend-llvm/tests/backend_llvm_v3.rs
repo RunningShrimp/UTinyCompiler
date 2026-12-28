@@ -72,6 +72,8 @@ fn host_toolchain(triple: &str) -> HostToolchain {
             linker_override: None,
             sysroot: None,
             target_triple: Some(triple.to_owned()),
+            llvm_link_override: None,
+            opt_override: None,
         },
         Arc::new(ProcessToolchainPort),
     )
@@ -5169,4 +5171,448 @@ fn test_v2_3a4_28_no_llvm18_zext_sext_constexpr_and_asm_imm_only() {
     let tc = host_toolchain(X86_64);
     tc.compile_ir_to_object(ir, &CompileObjectOpts::default())
         .expect("compile constexpr_b28 obj via clang");
+}
+
+// TEST-V2-LTO-01: cross-language LLVM 18 IR link + opt -O2 inlining, constant folding, and native exec.
+#[test]
+fn test_v2_lto_01_cross_language_llvm18_inlining_and_exec() {
+    use utiny_backend_llvm::toolchain::LinkInput;
+
+    let mut b = SsaModuleBuilder::new("c_mul_mod", X86_64);
+    let mut f = b.begin_function(
+        "utiny_c_mul",
+        Linkage::External,
+        CallingConv::C,
+        vec![("a", SsaTypeTable::I32), ("b", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let a = f.param_value(0);
+    let bb_arg = f.param_value(1);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    let prod = f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Mul,
+            lhs: a,
+            rhs: bb_arg,
+        },
+    );
+    f.terminate(entry, Term::Ret(Some(prod)));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("verify c_mul_mod");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit c_mul_mod LLVM IR");
+    let ext_ir = format!(
+        "target triple = \"{X86_64}\"\n\
+         declare i32 @utiny_c_mul(i32, i32)\n\
+         define i32 @main() {{\n\
+         entry:\n\
+           %r = call i32 @utiny_c_mul(i32 6, i32 7)\n\
+           ret i32 %r\n\
+         }}\n"
+    );
+
+    let tc = host_toolchain(X86_64);
+    let opt_ir = tc
+        .link_and_optimize_llvm_ir(&[emitted.llvm_ir.as_str(), ext_ir.as_str()], 2)
+        .expect("link and optimize cross-language LLVM IR");
+    let main_body = opt_ir
+        .split("@main(")
+        .nth(1)
+        .expect("optimized IR must define @main")
+        .split('}')
+        .next()
+        .expect("@main must close");
+    assert!(
+        !main_body.contains("call i32 @utiny_c_mul"),
+        "expected cross-language inlining to remove call inside @main:\n{opt_ir}"
+    );
+    assert!(
+        main_body.contains("ret i32 42"),
+        "expected constant folding to ret i32 42 inside @main:\n{opt_ir}"
+    );
+
+    let obj = tc
+        .compile_ir_to_object(
+            &opt_ir,
+            &CompileObjectOpts {
+                opt_level: 2,
+                ..CompileObjectOpts::default()
+            },
+        )
+        .expect("compile optimized LTO IR to object");
+    let tmp = TempDir::new("lto-01");
+    let exe = tmp.path("lto_exec");
+    tc.link_executable_inputs(
+        &[LinkInput::Object {
+            name: "merged.o".to_owned(),
+            bytes: obj,
+        }],
+        &exe,
+        &LinkOpts::default(),
+    )
+    .expect("link LTO executable");
+    let status = Command::new(&exe).status().expect("run LTO executable");
+    assert_eq!(status.code(), Some(42));
+}
+
+// TEST-V2-LTO-02: mock ToolchainPort verifies llvm-link/opt discovery, skipping rules, and error propagation.
+#[test]
+fn test_v2_lto_02_mock_port_discovers_and_invokes_llvm_link_and_opt() {
+    #[derive(Clone)]
+    struct LtoMockPort {
+        cmds: Arc<Mutex<Vec<ToolchainCmd>>>,
+        fail_program: Option<String>,
+    }
+
+    impl ToolchainPort for LtoMockPort {
+        fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput> {
+            self.cmds.lock().expect("lock cmds").push(cmd.clone());
+            if let Some(fail) = &self.fail_program {
+                if cmd.program.to_string_lossy().contains(fail) {
+                    return Ok(ToolchainOutput {
+                        exit_code: 7,
+                        stdout: Vec::new(),
+                        stderr: b"mock lto failure".to_vec(),
+                    });
+                }
+            }
+            let out = if cmd.program.to_string_lossy().contains("llvm-link") {
+                b"; linked-ir\n".to_vec()
+            } else {
+                b"; opted-ir\n".to_vec()
+            };
+            Ok(ToolchainOutput {
+                exit_code: 0,
+                stdout: out,
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    let make_tc = |port: LtoMockPort| {
+        HostToolchain::new(
+            PathBuf::from("/fake/clang-18"),
+            PathBuf::from("/fake/clang-18"),
+            true,
+            true,
+            "clang version 18.1.3".to_owned(),
+            TargetSpec::from_triple(X86_64).unwrap(),
+            None,
+            Arc::new(port),
+        )
+        .with_lto_tools(
+            Some(PathBuf::from("/fake/llvm-link-18")),
+            Some(PathBuf::from("/fake/opt-18")),
+        )
+    };
+
+    // Empty slice rejected.
+    let cmds = Arc::new(Mutex::new(Vec::new()));
+    let tc = make_tc(LtoMockPort {
+        cmds: cmds.clone(),
+        fail_program: None,
+    });
+    let empty_err = tc
+        .link_and_optimize_llvm_ir(&[], 2)
+        .expect_err("empty slice must fail");
+    assert_eq!(empty_err.code, "E-NATIVE-TOOLCHAIN-FAILED");
+    assert!(cmds.lock().unwrap().is_empty());
+
+    // Single module + opt_level == 0 skips both llvm-link and opt.
+    let passthrough = tc
+        .link_and_optimize_llvm_ir(&["define i32 @f() { ret i32 1 }"], 0)
+        .expect("single opt0 passthrough");
+    assert_eq!(passthrough, "define i32 @f() { ret i32 1 }");
+    assert!(cmds.lock().unwrap().is_empty());
+
+    // Single module + opt_level == 2 skips llvm-link and runs opt only.
+    let opted_only = tc
+        .link_and_optimize_llvm_ir(&["define i32 @f() { ret i32 1 }"], 2)
+        .expect("single opt2");
+    assert_eq!(opted_only, "; opted-ir\n");
+    {
+        let log = cmds.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].program, PathBuf::from("/fake/opt-18"));
+        assert_eq!(
+            log[0].args,
+            vec!["-S", "-O2", "-", "-o", "-"]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            log[0].stdin.as_deref(),
+            Some(b"define i32 @f() { ret i32 1 }".as_slice())
+        );
+    }
+
+    // Two modules + opt_level == 0 runs llvm-link only.
+    cmds.lock().unwrap().clear();
+    let linked_only = tc
+        .link_and_optimize_llvm_ir(&["; mod0\n", "; mod1\n"], 0)
+        .expect("two mods opt0");
+    assert_eq!(linked_only, "; linked-ir\n");
+    {
+        let log = cmds.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].program, PathBuf::from("/fake/llvm-link-18"));
+        assert_eq!(log[0].args.first().and_then(|s| s.to_str()), Some("-S"));
+        assert_eq!(log[0].args.len(), 5);
+        assert_eq!(log[0].args[3].to_str(), Some("-o"));
+        assert_eq!(log[0].args[4].to_str(), Some("-"));
+    }
+
+    // Two modules + opt_level == 3 runs llvm-link then opt -O3.
+    cmds.lock().unwrap().clear();
+    let both = tc
+        .link_and_optimize_llvm_ir(&["; mod0\n", "; mod1\n"], 3)
+        .expect("two mods opt3");
+    assert_eq!(both, "; opted-ir\n");
+    {
+        let log = cmds.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].program, PathBuf::from("/fake/llvm-link-18"));
+        assert_eq!(log[1].program, PathBuf::from("/fake/opt-18"));
+        assert_eq!(log[1].args[1].to_str(), Some("-O3"));
+        assert_eq!(log[1].stdin.as_deref(), Some(b"; linked-ir\n".as_slice()));
+    }
+
+    // Non-zero exit from llvm-link and opt propagates as E-NATIVE-TOOLCHAIN-FAILED.
+    let fail_link_tc = make_tc(LtoMockPort {
+        cmds: Arc::new(Mutex::new(Vec::new())),
+        fail_program: Some("llvm-link".to_owned()),
+    });
+    let err = fail_link_tc
+        .link_and_optimize_llvm_ir(&["; a\n", "; b\n"], 2)
+        .expect_err("llvm-link failure must propagate");
+    assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-FAILED");
+
+    let fail_opt_tc = make_tc(LtoMockPort {
+        cmds: Arc::new(Mutex::new(Vec::new())),
+        fail_program: Some("opt-18".to_owned()),
+    });
+    let err = fail_opt_tc
+        .link_and_optimize_llvm_ir(&["; a\n"], 2)
+        .expect_err("opt failure must propagate");
+    assert_eq!(err.code, "E-NATIVE-TOOLCHAIN-FAILED");
+}
+
+// TEST-V2-LINK-INPUT-01: links objects before archives, sanitizes traversal names, and supports shared link.
+#[test]
+fn test_v2_link_input_01_links_object_and_static_archive_in_order() {
+    use utiny_backend_llvm::toolchain::LinkInput;
+
+    // Build lib_add(i32, i32) -> i32 archive.
+    let mut lb = SsaModuleBuilder::new("libmath_mod", X86_64);
+    let mut lf = lb.begin_function(
+        "lib_add",
+        Linkage::External,
+        CallingConv::C,
+        vec![("a", SsaTypeTable::I32), ("b", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let la = lf.param_value(0);
+    let lbb = lf.param_value(1);
+    let le = lf.new_block("entry");
+    lf.set_entry(le);
+    let lsum = lf.emit(
+        le,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: la,
+            rhs: lbb,
+        },
+    );
+    lf.terminate(le, Term::Ret(Some(lsum)));
+    lb.finish_function(lf);
+    let lib_mod = verify_ssa(lb.finish()).expect("verify libmath");
+    let lib_ir = LlvmSsaEmitter
+        .emit(&lib_mod, &EmitOpts::default())
+        .expect("emit libmath IR")
+        .llvm_ir;
+
+    // Build main() calling lib_add(19, 23).
+    let mut mb = SsaModuleBuilder::new("main_mod", X86_64);
+    let add_decl = mb.declare_function(
+        "lib_add",
+        CallingConv::C,
+        vec![SsaTypeTable::I32, SsaTypeTable::I32],
+        SsaTypeTable::I32,
+        false,
+    );
+    let mut mf = mb.begin_function(
+        "main",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let me = mf.new_block("entry");
+    mf.set_entry(me);
+    let c19 = mf.emit(
+        me,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 19,
+        },
+    );
+    let c23 = mf.emit(
+        me,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 23,
+        },
+    );
+    let res = mf.emit(
+        me,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Call {
+            callee: add_decl,
+            args: vec![c19, c23],
+        },
+    );
+    mf.terminate(me, Term::Ret(Some(res)));
+    mb.finish_function(mf);
+    let main_mod = verify_ssa(mb.finish()).expect("verify main");
+    let main_ir = LlvmSsaEmitter
+        .emit(&main_mod, &EmitOpts::default())
+        .expect("emit main IR")
+        .llvm_ir;
+
+    let tc = host_toolchain(X86_64);
+    let pic_opts = CompileObjectOpts {
+        pic: true,
+        ..CompileObjectOpts::default()
+    };
+    let lib_obj = tc
+        .compile_ir_to_object(&lib_ir, &pic_opts)
+        .expect("compile libmath.o");
+    let main_obj = tc
+        .compile_ir_to_object(&main_ir, &pic_opts)
+        .expect("compile main.o");
+    let archive_bytes = build_static_archive(
+        &[ArchiveMemberInput {
+            name: "libmath.o",
+            bytes: &lib_obj,
+        }],
+        Some(tc.target()),
+    )
+    .expect("build libmath.a");
+
+    let tmp = TempDir::new("link-input-01");
+    let exe = tmp.path("app");
+    // Deliberately pass Archive BEFORE Object with path-traversal names.
+    tc.link_executable_inputs(
+        &[
+            LinkInput::Archive {
+                name: "../evil/libmath.a".to_owned(),
+                bytes: archive_bytes.clone(),
+            },
+            LinkInput::Object {
+                name: "../evil/main.o".to_owned(),
+                bytes: main_obj.clone(),
+            },
+        ],
+        &exe,
+        &LinkOpts::default(),
+    )
+    .expect("link executable with archive before object");
+    let status = Command::new(&exe).status().expect("run linked executable");
+    assert_eq!(status.code(), Some(42));
+
+    // Shared library link with LinkInput + extra_args.
+    let so = tmp.path("libapp.so");
+    tc.link_shared_inputs(
+        &[
+            LinkInput::Archive {
+                name: "../evil/libmath.a".to_owned(),
+                bytes: archive_bytes.clone(),
+            },
+            LinkInput::Object {
+                name: "../evil/main.o".to_owned(),
+                bytes: main_obj.clone(),
+            },
+        ],
+        &so,
+        &LinkOpts {
+            extra_args: vec!["-Wl,--as-needed".to_owned()],
+            ..LinkOpts::default()
+        },
+    )
+    .expect("link shared library with LinkInput");
+    assert!(so.is_file());
+
+    // Verify with mock port that objects precede archives, traversal segments are stripped,
+    // and multiple Linux archives are wrapped in --start-group / --end-group.
+    let port = RecordingPort::default();
+    let mock_tc = HostToolchain::new(
+        PathBuf::from("/fake/clang"),
+        PathBuf::from("/fake/clang"),
+        true,
+        true,
+        "clang version 18".to_owned(),
+        TargetSpec::from_triple(X86_64).unwrap(),
+        None,
+        Arc::new(port.clone()),
+    );
+    let mock_out = tmp.path("mock_bin");
+    mock_tc
+        .link_executable_inputs(
+            &[
+                LinkInput::Archive {
+                    name: "../evil/a.a".to_owned(),
+                    bytes: b"arch1".to_vec(),
+                },
+                LinkInput::Archive {
+                    name: "../../b.a".to_owned(),
+                    bytes: b"arch2".to_vec(),
+                },
+                LinkInput::Object {
+                    name: "../evil/main.o".to_owned(),
+                    bytes: b"obj1".to_vec(),
+                },
+            ],
+            &mock_out,
+            &LinkOpts {
+                extra_args: vec!["-Wl,--gc-sections".to_owned()],
+                ..LinkOpts::default()
+            },
+        )
+        .expect("mock link_executable_inputs");
+    let cmds = port.cmds.lock().unwrap();
+    let args: Vec<String> = cmds[0]
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    let obj_idx = args
+        .iter()
+        .position(|a| a.ends_with("_main.o"))
+        .expect("staged main.o arg");
+    let start_grp = args
+        .iter()
+        .position(|a| a == "-Wl,--start-group")
+        .expect("--start-group");
+    let end_grp = args
+        .iter()
+        .position(|a| a == "-Wl,--end-group")
+        .expect("--end-group");
+    assert!(obj_idx < start_grp && start_grp < end_grp, "args: {args:?}");
+    assert!(
+        args.iter().all(|a| !a.contains("..")),
+        "traversal segment leaked into args: {args:?}"
+    );
+    assert!(args.iter().any(|a| a == "-Wl,--gc-sections"));
 }

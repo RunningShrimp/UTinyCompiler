@@ -283,8 +283,10 @@ pub fn struct_c_names(tt: &SsaTypeTable) -> BTreeMap<TypeId, String> {
     out
 }
 
-/// Renders a deterministic C11/C++ header for all exported definitions in `module`.
-pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<String> {
+/// Builds the deterministic C ABI header manifest for all exported definitions in `module`.
+pub fn emit_ssa_c_header_manifest(
+    module: &SsaModule<Verified>,
+) -> DiagnosticResult<AbiHeaderManifest> {
     let tt = module.types();
     let names = struct_c_names(tt);
     let mut exported: Vec<&SsaFunction> = module
@@ -349,15 +351,19 @@ pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<Strin
         });
     }
 
-    let manifest = AbiHeaderManifest {
+    Ok(AbiHeaderManifest {
         include_guard: "UTINY_ABI_H".to_owned(),
         abi_id: ABI_ID.to_owned(),
         abi_version: ABI_VERSION.to_owned(),
         target_triple: module.target_triple().to_owned(),
         types: emitted_types,
         functions,
-    };
-    Ok(emit_c_header(&manifest))
+    })
+}
+
+/// Renders a deterministic C11/C++ header for all exported definitions in `module`.
+pub fn emit_ssa_c_header(module: &SsaModule<Verified>) -> DiagnosticResult<String> {
+    Ok(emit_c_header(&emit_ssa_c_header_manifest(module)?))
 }
 
 fn collect_header_type(

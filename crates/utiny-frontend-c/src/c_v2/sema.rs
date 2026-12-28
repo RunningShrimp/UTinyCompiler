@@ -3577,12 +3577,22 @@ impl<'a> Sema<'a> {
                         warned_unreachable = true;
                     }
                     match item {
-                        BlockItem::Decl(d) => self.check_declaration(d, false),
+                        BlockItem::Decl(d) => {
+                            if terminated {
+                                self.with_unevaluated(|sema| sema.check_declaration(d, false));
+                            } else {
+                                self.check_declaration(d, false);
+                            }
+                        }
                         BlockItem::StaticAssert(sa) => self.check_static_assert(sa),
                         BlockItem::LocalLabels(..) => {}
                         BlockItem::Stmt(s) => {
                             self.entering_after_terminated = is_label && was_terminated;
-                            self.check_stmt(s, true);
+                            if terminated && !stmt_has_label_or_case(s) {
+                                self.with_unevaluated(|sema| sema.check_stmt(s, true));
+                            } else {
+                                self.check_stmt(s, true);
+                            }
                             self.entering_after_terminated = false;
                             if self.stmt_definitely_exits(s)
                                 || matches!(s, Stmt::Break(_) | Stmt::Continue(_) | Stmt::Goto(..))
@@ -4310,31 +4320,68 @@ impl<'a> Sema<'a> {
                 else_expr,
             } => {
                 let _ = self.check_expr_decayed(cond);
+                let const_cond = self.eval_const_bool(cond);
                 let mut then_non_null = BTreeSet::new();
                 let mut else_non_null = BTreeSet::new();
                 self.non_null_syms_for_branch(cond, true, &mut then_non_null);
                 self.non_null_syms_for_branch(cond, false, &mut else_non_null);
                 let before_null = self.null_ptr_locals.clone();
-                for s in &then_non_null {
-                    self.null_ptr_locals.remove(s);
-                }
-                let lt = match then_expr {
-                    Some(t) => self.check_expr_decayed(t),
+                let (lt, rt, final_null) = match const_cond {
+                    Some(true) => {
+                        for s in &then_non_null {
+                            self.null_ptr_locals.remove(s);
+                        }
+                        let lt = match then_expr {
+                            Some(t) => self.check_expr_decayed(t),
+                            None => {
+                                let ct = self.expr_type_or_check(cond);
+                                self.types.decay(ct)
+                            }
+                        };
+                        let after_then_null = self.null_ptr_locals.clone();
+                        let rt = self.with_unevaluated(|s| s.check_expr_decayed(else_expr));
+                        (lt, rt, after_then_null)
+                    }
+                    Some(false) => {
+                        let lt = match then_expr {
+                            Some(t) => self.with_unevaluated(|s| s.check_expr_decayed(t)),
+                            None => {
+                                let ct = self.expr_type_or_check(cond);
+                                self.types.decay(ct)
+                            }
+                        };
+                        self.null_ptr_locals = before_null;
+                        for s in &else_non_null {
+                            self.null_ptr_locals.remove(s);
+                        }
+                        let rt = self.check_expr_decayed(else_expr);
+                        (lt, rt, self.null_ptr_locals.clone())
+                    }
                     None => {
-                        let ct = self.expr_type_or_check(cond);
-                        self.types.decay(ct)
+                        for s in &then_non_null {
+                            self.null_ptr_locals.remove(s);
+                        }
+                        let lt = match then_expr {
+                            Some(t) => self.check_expr_decayed(t),
+                            None => {
+                                let ct = self.expr_type_or_check(cond);
+                                self.types.decay(ct)
+                            }
+                        };
+                        let after_then_null = self.null_ptr_locals.clone();
+                        self.null_ptr_locals = before_null;
+                        for s in &else_non_null {
+                            self.null_ptr_locals.remove(s);
+                        }
+                        let rt = self.check_expr_decayed(else_expr);
+                        let merged = after_then_null
+                            .intersection(&self.null_ptr_locals)
+                            .copied()
+                            .collect();
+                        (lt, rt, merged)
                     }
                 };
-                let after_then_null = self.null_ptr_locals.clone();
-                self.null_ptr_locals = before_null;
-                for s in &else_non_null {
-                    self.null_ptr_locals.remove(s);
-                }
-                let rt = self.check_expr_decayed(else_expr);
-                self.null_ptr_locals = after_then_null
-                    .intersection(&self.null_ptr_locals)
-                    .copied()
-                    .collect();
+                self.null_ptr_locals = final_null;
                 let then_is_npc = then_expr
                     .as_deref()
                     .is_some_and(|t| self.is_null_ptr_const(t));
@@ -4360,70 +4407,7 @@ impl<'a> Sema<'a> {
                 let raw_bt = self.check_expr_raw(base);
                 let bt = self.types.decay(raw_bt);
                 let it = self.check_expr_decayed(idx);
-                if let CTypeKind::Array {
-                    len: Some(arr_len), ..
-                } = self.types.get(raw_bt).kind
-                {
-                    if let Some(cv) = self.eval_const_expr_quiet(idx) {
-                        if let Some(iv) = cv.as_i128() {
-                            if iv < 0 || (iv as u128) >= u128::from(arr_len) {
-                                let mut exempt = false;
-                                if self.config.standard.is_gnu() && iv >= 0 {
-                                    let mut b = base.as_ref();
-                                    while let ExprKind::Paren(inner) = &b.kind {
-                                        b = inner;
-                                    }
-                                    let member_info = match &b.kind {
-                                        ExprKind::Member(rec_expr, field) => self
-                                            .expr_types
-                                            .get(rec_expr.expr_id)
-                                            .copied()
-                                            .map(|t| (self.types.unqual(t), field.as_str())),
-                                        ExprKind::PtrMember(rec_expr, field) => {
-                                            self.expr_types.get(rec_expr.expr_id).copied().and_then(
-                                                |t| {
-                                                    let pty = self.types.decay(t);
-                                                    match self.types.get(pty).kind {
-                                                        CTypeKind::Ptr(pointee) => Some((
-                                                            self.types.unqual(pointee),
-                                                            field.as_str(),
-                                                        )),
-                                                        _ => None,
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        _ => None,
-                                    };
-                                    if let Some((rty, field)) = member_info {
-                                        if let CTypeKind::Record(rid) = self.types.get(rty).kind {
-                                            let rec = self.types.record(rid);
-                                            exempt = match rec.kind {
-                                                RecordKind::Union => true,
-                                                RecordKind::Struct => {
-                                                    arr_len <= 1
-                                                        && rec.fields.last().is_some_and(|lf| {
-                                                            lf.name.as_deref() == Some(field)
-                                                        })
-                                                }
-                                            };
-                                        }
-                                    }
-                                }
-                                if self.unevaluated_depth == 0 && !exempt {
-                                    self.diags.push_boxed(type_error(
-                                        "E-CHECK-ARRAY-BOUNDS",
-                                        format!(
-                                            "array index {iv} is out of bounds for array of length {arr_len}"
-                                        ),
-                                        idx.span.clone(),
-                                        format!("use an index in range `0..{}`", arr_len.saturating_sub(1)),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
+                self.check_array_index_bounds(base, raw_bt, idx);
                 if let CTypeKind::Ptr(elem) = self.types.get(bt).kind {
                     elem
                 } else if let CTypeKind::Ptr(elem) = self.types.get(it).kind {
@@ -4862,6 +4846,162 @@ impl<'a> Sema<'a> {
         }
     }
 
+    fn check_array_index_bounds(&mut self, base: &Expr, raw_bt: TypeId, idx: &Expr) {
+        if let CTypeKind::Array {
+            len: Some(arr_len), ..
+        } = self.types.get(raw_bt).kind
+            && let Some(cv) = self.eval_const_expr_quiet(idx)
+            && let Some(iv) = cv.as_i128()
+            && (iv < 0 || (iv as u128) >= u128::from(arr_len))
+        {
+            let mut exempt = false;
+            if self.config.standard.is_gnu() && iv >= 0 {
+                let mut b = base;
+                while let ExprKind::Paren(inner) = &b.kind {
+                    b = inner;
+                }
+                let member_info = match &b.kind {
+                    ExprKind::Member(rec_expr, field) => self
+                        .expr_types
+                        .get(rec_expr.expr_id)
+                        .copied()
+                        .map(|t| (self.types.unqual(t), field.as_str())),
+                    ExprKind::PtrMember(rec_expr, field) => self
+                        .expr_types
+                        .get(rec_expr.expr_id)
+                        .copied()
+                        .and_then(|t| {
+                            let pty = self.types.decay(t);
+                            match self.types.get(pty).kind {
+                                CTypeKind::Ptr(pointee) => {
+                                    Some((self.types.unqual(pointee), field.as_str()))
+                                }
+                                _ => None,
+                            }
+                        }),
+                    _ => None,
+                };
+                if let Some((rty, field)) = member_info
+                    && let CTypeKind::Record(rid) = self.types.get(rty).kind
+                {
+                    let rec = self.types.record(rid);
+                    exempt = match rec.kind {
+                        RecordKind::Union => true,
+                        RecordKind::Struct => {
+                            arr_len <= 1
+                                && rec
+                                    .fields
+                                    .last()
+                                    .is_some_and(|lf| lf.name.as_deref() == Some(field))
+                        }
+                    };
+                }
+            }
+            if self.unevaluated_depth == 0 && !exempt {
+                self.diags.push_boxed(type_error(
+                    "E-CHECK-ARRAY-BOUNDS",
+                    format!("array index {iv} is out of bounds for array of length {arr_len}"),
+                    idx.span.clone(),
+                    format!("use an index in range `0..{}`", arr_len.saturating_sub(1)),
+                ));
+            }
+        }
+    }
+
+    fn peek_lvalue_type_readonly(&self, expr: &Expr) -> Option<TypeId> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.peek_lvalue_type_readonly(inner),
+            ExprKind::Ident(name) => self
+                .sym_scopes
+                .lookup(name)
+                .map(|&sid| self.symbols[sid.0 as usize].ty),
+            ExprKind::Member(base, field) => {
+                let bt = self.peek_lvalue_type_readonly(base)?;
+                if let CTypeKind::Record(rid) = self.types.get(bt).kind {
+                    self.types.lookup_field(rid, field).map(|f| f.ty)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Index(base, _) => {
+                let bt = self.peek_lvalue_type_readonly(base)?;
+                match self.types.get(bt).kind {
+                    CTypeKind::Array { elem, .. } => Some(elem),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn check_addr_of_lvalue(&mut self, expr: &Expr) -> TypeId {
+        match &expr.kind {
+            ExprKind::Paren(inner) => {
+                let t = self.check_addr_of_lvalue(inner);
+                self.set_expr_type(expr, t);
+                t
+            }
+            ExprKind::Ident(name) => {
+                let t = self.resolve_ident_mode(name, expr, false);
+                self.set_expr_type(expr, t);
+                if self.unevaluated_depth == 0
+                    && let Some(&sym_id) = self.sym_scopes.lookup(name)
+                {
+                    self.initialized_locals.insert(sym_id);
+                    self.read_locals.insert(sym_id);
+                    self.null_ptr_locals.remove(&sym_id);
+                    self.addr_taken_locals.insert(sym_id);
+                    self.invalidate_const_local(sym_id);
+                }
+                t
+            }
+            ExprKind::Member(base, field) => {
+                let bt = self.check_addr_of_lvalue(base);
+                let ft = self.check_member_access(bt, field, &expr.span);
+                self.set_expr_type(expr, ft);
+                ft
+            }
+            ExprKind::Index(base, idx) => {
+                let is_array_base = self
+                    .peek_lvalue_type_readonly(base)
+                    .is_some_and(|t| matches!(self.types.get(t).kind, CTypeKind::Array { .. }));
+                let raw_bt = if is_array_base {
+                    self.check_addr_of_lvalue(base)
+                } else {
+                    self.check_expr_raw(base)
+                };
+                let bt = self.types.decay(raw_bt);
+                let it = self.check_expr_decayed(idx);
+                self.check_array_index_bounds(base, raw_bt, idx);
+                let elem_ty = if let CTypeKind::Ptr(elem) = self.types.get(bt).kind {
+                    elem
+                } else if let CTypeKind::Ptr(elem) = self.types.get(it).kind {
+                    elem
+                } else {
+                    CTypeArena::ERROR
+                };
+                self.set_expr_type(expr, elem_ty);
+                elem_ty
+            }
+            _ => {
+                if matches!(
+                    expr.kind,
+                    ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_)
+                ) {
+                    self.diags.push_boxed(type_error(
+                        "E-C11-LVALUE",
+                        "cannot take the address of an rvalue",
+                        expr.span.clone(),
+                        "take the address of an addressable lvalue",
+                    ));
+                }
+                let t = self.check_expr_raw(expr);
+                self.set_expr_type(expr, t);
+                t
+            }
+        }
+    }
+
     fn check_unary(&mut self, op: UnaryOp, operand: &Expr, span: &SourceSpan) -> TypeId {
         match op {
             UnaryOp::PreInc | UnaryOp::PreDec => {
@@ -4873,42 +5013,7 @@ impl<'a> Sema<'a> {
                 self.types.unqual(ty)
             }
             UnaryOp::AddrOf => {
-                let mut parens = Vec::new();
-                let mut target = operand;
-                while let ExprKind::Paren(inner) = &target.kind {
-                    parens.push(target);
-                    target = inner;
-                }
-                let ty = if let ExprKind::Ident(name) = &target.kind {
-                    let t = self.resolve_ident_mode(name, target, false);
-                    self.set_expr_type(target, t);
-                    for p in &parens {
-                        self.set_expr_type(p, t);
-                    }
-                    if self.unevaluated_depth == 0 {
-                        if let Some(&sym_id) = self.sym_scopes.lookup(name) {
-                            self.initialized_locals.insert(sym_id);
-                            self.read_locals.insert(sym_id);
-                            self.null_ptr_locals.remove(&sym_id);
-                            self.addr_taken_locals.insert(sym_id);
-                            self.invalidate_const_local(sym_id);
-                        }
-                    }
-                    t
-                } else {
-                    if matches!(
-                        operand.kind,
-                        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_)
-                    ) {
-                        self.diags.push_boxed(type_error(
-                            "E-C11-LVALUE",
-                            "cannot take the address of an rvalue",
-                            operand.span.clone(),
-                            "take the address of an addressable lvalue",
-                        ));
-                    }
-                    self.check_expr_raw(operand)
-                };
+                let ty = self.check_addr_of_lvalue(operand);
                 if matches!(self.types.get(ty).kind, CTypeKind::Error) {
                     CTypeArena::ERROR
                 } else {
@@ -7375,7 +7480,11 @@ impl<'a> Sema<'a> {
                 self.collect_pure_written_syms_in_expr(rhs, shadowed, out, next);
             }
             ExprKind::Unary(UnaryOp::AddrOf, sub) => {
-                self.record_pure_write_ident(sub, shadowed, out);
+                let mut inner = sub.as_ref();
+                while let ExprKind::Paren(e) | ExprKind::Member(e, _) = &inner.kind {
+                    inner = e;
+                }
+                self.record_pure_write_ident(inner, shadowed, out);
                 self.collect_pure_written_syms_in_expr(sub, shadowed, out, next);
             }
             ExprKind::Assign(_, lhs, rhs)
@@ -7702,7 +7811,7 @@ impl<'a> Sema<'a> {
             }
             ExprKind::Unary(UnaryOp::AddrOf, sub) => {
                 let mut inner = sub.as_ref();
-                while let ExprKind::Paren(e) = &inner.kind {
+                while let ExprKind::Paren(e) | ExprKind::Member(e, _) = &inner.kind {
                     inner = e;
                 }
                 if let ExprKind::Ident(name) = &inner.kind {

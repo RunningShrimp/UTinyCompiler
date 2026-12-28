@@ -3605,3 +3605,209 @@ void *imm_ops(void) {
         assert!(is_const, "asm[{idx}] operand must be direct ConstInt\n{m}");
     }
 }
+
+#[test]
+fn test_v2_3a4_07_asm_goto_label_constraints_lower() {
+    let src = r#"
+int g1(int x) {
+    __asm__ __volatile__ goto("test %0, %0; jnz %l[t_yes]" : : "r"(x) : "cc" : t_yes);
+    return 0;
+t_yes:
+    return 1;
+}
+
+int g2(int x) {
+    __asm__ __volatile__ goto(
+        "test %0, %0; jnz %l[t_yes]; jmp %l[efault]"
+        :
+        : "r"(x)
+        : "cc"
+        : t_yes, efault
+    );
+    return 0;
+t_yes:
+    return 1;
+efault:
+    return -1;
+}
+"#;
+    let m = lower_src("test-3a4-07", "asmgoto.c", src, CStandard::Gnu11);
+    for (fname, expected_constraints) in [("g1", "r,!i,~{cc}"), ("g2", "r,!i,!i,~{cc}")] {
+        let f = find_func(&m, fname);
+        let callbr = f
+            .blocks
+            .iter()
+            .find_map(|(_, b)| match &b.term {
+                Term::CallBr { asm, indirect, .. } => Some((asm, indirect)),
+                _ => None,
+            })
+            .expect("expected Term::CallBr");
+        assert_eq!(
+            callbr.0.constraints, expected_constraints,
+            "function `{fname}` asm goto constraints mismatch"
+        );
+        let bang_i = callbr
+            .0
+            .constraints
+            .split(',')
+            .filter(|c| *c == "!i")
+            .count();
+        assert_eq!(bang_i, callbr.1.len());
+    }
+}
+
+#[test]
+fn test_v2_3a4_08_asm_g_constraint_lower() {
+    let src = r#"
+int cmp_g(int a, int b) {
+    int r;
+    __asm__ __volatile__("cmp %1,%2; sbb %0,%0;" : "=r"(r) : "g"(a), "r"(b) : "cc");
+    return r;
+}
+
+int multi_g(int a, int b, int c) {
+    int r = a;
+    __asm__("/* %1 %2 %3 */" : "+r"(r) : "g"(a), "g"(b), "g"(c));
+    return r;
+}
+
+int out_g(int a) {
+    int r;
+    __asm__("mov %1, %0" : "=g"(r) : "g"(a));
+    return r;
+}
+"#;
+    let m = lower_src("test-3a4-08", "asmg.c", src, CStandard::Gnu11);
+    let get_constraints = |fname: &str| -> String {
+        let f = find_func(&m, fname);
+        f.blocks
+            .iter()
+            .flat_map(|(_, b)| b.insts.iter())
+            .find_map(|n| match &n.inst {
+                Inst::InlineAsm(p) => Some(p.constraints.clone()),
+                _ => None,
+            })
+            .expect("expected InlineAsm")
+    };
+    let c1 = get_constraints("cmp_g");
+    assert_eq!(c1, "=r,imr,r,~{cc}", "cmp_g constraints: {c1}");
+    let c2 = get_constraints("multi_g");
+    assert_eq!(c2, "=r,imr,imr,imr,0", "multi_g constraints: {c2}");
+    let c3 = get_constraints("out_g");
+    assert_eq!(c3, "=r,imr", "out_g constraints: {c3}");
+}
+
+#[test]
+fn test_v2_3a4_13_local_static_self_ref_init_lower() {
+    let src = r#"
+struct node { struct node **next; struct node **prev; };
+void *live_self_ref(void) {
+    static struct node na = { .next = &na.next, .prev = &na.next };
+    return na.next;
+}
+void *dead_self_ref(int k) {
+    switch (k) {
+        static struct node nb = { .next = &nb.next, .prev = &nb.next };
+    case 0:
+        return nb.next;
+    default:
+        return 0;
+    }
+}
+"#;
+    let m = lower_src("test-3a4-13", "selfref.c", src, CStandard::Gnu11);
+    for prefix in ["live_self_ref.na.", "dead_self_ref.nb."] {
+        let (gid, g) = m
+            .globals()
+            .iter()
+            .find(|(_, g)| g.name.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing static local global `{prefix}*`\n{m}"));
+        let gid = utiny_ir::ssa::GlobalId(gid);
+        match &g.init {
+            GlobalInit::Aggregate(items) => {
+                assert_eq!(items.len(), 2, "expected 2 fields in {prefix}: {items:?}");
+                for item in items {
+                    let is_self = matches!(
+                        item,
+                        GlobalInit::SymbolAddr(utiny_ir::ssa::SymbolRef::Global(target))
+                        | GlobalInit::SymbolOffset {
+                            sym: utiny_ir::ssa::SymbolRef::Global(target),
+                            ..
+                        } if *target == gid
+                    );
+                    assert!(
+                        is_self,
+                        "expected self-referential GlobalId({gid:?}) in {prefix}, got {item:?}"
+                    );
+                }
+            }
+            other => panic!("expected Aggregate init for {prefix}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_v2_3a4_14_nonzero_int_to_ptr_global_init_lower() {
+    let src = r#"
+struct ptrs {
+    void *a;
+    void *b;
+    int *c;
+};
+struct ptrs g_struct = {
+    .a = ((void *)0x300 + 0xdead000000000000ULL),
+    .b = (void *)0xdead000000000100ULL,
+    .c = ((int *)0x100 + 2),
+};
+void *g_top_a = ((void *)0x300 + 0xdead000000000000ULL);
+void *g_top_b = (void *)0xdead000000000100ULL;
+int *g_top_c = ((int *)0x100 + 2);
+"#;
+    let m = lower_src("test-3a4-14", "inttoptr.c", src, CStandard::Gnu11);
+    let check_ptr = |name: &str, expected: u128| {
+        let (_, g) = m
+            .globals()
+            .iter()
+            .find(|(_, g)| g.name == name)
+            .unwrap_or_else(|| panic!("missing global `{name}`\n{m}"));
+        assert_eq!(
+            g.init,
+            GlobalInit::Int {
+                ty: utiny_ir::ssa::SsaTypeTable::PTR,
+                value: expected,
+            },
+            "global `{name}` mismatch"
+        );
+    };
+    check_ptr("g_top_a", 0xdead000000000300);
+    check_ptr("g_top_b", 0xdead000000000100);
+    check_ptr("g_top_c", 0x108);
+
+    let (_, gs) = m
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "g_struct")
+        .expect("missing g_struct");
+    match &gs.init {
+        GlobalInit::Aggregate(items) => {
+            assert_eq!(
+                items,
+                &vec![
+                    GlobalInit::Int {
+                        ty: utiny_ir::ssa::SsaTypeTable::PTR,
+                        value: 0xdead000000000300,
+                    },
+                    GlobalInit::Int {
+                        ty: utiny_ir::ssa::SsaTypeTable::PTR,
+                        value: 0xdead000000000100,
+                    },
+                    GlobalInit::Int {
+                        ty: utiny_ir::ssa::SsaTypeTable::PTR,
+                        value: 0x108,
+                    },
+                ]
+            );
+        }
+        other => panic!("expected Aggregate for g_struct, got {other:?}"),
+    }
+}

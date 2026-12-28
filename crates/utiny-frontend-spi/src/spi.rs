@@ -177,6 +177,7 @@ pub struct SsaUnitCompileContext<'a> {
     pub target_triple: &'a str,
     pub sysroot: Option<&'a str>,
     pub freestanding: bool,
+    pub opt_level: u8,
     pub snapshot_id: &'a str,
     pub dep_interfaces: &'a BTreeMap<String, String>,
     pub shared_state: Option<&'a (dyn Any + Send + Sync)>,

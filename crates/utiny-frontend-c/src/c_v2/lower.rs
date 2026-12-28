@@ -1474,9 +1474,10 @@ impl<'a> ModuleLowerer<'a> {
     ) -> Option<(SsaTypeId, GlobalInit)> {
         if elem_ssa == SsaTypeTable::I8
             && slot_tys.iter().all(|&t| t == elem_ssa)
-            && slots
-                .iter()
-                .all(|s| matches!(s, GlobalInit::ZeroInit | GlobalInit::Int { .. }))
+            && slots.iter().all(|s| {
+                matches!(s, GlobalInit::ZeroInit)
+                    || matches!(s, GlobalInit::Int { ty, .. } if *ty == SsaTypeTable::I8)
+            })
         {
             let bytes: Vec<u8> = slots
                 .into_iter()
@@ -2002,6 +2003,26 @@ impl<'a> ModuleLowerer<'a> {
                     GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
                 ) {
                     relocs.insert(off, gi);
+                } else if let GlobalInit::Int { value, .. } = gi {
+                    let mask = if ptr_w >= 16 {
+                        u128::MAX
+                    } else {
+                        (1u128 << (ptr_w * 8)) - 1
+                    };
+                    let v = value & mask;
+                    if off < buf.len() {
+                        let n = ptr_w.min(buf.len() - off);
+                        let bytes = if big_endian {
+                            v.to_be_bytes()
+                        } else {
+                            v.to_le_bytes()
+                        };
+                        if big_endian {
+                            buf[off..off + n].copy_from_slice(&bytes[16 - n..]);
+                        } else {
+                            buf[off..off + n].copy_from_slice(&bytes[..n]);
+                        }
+                    }
                 } else if let Some(cv) = self.eval_const_expr(e) {
                     write_scalar_const_bytes(
                         buf,
@@ -2278,7 +2299,10 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn global_elem_stride(&self, elem_ty: CTypeId) -> u64 {
-        if matches!(self.checked.types.get(elem_ty).kind, CTypeKind::Void) {
+        if matches!(
+            self.checked.types.get(elem_ty).kind,
+            CTypeKind::Void | CTypeKind::Func { .. }
+        ) {
             1
         } else {
             self.c_sizeof(elem_ty)
@@ -2518,11 +2542,29 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn const_ptr_global_init(&self, raw: u128) -> GlobalInit {
+        let ptr_bits = u32::from(self.config.target.pointer_width) * 8;
+        let mask = if ptr_bits >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << ptr_bits) - 1
+        };
+        let masked = raw & mask;
+        if masked == 0 {
+            GlobalInit::ZeroInit
+        } else {
+            GlobalInit::Int {
+                ty: SsaTypeTable::PTR,
+                value: masked,
+            }
+        }
+    }
+
     fn lower_global_ptr_init(&mut self, e: &Expr) -> GlobalInit {
         match &e.kind {
             ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => self.lower_global_ptr_init(inner),
             ExprKind::Nullptr => GlobalInit::ZeroInit,
-            ExprKind::Int(lit) if lit.value == 0 => GlobalInit::ZeroInit,
+            ExprKind::Int(lit) => self.const_ptr_global_init(lit.value),
             ExprKind::Str(parts) => {
                 let (bytes, prefix) = concat_string_lits(parts);
                 let gid = self.intern_string_literal(&bytes, prefix);
@@ -2551,9 +2593,9 @@ impl<'a> ModuleLowerer<'a> {
             }
             ExprKind::Binary(BinaryOp::Add | BinaryOp::Sub, _, _) => {
                 if let Some(cv) = self.eval_const_expr(e)
-                    && cv.as_u128() == Some(0)
+                    && let Some(raw) = cv.as_u128()
                 {
-                    return GlobalInit::ZeroInit;
+                    return self.const_ptr_global_init(raw);
                 }
                 match self.resolve_global_ptr_offset(e) {
                     Ok((sym, offset)) => Self::symbol_addr_or_offset(sym, offset),
@@ -2561,10 +2603,10 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
             _ => {
-                if let Some(cv) = self.eval_const_expr(e) {
-                    if cv.as_u128() == Some(0) {
-                        return GlobalInit::ZeroInit;
-                    }
+                if let Some(cv) = self.eval_const_expr(e)
+                    && let Some(raw) = cv.as_u128()
+                {
+                    return self.const_ptr_global_init(raw);
                 }
                 GlobalInit::ZeroInit
             }
@@ -3059,6 +3101,74 @@ impl<'a> ModuleLowerer<'a> {
             ExprKind::Binary(op, l, r) => {
                 let lv = self.eval_const_expr_depth(l, next)?;
                 let rv = self.eval_const_expr_depth(r, next)?;
+                if matches!(op, BinaryOp::Add | BinaryOp::Sub) {
+                    let l_kind = self
+                        .checked
+                        .types
+                        .get(self.checked.expr_type(l.expr_id))
+                        .kind
+                        .clone();
+                    let r_kind = self
+                        .checked
+                        .types
+                        .get(self.checked.expr_type(r.expr_id))
+                        .kind
+                        .clone();
+                    let ptr_bits = u32::from(self.config.target.pointer_width) * 8;
+                    match (op, l_kind, r_kind) {
+                        (BinaryOp::Add, CTypeKind::Ptr(elem), rk)
+                            if !matches!(rk, CTypeKind::Ptr(_)) =>
+                        {
+                            let stride = u128::from(self.global_elem_stride(elem));
+                            let delta = rv.as_u128()?.wrapping_mul(stride);
+                            return Some(Self::wrap_const_int(
+                                ptr_bits,
+                                false,
+                                lv.as_u128()?.wrapping_add(delta),
+                            ));
+                        }
+                        (BinaryOp::Add, lk, CTypeKind::Ptr(elem))
+                            if !matches!(lk, CTypeKind::Ptr(_)) =>
+                        {
+                            let stride = u128::from(self.global_elem_stride(elem));
+                            let delta = lv.as_u128()?.wrapping_mul(stride);
+                            return Some(Self::wrap_const_int(
+                                ptr_bits,
+                                false,
+                                rv.as_u128()?.wrapping_add(delta),
+                            ));
+                        }
+                        (BinaryOp::Sub, CTypeKind::Ptr(elem), rk)
+                            if !matches!(rk, CTypeKind::Ptr(_)) =>
+                        {
+                            let stride = u128::from(self.global_elem_stride(elem));
+                            let delta = rv.as_u128()?.wrapping_mul(stride);
+                            return Some(Self::wrap_const_int(
+                                ptr_bits,
+                                false,
+                                lv.as_u128()?.wrapping_sub(delta),
+                            ));
+                        }
+                        (BinaryOp::Sub, CTypeKind::Ptr(elem), CTypeKind::Ptr(_)) => {
+                            let stride = i128::from(self.global_elem_stride(elem));
+                            if stride == 0 {
+                                return None;
+                            }
+                            let diff = Self::wrap_const_int(
+                                ptr_bits,
+                                true,
+                                lv.as_u128()?.wrapping_sub(rv.as_u128()?),
+                            )
+                            .as_i128()?;
+                            return Some(Self::wrap_const_int(
+                                ptr_bits,
+                                true,
+                                (diff / stride) as u128,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 if matches!(lv, ConstVal::Float(_)) || matches!(rv, ConstVal::Float(_)) {
                     let lf = lv.as_f64();
                     let rf = rv.as_f64();
@@ -3862,6 +3972,41 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn lower_local_static_decl(
+        &mut self,
+        sym_id: SymbolId,
+        sym: &crate::c_v2::SymbolInfo,
+        init_decl: &crate::c_v2::InitDeclarator,
+    ) {
+        if self.ml.sym_globals.contains_key(&sym_id) {
+            return;
+        }
+        let mangled = format!("{}.{}.{}", self.fn_name, sym.name, self.ml.next_static_id);
+        self.ml.next_static_id += 1;
+        let ssa_ty = self.ml.lower_value_type(sym.ty);
+        let align = (sym.min_align as u32)
+            .max(self.ml.c_alignof(sym.ty))
+            .next_power_of_two();
+        let is_const = self.ml.checked.types.get(sym.ty).is_const;
+        let gid = self.ml.mb.add_global(GlobalData {
+            name: mangled,
+            ty: ssa_ty,
+            linkage: Linkage::Internal,
+            is_const,
+            align,
+            section: sym.section.clone(),
+            init: GlobalInit::ZeroInit,
+            span: Some(init_decl.span.clone()),
+        });
+        self.ml.global_types.insert(gid, ssa_ty);
+        self.ml.sym_globals.insert(sym_id, gid);
+        if let Some(init) = &init_decl.init {
+            let (eff_ty, ginit) = self.ml.lower_global_init(sym.ty, ssa_ty, init);
+            self.ml.mb.set_global_init(gid, eff_ty, ginit);
+            self.ml.global_types.insert(gid, eff_ty);
+        }
+    }
+
     fn alloc_dead_decl_slots(&mut self, decl: &Declaration) {
         for (idx, init_decl) in decl.declarators.iter().enumerate() {
             let Some(sym_id) = self.ml.checked.init_decl_symbol(decl.decl_id as u32, idx) else {
@@ -3876,29 +4021,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 continue;
             }
             if sym.storage == SymbolStorage::Static {
-                let mangled = format!("{}.{}.{}", self.fn_name, sym.name, self.ml.next_static_id);
-                self.ml.next_static_id += 1;
-                let ssa_ty = self.ml.lower_value_type(sym.ty);
-                let align = (sym.min_align as u32)
-                    .max(self.ml.c_alignof(sym.ty))
-                    .next_power_of_two();
-                let is_const = self.ml.checked.types.get(sym.ty).is_const;
-                let (eff_ty, ginit) = match &init_decl.init {
-                    Some(init) => self.ml.lower_global_init(sym.ty, ssa_ty, init),
-                    None => (ssa_ty, GlobalInit::ZeroInit),
-                };
-                let gid = self.ml.mb.add_global(GlobalData {
-                    name: mangled,
-                    ty: eff_ty,
-                    linkage: Linkage::Internal,
-                    is_const,
-                    align,
-                    section: sym.section.clone(),
-                    init: ginit,
-                    span: Some(init_decl.span.clone()),
-                });
-                self.ml.global_types.insert(gid, eff_ty);
-                self.ml.sym_globals.insert(sym_id, gid);
+                self.lower_local_static_decl(sym_id, &sym, init_decl);
                 continue;
             }
             if matches!(
@@ -4453,29 +4576,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 continue;
             }
             if sym.storage == SymbolStorage::Static {
-                let mangled = format!("{}.{}.{}", self.fn_name, sym.name, self.ml.next_static_id);
-                self.ml.next_static_id += 1;
-                let ssa_ty = self.ml.lower_value_type(sym.ty);
-                let align = (sym.min_align as u32)
-                    .max(self.ml.c_alignof(sym.ty))
-                    .next_power_of_two();
-                let is_const = self.ml.checked.types.get(sym.ty).is_const;
-                let (eff_ty, ginit) = match &init_decl.init {
-                    Some(init) => self.ml.lower_global_init(sym.ty, ssa_ty, init),
-                    None => (ssa_ty, GlobalInit::ZeroInit),
-                };
-                let gid = self.ml.mb.add_global(GlobalData {
-                    name: mangled,
-                    ty: eff_ty,
-                    linkage: Linkage::Internal,
-                    is_const,
-                    align,
-                    section: sym.section.clone(),
-                    init: ginit,
-                    span: Some(init_decl.span.clone()),
-                });
-                self.ml.global_types.insert(gid, eff_ty);
-                self.ml.sym_globals.insert(sym_id, gid);
+                self.lower_local_static_decl(sym_id, &sym, init_decl);
                 continue;
             }
 
@@ -10424,6 +10525,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
         let mut constraints: Vec<String> = ret_constraints;
         constraints.extend(arg_constraints);
+        if asm.is_goto {
+            for _ in &asm.goto_labels {
+                constraints.push("!i".to_owned());
+            }
+        }
         for clob in &asm.clobbers {
             constraints.push(format!("~{{{clob}}}"));
         }
@@ -11386,13 +11492,12 @@ fn apply_local_asm_reg(constraint: &str, reg: Option<&str>) -> String {
     format!("{prefix}{{{r}}}")
 }
 
-/// Translates GCC x86_64 fixed register constraints to LLVM `{reg}` syntax
+/// Translates GCC constraints to LLVM syntax across all targets (`'g'` -> `"imr"`
+/// on inputs, `"r"` on outputs) and x86_64 fixed register constraints to `{reg}`,
 /// while preserving prefix modifiers (`=`, `+`, `&`, `%`, `*`, `#`, `?`, `!`),
 /// `{...}` register specs, `=@cc*` flag-output constraints, and 2-char `Y*`/`W*` x86 constraints.
 fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
-    if arch != "x86_64" {
-        return constraint.to_owned();
-    }
+    let is_x86 = arch == "x86_64";
     let mut parts = Vec::new();
     for alt in constraint.split(',') {
         let trimmed = alt.trim();
@@ -11401,13 +11506,15 @@ fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
             .take_while(|b| matches!(b, b'=' | b'+' | b'&' | b'%' | b'*' | b'#' | b'?' | b'!'))
             .count();
         let (prefix, body) = trimmed.split_at(prefix_len);
-        if let Some(cc_cond) = body.strip_prefix("@cc")
+        if is_x86
+            && let Some(cc_cond) = body.strip_prefix("@cc")
             && !cc_cond.is_empty()
             && cc_cond.bytes().all(|b| b.is_ascii_alphabetic())
         {
             parts.push(format!("{prefix}{{{body}}}"));
             continue;
         }
+        let is_output = prefix.contains('=') || prefix.contains('+');
         let mut out = String::with_capacity(trimmed.len() + 8);
         out.push_str(prefix);
         let mut chars = body.chars().peekable();
@@ -11428,14 +11535,15 @@ fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
                         out.push(next);
                     }
                 }
-                'a' => out.push_str("{ax}"),
-                'b' => out.push_str("{bx}"),
-                'c' => out.push_str("{cx}"),
-                'd' => out.push_str("{dx}"),
-                'S' => out.push_str("{si}"),
-                'D' => out.push_str("{di}"),
-                't' => out.push_str("{st}"),
-                'u' => out.push_str("{st(1)}"),
+                'g' => out.push_str(if is_output { "r" } else { "imr" }),
+                'a' if is_x86 => out.push_str("{ax}"),
+                'b' if is_x86 => out.push_str("{bx}"),
+                'c' if is_x86 => out.push_str("{cx}"),
+                'd' if is_x86 => out.push_str("{dx}"),
+                'S' if is_x86 => out.push_str("{si}"),
+                'D' if is_x86 => out.push_str("{di}"),
+                't' if is_x86 => out.push_str("{st}"),
+                'u' if is_x86 => out.push_str("{st(1)}"),
                 other => out.push(other),
             }
         }

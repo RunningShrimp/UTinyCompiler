@@ -2417,3 +2417,290 @@ fn test_native_linker_override_missing_fails_probe() {
         err.message
     );
 }
+
+fn emit_c_gnu11_llvm_ir(
+    p: &TempProject,
+    file: &str,
+    opt_level: u8,
+    cache_dir: Option<PathBuf>,
+) -> String {
+    p.write(
+        "project.json",
+        &format!(
+            "{{\"language_profile\":\"c\",\"std\":\"gnu11\",\"target\":\"native\",\"files\":[\"{file}\"],\"stdlib\":true}}"
+        ),
+    );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let out_ll = p.0.join("out.ll");
+    let req = utiny_compiler::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::LlvmIr,
+        opt_level,
+        cache_dir,
+        ..Default::default()
+    };
+    let _ = Session::new()
+        .build_native_artifact(&input, &out_ll, &req)
+        .expect("emit llvm ir");
+    fs::read_to_string(&out_ll).expect("read emitted llvm ir")
+}
+
+fn verify_and_compile_ir_o2(p: &TempProject, tag: &str, ir: &str) {
+    let ll = p.0.join(format!("{tag}.ll"));
+    let obj = p.0.join(format!("{tag}.o"));
+    fs::write(&ll, ir).expect("write ir");
+    let opt = Command::new("opt-18")
+        .args(["-passes=verify", "-disable-output", ll.to_str().unwrap()])
+        .output()
+        .expect("run opt-18");
+    assert!(
+        opt.status.success(),
+        "opt-18 verify failed for {tag}:\n{}\nIR:\n{ir}",
+        String::from_utf8_lossy(&opt.stderr)
+    );
+    let cc = Command::new("clang")
+        .args([
+            "-x",
+            "ir",
+            "-c",
+            "-O2",
+            ll.to_str().unwrap(),
+            "-o",
+            obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run clang -x ir");
+    let stderr = String::from_utf8_lossy(&cc.stderr);
+    assert!(
+        cc.status.success(),
+        "clang -x ir -c -O2 failed for {tag}:\n{stderr}\nIR:\n{ir}"
+    );
+    assert!(
+        !stderr.contains("Number of label constraints does not match"),
+        "label constraint mismatch: {stderr}"
+    );
+}
+
+#[test]
+fn test_v2_3a4_07_asm_goto_llvm_verify_and_compile() {
+    let p = TempProject::new("3a4-07");
+    p.write(
+        "ag.c",
+        r#"
+int g1(int x) {
+    __asm__ __volatile__ goto("test %0, %0; jnz %l[t_yes]" : : "r"(x) : "cc" : t_yes);
+    return 0;
+t_yes:
+    return 1;
+}
+int g2(int x) {
+    __asm__ __volatile__ goto(
+        "test %0, %0; jnz %l[t_yes]; jmp %l[efault]"
+        :
+        : "r"(x)
+        : "cc"
+        : t_yes, efault
+    );
+    return 0;
+t_yes:
+    return 1;
+efault:
+    return -1;
+}
+int g_pair(int x) {
+    __asm__ __volatile__ goto(
+        "1: .long %l[t_no] - .; test %0, %0; jz %l[t_no]; jmp %l[t_yes]"
+        :
+        : "r"(x)
+        : "cc"
+        : t_no, t_yes
+    );
+    return 0;
+t_no:
+    return 2;
+t_yes:
+    return 3;
+}
+"#,
+    );
+    let ir = emit_c_gnu11_llvm_ir(&p, "ag.c", 2, None);
+    assert!(
+        ir.contains("!i,~{cc}"),
+        "expected !i before clobbers:\n{ir}"
+    );
+    assert!(
+        ir.contains("!i,!i,~{cc}"),
+        "expected two !i before clobbers:\n{ir}"
+    );
+    assert!(
+        !ir.contains(".long () - ."),
+        "blank asm goto label expression in IR:\n{ir}"
+    );
+    verify_and_compile_ir_o2(&p, "ag", &ir);
+}
+
+#[test]
+fn test_v2_3a4_08_asm_g_constraint_llvm_compile() {
+    let p = TempProject::new("3a4-08");
+    p.write(
+        "asmg.c",
+        r#"
+int cmp_g(int a, int b) {
+    int r;
+    __asm__ __volatile__("cmp %1,%2; sbb %0,%0;" : "=r"(r) : "g"(a), "r"(b) : "cc");
+    return r;
+}
+int multi_g(int a, int b, int c) {
+    int r = a;
+    __asm__("/* %1 %2 %3 */" : "+r"(r) : "g"(a), "g"(b), "g"(c));
+    return r;
+}
+int out_g(int a) {
+    int r;
+    __asm__("mov %1, %0" : "=g"(r) : "g"(a));
+    return r;
+}
+"#,
+    );
+    let ir = emit_c_gnu11_llvm_ir(&p, "asmg.c", 2, None);
+    assert!(ir.contains("\"=r,imr,r,~{cc}\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=r,imr,imr,imr,0\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=r,imr\""), "IR:\n{ir}");
+    verify_and_compile_ir_o2(&p, "asmg", &ir);
+}
+
+#[test]
+fn test_v2_3a4_09_optimize_macro_cache_isolation() {
+    let p = TempProject::new("3a4-09");
+    let cache_dir = p.0.join("shared-cache");
+    p.write(
+        "opt.c",
+        r#"
+int main(void) {
+#ifdef __OPTIMIZE__
+    return __OPTIMIZE__ == 1 ? 42 : 99;
+#else
+    return 0;
+#endif
+}
+"#,
+    );
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"c\",\"std\":\"gnu11\",\"target\":\"native\",\"files\":[\"opt.c\"],\"stdlib\":true}",
+    );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let sess = Session::new();
+    for (tag, opt_level, expected_code) in [("o0a", 0u8, 0), ("o2", 2u8, 42), ("o0b", 0u8, 0)] {
+        let exe = p.0.join(format!("app-{tag}"));
+        let req = utiny_compiler::NativeBuildRequest {
+            emit: utiny_backend::spi::EmitKind::Executable,
+            opt_level,
+            cache_dir: Some(cache_dir.clone()),
+            ..Default::default()
+        };
+        let _ = sess
+            .build_native_artifact(&input, &exe, &req)
+            .expect("build native exe");
+        let run = Command::new(&exe).output().expect("run exe");
+        assert_eq!(
+            run.status.code(),
+            Some(expected_code),
+            "tag={tag} opt_level={opt_level} returned stale code"
+        );
+    }
+}
+
+#[test]
+fn test_v2_3a4_13_local_static_self_ref_runtime() {
+    let p = TempProject::new("3a4-13");
+    p.write(
+        "sr.c",
+        r#"
+struct node { struct node **next; struct node **prev; };
+int check_live(void) {
+    static struct node na = { .next = &na.next, .prev = &na.next };
+    return (na.next == &na.next && na.prev == &na.next) ? 1 : 0;
+}
+int check_dead(int k) {
+    switch (k) {
+        static struct node nb = { .next = &nb.next, .prev = &nb.next };
+    case 0:
+        return (nb.next == &nb.next && nb.prev == &nb.next) ? 1 : 0;
+    default:
+        return 0;
+    }
+}
+int main(void) {
+    return (check_live() == 1 && check_dead(0) == 1) ? 0 : 1;
+}
+"#,
+    );
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"c\",\"std\":\"gnu11\",\"target\":\"native\",\"files\":[\"sr.c\"],\"stdlib\":true}",
+    );
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let exe = p.0.join("sr.bin");
+    let req = utiny_compiler::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        opt_level: 2,
+        ..Default::default()
+    };
+    let _ = Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("build self-ref exe");
+    let run = Command::new(&exe).output().expect("run self-ref exe");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn test_v2_3a4_14_nonzero_int_to_ptr_global_init_runtime() {
+    let p = TempProject::new("3a4-14");
+    p.write(
+        "ip.c",
+        r#"
+#include <stdint.h>
+struct ptrs {
+    void *a;
+    void *b;
+    int *c;
+};
+struct ptrs g_struct = {
+    .a = ((void *)0x300 + 0xdead000000000000ULL),
+    .b = (void *)0xdead000000000100ULL,
+    .c = ((int *)0x100 + 2),
+};
+void *g_top_a = ((void *)0x300 + 0xdead000000000000ULL);
+void *g_top_b = (void *)0xdead000000000100ULL;
+int *g_top_c = ((int *)0x100 + 2);
+int main(void) {
+    if ((uintptr_t)g_struct.a != 0xdead000000000300ULL) return 1;
+    if ((uintptr_t)g_struct.b != 0xdead000000000100ULL) return 2;
+    if ((uintptr_t)g_struct.c != 0x108ULL) return 3;
+    if ((uintptr_t)g_top_a != 0xdead000000000300ULL) return 4;
+    if ((uintptr_t)g_top_b != 0xdead000000000100ULL) return 5;
+    if ((uintptr_t)g_top_c != 0x108ULL) return 6;
+    return 0;
+}
+"#,
+    );
+    let ir = emit_c_gnu11_llvm_ir(&p, "ip.c", 0, None);
+    assert!(
+        ir.contains("inttoptr (i64 "),
+        "expected inttoptr in LLVM IR:\n{ir}"
+    );
+    verify_and_compile_ir_o2(&p, "ip", &ir);
+
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let exe = p.0.join("ip.bin");
+    let req = utiny_compiler::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        opt_level: 0,
+        ..Default::default()
+    };
+    let _ = Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("build inttoptr exe");
+    let run = Command::new(&exe).output().expect("run inttoptr exe");
+    assert_eq!(run.status.code(), Some(0));
+}

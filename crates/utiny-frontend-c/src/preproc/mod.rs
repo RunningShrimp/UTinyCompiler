@@ -64,6 +64,7 @@ pub struct PreprocConfig {
     pub forced_includes: Vec<String>,
     pub defines: Vec<(String, Option<String>)>,
     pub undefs: Vec<String>,
+    pub opt_level: u8,
     pub max_include_depth: usize,
     pub limits: DiagnosticLimits,
 }
@@ -84,6 +85,7 @@ impl PreprocConfig {
             forced_includes: Vec::new(),
             defines: Vec::new(),
             undefs: Vec::new(),
+            opt_level: 0,
             max_include_depth: 200,
             limits: DiagnosticLimits::default(),
         }

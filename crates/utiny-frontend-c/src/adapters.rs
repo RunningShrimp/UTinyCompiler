@@ -158,6 +158,7 @@ fn get_memory_headers(
     map
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_preproc_config(
     ws: &WorkspaceSnapshot,
     module: &ModuleSnapshot,
@@ -165,6 +166,7 @@ fn build_preproc_config(
     standard: CStandard,
     sysroot: Option<&str>,
     freestanding: bool,
+    opt_level: u8,
     limits: utiny_base::diagnostic::DiagnosticLimits,
 ) -> PreprocConfig {
     let mut cfg = PreprocConfig::new(target, standard);
@@ -173,6 +175,7 @@ fn build_preproc_config(
     cfg.unsigned_char = ws.unsigned_char;
     cfg.short_wchar = ws.short_wchar;
     cfg.undefs = ws.undefs.clone();
+    cfg.opt_level = opt_level;
     cfg.sysroot = sysroot.map(ToOwned::to_owned);
     cfg.limits = limits;
 
@@ -225,6 +228,7 @@ fn inlined_cache_key(
     target_triple: &str,
     sysroot: Option<&str>,
     freestanding: bool,
+    opt_level: u8,
 ) -> String {
     let mut buf = Vec::new();
     push_field(&mut buf, b"utiny.c.inlined.v2");
@@ -242,6 +246,7 @@ fn inlined_cache_key(
             u8::from(ws.stdlib),
             u8::from(ws.unsigned_char),
             u8::from(ws.short_wchar),
+            u8::from(opt_level > 0),
         ],
     );
     for u in &ws.undefs {
@@ -275,6 +280,7 @@ fn preproc_cache_key(
     standard: CStandard,
     sysroot: Option<&str>,
     freestanding: bool,
+    opt_level: u8,
     limits: utiny_base::diagnostic::DiagnosticLimits,
 ) -> String {
     // Deliberately excludes module.module_id so ws.modules (discovery) and
@@ -293,6 +299,7 @@ fn preproc_cache_key(
             u8::from(ws.stdlib),
             u8::from(ws.unsigned_char),
             u8::from(ws.short_wchar),
+            u8::from(opt_level > 0),
         ],
     );
     for u in &ws.undefs {
@@ -449,6 +456,7 @@ impl WorkspaceDiscoverer for CFrontend {
                 standard,
                 None,
                 false,
+                0,
                 utiny_base::diagnostic::DiagnosticLimits::default(),
             );
             for f in &m.files {
@@ -605,8 +613,16 @@ impl SsaUnitCompiler for CFrontend {
             fs_cache,
         };
         let standard = resolve_c_standard(ws, Some(module));
-        let pp_cfg =
-            build_preproc_config(ws, module, target, standard, sysroot, freestanding, limits);
+        let pp_cfg = build_preproc_config(
+            ws,
+            module,
+            target,
+            standard,
+            sysroot,
+            freestanding,
+            0,
+            limits,
+        );
 
         let mut discovery = UnitInlinedDiscovery::default();
         for fpath in &module.files {
@@ -646,6 +662,7 @@ impl SsaUnitCompiler for CFrontend {
                     standard,
                     sysroot,
                     freestanding,
+                    0,
                     limits,
                 );
                 if let Ok(mut pp_cache) = shared.preproc_cache.lock() {
@@ -671,7 +688,7 @@ impl SsaUnitCompiler for CFrontend {
         let Some(shared) = shared_state.and_then(|s| s.downcast_ref::<CSharedState>()) else {
             return;
         };
-        let cache_key = inlined_cache_key(ws, target.triple, sysroot, freestanding);
+        let cache_key = inlined_cache_key(ws, target.triple, sysroot, freestanding, 0);
         if let Ok(mut guard) = shared.inlined_cache.lock() {
             guard.insert(cache_key, Arc::new(inlined.clone()));
         }
@@ -701,8 +718,13 @@ impl SsaUnitCompiler for CFrontend {
         let shared = ctx
             .shared_state
             .and_then(|s| s.downcast_ref::<CSharedState>());
-        let inlined_key =
-            inlined_cache_key(ctx.workspace, target.triple, ctx.sysroot, ctx.freestanding);
+        let inlined_key = inlined_cache_key(
+            ctx.workspace,
+            target.triple,
+            ctx.sysroot,
+            ctx.freestanding,
+            ctx.opt_level,
+        );
         let cached_inlined = shared.and_then(|s| {
             s.inlined_cache
                 .lock()
@@ -767,6 +789,7 @@ impl SsaUnitCompiler for CFrontend {
             standard,
             ctx.sysroot,
             ctx.freestanding,
+            ctx.opt_level,
             ctx.limits,
         );
         let mut included_files = BTreeSet::new();
@@ -811,6 +834,7 @@ impl SsaUnitCompiler for CFrontend {
                 standard,
                 ctx.sysroot,
                 ctx.freestanding,
+                ctx.opt_level,
                 ctx.limits,
             );
             let cached_pp = shared.and_then(|s| {

@@ -446,7 +446,18 @@ impl<'a> ModuleEmitter<'a> {
         Ok(match init {
             GlobalInit::ZeroInit => "zeroinitializer".to_owned(),
             GlobalInit::Bytes(bytes) => format!("c\"{}\"", escape_llvm_str(bytes)),
-            GlobalInit::Int { value, .. } => format!("{value}"),
+            GlobalInit::Int { ty: gty, value } => {
+                if *gty == SsaTypeTable::PTR || ty == SsaTypeTable::PTR {
+                    let ptr_bits = u16::from(self.target.pointer_width) * 8;
+                    if *value == 0 {
+                        "null".to_owned()
+                    } else {
+                        format!("inttoptr (i{ptr_bits} {value} to ptr)")
+                    }
+                } else {
+                    format!("{value}")
+                }
+            }
             GlobalInit::Float { ty: fty, bits } => {
                 format_float_const(&self.data.types, *fty, *bits)
             }

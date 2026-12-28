@@ -384,8 +384,14 @@ fn verify_global_init(
             }
         }
         GlobalInit::Int { ty, value } => {
-            let bits = data.types.int_bits(*ty);
-            if *ty != expected_ty || !bits.is_some_and(|b| int_fits(b, *value)) {
+            let ok = if *ty == SsaTypeTable::PTR && expected_ty == SsaTypeTable::PTR {
+                TargetSpec::from_triple(&data.target_triple)
+                    .is_some_and(|t| int_fits(u16::from(t.pointer_width) * 8, *value))
+            } else {
+                let bits = data.types.int_bits(*ty);
+                *ty == expected_ty && bits.is_some_and(|b| int_fits(b, *value))
+            };
+            if !ok {
                 err(
                     bag,
                     "E-SSA-GLOBAL",

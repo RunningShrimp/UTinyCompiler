@@ -35,6 +35,7 @@ fn cfg(triple: &str, standard: CStandard) -> PreprocConfig {
         forced_includes: Vec::new(),
         defines: Vec::new(),
         undefs: Vec::new(),
+        opt_level: 0,
         max_include_depth: 64,
         limits: DiagnosticLimits::default(),
     }
@@ -1025,4 +1026,44 @@ __GCC_ATOMIC_POINTER_LOCK_FREE";
         "stdatomic.h sema errors: {:#?}",
         checked.diagnostics.items()
     );
+}
+
+#[test]
+fn test_v2_3a4_09_optimize_macro_preproc() {
+    let src = r#"
+#ifdef __OPTIMIZE__
+OPT=__OPTIMIZE__
+#else
+NO_OPT
+#endif
+"#;
+    let c0 = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    let out0 = pp_mem(src, &[], &c0);
+    assert!(
+        !out0.diagnostics.has_errors(),
+        "{:?}",
+        out0.diagnostics.items()
+    );
+    assert_eq!(texts(&out0.tokens), vec!["NO_OPT"]);
+
+    let mut c2 = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    c2.opt_level = 2;
+    let out2 = pp_mem(src, &[], &c2);
+    assert!(
+        !out2.diagnostics.has_errors(),
+        "{:?}",
+        out2.diagnostics.items()
+    );
+    assert_eq!(texts(&out2.tokens), vec!["OPT", "=", "1"]);
+
+    let mut cu = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    cu.opt_level = 2;
+    cu.undefs.push("__OPTIMIZE__".to_owned());
+    let outu = pp_mem(src, &[], &cu);
+    assert!(
+        !outu.diagnostics.has_errors(),
+        "{:?}",
+        outu.diagnostics.items()
+    );
+    assert_eq!(texts(&outu.tokens), vec!["NO_OPT"]);
 }

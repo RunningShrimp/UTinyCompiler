@@ -517,6 +517,9 @@ pub fn install_predefined_macros(table: &mut MacroTable, config: &PreprocConfig)
         "__STDC_HOSTED__",
         if config.freestanding { "0" } else { "1" },
     );
+    if config.opt_level > 0 {
+        def_obj(table, "__OPTIMIZE__", "1");
+    }
 
     if matches!(config.standard, CStandard::Gnu11 | CStandard::Gnu23) {
         def_obj(table, "__GNUC__", "13");

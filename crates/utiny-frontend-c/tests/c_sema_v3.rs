@@ -2934,3 +2934,267 @@ _Static_assert(__SIZEOF_WCHAR_T__ == 2, "__SIZEOF_WCHAR_T__ must be 2");
         pp2.diagnostics.items()
     );
 }
+
+#[test]
+fn test_v2_3a4_09_build_bug_noreturn_sema() {
+    let t = target();
+    let src = r#"
+#ifdef __OPTIMIZE__
+static inline int must_optimize_dead(int x) {
+    if (x) {
+        return x;
+    }
+    do {
+        __attribute__((__noreturn__)) extern void __compiletime_assert_1(void)
+            __attribute__((__error__("BUILD_BUG failed")));
+        if (!(0))
+            __compiletime_assert_1();
+    } while (0);
+}
+#endif
+"#;
+    let mut pp_cfg = PreprocConfig::new(t, CStandard::Gnu11);
+    pp_cfg.opt_level = 2;
+    let pp = preprocess("bb.c", src, &pp_cfg, &MemoryHeaderProvider::default());
+    assert!(!pp.diagnostics.has_errors(), "{:?}", pp.diagnostics.items());
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        t,
+        CStandard::Gnu11,
+    );
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "{:?}",
+        parsed.diagnostics.items()
+    );
+    let mut sema_cfg = CSemaConfig::new(t, CStandard::Gnu11);
+    sema_cfg.pragma_packs = pp.pragma_packs;
+    sema_cfg.macro_origins = extract_macro_origins(&pp.tokens);
+    let checked = check_parsed(&parsed, &sema_cfg);
+    assert!(
+        !checked
+            .diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-CHECK-MISSING-RETURN"),
+        "BUILD_BUG noreturn block must suppress E-CHECK-MISSING-RETURN: {:?}",
+        checked.diagnostics.items()
+    );
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "unexpected sema errors: {:?}",
+        checked.diagnostics.items()
+    );
+
+    // Counterexample: genuine missing return must still emit E-CHECK-MISSING-RETURN.
+    let bad = check_src(
+        "static inline int real_missing(int x) { if (x) return x; }",
+        CStandard::Gnu11,
+    );
+    assert!(
+        error_codes(&bad).contains(&"E-CHECK-MISSING-RETURN"),
+        "genuine missing return must fail: {:?}",
+        bad.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_3a4_10_addr_of_lvalue_uninit() {
+    let ok_src = r#"
+struct list_head { struct list_head *next, *prev; };
+struct inner { int b; };
+struct outer { struct inner a; };
+struct wait_q { int x; struct list_head entry; };
+
+void ok_cases(void) {
+    struct wait_q w = { .x = 1, .entry = { &(w).entry, &(w).entry } };
+    struct outer o;
+    int *pb = &o.a.b;
+    int arr[4];
+    int i = 2;
+    int *pa = &arr[i];
+    (void)w;
+    (void)pb;
+    (void)pa;
+}
+"#;
+    let ok = check_src(ok_src, CStandard::Gnu11);
+    assert!(
+        !ok.diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-CHECK-UNINIT-READ"),
+        "address-of local lvalues must not fire E-CHECK-UNINIT-READ: {:?}",
+        ok.diagnostics.items()
+    );
+    assert!(
+        !ok.diagnostics.has_errors(),
+        "unexpected sema errors: {:?}",
+        ok.diagnostics.items()
+    );
+
+    // Counterexamples MUST still emit E-CHECK-UNINIT-READ.
+    let bad_cases = [
+        (
+            "ptr member",
+            r#"
+struct list_head { struct list_head *next; };
+struct wait_q { struct list_head entry; };
+void *f(void) {
+    struct wait_q *p;
+    void *q = &p->entry;
+    return q;
+}
+"#,
+        ),
+        (
+            "ptr index",
+            r#"
+int *f(void) {
+    int *p;
+    int *q = &p[0];
+    return q;
+}
+"#,
+        ),
+        (
+            "uninit array index",
+            r#"
+int *f(void) {
+    int arr[4];
+    int i;
+    int *q = &arr[i];
+    return q;
+}
+"#,
+        ),
+        (
+            "direct uninit return",
+            r#"
+int f(void) {
+    int y;
+    return y;
+}
+"#,
+        ),
+    ];
+    for (name, src) in bad_cases {
+        let res = check_src(src, CStandard::Gnu11);
+        assert!(
+            error_codes(&res).contains(&"E-CHECK-UNINIT-READ"),
+            "counterexample `{name}` must emit E-CHECK-UNINIT-READ, got {:?}",
+            res.diagnostics.items()
+        );
+    }
+}
+
+#[test]
+fn test_v2_3a4_11_dead_code_after_terminated_compound() {
+    let ok_src = r#"
+void use(int x);
+int f(int cond) {
+    int flags;
+    if (1 || cond) {
+        return 0;
+    }
+    do {
+        use(flags);
+    } while (0);
+    return 1;
+}
+"#;
+    let res = check_src(ok_src, CStandard::Gnu11);
+    assert!(
+        warning_codes(&res).contains(&"W-UNREACHABLE-CODE"),
+        "dead do-while after return must emit W-UNREACHABLE-CODE: {:?}",
+        res.diagnostics.items()
+    );
+    assert!(
+        !res.diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-CHECK-UNINIT-READ"),
+        "dead do-while after return must not emit E-CHECK-UNINIT-READ: {:?}",
+        res.diagnostics.items()
+    );
+
+    // Labeled block after return MUST still emit E-CHECK-UNINIT-READ.
+    let labeled_src = r#"
+void use(int x);
+int f(int cond) {
+    int flags;
+    if (cond) goto lbl;
+    return 0;
+lbl:
+    use(flags);
+    return 1;
+}
+"#;
+    let labeled = check_src(labeled_src, CStandard::Gnu11);
+    assert!(
+        error_codes(&labeled).contains(&"E-CHECK-UNINIT-READ"),
+        "labeled block after return must still emit E-CHECK-UNINIT-READ: {:?}",
+        labeled.diagnostics.items()
+    );
+
+    // Live uninit read MUST still emit E-CHECK-UNINIT-READ.
+    let live_src = r#"
+void use(int x);
+int f(void) {
+    int flags;
+    use(flags);
+    return 0;
+}
+"#;
+    let live = check_src(live_src, CStandard::Gnu11);
+    assert!(
+        error_codes(&live).contains(&"E-CHECK-UNINIT-READ"),
+        "live uninit read must still emit E-CHECK-UNINIT-READ: {:?}",
+        live.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_3a4_12_const_ternary_dead_branch_bounds() {
+    let ok_src = r#"
+int f(void) {
+    int arr[4] = { 1, 2, 3, 4 };
+    int *p = ((-1) == -1 ? &arr[0] : &arr[-1]);
+    int v = (0 ? arr[99] : arr[0]);
+    return *p + v;
+}
+"#;
+    let ok = check_src(ok_src, CStandard::Gnu11);
+    assert!(
+        !ok.diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-CHECK-ARRAY-BOUNDS"),
+        "dead constant ternary branch must not emit E-CHECK-ARRAY-BOUNDS: {:?}",
+        ok.diagnostics.items()
+    );
+    assert!(
+        !ok.diagnostics.has_errors(),
+        "unexpected sema errors: {:?}",
+        ok.diagnostics.items()
+    );
+
+    for (name, src) in [
+        (
+            "const true oob",
+            "int f(void) { int arr[4] = {0}; return (1 ? arr[99] : arr[0]); }",
+        ),
+        (
+            "dynamic cond oob",
+            "int f(int c) { int arr[4] = {0}; return (c ? arr[0] : arr[-1]); }",
+        ),
+    ] {
+        let res = check_src(src, CStandard::Gnu11);
+        assert!(
+            error_codes(&res).contains(&"E-CHECK-ARRAY-BOUNDS"),
+            "`{name}` must still emit E-CHECK-ARRAY-BOUNDS: {:?}",
+            res.diagnostics.items()
+        );
+    }
+}

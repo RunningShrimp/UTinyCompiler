@@ -5,8 +5,8 @@ use utiny_base::diagnostic::SourceSpan;
 use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, TypeId, ValueId};
 use crate::ssa::inst::{CallingConv, DebugLoc, Inst, InstNode, Linkage, Term};
 use crate::ssa::module::{
-    DebugSubprogram, GlobalData, SsaBlock, SsaFunction, SsaModule, SsaModuleData, SsaParam,
-    SymbolAlias, Unverified, ValueDef, ValueKind,
+    DebugSubprogram, GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModule, SsaModuleData,
+    SsaParam, SymbolAlias, Unverified, ValueDef, ValueKind,
 };
 use crate::ssa::types::SsaType;
 
@@ -36,6 +36,16 @@ impl SsaModuleBuilder {
 
     pub fn add_global(&mut self, global: GlobalData) -> GlobalId {
         GlobalId(self.data.globals.alloc(global))
+    }
+
+    pub fn set_global_init(&mut self, id: GlobalId, ty: TypeId, init: GlobalInit) {
+        let g = self
+            .data
+            .globals
+            .get_mut(id.0)
+            .expect("global id must exist");
+        g.ty = ty;
+        g.init = init;
     }
 
     pub fn add_alias(&mut self, alias: SymbolAlias) {

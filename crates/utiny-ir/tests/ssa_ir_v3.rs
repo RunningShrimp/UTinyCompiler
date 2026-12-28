@@ -2805,3 +2805,136 @@ fn test_v2_3a4_25_int_global_symbol_addr_and_offset_verify() {
         codes(&err2)
     );
 }
+
+#[test]
+fn test_v2_3a4_28_linker_cross_namespace_visibility_merge() {
+    // Direction A: strong Default alias @foo overriding weak hidden func foo (+ extern hidden decl).
+    let mut a1 = SsaModuleBuilder::new("xns_a1", X86_64);
+    let mut f_weak = a1.begin_function(
+        "foo",
+        Linkage::Weak,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let bb = f_weak.new_block("entry");
+    f_weak.set_entry(bb);
+    let c0 = f_weak.emit(
+        bb,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 0,
+        },
+    );
+    f_weak.terminate(bb, Term::Ret(Some(c0)));
+    let f_weak_id = a1.finish_function(f_weak);
+    a1.set_symbol_visibility(SymbolRef::Func(f_weak_id), SymbolVisibility::Hidden);
+    let m_a1 = verify_ssa(a1.finish()).expect("verify xns_a1");
+
+    let mut a2 = SsaModuleBuilder::new("xns_a2", X86_64);
+    let f_ext_decl = a2.declare_function("foo", CallingConv::C, vec![], SsaTypeTable::I32, false);
+    a2.set_symbol_visibility(SymbolRef::Func(f_ext_decl), SymbolVisibility::Hidden);
+    let mut f_tgt = a2.begin_function(
+        "target_a",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let bb2 = f_tgt.new_block("entry");
+    f_tgt.set_entry(bb2);
+    let c1 = f_tgt.emit(
+        bb2,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    f_tgt.terminate(bb2, Term::Ret(Some(c1)));
+    let f_tgt_id = a2.finish_function(f_tgt);
+    a2.add_alias(SymbolAlias {
+        name: "foo".to_owned(),
+        target: SymbolRef::Func(f_tgt_id),
+        linkage: Linkage::External,
+        span: None,
+    });
+    let m_a2 = verify_ssa(a2.finish()).expect("verify xns_a2");
+
+    let linked_a = link_ssa_modules("xns_a_out", &[m_a1, m_a2]).expect("link direction A");
+    assert_eq!(
+        linked_a.alias_visibility("foo"),
+        SymbolVisibility::Hidden,
+        "Direction A: strong Default alias @foo must inherit Hidden from weak/extern func foo"
+    );
+
+    // Direction B: strong Default func foo overriding weak hidden alias @foo.
+    let mut b1 = SsaModuleBuilder::new("xns_b1", X86_64);
+    let mut f_tgt_b = b1.begin_function(
+        "target_b",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let bb3 = f_tgt_b.new_block("entry");
+    f_tgt_b.set_entry(bb3);
+    let c2 = f_tgt_b.emit(
+        bb3,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 2,
+        },
+    );
+    f_tgt_b.terminate(bb3, Term::Ret(Some(c2)));
+    let f_tgt_b_id = b1.finish_function(f_tgt_b);
+    b1.add_alias(SymbolAlias {
+        name: "foo".to_owned(),
+        target: SymbolRef::Func(f_tgt_b_id),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    b1.set_alias_visibility("foo", SymbolVisibility::Hidden);
+    let m_b1 = verify_ssa(b1.finish()).expect("verify xns_b1");
+
+    let mut b2 = SsaModuleBuilder::new("xns_b2", X86_64);
+    let mut f_strong = b2.begin_function(
+        "foo",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let bb4 = f_strong.new_block("entry");
+    f_strong.set_entry(bb4);
+    let c3 = f_strong.emit(
+        bb4,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 3,
+        },
+    );
+    f_strong.terminate(bb4, Term::Ret(Some(c3)));
+    b2.finish_function(f_strong);
+    let m_b2 = verify_ssa(b2.finish()).expect("verify xns_b2");
+
+    let linked_b = link_ssa_modules("xns_b_out", &[m_b1, m_b2]).expect("link direction B");
+    let foo_fid = linked_b
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "foo" && !f.is_declaration)
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("strong func foo must exist in linked_b");
+    assert_eq!(
+        linked_b.symbol_visibility(SymbolRef::Func(foo_fid)),
+        SymbolVisibility::Hidden,
+        "Direction B: strong Default func foo must inherit Hidden from weak hidden alias @foo"
+    );
+}

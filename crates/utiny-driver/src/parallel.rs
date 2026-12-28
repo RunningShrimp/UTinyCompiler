@@ -619,20 +619,22 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
             }
         };
         let active = self.current_ctx();
-        let (opt_level, debug, sanitizers, sysroot) = match active.as_deref() {
+        let (opt_level, debug, sanitizers, sysroot, codegen_flags) = match active.as_deref() {
             Some(ctx) => (
                 ctx.ssa_cfg.opt_level,
                 ctx.ssa_cfg.debug,
                 ctx.ssa_cfg.sanitizers.clone(),
                 ctx.ssa_cfg.sysroot.as_deref().map(std::path::PathBuf::from),
+                ctx.ssa_cfg.codegen_flags.clone(),
             ),
-            None => (0, false, Vec::new(), None),
+            None => (0, false, Vec::new(), None, Vec::new()),
         };
         let emit_opts = EmitOpts {
             debug,
             opt_level,
             target_triple: Some(target_triple.to_owned()),
             sanitizers: sanitizers.clone(),
+            codegen_flags: codegen_flags.clone(),
             ..EmitOpts::default()
         };
         let emitted = match LlvmSsaEmitter.emit(&verified, &emit_opts) {
@@ -666,6 +668,7 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
             opt_level,
             debug,
             sanitizers,
+            codegen_flags,
             ..CompileObjectOpts::default()
         };
         match toolchain.compile_ir_to_object(&emitted.llvm_ir, &obj_opts) {

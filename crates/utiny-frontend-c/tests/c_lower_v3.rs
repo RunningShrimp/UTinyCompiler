@@ -4842,3 +4842,181 @@ int tied_u64_to_i32(unsigned long x) {
         "tied_u64_to_i32 must store truncated i32 into ret\n{m}"
     );
 }
+
+#[test]
+fn test_v2_3a4_28_nested_compound_literal_global_init() {
+    let src = r#"
+struct Inner { int a, b; };
+struct Outer { struct Inner in_s; int tail; };
+struct Outer o = { (struct Inner){ 1, 2 }, 3 };
+struct Inner xs[] = { (struct Inner){ 1, 2 }, (struct Inner){ 3, 4 } };
+"#;
+    let m = lower_src("test-3a4-28-cl", "nested_cl.c", src, CStandard::C11);
+
+    let g_o = find_global(&m, "o");
+    let GlobalInit::Aggregate(o_items) = &g_o.init else {
+        panic!("expected Aggregate for o, got {:?}", g_o.init);
+    };
+    assert_eq!(
+        o_items.len(),
+        2,
+        "o must have 2 fields (in_s, tail), got {o_items:?}"
+    );
+    let GlobalInit::Aggregate(in_items) = &o_items[0] else {
+        panic!("expected Aggregate for o.in_s, got {:?}", o_items[0]);
+    };
+    assert!(
+        matches!(in_items.first(), Some(GlobalInit::Int { value: 1, .. }))
+            && matches!(in_items.get(1), Some(GlobalInit::Int { value: 2, .. })),
+        "o.in_s must be {{1, 2}}, got {in_items:?}"
+    );
+    assert!(
+        matches!(o_items.get(1), Some(GlobalInit::Int { value: 3, .. })),
+        "o.tail must be 3, got {o_items:?}"
+    );
+
+    let g_xs = find_global(&m, "xs");
+    let GlobalInit::Aggregate(xs_items) = &g_xs.init else {
+        panic!("expected Aggregate for xs, got {:?}", g_xs.init);
+    };
+    assert_eq!(xs_items.len(), 2, "xs must have length 2, got {xs_items:?}");
+    let (GlobalInit::Aggregate(x0), GlobalInit::Aggregate(x1)) = (&xs_items[0], &xs_items[1])
+    else {
+        panic!("expected Aggregate elements in xs, got {xs_items:?}");
+    };
+    assert!(
+        matches!(x0.first(), Some(GlobalInit::Int { value: 1, .. }))
+            && matches!(x0.get(1), Some(GlobalInit::Int { value: 2, .. })),
+        "xs[0] must be {{1, 2}}, got {x0:?}"
+    );
+    assert!(
+        matches!(x1.first(), Some(GlobalInit::Int { value: 3, .. }))
+            && matches!(x1.get(1), Some(GlobalInit::Int { value: 4, .. })),
+        "xs[1] must be {{3, 4}}, got {x1:?}"
+    );
+}
+
+#[test]
+fn test_v2_3a4_28_tied_asm_prescan_rw_and_float_guard() {
+    use utiny_ir::ssa::SsaTypeTable;
+
+    let src = r#"
+int tied_asc(int s32, long s64) {
+    short d;
+    asm volatile("" : "=r"(d) : "0"(s32), "0"(s64));
+    return d;
+}
+int tied_float(double f) {
+    int d;
+    asm volatile("" : "=r"(d) : "0"(f));
+    return d;
+}
+int g_sym;
+unsigned long narrow_cast = (unsigned long)(unsigned int)&g_sym;
+register long r __asm__("rsp");
+long shadow_r(long r) {
+    return r;
+}
+long read_global_r(void) {
+    return r;
+}
+"#;
+    let m = lower_src("test-3a4-28-asm", "tied_asm_28.c", src, CStandard::Gnu11);
+
+    let f_asc = find_func(&m, "tied_asc");
+    let (asc_res, asc_payload) = f_asc
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some((n.result, p)),
+            _ => None,
+        })
+        .expect("expected InlineAsm in tied_asc");
+    assert_eq!(
+        f_asc.values.get(asc_res.0).map(|d| d.ty),
+        Some(SsaTypeTable::I64),
+        "tied_asc return slot must widen to I64\n{m}"
+    );
+    assert_eq!(
+        asc_payload.arg_types,
+        vec![SsaTypeTable::I64, SsaTypeTable::I64],
+        "tied_asc tied args must ALL widen to I64, got {:?}\n{m}",
+        asc_payload.arg_types
+    );
+
+    let f_flt = find_func(&m, "tied_float");
+    let (flt_res, flt_payload) = f_flt
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some((n.result, p)),
+            _ => None,
+        })
+        .expect("expected InlineAsm in tied_float");
+    assert_eq!(
+        f_flt.values.get(flt_res.0).map(|d| d.ty),
+        Some(SsaTypeTable::I32),
+        "tied_float must NOT widen I32 -> F64\n{m}"
+    );
+    assert_eq!(
+        flt_payload.arg_types,
+        vec![SsaTypeTable::I32],
+        "tied_float tied arg must cast to I32 instead of widening return to F64, got {:?}\n{m}",
+        flt_payload.arg_types
+    );
+
+    let g_narrow = find_global(&m, "narrow_cast");
+    assert!(
+        !matches!(
+            g_narrow.init,
+            GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
+        ),
+        "narrow_cast (unsigned long)(unsigned int)&g_sym must NOT emit untruncated SymbolAddr/SymbolOffset, got {:?}",
+        g_narrow.init
+    );
+
+    let f_shadow = find_func(&m, "shadow_r");
+    assert!(
+        !any_inst(f_shadow, |i| matches!(i, Inst::InlineAsm(_))),
+        "shadow_r parameter shadowing global register var must NOT read rsp via InlineAsm\n{m}"
+    );
+    let f_read_r = find_func(&m, "read_global_r");
+    assert!(
+        any_inst(
+            f_read_r,
+            |i| matches!(i, Inst::InlineAsm(p) if p.constraints == "={rsp}")
+        ),
+        "read_global_r must still read global register var rsp\n{m}"
+    );
+}
+
+#[test]
+fn test_v2_3a4_28_fn_ptr_noreturn_does_not_leak() {
+    let src = r#"
+void (* __attribute__((noreturn)) get_panic(void))(void) {
+    return 0;
+}
+void (* __attribute__((noreturn)) proto_panic(void))(void);
+void * __attribute__((noreturn)) real_panic(void) {
+    for (;;) {}
+}
+"#;
+    let m = lower_src("test-3a4-28-nr", "fn_ptr_nr.c", src, CStandard::Gnu11);
+    let f_get = find_func(&m, "get_panic");
+    assert!(
+        !f_get.is_noreturn,
+        "get_panic returns a noreturn fn ptr; get_panic itself must NOT be noreturn"
+    );
+    let f_proto = find_func(&m, "proto_panic");
+    assert!(
+        !f_proto.is_noreturn,
+        "proto_panic returns a noreturn fn ptr; proto_panic itself must NOT be noreturn"
+    );
+    let f_real = find_func(&m, "real_panic");
+    assert!(
+        f_real.is_noreturn,
+        "real_panic itself is noreturn and must stay is_noreturn == true"
+    );
+}

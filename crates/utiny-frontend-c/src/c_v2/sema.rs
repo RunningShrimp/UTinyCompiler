@@ -1791,13 +1791,28 @@ impl<'a> Sema<'a> {
         let mut attrs = AttrInfo::default();
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&decl.specs.attrs));
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&id_decl.declarator.attrs));
-        for step in &id_decl.declarator.derived {
+        for (idx, step) in id_decl.declarator.derived.iter().enumerate() {
             match step {
                 DerivedDecl::Array(arr) => {
                     Self::merge_attr_info(&mut attrs, self.parse_attrs(&arr.attrs));
                 }
                 DerivedDecl::Pointer(_, pattrs) => {
-                    Self::merge_attr_info(&mut attrs, self.parse_attrs(pattrs));
+                    let has_later_func = id_decl.declarator.derived[idx + 1..]
+                        .iter()
+                        .any(|d| matches!(d, DerivedDecl::Func(_) | DerivedDecl::IdentList(_)));
+                    if has_later_func {
+                        if matches!(
+                            id_decl.declarator.derived.first(),
+                            Some(DerivedDecl::Func(_) | DerivedDecl::IdentList(_))
+                        ) {
+                            continue;
+                        }
+                        let mut p_info = self.parse_attrs(pattrs);
+                        p_info.noreturn = false;
+                        Self::merge_attr_info(&mut attrs, p_info);
+                    } else {
+                        Self::merge_attr_info(&mut attrs, self.parse_attrs(pattrs));
+                    }
                 }
                 _ => {}
             }
@@ -2941,9 +2956,14 @@ impl<'a> Sema<'a> {
         let mut attrs = AttrInfo::default();
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&fdef.specs.attrs));
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&fdef.declarator.attrs));
-        for step in &fdef.declarator.derived {
+        for (idx, step) in fdef.declarator.derived.iter().enumerate() {
             if let DerivedDecl::Pointer(_, pattrs) = step {
-                Self::merge_attr_info(&mut attrs, self.parse_attrs(pattrs));
+                let has_later_func = fdef.declarator.derived[idx + 1..]
+                    .iter()
+                    .any(|d| matches!(d, DerivedDecl::Func(_) | DerivedDecl::IdentList(_)));
+                if !has_later_func {
+                    Self::merge_attr_info(&mut attrs, self.parse_attrs(pattrs));
+                }
             }
         }
         let name = fdef

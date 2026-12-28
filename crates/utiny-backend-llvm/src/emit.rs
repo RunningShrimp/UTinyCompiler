@@ -19,11 +19,71 @@ use utiny_ir::ssa::module::{
 };
 use utiny_ir::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use utiny_ir::ssa::verify::SsaCfg;
+use utiny_ir::ssa::visitor::{IrVisitor, walk_function, walk_global};
 
 use crate::dwarf::{DebugFnScope, DwarfEmitter};
 use crate::spi::{
     EmitOpts, EmittedUnit, backend_codegen_error, backend_config_error, validate_sanitizers,
 };
+
+struct RefCollector {
+    syms: BTreeSet<SymbolRef>,
+}
+
+impl IrVisitor for RefCollector {
+    fn visit_func_ref(&mut self, func: FuncId) {
+        self.syms.insert(SymbolRef::Func(func));
+    }
+
+    fn visit_global_ref(&mut self, global: GlobalId) {
+        self.syms.insert(SymbolRef::Global(global));
+    }
+}
+
+fn collect_asm_tokens(text: &str, out: &mut BTreeSet<String>) {
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
+        if !tok.is_empty() {
+            out.insert(tok.to_owned());
+        }
+    }
+}
+
+fn collect_referenced_symbols(data: &SsaModuleData) -> (BTreeSet<SymbolRef>, BTreeSet<String>) {
+    let mut collector = RefCollector {
+        syms: BTreeSet::new(),
+    };
+    let mut asm_tokens = BTreeSet::new();
+    for asm in &data.module_asm {
+        collect_asm_tokens(asm, &mut asm_tokens);
+    }
+    for (_, g) in data.globals.iter() {
+        if !matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak) {
+            walk_global(&mut collector, g);
+        }
+    }
+    for (_, func) in data.functions.iter() {
+        if !func.is_declaration {
+            walk_function(&mut collector, func);
+            for (_, block) in func.blocks.iter() {
+                for node in &block.insts {
+                    if let Inst::InlineAsm(asm) = &node.inst {
+                        collect_asm_tokens(&asm.template, &mut asm_tokens);
+                    }
+                }
+                if let Term::CallBr { asm, .. } = &block.term {
+                    collect_asm_tokens(&asm.template, &mut asm_tokens);
+                }
+            }
+        }
+    }
+    for alias in &data.aliases {
+        collector.syms.insert(alias.target);
+    }
+    for &sym in &data.used_symbols {
+        collector.syms.insert(sym);
+    }
+    (collector.syms, asm_tokens)
+}
 
 /// Emits deterministic LLVM 18 textual IR from a verified SSA module.
 pub fn emit_ssa_module(
@@ -64,6 +124,7 @@ pub fn emit_ssa_module(
         code_model_kernel || utiny_base::workspace_model::codegen_flags_disable_pic(&codegen_flags);
 
     let data = module.data();
+    let (referenced_syms, asm_tokens) = collect_referenced_symbols(data);
     let struct_names = build_struct_llvm_names(&data.types);
     let source_file = data.source_file.as_deref().unwrap_or(&data.module_id);
     let dwarf = opts.debug.then(|| DwarfEmitter::new(source_file));
@@ -74,6 +135,8 @@ pub fn emit_ssa_module(
         sanitizers,
         dso_local,
         no_red_zone,
+        referenced_syms,
+        asm_tokens,
         cur_const_exprs: BTreeMap::new(),
         dwarf,
         intrinsics: BTreeSet::new(),
@@ -132,13 +195,17 @@ pub fn emit_ssa_module(
     out.push_str(&fn_body);
 
     let mut extra_flags = Vec::new();
-    let emit_pic_flag =
-        opts.pic && !utiny_base::workspace_model::codegen_flags_disable_pic(&codegen_flags);
-    let pie_level = if emit_pic_flag {
-        utiny_base::workspace_model::codegen_flags_pie_level(&codegen_flags)
-    } else {
+    let no_pic = utiny_base::workspace_model::codegen_flags_disable_pic(&codegen_flags);
+    let pie_level = if no_pic {
         0
+    } else {
+        utiny_base::workspace_model::codegen_flags_pie_level(&codegen_flags)
     };
+    let explicit_pic = !no_pic
+        && codegen_flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "-fPIC" | "-fpic" | "-fPIE" | "-fpie"));
+    let emit_pic_flag = (opts.pic || explicit_pic) && !no_pic;
     if let Some(dwarf) = &mut ctx.dwarf {
         if emit_pic_flag {
             let pic_id = dwarf.alloc_id();
@@ -159,7 +226,7 @@ pub fn emit_ssa_module(
             extra_flags.push(cm_id);
         }
         dwarf.emit_metadata_footer(&mut out, &extra_flags);
-    } else if emit_pic_flag || code_model_kernel {
+    } else if emit_pic_flag || pie_level > 0 || code_model_kernel {
         let mut nodes = Vec::new();
         let mut refs = Vec::new();
         if emit_pic_flag {
@@ -253,6 +320,8 @@ struct ModuleEmitter<'a> {
     sanitizers: Vec<String>,
     dso_local: bool,
     no_red_zone: bool,
+    referenced_syms: BTreeSet<SymbolRef>,
+    asm_tokens: BTreeSet<String>,
     cur_const_exprs: BTreeMap<ValueId, String>,
     dwarf: Option<DwarfEmitter>,
     intrinsics: BTreeSet<String>,
@@ -355,6 +424,10 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
+    fn is_extern_referenced(&self, sym: SymbolRef, name: &str) -> bool {
+        self.referenced_syms.contains(&sym) || self.asm_tokens.contains(name)
+    }
+
     fn emit_one_global(
         &self,
         out: &mut String,
@@ -387,11 +460,17 @@ impl<'a> ModuleEmitter<'a> {
         } else {
             ""
         };
-        let vis = llvm_vis_prefix(
-            g.linkage,
-            self.data.symbol_visibility(SymbolRef::Global(global_id)),
-        );
-        if matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak) {
+        let is_extern = matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+        let vis = if is_extern && !self.is_extern_referenced(SymbolRef::Global(global_id), &g.name)
+        {
+            ""
+        } else {
+            llvm_vis_prefix(
+                g.linkage,
+                self.data.symbol_visibility(SymbolRef::Global(global_id)),
+            )
+        };
+        if is_extern {
             let _ = writeln!(
                 out,
                 "{name} = {link}{dso}{vis}{kind} {ty}{sec}, align {align_val}"
@@ -1149,7 +1228,9 @@ from_ovf:\n\
         } else {
             ""
         };
-        let vis = if func.name.starts_with("llvm.") {
+        let vis = if func.name.starts_with("llvm.")
+            || !self.is_extern_referenced(SymbolRef::Func(func_id), &func.name)
+        {
             ""
         } else {
             llvm_vis_prefix(
@@ -1306,13 +1387,7 @@ from_ovf:\n\
                                 const_ints.insert(node.result, (u32::from(*to_bits), v));
                                 Some(format!("{v}"))
                             } else {
-                                self.cur_const_exprs.get(val).map(|s| {
-                                    format!(
-                                        "zext ({} {s} to {})",
-                                        self.ty_str(self.val_ty_id(func, *val)),
-                                        self.ty_str(*to)
-                                    )
-                                })
+                                None
                             }
                         }
                         Inst::SExt { val, to } => {
@@ -1323,13 +1398,7 @@ from_ovf:\n\
                                 const_ints.insert(node.result, (u32::from(*to_bits), v));
                                 Some(format!("{v}"))
                             } else {
-                                self.cur_const_exprs.get(val).map(|s| {
-                                    format!(
-                                        "sext ({} {s} to {})",
-                                        self.ty_str(self.val_ty_id(func, *val)),
-                                        self.ty_str(*to)
-                                    )
-                                })
+                                None
                             }
                         }
                         Inst::Trunc { val, to } => {
@@ -1340,13 +1409,7 @@ from_ovf:\n\
                                 const_ints.insert(node.result, (u32::from(*to_bits), v));
                                 Some(format!("{v}"))
                             } else {
-                                self.cur_const_exprs.get(val).map(|s| {
-                                    format!(
-                                        "trunc ({} {s} to {})",
-                                        self.ty_str(self.val_ty_id(func, *val)),
-                                        self.ty_str(*to)
-                                    )
-                                })
+                                None
                             }
                         }
                         Inst::PtrToInt { val, to } => self
@@ -2909,6 +2972,14 @@ from_ovf:\n\
         if asm.dialect == AsmDialect::Intel {
             flags.push_str(" inteldialect");
         }
+        let arg_constraints: Vec<&str> = asm
+            .constraints
+            .split(',')
+            .skip_while(|c| {
+                let t = c.trim();
+                t.starts_with('=') && !t.starts_with("=*")
+            })
+            .collect();
         let args: Vec<String> = asm
             .args
             .iter()
@@ -2925,11 +2996,17 @@ from_ovf:\n\
                 } else {
                     String::new()
                 };
-                let repr = self
-                    .cur_const_exprs
-                    .get(v)
-                    .cloned()
-                    .unwrap_or_else(|| self.val_str(vals, *v));
+                let allow_imm = arg_constraints
+                    .get(idx)
+                    .is_some_and(|c| asm_constraint_allows_imm(c));
+                let repr = if allow_imm {
+                    self.cur_const_exprs
+                        .get(v)
+                        .cloned()
+                        .unwrap_or_else(|| self.val_str(vals, *v))
+                } else {
+                    self.val_str(vals, *v)
+                };
                 format!("{}{elem_attr} {repr}", self.ty_str(*ty))
             })
             .collect();
@@ -2940,6 +3017,49 @@ from_ovf:\n\
             args.join(", ")
         )
     }
+}
+
+fn asm_constraint_allows_imm(raw: &str) -> bool {
+    let c = raw.trim();
+    if c.is_empty()
+        || c.starts_with('=')
+        || c.starts_with('*')
+        || c.starts_with('~')
+        || c.starts_with('!')
+        || c.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let mut in_brace = false;
+    for ch in c.chars() {
+        match ch {
+            '{' => in_brace = true,
+            '}' => in_brace = false,
+            _ if !in_brace
+                && matches!(
+                    ch,
+                    'i' | 'n'
+                        | 's'
+                        | 'I'
+                        | 'J'
+                        | 'K'
+                        | 'L'
+                        | 'M'
+                        | 'N'
+                        | 'O'
+                        | 'e'
+                        | 'E'
+                        | 'p'
+                        | 'X'
+                        | 'g'
+                ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn mask_bits(val: u128, bits: u32) -> u128 {

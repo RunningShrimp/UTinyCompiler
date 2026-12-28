@@ -748,7 +748,10 @@ impl<'a> ModuleLowerer<'a> {
                     if !pending_funcs.contains_key(&name) {
                         func_order.push(name.clone());
                     }
-                    pending_aliases.remove(&name);
+                    let prev_alias_vis = pending_aliases
+                        .remove(&name)
+                        .map(|a| a.visibility)
+                        .unwrap_or(SymbolVisibility::Default);
                     pending_funcs.insert(
                         name.clone(),
                         PendingFunc {
@@ -757,7 +760,7 @@ impl<'a> ModuleLowerer<'a> {
                             orig_name: sym.name.clone(),
                             func_ty: sym.ty,
                             linkage,
-                            visibility: prev_vis.merge(sym_vis),
+                            visibility: prev_vis.merge(prev_alias_vis).merge(sym_vis),
                             section: sym.section.clone(),
                             is_used: prev_used || sym.is_used,
                             is_noreturn: prev_noreturn || sym.is_noreturn,
@@ -1038,9 +1041,14 @@ impl<'a> ModuleLowerer<'a> {
                                         && existing_is_extern)
                                     || upgrade_to_extern_weak;
                                 if should_update {
-                                    if has_init {
-                                        pending_aliases.remove(&name);
-                                    }
+                                    let prev_alias_vis = if has_init {
+                                        pending_aliases
+                                            .remove(&name)
+                                            .map(|a| a.visibility)
+                                            .unwrap_or(SymbolVisibility::Default)
+                                    } else {
+                                        SymbolVisibility::Default
+                                    };
                                     pending_globals.insert(
                                         name.clone(),
                                         PendingGlobal {
@@ -1048,7 +1056,9 @@ impl<'a> ModuleLowerer<'a> {
                                             sym_id,
                                             c_ty: sym.ty,
                                             linkage,
-                                            visibility: prev_vis.merge(sym_vis),
+                                            visibility: prev_vis
+                                                .merge(prev_alias_vis)
+                                                .merge(sym_vis),
                                             is_const,
                                             is_used: prev_used || sym.is_used,
                                             align,
@@ -1385,7 +1395,10 @@ impl<'a> ModuleLowerer<'a> {
                     self.checked.types.get(elem).kind,
                     CTypeKind::Array { .. } | CTypeKind::Record(_)
                 );
-                if elem_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                if elem_is_agg
+                    && matches!(&item.init, Initializer::Expr(_))
+                    && !Self::is_compound_literal_init(&item.init)
+                {
                     let consume = self.count_flat_scalars(elem).max(1);
                     i += consume;
                 } else {
@@ -1395,6 +1408,13 @@ impl<'a> ModuleLowerer<'a> {
             }
         }
         max_len
+    }
+
+    fn is_compound_literal_init(init: &Initializer) -> bool {
+        matches!(
+            init,
+            Initializer::Expr(e) if matches!(unwrap_paren(e).kind, ExprKind::CompoundLiteral(..))
+        )
     }
 
     fn count_flat_scalars(&self, c_ty: CTypeId) -> usize {
@@ -1589,7 +1609,9 @@ impl<'a> ModuleLowerer<'a> {
                             self.checked.types.get(elem).kind,
                             CTypeKind::Array { .. } | CTypeKind::Record(_)
                         );
-                        let (st, si) = if elem_is_agg && matches!(&item.init, Initializer::Expr(_))
+                        let (st, si) = if elem_is_agg
+                            && matches!(&item.init, Initializer::Expr(_))
+                            && !Self::is_compound_literal_init(&item.init)
                         {
                             self.lower_global_init_from_slice(elem, elem_ssa, items, &mut i)
                         } else {
@@ -1685,6 +1707,7 @@ impl<'a> ModuleLowerer<'a> {
                                 );
                                 let (ft, fi) = if f_is_agg
                                     && matches!(&item.init, Initializer::Expr(_))
+                                    && !Self::is_compound_literal_init(&item.init)
                                 {
                                     self.lower_global_init_from_slice(fc_ty, fs_ty, items, &mut i)
                                 } else {
@@ -2130,14 +2153,16 @@ impl<'a> ModuleLowerer<'a> {
                     if *idx >= items.len() || !items[*idx].designators.is_empty() {
                         break;
                     }
-                    let (st, si) =
-                        if elem_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
-                            self.lower_global_init_from_slice(elem, elem_ssa, items, idx)
-                        } else {
-                            let res = self.lower_global_init(elem, elem_ssa, &items[*idx].init);
-                            *idx += 1;
-                            res
-                        };
+                    let (st, si) = if elem_is_agg
+                        && matches!(&items[*idx].init, Initializer::Expr(_))
+                        && !Self::is_compound_literal_init(&items[*idx].init)
+                    {
+                        self.lower_global_init_from_slice(elem, elem_ssa, items, idx)
+                    } else {
+                        let res = self.lower_global_init(elem, elem_ssa, &items[*idx].init);
+                        *idx += 1;
+                        res
+                    };
                     slot_tys[k] = st;
                     slots[k] = si;
                 }
@@ -2186,6 +2211,7 @@ impl<'a> ModuleLowerer<'a> {
                             );
                             let (ft, fi) = if f_is_agg
                                 && matches!(&items[*idx].init, Initializer::Expr(_))
+                                && !Self::is_compound_literal_init(&items[*idx].init)
                             {
                                 self.lower_global_init_from_slice(f.ty, fs_ty, items, idx)
                             } else {
@@ -2277,8 +2303,11 @@ impl<'a> ModuleLowerer<'a> {
                 if elem_sz > 0 && (is_fam || len.is_none_or(|l| (idx as u64) < l)) {
                     let eoff = off + idx.saturating_mul(elem_sz);
                     let needed = eoff.saturating_add(elem_sz);
-                    if is_fam && needed > buf.len() {
-                        buf.resize(needed, 0);
+                    if is_fam
+                        && needed > buf.len()
+                        && !self.try_resize_global_buf(buf, needed, &idx_e.span)
+                    {
+                        return;
                     }
                     if eoff < buf.len() {
                         self.fill_global_designator_bytes(elem, eoff, rest, init, buf, relocs);
@@ -2304,8 +2333,11 @@ impl<'a> ModuleLowerer<'a> {
                     for k in lo..=hi.min(max_k.saturating_sub(1)) {
                         let eoff = off + k.saturating_mul(elem_sz);
                         let needed = eoff.saturating_add(elem_sz);
-                        if is_fam && needed > buf.len() {
-                            buf.resize(needed, 0);
+                        if is_fam
+                            && needed > buf.len()
+                            && !self.try_resize_global_buf(buf, needed, &hi_e.span)
+                        {
+                            break;
                         }
                         if eoff >= buf.len() {
                             break;
@@ -2560,8 +2592,10 @@ impl<'a> ModuleLowerer<'a> {
                         encode_c_string_bytes(&bytes, prefix, &self.checked.types, big_endian);
                     if is_fam {
                         let needed = base_off.saturating_add(encoded.len());
-                        if needed > buf.len() {
-                            buf.resize(needed, 0);
+                        if needed > buf.len()
+                            && !self.try_resize_global_buf(buf, needed, &str_e.span)
+                        {
+                            return;
                         }
                     }
                     let max_bytes = match len {
@@ -2576,7 +2610,7 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
         }
-        let Initializer::List(items, _) = init else {
+        let Initializer::List(items, list_span) = init else {
             return;
         };
         let n = match len {
@@ -2585,8 +2619,8 @@ impl<'a> ModuleLowerer<'a> {
         };
         if is_fam {
             let needed = base_off.saturating_add(n.saturating_mul(elem_sz));
-            if needed > buf.len() {
-                buf.resize(needed, 0);
+            if needed > buf.len() && !self.try_resize_global_buf(buf, needed, list_span) {
+                return;
             }
         }
         let mut cursor = 0usize;
@@ -2684,6 +2718,28 @@ impl<'a> ModuleLowerer<'a> {
             span.clone(),
             "use a constant address expression with a statically computable byte offset",
         ));
+    }
+
+    fn try_resize_global_buf(
+        &mut self,
+        buf: &mut Vec<u8>,
+        needed: usize,
+        span: &SourceSpan,
+    ) -> bool {
+        const MAX_GLOBAL_FAM_INIT_BYTES: usize = 64 * 1024 * 1024;
+        if needed > MAX_GLOBAL_FAM_INIT_BYTES {
+            self.emit_global_init_error(
+                format!(
+                    "global flexible-array initializer exceeds {MAX_GLOBAL_FAM_INIT_BYTES}-byte limit ({needed} bytes)"
+                ),
+                span,
+            );
+            return false;
+        }
+        if needed > buf.len() {
+            buf.resize(needed, 0);
+        }
+        true
     }
 
     fn intern_compound_literal_global(&mut self, e: &Expr) -> Option<GlobalId> {
@@ -2923,7 +2979,14 @@ impl<'a> ModuleLowerer<'a> {
 
     fn try_resolve_global_sym_offset(&mut self, e: &Expr) -> Option<(SymbolRef, i64)> {
         match &e.kind {
-            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
+            ExprKind::Paren(inner) => self.try_resolve_global_sym_offset(inner),
+            ExprKind::Cast(tn, inner) => {
+                let dst_c_ty = self.checked.type_name_type(tn.type_name_id);
+                if self.checked.types.is_int(dst_c_ty)
+                    && self.c_sizeof(dst_c_ty) < u64::from(self.config.target.pointer_width)
+                {
+                    return None;
+                }
                 self.try_resolve_global_sym_offset(inner)
             }
             ExprKind::Str(parts) => {
@@ -11167,14 +11230,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             return None;
         };
         if let Some(sid) = self.ml.checked.expr_symbol(inner.expr_id) {
-            if let Some(info) = self.ml.global_reg_vars.get(&sid) {
-                return Some(info.clone());
-            }
-            if self.locals.contains_key(&sid) || self.ml.sym_globals.contains_key(&sid) {
-                return None;
-            }
+            return self.ml.global_reg_vars.get(&sid).cloned();
         }
         self.ml.file_global_regs.get(name).cloned()
+    }
+
+    fn is_asm_int_or_ptr(&self, ty: SsaTypeId) -> bool {
+        ty == SsaTypeTable::PTR || self.ml.type_cache.is_int(ty)
     }
 
     fn lower_global_reg_read(&mut self, reg: &str, c_ty: CTypeId, span: &SourceSpan) -> RValue {
@@ -11423,6 +11485,44 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
         }
 
+        // Pre-scan explicit tied inputs so all tied operands (Pass 3 & Pass 4) and the
+        // return slot share the widest integer/pointer type.
+        for inp in &asm.inputs {
+            let trimmed = inp.constraint.trim();
+            if is_pure_mem_constraint(trimmed) {
+                continue;
+            }
+            if let Some(tied) = parse_tied_constraint_ref(trimmed) {
+                let target_llvm = match tied {
+                    TiedRef::Index(gi) => out_llvm_idx.get(gi).copied().unwrap_or(gi),
+                    TiedRef::Name(ref n) => match name_to_llvm.get(n).copied() {
+                        Some(idx) => idx,
+                        None => continue,
+                    },
+                };
+                if target_llvm < ret_out_count {
+                    let inp_ssa_ty = self
+                        .ml
+                        .lower_value_type(self.ml.checked.expr_type(inp.expr.expr_id));
+                    let cur_out_ty = out_tys[target_llvm];
+                    if self.is_asm_int_or_ptr(inp_ssa_ty) && self.is_asm_int_or_ptr(cur_out_ty) {
+                        let inp_sz = self
+                            .ml
+                            .type_cache
+                            .size_of(&self.ml.config.target, inp_ssa_ty);
+                        let out_sz = self
+                            .ml
+                            .type_cache
+                            .size_of(&self.ml.config.target, cur_out_ty);
+                        if inp_sz.is_some() && out_sz.is_some() && inp_sz > out_sz {
+                            out_tys[target_llvm] = inp_ssa_ty;
+                            out_value_tys.insert(target_llvm, inp_ssa_ty);
+                        }
+                    }
+                }
+            }
+        }
+
         // Pass 3: explicit inputs.
         for (i, inp) in asm.inputs.iter().enumerate() {
             let g_idx = num_out + i;
@@ -11472,31 +11572,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 };
                 let rv = self.lower_expr_rvalue(&inp.expr);
                 let (val, val_ty) = if let Some(&target_ty) = out_value_tys.get(&target_llvm) {
-                    let inp_sz = self
-                        .ml
-                        .type_cache
-                        .size_of(&self.ml.config.target, rv.ssa_ty);
-                    let out_sz = self
-                        .ml
-                        .type_cache
-                        .size_of(&self.ml.config.target, target_ty);
-                    if target_llvm < ret_out_count
-                        && inp_sz.is_some()
-                        && out_sz.is_some()
-                        && inp_sz > out_sz
-                    {
-                        out_tys[target_llvm] = rv.ssa_ty;
-                        out_value_tys.insert(target_llvm, rv.ssa_ty);
-                        (rv.val, rv.ssa_ty)
-                    } else {
-                        let cast_val = self.cast_to_ssa(
-                            rv,
-                            self.ml.checked.expr_type(inp.expr.expr_id),
-                            target_ty,
-                            Some(&inp.span),
-                        );
-                        (cast_val, target_ty)
-                    }
+                    let cast_val = self.cast_to_ssa(
+                        rv,
+                        self.ml.checked.expr_type(inp.expr.expr_id),
+                        target_ty,
+                        Some(&inp.span),
+                    );
+                    (cast_val, target_ty)
                 } else {
                     (rv.val, rv.ssa_ty)
                 };
@@ -11517,22 +11599,37 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         // Pass 4: synthesized tied inputs for `+r` read-write outputs (appended after explicit inputs
         // so explicit GCC operand indices never shift).
         for tied in tied_rw_inputs {
-            let (target_llvm, rv) = match tied {
+            let (target_llvm, rv, span) = match tied {
                 TiedRwInput::LValue {
                     target_llvm,
                     lv,
                     span,
-                } => (target_llvm, self.load_from_lvalue(&lv, &span)),
+                } => {
+                    let rv = self.load_from_lvalue(&lv, &span);
+                    (target_llvm, rv, span)
+                }
                 TiedRwInput::GlobalReg {
                     target_llvm,
                     reg,
                     c_ty,
                     span,
-                } => (target_llvm, self.lower_global_reg_read(&reg, c_ty, &span)),
+                } => {
+                    let rv = self.lower_global_reg_read(&reg, c_ty, &span);
+                    (target_llvm, rv, span)
+                }
+            };
+            let (val, val_ty) = if target_llvm < ret_out_count
+                && let Some(&target_ty) = out_value_tys.get(&target_llvm)
+                && rv.ssa_ty != target_ty
+            {
+                let cast_val = self.cast_to_ssa(rv, rv.c_ty, target_ty, Some(&span));
+                (cast_val, target_ty)
+            } else {
+                (rv.val, rv.ssa_ty)
             };
             arg_constraints.push(target_llvm.to_string());
-            args.push(rv.val);
-            arg_types.push(rv.ssa_ty);
+            args.push(val);
+            arg_types.push(val_ty);
             arg_elem_types.push(None);
         }
 

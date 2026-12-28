@@ -4860,3 +4860,313 @@ fn test_v2_3a4_25_ptrtoint_global_init_relocs() {
         "missing init_stack 0x4000 reloc:\n{relocs}"
     );
 }
+
+#[test]
+fn test_v2_3a4_28_unreferenced_hidden_extern_omitted_from_symtab() {
+    let tmp = TempDir::new("vis-unref-b28");
+    let mut b = SsaModuleBuilder::new("vis_unref_b28", X86_64);
+
+    let ref_hid_g = b.add_global(GlobalData {
+        name: "ref_hid_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    b.set_symbol_visibility(SymbolRef::Global(ref_hid_g), SymbolVisibility::Hidden);
+
+    let ref_hid_f = b.declare_function(
+        "ref_hid_f",
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    b.set_symbol_visibility(SymbolRef::Func(ref_hid_f), SymbolVisibility::Hidden);
+
+    let unused_hid_g = b.add_global(GlobalData {
+        name: "unused_hid_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    b.set_symbol_visibility(SymbolRef::Global(unused_hid_g), SymbolVisibility::Hidden);
+
+    let unused_hid_f = b.declare_function(
+        "unused_hid_f",
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    b.set_symbol_visibility(SymbolRef::Func(unused_hid_f), SymbolVisibility::Hidden);
+
+    let mut def_hid_f = b.begin_function(
+        "def_hid_f",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let dbb = def_hid_f.new_block("entry");
+    def_hid_f.set_entry(dbb);
+    let c1 = def_hid_f.emit(
+        dbb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    def_hid_f.terminate(dbb, Term::Ret(Some(c1)));
+    let def_hid_fid = b.finish_function(def_hid_f);
+    b.set_symbol_visibility(SymbolRef::Func(def_hid_fid), SymbolVisibility::Hidden);
+
+    let mut caller = b.begin_function(
+        "caller",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I32,
+        false,
+    );
+    let cbb = caller.new_block("entry");
+    caller.set_entry(cbb);
+    let pg = caller.emit(
+        cbb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: SymbolRef::Global(ref_hid_g),
+        },
+    );
+    let gv = caller.emit(
+        cbb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Load {
+            ptr: pg,
+            ty: SsaTypeTable::I32,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let fv = caller.emit(
+        cbb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Call {
+            callee: ref_hid_f,
+            args: vec![],
+        },
+    );
+    let sum = caller.emit(
+        cbb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::BinOp {
+            op: BinOp::Add,
+            lhs: gv,
+            rhs: fv,
+        },
+    );
+    caller.terminate(cbb, Term::Ret(Some(sum)));
+    b.finish_function(caller);
+
+    let verified = verify_ssa(b.finish()).expect("verify vis_unref_b28");
+    let pie_flags = vec!["-fPIE".to_owned()];
+    let emitted = LlvmSsaEmitter
+        .emit(
+            &verified,
+            &EmitOpts {
+                pic: false,
+                codegen_flags: pie_flags.clone(),
+                ..EmitOpts::default()
+            },
+        )
+        .expect("emit vis_unref_b28 IR");
+    let ir = &emitted.llvm_ir;
+    assert!(
+        ir.contains("!{i32 7, !\"PIE Level\", i32 2}")
+            && ir.contains("!{i32 8, !\"PIC Level\", i32 2}"),
+        "P2-1: -fPIE with opts.pic=false must emit both PIE Level 2 and PIC Level 2, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("@ref_hid_g = external hidden global"),
+        "referenced hidden extern global must stay hidden:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare hidden i32 @ref_hid_f"),
+        "referenced hidden extern func must stay hidden:\n{ir}"
+    );
+    assert!(
+        ir.contains("define hidden i32 @def_hid_f"),
+        "defined unreferenced hidden func must stay hidden:\n{ir}"
+    );
+    assert!(
+        !ir.contains("@unused_hid_g = external hidden")
+            && !ir.contains("declare hidden i32 @unused_hid_f"),
+        "unreferenced hidden externs must NOT carry hidden visibility:\n{ir}"
+    );
+
+    let tc = host_toolchain(X86_64);
+    let obj_bytes = tc
+        .compile_ir_to_object(
+            ir,
+            &CompileObjectOpts {
+                opt_level: 2,
+                pic: false,
+                codegen_flags: pie_flags,
+                ..CompileObjectOpts::default()
+            },
+        )
+        .expect("compile vis_unref_b28 obj");
+    let obj_path = tmp.path("vis_unref_b28.o");
+    fs::write(&obj_path, &obj_bytes).expect("write vis_unref_b28.o");
+    let syms = String::from_utf8_lossy(
+        &Command::new("llvm-readelf")
+            .args(["-s", obj_path.to_str().unwrap()])
+            .output()
+            .expect("llvm-readelf -s")
+            .stdout,
+    )
+    .into_owned();
+    let has_sym = |name: &str| {
+        syms.lines()
+            .find(|l| l.split_whitespace().last() == Some(name))
+    };
+    let l_ref_g = has_sym("ref_hid_g").expect("ref_hid_g must be in symtab");
+    assert!(
+        l_ref_g.contains("HIDDEN") && l_ref_g.contains("UND"),
+        "ref_hid_g must be HIDDEN UND, got: {l_ref_g}"
+    );
+    let l_ref_f = has_sym("ref_hid_f").expect("ref_hid_f must be in symtab");
+    assert!(
+        l_ref_f.contains("HIDDEN") && l_ref_f.contains("UND"),
+        "ref_hid_f must be HIDDEN UND, got: {l_ref_f}"
+    );
+    let l_def_f = has_sym("def_hid_f").expect("def_hid_f must be in symtab");
+    assert!(
+        l_def_f.contains("GLOBAL") && l_def_f.contains("HIDDEN") && !l_def_f.contains("UND"),
+        "def_hid_f must be GLOBAL HIDDEN definition, got: {l_def_f}"
+    );
+    assert!(
+        has_sym("unused_hid_g").is_none(),
+        "unused_hid_g must be absent from symtab, got:\n{syms}"
+    );
+    assert!(
+        has_sym("unused_hid_f").is_none(),
+        "unused_hid_f must be absent from symtab, got:\n{syms}"
+    );
+}
+
+#[test]
+fn test_v2_3a4_28_no_llvm18_zext_sext_constexpr_and_asm_imm_only() {
+    let mut b = SsaModuleBuilder::new("constexpr_b28", X86_64);
+    let sym_g = b.add_global(GlobalData {
+        name: "sym_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 9,
+        },
+        span: None,
+    });
+    let mut f = b.begin_function(
+        "asm_cast_user",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let bb = f.new_block("entry");
+    f.set_entry(bb);
+    let p = f.emit(
+        bb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: SymbolRef::Global(sym_g),
+        },
+    );
+    let pi = f.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::PtrToInt {
+            val: p,
+            to: SsaTypeTable::I32,
+        },
+    );
+    let sx = f.emit(
+        bb,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::SExt {
+            val: pi,
+            to: SsaTypeTable::I64,
+        },
+    );
+    let zx = f.emit(
+        bb,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::ZExt {
+            val: pi,
+            to: SsaTypeTable::I64,
+        },
+    );
+    let tr = f.emit(
+        bb,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Trunc {
+            val: zx,
+            to: SsaTypeTable::I32,
+        },
+    );
+    f.emit(
+        bb,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::InlineAsm(utiny_ir::ssa::InlineAsmPayload {
+            template: "nop".to_owned(),
+            constraints: "r,r,r,r".to_owned(),
+            args: vec![sx, zx, tr, pi],
+            arg_types: vec![
+                SsaTypeTable::I64,
+                SsaTypeTable::I64,
+                SsaTypeTable::I32,
+                SsaTypeTable::I32,
+            ],
+            arg_elem_types: vec![None, None, None, None],
+            side_effects: true,
+            align_stack: false,
+            dialect: utiny_ir::ssa::AsmDialect::Att,
+        }),
+    );
+    f.terminate(bb, Term::Ret(None));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("verify constexpr_b28");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit constexpr_b28 IR");
+    let ir = &emitted.llvm_ir;
+    assert!(
+        !ir.contains("sext (") && !ir.contains("zext (") && !ir.contains("trunc ("),
+        "LLVM 18 forbids sext/zext/trunc constexprs, got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("asm sideeffect \"nop\", \"r,r,r,r\"(i64 ptrtoint")
+            && !ir.contains("i32 ptrtoint (ptr @sym_g"),
+        "\"r\" asm operand must not inline ptrtoint constexpr, got:\n{ir}"
+    );
+    let tc = host_toolchain(X86_64);
+    tc.compile_ir_to_object(ir, &CompileObjectOpts::default())
+        .expect("compile constexpr_b28 obj via clang");
+}

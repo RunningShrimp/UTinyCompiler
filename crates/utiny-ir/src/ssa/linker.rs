@@ -371,49 +371,34 @@ pub fn link_ssa_modules(
         return Err(bag);
     }
 
-    // Pass 4: merge non-internal symbol and alias visibilities (Hidden > Protected > Default).
-    let mut merged_sym_vis: BTreeMap<SymbolRef, SymbolVisibility> = BTreeMap::new();
-    for (mod_idx, m) in modules.iter().enumerate() {
+    // Pass 4: merge non-internal symbol and alias visibilities across namespaces (Hidden > Protected > Default).
+    let mut name_vis: BTreeMap<String, SymbolVisibility> = BTreeMap::new();
+    for m in modules {
         for &(sym, vis) in m.symbol_visibilities() {
             if vis == SymbolVisibility::Default {
                 continue;
             }
-            let mapped = match sym {
-                SymbolRef::Func(fid) => SymbolRef::Func(func_maps[mod_idx][fid.0 as usize]),
-                SymbolRef::Global(gid) => SymbolRef::Global(global_maps[mod_idx][gid.0 as usize]),
-            };
-            let is_internal = match mapped {
-                SymbolRef::Global(gid) => out
-                    .globals
+            let src_name = match sym {
+                SymbolRef::Global(gid) => m
+                    .globals()
                     .get(gid.0)
-                    .is_some_and(|g| g.linkage == Linkage::Internal),
-                SymbolRef::Func(fid) => out
-                    .functions
+                    .filter(|g| g.linkage != Linkage::Internal)
+                    .map(|g| g.name.as_str()),
+                SymbolRef::Func(fid) => m
+                    .functions()
                     .get(fid.0)
-                    .is_some_and(|f| f.linkage == Linkage::Internal),
+                    .filter(|f| f.linkage != Linkage::Internal)
+                    .map(|f| f.name.as_str()),
             };
-            if !is_internal {
-                merged_sym_vis
-                    .entry(mapped)
+            if let Some(name) = src_name {
+                name_vis
+                    .entry(name.to_owned())
                     .and_modify(|e| *e = e.merge(vis))
                     .or_insert(vis);
             }
         }
-    }
-    out.symbol_visibilities = merged_sym_vis.into_iter().collect();
-
-    let winning_non_internal_aliases: BTreeSet<&str> = out
-        .aliases
-        .iter()
-        .filter(|a| a.linkage != Linkage::Internal)
-        .map(|a| a.name.as_str())
-        .collect();
-    let mut merged_alias_vis: BTreeMap<String, SymbolVisibility> = BTreeMap::new();
-    for m in modules {
         for (name, &vis) in m.alias_visibilities() {
-            if vis == SymbolVisibility::Default
-                || !winning_non_internal_aliases.contains(name.as_str())
-            {
+            if vis == SymbolVisibility::Default {
                 continue;
             }
             let src_is_non_internal = m
@@ -421,10 +406,41 @@ pub fn link_ssa_modules(
                 .iter()
                 .any(|a| a.name == *name && a.linkage != Linkage::Internal);
             if src_is_non_internal {
-                merged_alias_vis
+                name_vis
                     .entry(name.clone())
                     .and_modify(|e| *e = e.merge(vis))
                     .or_insert(vis);
+            }
+        }
+    }
+    let mut merged_sym_vis: BTreeMap<SymbolRef, SymbolVisibility> = BTreeMap::new();
+    for (raw_id, g) in out.globals.iter() {
+        if g.linkage != Linkage::Internal {
+            if let Some(&vis) = name_vis.get(&g.name) {
+                if vis != SymbolVisibility::Default {
+                    merged_sym_vis.insert(SymbolRef::Global(GlobalId(raw_id)), vis);
+                }
+            }
+        }
+    }
+    for (raw_id, f) in out.functions.iter() {
+        if f.linkage != Linkage::Internal {
+            if let Some(&vis) = name_vis.get(&f.name) {
+                if vis != SymbolVisibility::Default {
+                    merged_sym_vis.insert(SymbolRef::Func(FuncId(raw_id)), vis);
+                }
+            }
+        }
+    }
+    out.symbol_visibilities = merged_sym_vis.into_iter().collect();
+
+    let mut merged_alias_vis: BTreeMap<String, SymbolVisibility> = BTreeMap::new();
+    for alias in &out.aliases {
+        if alias.linkage != Linkage::Internal {
+            if let Some(&vis) = name_vis.get(&alias.name) {
+                if vis != SymbolVisibility::Default {
+                    merged_alias_vis.insert(alias.name.clone(), vis);
+                }
             }
         }
     }

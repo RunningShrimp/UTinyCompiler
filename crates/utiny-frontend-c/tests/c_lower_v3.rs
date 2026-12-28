@@ -4726,3 +4726,119 @@ int *p_cl = (int[]){ 1, 2 };
         p_cl.init
     );
 }
+
+#[test]
+fn test_v2_3a4_27_wider_tied_asm_input_preserves_full_width() {
+    use utiny_ir::ssa::SsaTypeTable;
+
+    let src = r#"
+int tied_ptr_to_int(void *ptr, unsigned long val) {
+    int ret;
+    asm volatile("mov %1, %0" : "=c"(ret) : "0"(ptr), "a"(val));
+    return ret;
+}
+int tied_u64_to_i32(unsigned long x) {
+    int ret;
+    asm volatile("nop" : "=a"(ret) : "0"(x));
+    return ret;
+}
+"#;
+    let m = lower_src("test-3a4-27", "tied_asm.c", src, CStandard::Gnu11);
+
+    let f_ptr = find_func(&m, "tied_ptr_to_int");
+    let (asm_ptr_res, asm_ptr_payload) = f_ptr
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some((n.result, p)),
+            _ => None,
+        })
+        .expect("expected InlineAsm in tied_ptr_to_int");
+    assert_eq!(
+        asm_ptr_payload.arg_types[0],
+        SsaTypeTable::PTR,
+        "tied_ptr_to_int must pass full PTR operand, got {:?}\n{m}",
+        asm_ptr_payload.arg_types
+    );
+    assert_eq!(
+        f_ptr.values.get(asm_ptr_res.0).map(|d| d.ty),
+        Some(SsaTypeTable::PTR),
+        "tied_ptr_to_int InlineAsm result slot must widen to PTR\n{m}"
+    );
+    let ptr_to_int_res = f_ptr
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match n.inst {
+            Inst::PtrToInt { val, to } if val == asm_ptr_res && to == SsaTypeTable::I64 => {
+                Some(n.result)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!("tied_ptr_to_int must emit PtrToInt(asm_res -> i64) before storing to ret\n{m}")
+        });
+    let ptr_trunc_res = f_ptr
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match n.inst {
+            Inst::Trunc { val, to } if val == ptr_to_int_res && to == SsaTypeTable::I32 => {
+                Some(n.result)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!("tied_ptr_to_int must emit Trunc(i64 -> i32) before storing to ret\n{m}")
+        });
+    assert!(
+        any_inst(
+            f_ptr,
+            |i| matches!(i, Inst::Store { val, .. } if *val == ptr_trunc_res)
+        ),
+        "tied_ptr_to_int must store truncated i32 into ret\n{m}"
+    );
+
+    let f_u64 = find_func(&m, "tied_u64_to_i32");
+    let (asm_u64_res, asm_u64_payload) = f_u64
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some((n.result, p)),
+            _ => None,
+        })
+        .expect("expected InlineAsm in tied_u64_to_i32");
+    assert_eq!(
+        asm_u64_payload.arg_types[0],
+        SsaTypeTable::I64,
+        "tied_u64_to_i32 must pass full I64 operand, got {:?}\n{m}",
+        asm_u64_payload.arg_types
+    );
+    assert_eq!(
+        f_u64.values.get(asm_u64_res.0).map(|d| d.ty),
+        Some(SsaTypeTable::I64),
+        "tied_u64_to_i32 InlineAsm result slot must widen to I64\n{m}"
+    );
+    let u64_trunc_res = f_u64
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .find_map(|n| match n.inst {
+            Inst::Trunc { val, to } if val == asm_u64_res && to == SsaTypeTable::I32 => {
+                Some(n.result)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!("tied_u64_to_i32 must emit Trunc(asm_res -> i32) before storing to ret\n{m}")
+        });
+    assert!(
+        any_inst(
+            f_u64,
+            |i| matches!(i, Inst::Store { val, .. } if *val == u64_trunc_res)
+        ),
+        "tied_u64_to_i32 must store truncated i32 into ret\n{m}"
+    );
+}

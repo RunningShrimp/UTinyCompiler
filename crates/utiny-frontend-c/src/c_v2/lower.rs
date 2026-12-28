@@ -11471,20 +11471,35 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     TiedRef::Name(ref n) => name_to_llvm.get(n).copied().unwrap_or(0),
                 };
                 let rv = self.lower_expr_rvalue(&inp.expr);
-                let val = if let Some(&target_ty) = out_value_tys.get(&target_llvm) {
-                    self.cast_to_ssa(
-                        rv,
-                        self.ml.checked.expr_type(inp.expr.expr_id),
-                        target_ty,
-                        Some(&inp.span),
-                    )
+                let (val, val_ty) = if let Some(&target_ty) = out_value_tys.get(&target_llvm) {
+                    let inp_sz = self
+                        .ml
+                        .type_cache
+                        .size_of(&self.ml.config.target, rv.ssa_ty);
+                    let out_sz = self
+                        .ml
+                        .type_cache
+                        .size_of(&self.ml.config.target, target_ty);
+                    if target_llvm < ret_out_count
+                        && inp_sz.is_some()
+                        && out_sz.is_some()
+                        && inp_sz > out_sz
+                    {
+                        out_tys[target_llvm] = rv.ssa_ty;
+                        out_value_tys.insert(target_llvm, rv.ssa_ty);
+                        (rv.val, rv.ssa_ty)
+                    } else {
+                        let cast_val = self.cast_to_ssa(
+                            rv,
+                            self.ml.checked.expr_type(inp.expr.expr_id),
+                            target_ty,
+                            Some(&inp.span),
+                        );
+                        (cast_val, target_ty)
+                    }
                 } else {
-                    rv.val
+                    (rv.val, rv.ssa_ty)
                 };
-                let val_ty = out_value_tys
-                    .get(&target_llvm)
-                    .copied()
-                    .unwrap_or(rv.ssa_ty);
                 arg_constraints.push(target_llvm.to_string());
                 args.push(val);
                 arg_types.push(val_ty);
@@ -11607,6 +11622,52 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.store_asm_outputs(res, ret_ty, &out_lvs, &out_global_regs, &out_tys, &asm.span);
     }
 
+    fn convert_asm_output_val(
+        &mut self,
+        val: ValueId,
+        src_ty: SsaTypeId,
+        dst_ty: SsaTypeId,
+        span: &SourceSpan,
+    ) -> ValueId {
+        if src_ty == dst_ty {
+            return val;
+        }
+        if src_ty == SsaTypeTable::PTR && self.ml.type_cache.is_int(dst_ty) {
+            let as_int = self.emit(
+                self.ml.ptr_int_ty,
+                Inst::PtrToInt {
+                    val,
+                    to: self.ml.ptr_int_ty,
+                },
+                Some(span),
+            );
+            return if dst_ty != self.ml.ptr_int_ty {
+                self.cast_int(as_int, self.ml.ptr_int_ty, dst_ty, false, Some(span))
+            } else {
+                as_int
+            };
+        }
+        if self.ml.type_cache.is_int(src_ty) && self.ml.type_cache.is_int(dst_ty) {
+            return self.cast_int(val, src_ty, dst_ty, false, Some(span));
+        }
+        if self.ml.type_cache.is_int(src_ty) && dst_ty == SsaTypeTable::PTR {
+            let as_ptr_int = if src_ty != self.ml.ptr_int_ty {
+                self.cast_int(val, src_ty, self.ml.ptr_int_ty, false, Some(span))
+            } else {
+                val
+            };
+            return self.emit(
+                SsaTypeTable::PTR,
+                Inst::IntToPtr {
+                    val: as_ptr_int,
+                    to: SsaTypeTable::PTR,
+                },
+                Some(span),
+            );
+        }
+        val
+    }
+
     fn store_asm_outputs(
         &mut self,
         res: ValueId,
@@ -11618,11 +11679,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     ) {
         if out_lvs.len() == 1 {
             if let Some(lv) = &out_lvs[0] {
+                let dst_ssa_ty = self.ml.lower_value_type(lv.c_ty);
+                let store_val = self.convert_asm_output_val(res, out_tys[0], dst_ssa_ty, span);
                 self.emit(
                     SsaTypeTable::VOID,
                     Inst::Store {
                         ptr: lv.ptr,
-                        val: res,
+                        val: store_val,
                         align: lv.align,
                         volatile: lv.is_volatile,
                         atomic: None,
@@ -11630,13 +11693,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     Some(span),
                 );
             } else if let Some((reg, g_c_ty, false)) = &out_global_regs[0] {
+                let dst_ssa_ty = self.ml.lower_value_type(*g_c_ty);
+                let store_val = self.convert_asm_output_val(res, out_tys[0], dst_ssa_ty, span);
                 self.lower_global_reg_write(
                     reg,
                     *g_c_ty,
                     RValue {
-                        val: res,
+                        val: store_val,
                         c_ty: *g_c_ty,
-                        ssa_ty: out_tys[0],
+                        ssa_ty: dst_ssa_ty,
                     },
                     span,
                 );
@@ -11653,11 +11718,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         },
                         Some(span),
                     );
+                    let dst_ssa_ty = self.ml.lower_value_type(lv.c_ty);
+                    let store_val = self.convert_asm_output_val(ev, out_tys[i], dst_ssa_ty, span);
                     self.emit(
                         SsaTypeTable::VOID,
                         Inst::Store {
                             ptr: lv.ptr,
-                            val: ev,
+                            val: store_val,
                             align: lv.align,
                             volatile: lv.is_volatile,
                             atomic: None,
@@ -11674,13 +11741,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         },
                         Some(span),
                     );
+                    let dst_ssa_ty = self.ml.lower_value_type(*g_c_ty);
+                    let store_val = self.convert_asm_output_val(ev, out_tys[i], dst_ssa_ty, span);
                     self.lower_global_reg_write(
                         reg,
                         *g_c_ty,
                         RValue {
-                            val: ev,
+                            val: store_val,
                             c_ty: *g_c_ty,
-                            ssa_ty: out_tys[i],
+                            ssa_ty: dst_ssa_ty,
                         },
                         span,
                     );

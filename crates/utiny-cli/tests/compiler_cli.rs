@@ -667,3 +667,74 @@ int main(void) {
         String::from_utf8_lossy(&executed.stderr)
     );
 }
+
+#[test]
+fn test_v2_3a4_27_wider_tied_asm_input_native_exec() {
+    let src = r#"
+#include <stdint.h>
+
+__attribute__((noinline))
+static int check_tied_ptr(void *ptr, unsigned long *observed_out) {
+    int ret;
+    unsigned long observed = 0;
+    asm volatile("movq %%rcx, %1"
+                 : "=c"(ret), "=r"(observed)
+                 : "0"(ptr));
+    *observed_out = observed;
+    return ret;
+}
+
+__attribute__((noinline))
+static int check_tied_u64(unsigned long x, unsigned long *observed_out) {
+    int ret;
+    unsigned long observed = 0;
+    asm volatile("movq %%rax, %1"
+                 : "=a"(ret), "=r"(observed)
+                 : "0"(x));
+    *observed_out = observed;
+    return ret;
+}
+
+int main(void) {
+    unsigned long raw = 0x00007ffc12345678ULL;
+    unsigned long observed = 0;
+    int ret = check_tied_ptr((void *)(uintptr_t)raw, &observed);
+    if (observed != 0x00007ffc12345678ULL) {
+        return 1;
+    }
+    if (ret != 0x12345678) {
+        return 2;
+    }
+    unsigned long observed2 = 0;
+    int ret2 = check_tied_u64(raw, &observed2);
+    if (observed2 != 0x00007ffc12345678ULL) {
+        return 3;
+    }
+    if (ret2 != 0x12345678) {
+        return 4;
+    }
+    return 0;
+}
+"#;
+    let project = Project::new("c11/0.3", "main.c", src);
+    let _ = project.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--std",
+            "gnu11",
+            "--out",
+            "b27.bin",
+        ],
+        0,
+    );
+    let executed = Command::new(project.0.join("b27.bin")).output().unwrap();
+    assert_eq!(
+        executed.status.code(),
+        Some(0),
+        "b27.bin exited with {:?} (stderr: {})",
+        executed.status.code(),
+        String::from_utf8_lossy(&executed.stderr)
+    );
+}

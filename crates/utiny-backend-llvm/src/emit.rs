@@ -110,6 +110,7 @@ pub fn emit_ssa_module(
     if let Err(d) = ctx.emit_aliases(&mut fn_body) {
         bag.push(*d);
     }
+    ctx.emit_compiler_used(&mut fn_body);
     if bag.has_errors() {
         return Err(bag);
     }
@@ -440,6 +441,48 @@ impl<'a> ModuleEmitter<'a> {
         }
         let _ = writeln!(out);
         Ok(())
+    }
+
+    fn emit_compiler_used(&self, out: &mut String) {
+        if self.data.used_symbols.is_empty() {
+            return;
+        }
+        let mut seen: BTreeSet<SymbolRef> = BTreeSet::new();
+        let mut elems: Vec<String> = Vec::new();
+        for &sym in &self.data.used_symbols {
+            if !seen.insert(sym) {
+                continue;
+            }
+            let name_opt = match sym {
+                SymbolRef::Global(gid) => self
+                    .data
+                    .globals
+                    .get(gid.0)
+                    .filter(|g| {
+                        !matches!(g.init, GlobalInit::Extern)
+                            && !matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak)
+                    })
+                    .map(|g| g.name.as_str()),
+                SymbolRef::Func(fid) => self
+                    .data
+                    .functions
+                    .get(fid.0)
+                    .filter(|f| !f.is_declaration)
+                    .map(|f| f.name.as_str()),
+            };
+            if let Some(name) = name_opt {
+                elems.push(format!("ptr {}", llvm_global_name(name)));
+            }
+        }
+        if !elems.is_empty() {
+            let _ = writeln!(
+                out,
+                "@llvm.compiler.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"",
+                elems.len(),
+                elems.join(", ")
+            );
+            let _ = writeln!(out);
+        }
     }
 
     fn format_global_init(&self, ty: TypeId, init: &GlobalInit) -> DiagnosticResult<String> {
@@ -1052,9 +1095,10 @@ from_ovf:\n\
             ""
         };
         let cc = cc_prefix(func.calling_conv);
+        let nr = if func.is_noreturn { " noreturn" } else { "" };
         let _ = writeln!(
             out,
-            "declare {dso}{link}{cc}{ret} {}({params})",
+            "declare {dso}{link}{cc}{ret} {}({params}){nr}",
             llvm_global_name(&func.name)
         );
         let _ = writeln!(out);
@@ -1112,6 +1156,7 @@ from_ovf:\n\
             .map(|s| format!(" section \"{}\"", escape_llvm_str(s.as_bytes())))
             .unwrap_or_default();
         let san = self.sanitizer_attrs();
+        let nr = if func.is_noreturn { " noreturn" } else { "" };
 
         let dbg_scope = self.dwarf.as_mut().map(|d| {
             d.begin_function(
@@ -1128,7 +1173,7 @@ from_ovf:\n\
 
         let _ = writeln!(
             out,
-            "define {link}{dso}{cc}{ret} {}({params}){san}{sec}{dbg_attr} {{",
+            "define {link}{dso}{cc}{ret} {}({params}){san}{nr}{sec}{dbg_attr} {{",
             llvm_global_name(&func.name)
         );
 

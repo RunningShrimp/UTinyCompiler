@@ -2306,3 +2306,108 @@ fn test_v2_3a3_30_linker_alias_override_forwarding_and_collision() {
         "internal alias must pick collision-free name"
     );
 }
+
+#[test]
+fn test_v2_3a4_20_used_symbols_and_noreturn_ir_and_link() {
+    // 1. Out-of-bounds used_symbols rejected by verify_ssa.
+    let mut bad_g = SsaModuleBuilder::new("bad_used_g", X86_64);
+    bad_g.mark_used(SymbolRef::Global(GlobalId(99)));
+    let err_g = verify_ssa(bad_g.finish()).expect_err("oob global in used_symbols must fail");
+    assert!(
+        codes(&err_g)
+            .iter()
+            .any(|c| *c == "E-SSA-GLOBAL" || *c == "E-SSA-MODULE"),
+        "expected E-SSA-GLOBAL/E-SSA-MODULE, got {:?}",
+        codes(&err_g)
+    );
+
+    let mut bad_f = SsaModuleBuilder::new("bad_used_f", X86_64);
+    bad_f.mark_used(SymbolRef::Func(FuncId(99)));
+    let err_f = verify_ssa(bad_f.finish()).expect_err("oob func in used_symbols must fail");
+    assert!(
+        codes(&err_f)
+            .iter()
+            .any(|c| *c == "E-SSA-GLOBAL" || *c == "E-SSA-MODULE"),
+        "expected E-SSA-GLOBAL/E-SSA-MODULE, got {:?}",
+        codes(&err_f)
+    );
+
+    // 2. Linker remaps used_symbols and preserves is_noreturn.
+    let mut b1 = SsaModuleBuilder::new("u_tu1", X86_64);
+    let g1 = b1.add_global(GlobalData {
+        name: "kept_g1".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+        span: None,
+    });
+    b1.mark_used(SymbolRef::Global(g1));
+    b1.mark_used(SymbolRef::Global(g1)); // duplicate should dedup
+    let decl_die = b1.declare_function("die", CallingConv::C, vec![], SsaTypeTable::VOID, false);
+    b1.set_func_noreturn(decl_die, true);
+    let m1 = verify_ssa(b1.finish()).expect("verify u_tu1");
+
+    let mut b2 = SsaModuleBuilder::new("u_tu2", X86_64);
+    let mut f2 = b2.begin_function(
+        "die",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let bb = f2.new_block("entry");
+    f2.set_entry(bb);
+    f2.terminate(bb, Term::Trap(TrapCode::Unreachable));
+    let f2_id = b2.finish_function(f2);
+    b2.mark_used(SymbolRef::Func(f2_id));
+    let mut f2_nr = b2.begin_function(
+        "die_self",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    f2_nr.set_noreturn(true);
+    let bb2 = f2_nr.new_block("entry");
+    f2_nr.set_entry(bb2);
+    f2_nr.terminate(bb2, Term::Trap(TrapCode::Unreachable));
+    let f2_nr_id = b2.finish_function(f2_nr);
+    b2.mark_used(SymbolRef::Func(f2_nr_id));
+    let m2 = verify_ssa(b2.finish()).expect("verify u_tu2");
+
+    let linked = link_ssa_modules("u_linked", &[m1, m2]).expect("link used_symbols modules");
+    assert_eq!(
+        linked.data().used_symbols.len(),
+        3,
+        "expected 3 deduped used symbols, got {:?}",
+        linked.data().used_symbols
+    );
+    let die_fn = linked
+        .functions()
+        .iter()
+        .map(|(_, f)| f)
+        .find(|f| f.name == "die")
+        .expect("die");
+    assert!(
+        die_fn.is_noreturn,
+        "linked die must preserve is_noreturn from decl"
+    );
+    let die_self_fn = linked
+        .functions()
+        .iter()
+        .map(|(_, f)| f)
+        .find(|f| f.name.ends_with("die_self"))
+        .expect("die_self");
+    assert!(
+        die_self_fn.is_noreturn,
+        "die_self must preserve is_noreturn"
+    );
+}

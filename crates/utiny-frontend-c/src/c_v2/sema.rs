@@ -1792,8 +1792,14 @@ impl<'a> Sema<'a> {
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&decl.specs.attrs));
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&id_decl.declarator.attrs));
         for step in &id_decl.declarator.derived {
-            if let DerivedDecl::Array(arr) = step {
-                Self::merge_attr_info(&mut attrs, self.parse_attrs(&arr.attrs));
+            match step {
+                DerivedDecl::Array(arr) => {
+                    Self::merge_attr_info(&mut attrs, self.parse_attrs(&arr.attrs));
+                }
+                DerivedDecl::Pointer(_, pattrs) => {
+                    Self::merge_attr_info(&mut attrs, self.parse_attrs(pattrs));
+                }
+                _ => {}
             }
         }
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&id_decl.attrs));
@@ -2935,6 +2941,11 @@ impl<'a> Sema<'a> {
         let mut attrs = AttrInfo::default();
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&fdef.specs.attrs));
         Self::merge_attr_info(&mut attrs, self.parse_attrs(&fdef.declarator.attrs));
+        for step in &fdef.declarator.derived {
+            if let DerivedDecl::Pointer(_, pattrs) = step {
+                Self::merge_attr_info(&mut attrs, self.parse_attrs(pattrs));
+            }
+        }
         let name = fdef
             .declarator
             .name

@@ -214,10 +214,38 @@ pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, 
         verify_function(&data, &target, raw_fid, func, &mut bag);
     }
     verify_aliases(&data, &mut bag);
+    verify_used_symbols(&data, &mut bag);
     if bag.has_errors() {
         Err(bag)
     } else {
         Ok(SsaModule::from_verified_data(data))
+    }
+}
+
+fn verify_used_symbols(data: &SsaModuleData, bag: &mut DiagnosticBag) {
+    for &sym in &data.used_symbols {
+        match sym {
+            SymbolRef::Global(gid) => {
+                if data.globals.get(gid.0).is_none() {
+                    err(
+                        bag,
+                        "E-SSA-GLOBAL",
+                        format!("used_symbols references out-of-bounds global g{}", gid.0),
+                        "only add valid GlobalId entries to used_symbols",
+                    );
+                }
+            }
+            SymbolRef::Func(fid) => {
+                if data.functions.get(fid.0).is_none() {
+                    err(
+                        bag,
+                        "E-SSA-GLOBAL",
+                        format!("used_symbols references out-of-bounds function f{}", fid.0),
+                        "only add valid FuncId entries to used_symbols",
+                    );
+                }
+            }
+        }
     }
 }
 

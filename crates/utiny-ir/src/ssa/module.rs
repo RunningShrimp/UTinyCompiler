@@ -100,6 +100,8 @@ pub struct SsaFunction {
     pub entry: Option<BlockId>,
     pub span: Option<SourceSpan>,
     pub debug_subprogram: Option<DebugSubprogram>,
+    #[serde(default)]
+    pub is_noreturn: bool,
 }
 
 /// Module-level alias pointing to a concrete function or global definition in the same module.
@@ -123,6 +125,8 @@ pub struct SsaModuleData {
     #[serde(default)]
     pub aliases: Vec<SymbolAlias>,
     #[serde(default)]
+    pub used_symbols: Vec<SymbolRef>,
+    #[serde(default)]
     pub module_asm: Vec<String>,
 }
 
@@ -136,6 +140,7 @@ impl SsaModuleData {
             globals: Arena::new(),
             functions: Arena::new(),
             aliases: Vec::new(),
+            used_symbols: Vec::new(),
             module_asm: Vec::new(),
         }
     }
@@ -211,6 +216,14 @@ impl SsaModule<Unverified> {
     pub fn aliases_mut(&mut self) -> &mut Vec<SymbolAlias> {
         &mut self.data.aliases
     }
+
+    pub fn used_symbols(&self) -> &[SymbolRef] {
+        &self.data.used_symbols
+    }
+
+    pub fn used_symbols_mut(&mut self) -> &mut Vec<SymbolRef> {
+        &mut self.data.used_symbols
+    }
 }
 
 impl SsaModule<Verified> {
@@ -239,6 +252,10 @@ impl SsaModule<Verified> {
 
     pub fn aliases(&self) -> &[SymbolAlias] {
         &self.data.aliases
+    }
+
+    pub fn used_symbols(&self) -> &[SymbolRef] {
+        &self.data.used_symbols
     }
 
     pub fn module_id(&self) -> &str {

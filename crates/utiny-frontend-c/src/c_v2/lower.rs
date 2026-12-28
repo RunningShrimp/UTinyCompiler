@@ -5,7 +5,7 @@
 //! Every emitted module is verified through [`verify_ssa`] before returning
 //! `Some(SsaModule<Verified>)`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use utiny_base::diagnostic::{DiagnosticLimits, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
@@ -132,18 +132,26 @@ struct PendingGlobal<'a> {
     c_ty: CTypeId,
     linkage: Linkage,
     is_const: bool,
+    is_used: bool,
     align: u32,
     section: Option<String>,
     init: Option<&'a Initializer>,
     span: SourceSpan,
 }
 
+#[derive(Clone)]
 struct PendingFunc<'a> {
     name: String,
     sym_id: Option<SymbolId>,
+    orig_name: String,
     func_ty: CTypeId,
     linkage: Linkage,
     section: Option<String>,
+    is_used: bool,
+    is_noreturn: bool,
+    is_constructor: bool,
+    is_destructor: bool,
+    is_elidable_inline: bool,
     def: Option<&'a FuncDef>,
     span: SourceSpan,
 }
@@ -162,6 +170,18 @@ struct ModuleLowerer<'a> {
     func_sigs: BTreeMap<FuncId, (Vec<SsaTypeId>, Vec<CTypeId>, SsaTypeId, bool)>,
     /// File-scope globals by C linkage name.
     file_globals: BTreeMap<String, GlobalId>,
+    /// File-scope global register variables (`SymbolId -> (reg_name, c_ty)`).
+    global_reg_vars: BTreeMap<SymbolId, (String, CTypeId)>,
+    /// File-scope global register variables by C variable name (`name -> (reg_name, c_ty)`).
+    file_global_regs: BTreeMap<String, (String, CTypeId)>,
+    /// Deferred `static inline` / `extern gnu_inline` function definitions lowered on demand.
+    deferred_inlines: BTreeMap<String, PendingFunc<'a>>,
+    /// File-scope `SymbolId` -> IR linkage name in `deferred_inlines`.
+    sym_to_deferred_inline: BTreeMap<SymbolId, String>,
+    /// Deferred inline functions already queued or lowered.
+    queued_inlines: BTreeSet<String>,
+    /// FIFO worklist of demand-driven inline function names to lower.
+    inline_worklist: VecDeque<String>,
     /// Global SSA types keyed by `GlobalId`.
     global_types: BTreeMap<GlobalId, SsaTypeId>,
     /// SymbolId -> FuncId (file-scope).
@@ -203,6 +223,12 @@ impl<'a> ModuleLowerer<'a> {
             file_funcs: BTreeMap::new(),
             func_sigs: BTreeMap::new(),
             file_globals: BTreeMap::new(),
+            global_reg_vars: BTreeMap::new(),
+            file_global_regs: BTreeMap::new(),
+            deferred_inlines: BTreeMap::new(),
+            sym_to_deferred_inline: BTreeMap::new(),
+            queued_inlines: BTreeSet::new(),
+            inline_worklist: VecDeque::new(),
             global_types: BTreeMap::new(),
             sym_funcs: BTreeMap::new(),
             sym_globals: BTreeMap::new(),
@@ -591,6 +617,54 @@ impl<'a> ModuleLowerer<'a> {
         fid
     }
 
+    fn register_func_slot(&mut self, pf: &PendingFunc<'a>) -> FuncId {
+        if let Some(&fid) = self.file_funcs.get(&pf.name) {
+            if let Some(sid) = pf.sym_id {
+                self.sym_funcs.entry(sid).or_insert(fid);
+            }
+            return fid;
+        }
+        let (params, c_params, ret, variadic) = self.lower_func_sig_with_c(pf.func_ty);
+        let fid = self
+            .mb
+            .declare_function(&pf.name, CallingConv::C, params.clone(), ret, variadic);
+        if pf.is_noreturn {
+            self.mb.set_func_noreturn(fid, true);
+        }
+        if pf.def.is_some() && pf.is_used {
+            self.mb.mark_used(SymbolRef::Func(fid));
+        }
+        self.file_funcs.insert(pf.name.clone(), fid);
+        self.func_sigs
+            .insert(fid, (params, c_params, ret, variadic));
+        if let Some(sid) = pf.sym_id {
+            self.sym_funcs.insert(sid, fid);
+        }
+        fid
+    }
+
+    fn ensure_func_id_by_sym(&mut self, sid: SymbolId) -> Option<FuncId> {
+        if let Some(&fid) = self.sym_funcs.get(&sid) {
+            return Some(fid);
+        }
+        let name = self.sym_to_deferred_inline.get(&sid)?.clone();
+        let fid = self.ensure_func_id_by_name(&name)?;
+        self.sym_funcs.insert(sid, fid);
+        Some(fid)
+    }
+
+    fn ensure_func_id_by_name(&mut self, name: &str) -> Option<FuncId> {
+        if let Some(&fid) = self.file_funcs.get(name) {
+            return Some(fid);
+        }
+        let pf = self.deferred_inlines.get(name)?.clone();
+        let fid = self.register_func_slot(&pf);
+        if self.queued_inlines.insert(pf.name.clone()) {
+            self.inline_worklist.push_back(pf.name);
+        }
+        Some(fid)
+    }
+
     fn finish_module(mut self) -> (SsaModule<utiny_ir::ssa::Unverified>, DiagnosticBag) {
         struct PendingAlias {
             name: String,
@@ -607,6 +681,7 @@ impl<'a> ModuleLowerer<'a> {
         let mut sym_to_ir_name: BTreeMap<String, String> = BTreeMap::new();
         let mut func_order: Vec<String> = Vec::new();
         let mut global_order: Vec<String> = Vec::new();
+        let mut module_asm_tokens: BTreeSet<String> = BTreeSet::new();
 
         for ext in &self.unit.decls {
             match ext {
@@ -636,6 +711,16 @@ impl<'a> ModuleLowerer<'a> {
                     } else {
                         Linkage::External
                     };
+                    let is_elidable_inline = (sym.storage == SymbolStorage::Static
+                        || is_extern_gnu_inline)
+                        && sym.is_inline
+                        && !sym.is_used
+                        && !sym.is_constructor
+                        && !sym.is_destructor;
+                    let (prev_used, prev_noreturn, prev_ctor, prev_dtor) = pending_funcs
+                        .get(&name)
+                        .map(|p| (p.is_used, p.is_noreturn, p.is_constructor, p.is_destructor))
+                        .unwrap_or((false, false, false, false));
                     if !pending_funcs.contains_key(&name) {
                         func_order.push(name.clone());
                     }
@@ -645,9 +730,15 @@ impl<'a> ModuleLowerer<'a> {
                         PendingFunc {
                             name,
                             sym_id,
+                            orig_name: sym.name.clone(),
                             func_ty: sym.ty,
                             linkage,
                             section: sym.section.clone(),
+                            is_used: prev_used || sym.is_used,
+                            is_noreturn: prev_noreturn || sym.is_noreturn,
+                            is_constructor: prev_ctor || sym.is_constructor,
+                            is_destructor: prev_dtor || sym.is_destructor,
+                            is_elidable_inline,
                             def: Some(fdef.as_ref()),
                             span: fdef.declarator.span.clone(),
                         },
@@ -668,8 +759,14 @@ impl<'a> ModuleLowerer<'a> {
                                 if let Some(lbl) = &sym.asm_label {
                                     sym_to_ir_name.insert(lbl.clone(), name.clone());
                                 }
-                                if pending_funcs.get(&name).is_some_and(|p| p.def.is_some()) {
-                                    continue;
+                                if let Some(existing) = pending_funcs.get_mut(&name) {
+                                    if existing.def.is_some() {
+                                        existing.is_used |= sym.is_used;
+                                        existing.is_noreturn |= sym.is_noreturn;
+                                        existing.is_constructor |= sym.is_constructor;
+                                        existing.is_destructor |= sym.is_destructor;
+                                        continue;
+                                    }
                                 }
                                 if let Some(target) = &sym.alias_target {
                                     let alias_linkage = if sym.storage == SymbolStorage::Static {
@@ -701,6 +798,10 @@ impl<'a> ModuleLowerer<'a> {
                                         if decl_linkage == Linkage::ExternWeak {
                                             existing.linkage = Linkage::ExternWeak;
                                         }
+                                        existing.is_used |= sym.is_used;
+                                        existing.is_noreturn |= sym.is_noreturn;
+                                        existing.is_constructor |= sym.is_constructor;
+                                        existing.is_destructor |= sym.is_destructor;
                                     } else {
                                         func_order.push(name.clone());
                                         pending_funcs.insert(
@@ -708,9 +809,15 @@ impl<'a> ModuleLowerer<'a> {
                                             PendingFunc {
                                                 name,
                                                 sym_id,
+                                                orig_name: sym.name.clone(),
                                                 func_ty: sym.ty,
                                                 linkage: decl_linkage,
                                                 section: sym.section.clone(),
+                                                is_used: sym.is_used,
+                                                is_noreturn: sym.is_noreturn,
+                                                is_constructor: sym.is_constructor,
+                                                is_destructor: sym.is_destructor,
+                                                is_elidable_inline: false,
                                                 def: None,
                                                 span: init_decl.span.clone(),
                                             },
@@ -727,6 +834,10 @@ impl<'a> ModuleLowerer<'a> {
                                     if decl_linkage == Linkage::ExternWeak {
                                         existing.linkage = Linkage::ExternWeak;
                                     }
+                                    existing.is_used |= sym.is_used;
+                                    existing.is_noreturn |= sym.is_noreturn;
+                                    existing.is_constructor |= sym.is_constructor;
+                                    existing.is_destructor |= sym.is_destructor;
                                 } else {
                                     func_order.push(name.clone());
                                     pending_funcs.insert(
@@ -734,9 +845,15 @@ impl<'a> ModuleLowerer<'a> {
                                         PendingFunc {
                                             name,
                                             sym_id,
+                                            orig_name: sym.name.clone(),
                                             func_ty: sym.ty,
                                             linkage: decl_linkage,
                                             section: sym.section.clone(),
+                                            is_used: sym.is_used,
+                                            is_noreturn: sym.is_noreturn,
+                                            is_constructor: sym.is_constructor,
+                                            is_destructor: sym.is_destructor,
+                                            is_elidable_inline: false,
                                             def: None,
                                             span: init_decl.span.clone(),
                                         },
@@ -744,6 +861,20 @@ impl<'a> ModuleLowerer<'a> {
                                 }
                             }
                             SymbolKind::Var => {
+                                if sym.is_file_scope && sym.storage == SymbolStorage::Register {
+                                    if let Some(lbl) = &sym.asm_label {
+                                        let reg = lbl.trim_start_matches('%').to_owned();
+                                        if !reg.is_empty() {
+                                            if let Some(sid) = sym_id {
+                                                self.global_reg_vars
+                                                    .insert(sid, (reg.clone(), sym.ty));
+                                            }
+                                            self.file_global_regs
+                                                .insert(sym.name.clone(), (reg, sym.ty));
+                                            continue;
+                                        }
+                                    }
+                                }
                                 let name =
                                     sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
                                 sym_to_ir_name.insert(sym.name.clone(), name.clone());
@@ -790,6 +921,8 @@ impl<'a> ModuleLowerer<'a> {
                                     let existing_is_concrete = pending_globals
                                         .get(&name)
                                         .is_some_and(|g| g.init.is_some());
+                                    let prev_used =
+                                        pending_globals.get(&name).is_some_and(|g| g.is_used);
                                     if !existing_is_concrete {
                                         pending_globals.insert(
                                             name.clone(),
@@ -799,12 +932,15 @@ impl<'a> ModuleLowerer<'a> {
                                                 c_ty: sym.ty,
                                                 linkage: decl_linkage,
                                                 is_const,
+                                                is_used: prev_used || sym.is_used,
                                                 align,
                                                 section: sym.section.clone(),
                                                 init: None,
                                                 span: init_decl.span.clone(),
                                             },
                                         );
+                                    } else if let Some(existing) = pending_globals.get_mut(&name) {
+                                        existing.is_used |= sym.is_used;
                                     }
                                     continue;
                                 }
@@ -830,6 +966,8 @@ impl<'a> ModuleLowerer<'a> {
                                     pending_globals.get(&name).is_some_and(|g| g.init.is_some());
                                 let existing_linkage =
                                     pending_globals.get(&name).map(|g| g.linkage);
+                                let prev_used =
+                                    pending_globals.get(&name).is_some_and(|g| g.is_used);
                                 let existing_is_extern = matches!(
                                     existing_linkage,
                                     Some(Linkage::ExternDecl | Linkage::ExternWeak)
@@ -859,12 +997,15 @@ impl<'a> ModuleLowerer<'a> {
                                             c_ty: sym.ty,
                                             linkage,
                                             is_const,
+                                            is_used: prev_used || sym.is_used,
                                             align,
                                             section: sym.section.clone(),
                                             init: init_decl.init.as_ref(),
                                             span: init_decl.span.clone(),
                                         },
                                     );
+                                } else if let Some(existing) = pending_globals.get_mut(&name) {
+                                    existing.is_used |= sym.is_used;
                                 }
                             }
                             _ => {}
@@ -873,12 +1014,45 @@ impl<'a> ModuleLowerer<'a> {
                 }
                 ExternalDecl::Asm(asm) => {
                     if !asm.template.trim().is_empty() {
+                        for tok in asm
+                            .template
+                            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        {
+                            if !tok.is_empty() {
+                                module_asm_tokens.insert(tok.to_owned());
+                            }
+                        }
                         self.mb.push_module_asm(asm.template.clone());
                     }
                 }
                 ExternalDecl::StaticAssert(_)
                 | ExternalDecl::PragmaVisibility(_)
                 | ExternalDecl::Empty(_) => {}
+            }
+        }
+
+        // Collect all symbol names targeted by module-level aliases (including chains).
+        let mut alias_targets: BTreeSet<String> = BTreeSet::new();
+        for pa in pending_aliases.values() {
+            let mut visited = BTreeSet::new();
+            visited.insert(pa.name.clone());
+            let mut cur = sym_to_ir_name
+                .get(&pa.target)
+                .cloned()
+                .unwrap_or_else(|| pa.target.clone());
+            loop {
+                alias_targets.insert(cur.clone());
+                if !visited.insert(cur.clone()) {
+                    break;
+                }
+                if let Some(next_pa) = pending_aliases.get(&cur) {
+                    cur = sym_to_ir_name
+                        .get(&next_pa.target)
+                        .cloned()
+                        .unwrap_or_else(|| next_pa.target.clone());
+                    continue;
+                }
+                break;
             }
         }
 
@@ -904,6 +1078,9 @@ impl<'a> ModuleLowerer<'a> {
                 init: placeholder_init,
                 span: Some(pg.span.clone()),
             });
+            if !is_extern_link && pg.is_used {
+                self.mb.mark_used(SymbolRef::Global(gid));
+            }
             self.file_globals.insert(pg.name.clone(), gid);
             self.global_types.insert(gid, ssa_ty);
             if let Some(sid) = pg.sym_id {
@@ -915,21 +1092,27 @@ impl<'a> ModuleLowerer<'a> {
             }
         }
 
-        // Pre-allocate function slots so forward/mutual references share final FuncIds.
+        // Pre-allocate non-elidable function slots; defer unused static/gnu_inline bodies.
         for name in &func_order {
             let Some(pf) = pending_funcs.get(name) else {
                 continue;
             };
-            let (params, c_params, ret, variadic) = self.lower_func_sig_with_c(pf.func_ty);
-            let fid =
-                self.mb
-                    .declare_function(&pf.name, CallingConv::C, params.clone(), ret, variadic);
-            self.file_funcs.insert(pf.name.clone(), fid);
-            self.func_sigs
-                .insert(fid, (params, c_params, ret, variadic));
-            if let Some(sid) = pf.sym_id {
-                self.sym_funcs.insert(sid, fid);
+            let is_elidable = pf.def.is_some()
+                && pf.is_elidable_inline
+                && !pf.is_used
+                && !pf.is_constructor
+                && !pf.is_destructor
+                && !alias_targets.contains(&pf.name)
+                && !module_asm_tokens.contains(&pf.name)
+                && !module_asm_tokens.contains(&pf.orig_name);
+            if is_elidable {
+                self.deferred_inlines.insert(pf.name.clone(), pf.clone());
+                if let Some(sid) = pf.sym_id {
+                    self.sym_to_deferred_inline.insert(sid, pf.name.clone());
+                }
+                continue;
             }
+            self.register_func_slot(pf);
         }
 
         for sym in &self.checked.symbols {
@@ -941,9 +1124,19 @@ impl<'a> ModuleLowerer<'a> {
                 SymbolKind::Func => {
                     if let Some(&fid) = self.file_funcs.get(name) {
                         self.sym_funcs.entry(sym.id).or_insert(fid);
+                    } else if self.deferred_inlines.contains_key(name) {
+                        self.sym_to_deferred_inline
+                            .entry(sym.id)
+                            .or_insert_with(|| name.to_owned());
                     }
                 }
                 SymbolKind::Var => {
+                    if sym.storage == SymbolStorage::Register {
+                        if let Some(info) = self.file_global_regs.get(sym.name.as_str()).cloned() {
+                            self.global_reg_vars.entry(sym.id).or_insert(info);
+                            continue;
+                        }
+                    }
                     if let Some(&gid) = self.file_globals.get(name) {
                         self.sym_globals.entry(sym.id).or_insert(gid);
                     }
@@ -952,7 +1145,7 @@ impl<'a> ModuleLowerer<'a> {
             }
         }
 
-        // Materialize global initializers.
+        // Materialize global initializers (may reference deferred inlines).
         let deferred = std::mem::take(&mut self.deferred_globals);
         for (gid, c_ty, init_opt, _span) in deferred {
             if let Some(init) = init_opt {
@@ -962,9 +1155,12 @@ impl<'a> ModuleLowerer<'a> {
             }
         }
 
-        // Lower all function bodies into standalone `SsaFunction` values.
+        // Lower all non-elidable function bodies, then drain referenced deferred inlines transitively.
         let mut built_funcs: Vec<(FuncId, utiny_ir::ssa::SsaFunction)> = Vec::new();
         for name in &func_order {
+            if self.deferred_inlines.contains_key(name) {
+                continue;
+            }
             let Some(pf) = pending_funcs.get(name) else {
                 continue;
             };
@@ -973,6 +1169,17 @@ impl<'a> ModuleLowerer<'a> {
             };
             let fid = self.file_funcs[&pf.name];
             let ssa_func = self.lower_func_def(pf, fdef);
+            built_funcs.push((fid, ssa_func));
+        }
+        while let Some(name) = self.inline_worklist.pop_front() {
+            let Some(pf) = self.deferred_inlines.get(&name).cloned() else {
+                continue;
+            };
+            let Some(fdef) = pf.def else {
+                continue;
+            };
+            let fid = self.file_funcs[&pf.name];
+            let ssa_func = self.lower_func_def(&pf, fdef);
             built_funcs.push((fid, ssa_func));
         }
 
@@ -2698,13 +2905,13 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
-    fn resolve_expr_sym_ref(&self, e: &Expr) -> Option<SymbolRef> {
+    fn resolve_expr_sym_ref(&mut self, e: &Expr) -> Option<SymbolRef> {
         let inner = unwrap_paren(e);
         if let Some(sid) = self.checked.expr_symbol(inner.expr_id) {
             if let Some(&gid) = self.sym_globals.get(&sid) {
                 return Some(SymbolRef::Global(gid));
             }
-            if let Some(&fid) = self.sym_funcs.get(&sid) {
+            if let Some(fid) = self.ensure_func_id_by_sym(sid) {
                 return Some(SymbolRef::Func(fid));
             }
         }
@@ -2712,7 +2919,7 @@ impl<'a> ModuleLowerer<'a> {
             if let Some(&gid) = self.file_globals.get(name) {
                 return Some(SymbolRef::Global(gid));
             }
-            if let Some(&fid) = self.file_funcs.get(name) {
+            if let Some(fid) = self.ensure_func_id_by_name(name) {
                 return Some(SymbolRef::Func(fid));
             }
         }
@@ -3451,6 +3658,9 @@ impl<'a> ModuleLowerer<'a> {
         if let Some(sec) = &pf.section {
             fb.set_section(sec);
         }
+        if pf.is_noreturn {
+            fb.set_noreturn(true);
+        }
         let dbg_file = if pf.span.file.is_empty() {
             self.config
                 .source_file
@@ -3993,7 +4203,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     }
 
     fn emit_cleanup_call(&mut self, var_ptr: ValueId, fn_name: &str, span: Option<&SourceSpan>) {
-        let fid = if let Some(&f) = self.ml.file_funcs.get(fn_name) {
+        let fid = if let Some(f) = self.ml.ensure_func_id_by_name(fn_name) {
             f
         } else {
             self.ml
@@ -4085,6 +4295,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         });
         self.ml.global_types.insert(gid, ssa_ty);
         self.ml.sym_globals.insert(sym_id, gid);
+        if sym.is_used {
+            self.ml.mb.mark_used(SymbolRef::Global(gid));
+        }
         if let Some(init) = &init_decl.init {
             let (eff_ty, ginit) = self.ml.lower_global_init(sym.ty, ssa_ty, init);
             self.ml.mb.set_global_init(gid, eff_ty, ginit);
@@ -5691,7 +5904,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             bitfield: None,
                         });
                     }
-                    if let Some(&fid) = self.ml.sym_funcs.get(&sid) {
+                    if let Some(fid) = self.ml.ensure_func_id_by_sym(sid) {
                         let sym = &self.ml.checked.symbols[sid.0 as usize];
                         let ptr = self.emit(
                             SsaTypeTable::PTR,
@@ -5728,7 +5941,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         bitfield: None,
                     });
                 }
-                if let Some(&fid) = self.ml.file_funcs.get(name) {
+                if let Some(fid) = self.ml.ensure_func_id_by_name(name) {
                     let c_ty = self.ml.checked.expr_type(expr.expr_id);
                     let ptr = self.emit(
                         SsaTypeTable::PTR,
@@ -6166,6 +6379,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             ssa_ty: ty,
                         };
                     }
+                }
+                if let Some((reg, g_c_ty)) = self.lookup_global_reg(expr) {
+                    return self.lower_global_reg_read(&reg, g_c_ty, &expr.span);
                 }
                 if let Some(lv) = self.try_lower_lvalue(expr) {
                     self.load_from_lvalue(&lv, &expr.span)
@@ -6612,6 +6828,22 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn assign_to_binary_op(op: AssignOp) -> BinaryOp {
+        match op {
+            AssignOp::Mul => BinaryOp::Mul,
+            AssignOp::Div => BinaryOp::Div,
+            AssignOp::Rem => BinaryOp::Rem,
+            AssignOp::Add => BinaryOp::Add,
+            AssignOp::Sub => BinaryOp::Sub,
+            AssignOp::Shl => BinaryOp::Shl,
+            AssignOp::Shr => BinaryOp::Shr,
+            AssignOp::BitAnd => BinaryOp::BitAnd,
+            AssignOp::BitXor => BinaryOp::BitXor,
+            AssignOp::BitOr => BinaryOp::BitOr,
+            AssignOp::Assign => unreachable!(),
+        }
+    }
+
     fn lower_inc_dec(
         &mut self,
         inner: &Expr,
@@ -6619,10 +6851,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         is_pre: bool,
         span: &SourceSpan,
     ) -> RValue {
-        let Some(lv) = self.try_lower_lvalue(inner) else {
-            return self.lower_expr_rvalue(inner);
+        let greg = self.lookup_global_reg(inner);
+        let (lv_opt, old) = if let Some((ref reg, g_c_ty)) = greg {
+            (None, self.lower_global_reg_read(reg, g_c_ty, span))
+        } else {
+            let Some(lv) = self.try_lower_lvalue(inner) else {
+                return self.lower_expr_rvalue(inner);
+            };
+            let old = self.load_from_lvalue(&lv, span);
+            (Some(lv), old)
         };
-        let old = self.load_from_lvalue(&lv, span);
         let next = if old.ssa_ty == SsaTypeTable::PTR {
             let elem_c = match self.ml.checked.types.get(old.c_ty).kind {
                 CTypeKind::Ptr(p) => p,
@@ -6713,23 +6951,39 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 ssa_ty: old.ssa_ty,
             }
         };
-        let stored = if let Some(bf) = lv.bitfield {
-            self.store_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, next, span)
+        let stored = if let Some((reg, g_c_ty)) = greg {
+            self.lower_global_reg_write(&reg, g_c_ty, next, span)
         } else {
-            self.store_to_ptr(
-                lv.ptr,
-                lv.c_ty,
-                lv.align,
-                lv.is_volatile,
-                lv.is_atomic,
-                next,
-                span,
-            )
+            let lv = lv_opt.expect("non-register inc/dec has lvalue");
+            if let Some(bf) = lv.bitfield {
+                self.store_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, next, span)
+            } else {
+                self.store_to_ptr(
+                    lv.ptr,
+                    lv.c_ty,
+                    lv.align,
+                    lv.is_volatile,
+                    lv.is_atomic,
+                    next,
+                    span,
+                )
+            }
         };
         if is_pre { stored } else { old }
     }
 
     fn lower_assign(&mut self, op: AssignOp, lhs: &Expr, rhs: &Expr, span: &SourceSpan) -> RValue {
+        if let Some((reg, g_c_ty)) = self.lookup_global_reg(lhs) {
+            if op == AssignOp::Assign {
+                let rv = self.lower_expr_rvalue(rhs);
+                return self.lower_global_reg_write(&reg, g_c_ty, rv, span);
+            }
+            let bin_op = Self::assign_to_binary_op(op);
+            let old = self.lower_global_reg_read(&reg, g_c_ty, span);
+            let rhs_rv = self.lower_expr_rvalue(rhs);
+            let res = self.lower_binary_values(bin_op, old, rhs_rv, g_c_ty, span);
+            return self.lower_global_reg_write(&reg, g_c_ty, res, span);
+        }
         let Some(lv) = self.try_lower_lvalue(lhs) else {
             return self.lower_expr_rvalue(rhs);
         };
@@ -6771,19 +7025,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             );
         }
 
-        let bin_op = match op {
-            AssignOp::Mul => BinaryOp::Mul,
-            AssignOp::Div => BinaryOp::Div,
-            AssignOp::Rem => BinaryOp::Rem,
-            AssignOp::Add => BinaryOp::Add,
-            AssignOp::Sub => BinaryOp::Sub,
-            AssignOp::Shl => BinaryOp::Shl,
-            AssignOp::Shr => BinaryOp::Shr,
-            AssignOp::BitAnd => BinaryOp::BitAnd,
-            AssignOp::BitXor => BinaryOp::BitXor,
-            AssignOp::BitOr => BinaryOp::BitOr,
-            AssignOp::Assign => unreachable!(),
-        };
+        let bin_op = Self::assign_to_binary_op(op);
         let old = self.load_from_lvalue(&lv, span);
         let rhs_rv = self.lower_expr_rvalue(rhs);
         let res = self.lower_binary_values(bin_op, old, rhs_rv, lv.c_ty, span);
@@ -7779,13 +8021,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
         }
 
-        // Resolve direct call if callee is a known function symbol.
+        // Resolve direct call if callee is a known or deferred inline function symbol.
         let direct_fid = {
             let inner = unwrap_paren(callee);
             if let Some(sid) = self.ml.checked.expr_symbol(inner.expr_id) {
-                self.ml.sym_funcs.get(&sid).copied()
+                self.ml.ensure_func_id_by_sym(sid)
             } else if let ExprKind::Ident(name) = &inner.kind {
-                self.ml.file_funcs.get(name).copied()
+                self.ml.ensure_func_id_by_name(name)
             } else {
                 None
             }
@@ -10389,6 +10631,65 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn lookup_global_reg(&self, expr: &Expr) -> Option<(String, CTypeId)> {
+        let inner = unwrap_paren(expr);
+        let ExprKind::Ident(name) = &inner.kind else {
+            return None;
+        };
+        if let Some(sid) = self.ml.checked.expr_symbol(inner.expr_id) {
+            if let Some(info) = self.ml.global_reg_vars.get(&sid) {
+                return Some(info.clone());
+            }
+            if self.locals.contains_key(&sid) || self.ml.sym_globals.contains_key(&sid) {
+                return None;
+            }
+        }
+        self.ml.file_global_regs.get(name).cloned()
+    }
+
+    fn lower_global_reg_read(&mut self, reg: &str, c_ty: CTypeId, span: &SourceSpan) -> RValue {
+        let ssa_ty = self.ml.lower_value_type(c_ty);
+        let payload = InlineAsmPayload {
+            template: "/* empty */".to_owned(),
+            constraints: format!("={{{reg}}}"),
+            args: Vec::new(),
+            arg_types: Vec::new(),
+            arg_elem_types: Vec::new(),
+            side_effects: false,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        };
+        let val = self.emit(ssa_ty, Inst::InlineAsm(payload), Some(span));
+        RValue { val, c_ty, ssa_ty }
+    }
+
+    fn lower_global_reg_write(
+        &mut self,
+        reg: &str,
+        c_ty: CTypeId,
+        val: RValue,
+        span: &SourceSpan,
+    ) -> RValue {
+        let ssa_ty = self.ml.lower_value_type(c_ty);
+        let cast_val = self.cast_to_ssa(val, c_ty, ssa_ty, Some(span));
+        let payload = InlineAsmPayload {
+            template: "/* empty */".to_owned(),
+            constraints: format!("{{{reg}}}"),
+            args: vec![cast_val],
+            arg_types: vec![ssa_ty],
+            arg_elem_types: vec![None],
+            side_effects: true,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        };
+        self.emit(SsaTypeTable::VOID, Inst::InlineAsm(payload), Some(span));
+        RValue {
+            val: cast_val,
+            c_ty,
+            ssa_ty,
+        }
+    }
+
     fn local_asm_reg(&self, expr: &Expr) -> Option<&str> {
         let inner = unwrap_paren(expr);
         if !matches!(inner.kind, ExprKind::Ident(_)) {
@@ -10396,7 +10697,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
         let sid = self.ml.checked.expr_symbol(inner.expr_id)?;
         let sym = self.ml.checked.symbols.get(sid.0 as usize)?;
-        if sym.is_file_scope {
+        if sym.is_file_scope && sym.storage != SymbolStorage::Register {
             return None;
         }
         sym.asm_label
@@ -10406,6 +10707,20 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     }
 
     fn lower_asm_stmt(&mut self, asm: &AsmStmt) {
+        enum TiedRwInput {
+            LValue {
+                target_llvm: usize,
+                lv: LValue,
+                span: SourceSpan,
+            },
+            GlobalReg {
+                target_llvm: usize,
+                reg: String,
+                c_ty: CTypeId,
+                span: SourceSpan,
+            },
+        }
+
         if asm.template.trim().is_empty()
             && !asm.is_goto
             && asm.outputs.is_empty()
@@ -10435,19 +10750,25 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
         let mut ret_constraints: Vec<String> = Vec::new();
         let mut out_lvs: Vec<Option<LValue>> = Vec::new();
+        let mut out_global_regs: Vec<Option<(String, CTypeId, bool)>> = Vec::new();
         let mut out_tys: Vec<SsaTypeId> = Vec::new();
 
         // Collect synthesized tied inputs from `+` read-write outputs.
-        let mut tied_rw_inputs: Vec<(usize, LValue, CTypeId, SourceSpan)> = Vec::new();
+        let mut tied_rw_inputs: Vec<TiedRwInput> = Vec::new();
         let mut out_value_tys: BTreeMap<usize, SsaTypeId> = BTreeMap::new();
 
         // Pass 1: register-only return outputs get LLVM indices 0..ret_out_count.
+        // Bound register variables (local or file-scope global) also stay in Pass 1
+        // unless the constraint is pure memory.
         let arch = self.ml.config.target.arch;
         let mut is_indirect_out = vec![false; num_out];
         let mut out_llvm_idx = vec![0usize; num_out];
         for (i, out) in asm.outputs.iter().enumerate() {
             let trimmed = out.constraint.trim();
-            if output_allows_mem_constraint(trimmed) {
+            let bound_reg = self.local_asm_reg(&out.expr).map(str::to_owned);
+            let route_indirect = output_allows_mem_constraint(trimmed)
+                && (bound_reg.is_none() || is_pure_mem_constraint(trimmed));
+            if route_indirect {
                 is_indirect_out[i] = true;
             } else {
                 let llvm_idx = ret_constraints.len();
@@ -10464,8 +10785,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 } else {
                     format!("={trimmed}")
                 };
-                let bound = apply_local_asm_reg(&rewritten, self.local_asm_reg(&out.expr));
-                ret_constraints.push(translate_asm_constraint(&bound, arch));
+                let bound = apply_local_asm_reg(&rewritten, bound_reg.as_deref());
+                let translated = translate_asm_constraint(&bound, arch);
+                let global_reg = self.lookup_global_reg(&out.expr);
+                let already_bound = global_reg
+                    .as_ref()
+                    .is_some_and(|(reg, _)| translated.contains(&format!("{{{reg}}}")));
+                ret_constraints.push(translated);
                 let lv = self.try_lower_lvalue(&out.expr);
                 let c_ty = self.ml.checked.expr_type(out.expr.expr_id);
                 let ty = self.ml.lower_value_type(c_ty);
@@ -10473,10 +10799,22 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 out_value_tys.insert(llvm_idx, ty);
                 if is_rw {
                     if let Some(lv_ref) = lv.clone() {
-                        tied_rw_inputs.push((llvm_idx, lv_ref, c_ty, out.span.clone()));
+                        tied_rw_inputs.push(TiedRwInput::LValue {
+                            target_llvm: llvm_idx,
+                            lv: lv_ref,
+                            span: out.span.clone(),
+                        });
+                    } else if let Some((reg, g_c_ty)) = global_reg.clone() {
+                        tied_rw_inputs.push(TiedRwInput::GlobalReg {
+                            target_llvm: llvm_idx,
+                            reg,
+                            c_ty: g_c_ty,
+                            span: out.span.clone(),
+                        });
                     }
                 }
                 out_lvs.push(lv);
+                out_global_regs.push(global_reg.map(|(reg, g_c_ty)| (reg, g_c_ty, already_bound)));
             }
         }
 
@@ -10546,7 +10884,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             arg_elem_types.push(elem_opt);
             if is_rw && !is_pure_mem {
                 if let Some(lv_ref) = lv_opt {
-                    tied_rw_inputs.push((llvm_idx, lv_ref, elem_c_ty, out.span.clone()));
+                    tied_rw_inputs.push(TiedRwInput::LValue {
+                        target_llvm: llvm_idx,
+                        lv: lv_ref,
+                        span: out.span.clone(),
+                    });
                 }
             }
         }
@@ -10629,8 +10971,20 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
         // Pass 4: synthesized tied inputs for `+r` read-write outputs (appended after explicit inputs
         // so explicit GCC operand indices never shift).
-        for (target_llvm, lv, _c_ty, sp) in tied_rw_inputs {
-            let rv = self.load_from_lvalue(&lv, &sp);
+        for tied in tied_rw_inputs {
+            let (target_llvm, rv) = match tied {
+                TiedRwInput::LValue {
+                    target_llvm,
+                    lv,
+                    span,
+                } => (target_llvm, self.load_from_lvalue(&lv, &span)),
+                TiedRwInput::GlobalReg {
+                    target_llvm,
+                    reg,
+                    c_ty,
+                    span,
+                } => (target_llvm, self.lower_global_reg_read(&reg, c_ty, &span)),
+            };
             arg_constraints.push(target_llvm.to_string());
             args.push(rv.val);
             arg_types.push(rv.ssa_ty);
@@ -10708,12 +11062,19 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 indirect,
             });
             self.switch_to_block(normal);
-            self.store_asm_outputs(result, ret_ty, &out_lvs, &out_tys, &asm.span);
+            self.store_asm_outputs(
+                result,
+                ret_ty,
+                &out_lvs,
+                &out_global_regs,
+                &out_tys,
+                &asm.span,
+            );
             return;
         }
 
         let res = self.emit(ret_ty, Inst::InlineAsm(payload), Some(&asm.span));
-        self.store_asm_outputs(res, ret_ty, &out_lvs, &out_tys, &asm.span);
+        self.store_asm_outputs(res, ret_ty, &out_lvs, &out_global_regs, &out_tys, &asm.span);
     }
 
     fn store_asm_outputs(
@@ -10721,6 +11082,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         res: ValueId,
         ret_ty: SsaTypeId,
         out_lvs: &[Option<LValue>],
+        out_global_regs: &[Option<(String, CTypeId, bool)>],
         out_tys: &[SsaTypeId],
         span: &SourceSpan,
     ) {
@@ -10736,6 +11098,17 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         atomic: None,
                     },
                     Some(span),
+                );
+            } else if let Some((reg, g_c_ty, false)) = &out_global_regs[0] {
+                self.lower_global_reg_write(
+                    reg,
+                    *g_c_ty,
+                    RValue {
+                        val: res,
+                        c_ty: *g_c_ty,
+                        ssa_ty: out_tys[0],
+                    },
+                    span,
                 );
             }
         } else if out_lvs.len() > 1 {
@@ -10760,6 +11133,26 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             atomic: None,
                         },
                         Some(span),
+                    );
+                } else if let Some((reg, g_c_ty, false)) = &out_global_regs[i] {
+                    let ev = self.emit(
+                        out_tys[i],
+                        Inst::ExtractValue {
+                            agg: res,
+                            agg_ty: ret_ty,
+                            indices: vec![i as u32],
+                        },
+                        Some(span),
+                    );
+                    self.lower_global_reg_write(
+                        reg,
+                        *g_c_ty,
+                        RValue {
+                            val: ev,
+                            c_ty: *g_c_ty,
+                            ssa_ty: out_tys[i],
+                        },
+                        span,
                     );
                 }
             }

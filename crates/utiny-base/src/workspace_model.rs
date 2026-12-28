@@ -156,6 +156,10 @@ pub fn is_allowlisted_codegen_flag(flag: &str) -> bool {
             | "-fno-pie"
             | "-fno-PIC"
             | "-fno-pic"
+            | "-fPIE"
+            | "-fpie"
+            | "-fPIC"
+            | "-fpic"
             | "-fno-asynchronous-unwind-tables"
             | "-fno-stack-protector"
             | "-fomit-frame-pointer"
@@ -172,9 +176,10 @@ pub fn is_allowlisted_codegen_flag(flag: &str) -> bool {
     )
 }
 
-/// Validates and deduplicates `codegen_flags` against [`is_allowlisted_codegen_flag`].
+/// Validates and deduplicates `codegen_flags` against [`is_allowlisted_codegen_flag`],
+/// keeping the last occurrence so toggling flags (e.g. `-fno-PIE -fPIE`) preserves precedence.
 pub fn validate_codegen_flags(flags: &[String]) -> DiagnosticResult<Vec<String>> {
-    let mut out = Vec::with_capacity(flags.len());
+    let mut out: Vec<String> = Vec::with_capacity(flags.len());
     for raw in flags {
         let f = raw.trim();
         if !is_allowlisted_codegen_flag(f) {
@@ -184,21 +189,23 @@ pub fn validate_codegen_flags(flags: &[String]) -> DiagnosticResult<Vec<String>>
                 "only allowlisted compiler dialect/codegen flags are permitted in `codegen_flags`",
             ));
         }
-        if !out.iter().any(|existing: &String| existing == f) {
-            out.push(f.to_owned());
-        }
+        out.retain(|existing| existing != f);
+        out.push(f.to_owned());
     }
     Ok(out)
 }
 
-/// Returns `true` when `flags` explicitly disable PIC/PIE emission.
+/// Returns `true` when the last PIC/PIE flag in `flags` explicitly disables PIC/PIE emission.
 pub fn codegen_flags_disable_pic(flags: &[String]) -> bool {
-    flags.iter().any(|f| {
-        matches!(
-            f.as_str(),
-            "-fno-PIE" | "-fno-pie" | "-fno-PIC" | "-fno-pic"
-        )
-    })
+    flags
+        .iter()
+        .rev()
+        .find_map(|f| match f.as_str() {
+            "-fno-PIE" | "-fno-pie" | "-fno-PIC" | "-fno-pic" => Some(true),
+            "-fPIE" | "-fpie" | "-fPIC" | "-fpic" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone)]
@@ -276,4 +283,53 @@ pub fn validate_logical_path(path: &str) -> DiagnosticResult<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::workspace_model::{
+        codegen_flags_disable_pic, is_allowlisted_codegen_flag, validate_codegen_flags,
+    };
+
+    #[test]
+    fn test_v2_3a4_22_pic_pie_codegen_flags_allowlist() {
+        for flag in ["-fPIE", "-fpie", "-fPIC", "-fpic"] {
+            assert!(
+                is_allowlisted_codegen_flag(flag),
+                "expected {flag} to be allowlisted"
+            );
+        }
+        for bad in ["-O99", "-Wl,--as-needed", "-flto=full"] {
+            assert!(
+                !is_allowlisted_codegen_flag(bad),
+                "expected {bad} to be rejected"
+            );
+        }
+        assert!(codegen_flags_disable_pic(&["-fno-PIE".to_owned()]));
+        assert!(!codegen_flags_disable_pic(&[
+            "-fno-PIE".to_owned(),
+            "-fPIE".to_owned()
+        ]));
+        assert!(codegen_flags_disable_pic(&[
+            "-fPIE".to_owned(),
+            "-fno-pie".to_owned()
+        ]));
+        assert!(!codegen_flags_disable_pic(&[
+            "-fno-PIC".to_owned(),
+            "-fpic".to_owned()
+        ]));
+        assert!(codegen_flags_disable_pic(&[
+            "-fno-PIE".to_owned(),
+            "-fPIE".to_owned(),
+            "-fno-PIE".to_owned()
+        ]));
+        let validated = validate_codegen_flags(&[
+            "-fno-PIE".to_owned(),
+            "-fPIE".to_owned(),
+            "-fno-PIE".to_owned(),
+        ])
+        .expect("validate toggling pic flags");
+        assert!(codegen_flags_disable_pic(&validated));
+        assert!(!codegen_flags_disable_pic(&[]));
+    }
 }

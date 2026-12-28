@@ -4049,3 +4049,197 @@ struct ctl_table_root *get_root(void) { return &sysctl_table_root; }
         "missing g_chained"
     );
 }
+
+#[test]
+fn test_v2_3a4_19_global_register_var_lowering() {
+    let src = r#"
+register unsigned long current_stack_pointer asm("rsp");
+unsigned long read_sp(void) {
+    return current_stack_pointer;
+}
+void write_sp(unsigned long v) {
+    current_stack_pointer = v;
+}
+void touch_sp(void) {
+    asm volatile("nop" : "+r"(current_stack_pointer));
+}
+void touch_sp_g(void) {
+    asm volatile("nop" : "+g"(current_stack_pointer));
+}
+"#;
+    let m = lower_src("test-3a4-19", "global_reg.c", src, CStandard::Gnu11);
+    assert!(
+        m.globals()
+            .iter()
+            .all(|(_, g)| g.name != "rsp" && g.name != "current_stack_pointer"),
+        "file-scope global register var must not emit GlobalData: {}",
+        dump_ssa_module(m.data())
+    );
+
+    let read_fn = m
+        .functions()
+        .iter()
+        .map(|(_, f)| f)
+        .find(|f| f.name == "read_sp")
+        .expect("read_sp");
+    let read_asms: Vec<_> = read_fn
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        read_asms
+            .iter()
+            .any(|p| p.constraints == "={rsp}" && !p.side_effects && p.args.is_empty()),
+        "read_sp must lower to InlineAsm(constraints=\"={{rsp}}\", side_effects=false), got {read_asms:#?}"
+    );
+
+    let write_fn = m
+        .functions()
+        .iter()
+        .map(|(_, f)| f)
+        .find(|f| f.name == "write_sp")
+        .expect("write_sp");
+    let write_asms: Vec<_> = write_fn
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        write_asms
+            .iter()
+            .any(|p| p.constraints == "{rsp}" && p.side_effects && p.args.len() == 1),
+        "write_sp must lower to InlineAsm(constraints=\"{{rsp}}\", side_effects=true), got {write_asms:#?}"
+    );
+
+    for fname in ["touch_sp", "touch_sp_g"] {
+        let f = m
+            .functions()
+            .iter()
+            .map(|(_, f)| f)
+            .find(|f| f.name == fname)
+            .expect(fname);
+        let asms: Vec<_> = f
+            .blocks
+            .iter()
+            .flat_map(|(_, b)| b.insts.iter())
+            .filter_map(|n| match &n.inst {
+                Inst::InlineAsm(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            asms.iter()
+                .any(|p| p.constraints == "={rsp}" && p.args.is_empty() && !p.side_effects),
+            "{fname} must read %rsp via InlineAsm before tied asm, got {asms:#?}"
+        );
+        assert!(
+            asms.iter().any(|p| {
+                p.template.contains("nop")
+                    && (p.constraints == "={rsp},0" || p.constraints == "={rsp},{rsp}")
+                    && p.args.len() == 1
+                    && !p.constraints.contains("=*")
+            }),
+            "{fname} must lower +r/+g global reg asm to tied register output/input (not indirect memory), got {asms:#?}"
+        );
+    }
+}
+
+#[test]
+fn test_v2_3a4_21_demand_driven_inline_lowering() {
+    let src = r#"
+extern int never_defined_sym;
+static inline void unused_inline(void) {
+    static void * __attribute__((__used__)) ref = (void *)&never_defined_sym;
+    (void)ref;
+}
+extern __inline__ __attribute__((__gnu_inline__)) void unused_gnu_inline(void) {
+    static void * __attribute__((__used__)) ref = (void *)&never_defined_sym;
+    (void)ref;
+}
+extern int defined_sym;
+static inline void helper_b(void) {
+    static void * __attribute__((__used__)) ref = (void *)&defined_sym;
+    (void)ref;
+}
+static inline void helper_a(void) {
+    helper_b();
+}
+static inline void init_inline(void) {}
+void (*fp)(void) = &init_inline;
+static inline void alias_inline(void) {}
+void alias_pub(void) __attribute__((alias("alias_inline")));
+static inline void asm_inline(void) {}
+asm(".quad asm_inline\n");
+int entry(void) {
+    helper_a();
+    return defined_sym;
+}
+"#;
+    let m = lower_src("test-3a4-21", "demand_inline.c", src, CStandard::Gnu11);
+    let func_names: Vec<&str> = m.functions().iter().map(|(_, f)| f.name.as_str()).collect();
+    assert!(
+        !func_names.contains(&"unused_inline"),
+        "unused static inline must not be lowered, got {func_names:?}"
+    );
+    assert!(
+        !func_names.contains(&"unused_gnu_inline"),
+        "unused extern gnu_inline must not be lowered, got {func_names:?}"
+    );
+    for required in [
+        "helper_a",
+        "helper_b",
+        "init_inline",
+        "alias_inline",
+        "asm_inline",
+        "entry",
+    ] {
+        let f = m
+            .functions()
+            .iter()
+            .map(|(_, f)| f)
+            .find(|f| f.name == required)
+            .unwrap_or_else(|| panic!("expected {required} in {func_names:?}"));
+        assert!(!f.is_declaration, "{required} must be lowered with a body");
+    }
+    if let Some((never_raw, _)) = m
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "never_defined_sym")
+    {
+        let never_ref = utiny_ir::ssa::SymbolRef::Global(utiny_ir::ssa::GlobalId(never_raw));
+        assert!(
+            !m.used_symbols().contains(&never_ref),
+            "never_defined_sym must not be in used_symbols"
+        );
+        for (_, g) in m.globals().iter() {
+            assert_ne!(
+                g.init,
+                GlobalInit::SymbolAddr(never_ref),
+                "global `{}` must not reference never_defined_sym",
+                g.name
+            );
+        }
+        for (_, f) in m.functions().iter() {
+            for (_, b) in f.blocks.iter() {
+                for n in &b.insts {
+                    if let Inst::ConstAddr { sym } = n.inst {
+                        assert_ne!(
+                            sym, never_ref,
+                            "func `{}` must not reference never_defined_sym",
+                            f.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

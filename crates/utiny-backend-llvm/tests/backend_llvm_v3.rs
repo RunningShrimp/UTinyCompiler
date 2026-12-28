@@ -4381,3 +4381,79 @@ fn test_v2_3a4_06_kernel_codegen_flags_forward_and_objdump() {
     );
     assert!(bad.is_err(), "disallowed codegen flag must be rejected");
 }
+
+#[test]
+fn test_v2_3a4_20_llvm_emit_compiler_used_and_noreturn() {
+    let mut b = SsaModuleBuilder::new("used_emit", X86_64);
+    let def_g = b.add_global(GlobalData {
+        name: "kept_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 4,
+        section: Some(".discard.addressable".to_owned()),
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 5,
+        },
+        span: None,
+    });
+    let ext_g = b.add_global(GlobalData {
+        name: "ext_g".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let ext_f = b.declare_function(
+        "ext_panic",
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    b.set_func_noreturn(ext_f, true);
+    let mut def_f = b.begin_function(
+        "my_die",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    def_f.set_noreturn(true);
+    def_f.set_section(".text.unlikely");
+    let bb = def_f.new_block("entry");
+    def_f.set_entry(bb);
+    def_f.terminate(bb, Term::Unreachable);
+    let def_fid = b.finish_function(def_f);
+
+    b.mark_used(SymbolRef::Global(def_g));
+    b.mark_used(SymbolRef::Global(ext_g));
+    b.mark_used(SymbolRef::Func(ext_f));
+    b.mark_used(SymbolRef::Func(def_fid));
+    b.mark_used(SymbolRef::Func(def_fid)); // dup ignored
+
+    let verified = verify_ssa(b.finish()).expect("verify used_emit");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit used_emit");
+    let ir = &emitted.llvm_ir;
+    assert!(
+        ir.contains(
+            "@llvm.compiler.used = appending global [2 x ptr] [ptr @kept_g, ptr @my_die], section \"llvm.metadata\""
+        ),
+        "expected @llvm.compiler.used with defined symbols only, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("declare void @ext_panic() noreturn"),
+        "expected noreturn on declare, got:\n{ir}"
+    );
+    assert!(
+        ir.contains("define void @my_die() noreturn section \".text.unlikely\""),
+        "expected noreturn before section on define, got:\n{ir}"
+    );
+}

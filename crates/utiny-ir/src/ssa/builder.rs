@@ -2,7 +2,7 @@
 
 use utiny_base::diagnostic::SourceSpan;
 
-use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, TypeId, ValueId};
+use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, SymbolRef, TypeId, ValueId};
 use crate::ssa::inst::{CallingConv, DebugLoc, Inst, InstNode, Linkage, Term};
 use crate::ssa::module::{
     DebugSubprogram, GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModule, SsaModuleData,
@@ -52,6 +52,18 @@ impl SsaModuleBuilder {
         self.data.aliases.push(alias);
     }
 
+    pub fn mark_used(&mut self, sym: SymbolRef) {
+        if !self.data.used_symbols.contains(&sym) {
+            self.data.used_symbols.push(sym);
+        }
+    }
+
+    pub fn set_func_noreturn(&mut self, id: FuncId, noreturn: bool) {
+        if let Some(f) = self.data.functions.get_mut(id.0) {
+            f.is_noreturn = noreturn;
+        }
+    }
+
     pub fn declare_function(
         &mut self,
         name: impl Into<String>,
@@ -90,6 +102,7 @@ impl SsaModuleBuilder {
             entry: None,
             span: None,
             debug_subprogram: None,
+            is_noreturn: false,
         }))
     }
 
@@ -133,6 +146,7 @@ impl SsaModuleBuilder {
                 entry: None,
                 span: None,
                 debug_subprogram: None,
+                is_noreturn: false,
             },
         }
     }
@@ -158,6 +172,10 @@ impl FuncBuilder {
 
     pub fn set_section(&mut self, section: impl Into<String>) {
         self.func.section = Some(section.into());
+    }
+
+    pub fn set_noreturn(&mut self, noreturn: bool) {
+        self.func.is_noreturn = noreturn;
     }
 
     pub fn set_debug_subprogram(&mut self, dbg: DebugSubprogram) {

@@ -53,6 +53,18 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
         };
         let _ = writeln!(out, "alias @{} = {link} {target}", alias.name);
     }
+    if !module.used_symbols.is_empty() {
+        let items = module
+            .used_symbols
+            .iter()
+            .map(|s| match s {
+                SymbolRef::Func(fid) => format!("f{}", fid.0),
+                SymbolRef::Global(gid) => format!("g{}", gid.0),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "used [{items}]");
+    }
     for (fid, f) in module.functions.iter() {
         let params = f
             .params
@@ -71,9 +83,10 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             crate::ssa::inst::Linkage::ExternWeak => "extern_weak ",
             _ => "",
         };
+        let nr_suffix = if f.is_noreturn { " noreturn" } else { "" };
         let _ = writeln!(
             out,
-            "{link_prefix}func @{} (f{fid}) ({params}) -> {} {{",
+            "{link_prefix}func @{} (f{fid}) ({params}) -> {}{nr_suffix} {{",
             f.name,
             fmt_ty(&module.types, f.ret_ty, &name_counts)
         );

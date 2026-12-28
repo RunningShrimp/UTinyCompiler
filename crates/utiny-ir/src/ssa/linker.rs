@@ -45,6 +45,7 @@ struct FuncWinner {
     linkage: Linkage,
     sig: (Vec<TypeId>, TypeId, bool, CallingConv),
     owner: (usize, u32),
+    is_noreturn: bool,
 }
 
 /// Links verified SSA modules into a single verified module, isolating
@@ -181,8 +182,12 @@ pub fn link_ssa_modules(
         }
         func_maps.push(fmap);
     }
+    let mut noreturn_slots: BTreeSet<FuncId> = BTreeSet::new();
     for w in func_winners.values() {
         func_owners.insert(w.slot, w.owner);
+        if w.is_noreturn {
+            noreturn_slots.insert(w.slot);
+        }
     }
     if bag.has_errors() {
         return Err(bag);
@@ -216,8 +221,21 @@ pub fn link_ssa_modules(
             .expect("winning function exists")
             .clone();
         relocated.name = out.functions.get(dst_fid.0).unwrap().name.clone();
+        relocated.is_noreturn |= noreturn_slots.contains(&dst_fid);
         rewrite_function(&mut reloc, &mut relocated);
         *out.functions.get_mut(dst_fid.0).unwrap() = relocated;
+    }
+    let mut seen_used: BTreeSet<SymbolRef> = BTreeSet::new();
+    for (mod_idx, m) in modules.iter().enumerate() {
+        for &sym in m.used_symbols() {
+            let mapped = match sym {
+                SymbolRef::Func(fid) => SymbolRef::Func(func_maps[mod_idx][fid.0 as usize]),
+                SymbolRef::Global(gid) => SymbolRef::Global(global_maps[mod_idx][gid.0 as usize]),
+            };
+            if seen_used.insert(mapped) {
+                out.used_symbols.push(mapped);
+            }
+        }
     }
 
     // Pass 3: merge and remap aliases against winning definitions.
@@ -452,6 +470,7 @@ fn resolve_func_slot(
             w.linkage = f.linkage;
             w.owner = owner;
         }
+        w.is_noreturn |= f.is_noreturn;
         return w.slot;
     }
     let slot = FuncId(out.functions.alloc(f.clone()));
@@ -462,6 +481,7 @@ fn resolve_func_slot(
             linkage: f.linkage,
             sig,
             owner,
+            is_noreturn: f.is_noreturn,
         },
     );
     slot

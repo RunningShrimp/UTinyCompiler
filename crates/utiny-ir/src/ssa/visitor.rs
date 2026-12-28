@@ -49,6 +49,9 @@ pub fn walk_module<V: IrVisitor + ?Sized>(visitor: &mut V, module: &SsaModuleDat
     for (_, func) in module.functions.iter() {
         walk_function(visitor, func);
     }
+    for &sym in &module.used_symbols {
+        walk_symbol_ref(visitor, sym);
+    }
 }
 
 pub fn walk_global<V: IrVisitor + ?Sized>(visitor: &mut V, global: &GlobalData) {
@@ -295,6 +298,9 @@ pub fn rewrite_module<R: IrRewriter + ?Sized>(rewriter: &mut R, module: &mut Ssa
     }
     for (_, func) in module.functions.iter_mut() {
         rewrite_function(rewriter, func);
+    }
+    for sym in &mut module.used_symbols {
+        *sym = rewrite_symbol_ref(rewriter, *sym);
     }
 }
 

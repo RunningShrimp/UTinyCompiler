@@ -2906,3 +2906,277 @@ int main(void) {
     let run = Command::new(&exe).output().expect("run sysctl_desig exe");
     assert_eq!(run.status.code(), Some(0));
 }
+
+fn compile_c_gnu11_obj(p: &TempProject, file: &str, obj_name: &str, opt_level: u8) -> PathBuf {
+    let manifest_name = format!("project_{obj_name}.json");
+    p.write(
+        &manifest_name,
+        &format!(
+            "{{\"language_profile\":\"c\",\"std\":\"gnu11\",\"target\":\"native\",\"files\":[\"{file}\"],\"stdlib\":true}}"
+        ),
+    );
+    let input =
+        ProjectInput::from_manifest_file(p.0.join(&manifest_name)).expect("load obj manifest");
+    let obj = p.0.join(format!("{obj_name}.o"));
+    let req = utiny_compiler::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Object,
+        opt_level,
+        ..Default::default()
+    };
+    let _ = Session::new()
+        .build_native_artifact(&input, &obj, &req)
+        .expect("build object");
+    obj
+}
+
+#[test]
+fn test_v2_3a4_19_global_register_var_native_two_tu() {
+    let p = TempProject::new("3a4-19");
+    p.write(
+        "tu1.c",
+        r#"
+register unsigned long current_stack_pointer asm("rsp");
+unsigned long read_sp1(void) { return current_stack_pointer; }
+void call_with_sp1(void) { asm volatile("nop" : "+r"(current_stack_pointer)); }
+"#,
+    );
+    p.write(
+        "tu2.c",
+        r#"
+register unsigned long current_stack_pointer asm("rsp");
+extern unsigned long read_sp1(void);
+extern void call_with_sp1(void);
+unsigned long read_sp2(void) { return current_stack_pointer; }
+void call_with_sp2(void) { asm volatile("nop" : "+r"(current_stack_pointer)); }
+int main(void) {
+    volatile unsigned long local = 0x1234;
+    unsigned long sp1 = read_sp1();
+    unsigned long sp2 = read_sp2();
+    unsigned long addr = (unsigned long)&local;
+    if (sp1 == 0 || sp2 == 0) return 1;
+    unsigned long d1 = sp1 > addr ? sp1 - addr : addr - sp1;
+    unsigned long d2 = sp2 > addr ? sp2 - addr : addr - sp2;
+    if (d1 >= 4096 || d2 >= 4096) return 2;
+    call_with_sp1();
+    call_with_sp2();
+    unsigned long sp3 = read_sp2();
+    unsigned long d3 = sp3 > addr ? sp3 - addr : addr - sp3;
+    if (d3 >= 4096) return 3;
+    return 0;
+}
+"#,
+    );
+    let obj1 = compile_c_gnu11_obj(&p, "tu1.c", "tu1", 2);
+    let obj2 = compile_c_gnu11_obj(&p, "tu2.c", "tu2", 2);
+    for obj in [&obj1, &obj2] {
+        let nm = Command::new("llvm-nm").arg(obj).output().expect("llvm-nm");
+        let syms = String::from_utf8_lossy(&nm.stdout);
+        assert!(
+            !syms.lines().any(|l| {
+                let tok = l.split_whitespace().last().unwrap_or("");
+                tok == "rsp" || tok == "current_stack_pointer"
+            }),
+            "unexpected rsp/current_stack_pointer symbol in {obj:?}:\n{syms}"
+        );
+    }
+    let exe = p.0.join("global_reg.bin");
+    let link = Command::new("clang")
+        .args([
+            obj1.to_str().unwrap(),
+            obj2.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link two TUs");
+    let link_err = String::from_utf8_lossy(&link.stderr);
+    assert!(
+        link.status.success() && !link_err.contains("duplicate symbol"),
+        "link failed:\n{link_err}"
+    );
+    let run = Command::new(&exe).output().expect("run global_reg");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn test_v2_3a4_20_used_and_noreturn_native() {
+    let p = TempProject::new("3a4-20");
+    // 1. Linux __ADDRESSABLE + module-level .section initcall pattern at -O2.
+    p.write(
+        "addr.c",
+        r#"
+static int my_init(void) { return 77; }
+static void * __attribute__((__used__)) __attribute__((__section__(".discard.addressable"))) ref = (void *)&my_init;
+asm(".pushsection .my_initcall,\"a\"\n .long my_init - .\n .popsection\n");
+int main(void) { return 0; }
+"#,
+    );
+    let ir1 = emit_c_gnu11_llvm_ir(&p, "addr.c", 2, None);
+    assert!(
+        ir1.contains("@llvm.compiler.used"),
+        "expected @llvm.compiler.used in IR:\n{ir1}"
+    );
+    verify_and_compile_ir_o2(&p, "addr", &ir1);
+    let nm1 = String::from_utf8_lossy(
+        &Command::new("llvm-nm")
+            .arg(p.0.join("addr.o"))
+            .output()
+            .expect("llvm-nm addr.o")
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        nm1.lines()
+            .any(|l| l.split_whitespace().last() == Some("ref")),
+        "expected ref retained in addr.o:\n{nm1}"
+    );
+    assert!(
+        nm1.lines()
+            .any(|l| l.split_whitespace().last() == Some("my_init")),
+        "expected my_init retained in addr.o:\n{nm1}"
+    );
+    let addr_exe = p.0.join("addr.bin");
+    let link1 = Command::new("clang")
+        .args([
+            p.0.join("addr.o").to_str().unwrap(),
+            "-o",
+            addr_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link addr.o");
+    assert!(
+        link1.status.success(),
+        "addr.o link failed:\n{}",
+        String::from_utf8_lossy(&link1.stderr)
+    );
+
+    // 2. Block-scope static __used inside called static inline (apic_read / __SCK__ pattern).
+    p.write(
+        "sck.c",
+        r#"
+extern int __SCK__my_call(void);
+static inline int apic_read_like(void) {
+    static void * __attribute__((__used__)) __attribute__((__section__(".discard.addressable"))) sref = (void *)&__SCK__my_call;
+    (void)sref;
+    return 1;
+}
+int caller(void) { return apic_read_like(); }
+"#,
+    );
+    let sck_obj = compile_c_gnu11_obj(&p, "sck.c", "sck", 2);
+    let nm2 = String::from_utf8_lossy(
+        &Command::new("llvm-nm")
+            .arg(&sck_obj)
+            .output()
+            .expect("llvm-nm sck.o")
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        nm2.contains("sref"),
+        "expected block-scope static __used symbol retained in sck.o:\n{nm2}"
+    );
+    assert!(
+        nm2.lines()
+            .any(|l| l.contains("U ") && l.contains("__SCK__my_call")),
+        "expected U __SCK__my_call relocation in sck.o:\n{nm2}"
+    );
+
+    // 3. __attribute__((__noreturn__)) on declare and define (before section "...").
+    p.write(
+        "nr.c",
+        r#"
+extern void my_panic(void) __attribute__((__noreturn__));
+__attribute__((__noreturn__)) __attribute__((__section__(".text.unlikely")))
+void my_die(void) { my_panic(); }
+extern void my_die2(void) __attribute__((__noreturn__));
+void my_die2(void) { my_panic(); }
+"#,
+    );
+    let ir3 = emit_c_gnu11_llvm_ir(&p, "nr.c", 2, None);
+    verify_and_compile_ir_o2(&p, "nr", &ir3);
+    assert!(
+        ir3.contains("declare void @my_panic() noreturn"),
+        "expected noreturn on declare my_panic:\n{ir3}"
+    );
+    assert!(
+        ir3.contains("define void @my_die() noreturn section \".text.unlikely\""),
+        "expected noreturn before section on my_die:\n{ir3}"
+    );
+    assert!(
+        ir3.contains("define void @my_die2() noreturn"),
+        "expected noreturn propagated from redecl on my_die2:\n{ir3}"
+    );
+}
+
+#[test]
+fn test_v2_3a4_21_demand_driven_inline_native_o2_link() {
+    let p = TempProject::new("3a4-21");
+    p.write(
+        "inline_tu.c",
+        r#"
+extern int never_defined_sym;
+static inline void unused_inline(void) {
+    static void * __attribute__((__used__)) ref = (void *)&never_defined_sym;
+    (void)ref;
+}
+extern int defined_sym;
+static inline void helper_b(void) {
+    static void * __attribute__((__used__)) ref = (void *)&defined_sym;
+    (void)ref;
+}
+static inline void helper_a(void) { helper_b(); }
+int entry(void) {
+    helper_a();
+    return defined_sym;
+}
+"#,
+    );
+    p.write(
+        "main_tu.c",
+        r#"
+int defined_sym = 42;
+extern int entry(void);
+int main(void) { return entry() == 42 ? 0 : 1; }
+"#,
+    );
+    let obj_inline = compile_c_gnu11_obj(&p, "inline_tu.c", "inline_tu", 2);
+    let obj_main = compile_c_gnu11_obj(&p, "main_tu.c", "main_tu", 2);
+    let nm = String::from_utf8_lossy(
+        &Command::new("llvm-nm")
+            .arg(&obj_inline)
+            .output()
+            .expect("llvm-nm inline_tu.o")
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        !nm.contains("never_defined_sym"),
+        "unused_inline must not reference never_defined_sym in inline_tu.o:\n{nm}"
+    );
+    assert!(
+        !nm.contains("unused_inline"),
+        "unused_inline must not be emitted in inline_tu.o:\n{nm}"
+    );
+    assert!(
+        nm.contains("helper_b.ref"),
+        "transitive helper_b static __used must be retained:\n{nm}"
+    );
+    let exe = p.0.join("demand_inline.bin");
+    let link = Command::new("clang")
+        .args([
+            obj_inline.to_str().unwrap(),
+            obj_main.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link demand_inline");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run demand_inline");
+    assert_eq!(run.status.code(), Some(0));
+}

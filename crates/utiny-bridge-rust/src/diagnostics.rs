@@ -434,18 +434,131 @@ fn is_summary_pseudo_diag(msg: &str, has_spans: bool) -> bool {
         || lower.starts_with("for more information about this error")
         || lower.starts_with("some errors have detailed explanations")
         || lower.starts_with("generated ")
+        || lower.contains(" generated ")
+}
+
+fn trim_nsl_trailing(tok: &str) -> &str {
+    tok.trim_end_matches(['.', ';', ','])
+}
+
+fn is_safe_lib_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
+}
+
+fn is_safe_framework_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn is_valid_nsl_pair(tok: &str, next: Option<&str>) -> Option<usize> {
+    if tok == "-pthread" {
+        return Some(1);
+    }
+    if tok == "-framework" {
+        if next.is_some_and(is_safe_framework_name) {
+            return Some(2);
+        }
+        return None;
+    }
+    if let Some(lib) = tok.strip_prefix("-l") {
+        if is_safe_lib_name(lib) {
+            return Some(1);
+        }
+    }
+    None
 }
 
 fn extract_native_static_libs(msg: &str, out: &mut Vec<String>) {
     let trimmed = msg.trim();
-    let payload = trimmed
+    let Some(list) = trimmed
         .strip_prefix("note: native-static-libs:")
-        .or_else(|| trimmed.strip_prefix("native-static-libs:"));
-    if let Some(list) = payload {
-        for tok in list.split_whitespace() {
-            if !tok.is_empty() {
-                out.push(tok.to_owned());
+        .or_else(|| trimmed.strip_prefix("native-static-libs:"))
+    else {
+        return;
+    };
+    let raw: Vec<&str> = list.split_whitespace().collect();
+    let mut i = 0;
+    while i < raw.len() {
+        let tok = trim_nsl_trailing(raw[i]);
+        let next = raw.get(i + 1).map(|s| trim_nsl_trailing(s));
+        match is_valid_nsl_pair(tok, next) {
+            Some(2) => {
+                out.push("-framework".to_owned());
+                out.push(next.expect("validated framework").to_owned());
+                i += 2;
             }
+            Some(1) => {
+                out.push(tok.to_owned());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+}
+
+fn push_non_json_fallback_diag(
+    line: &str,
+    pending_errors: &mut Vec<String>,
+    pending_warnings: &mut Vec<String>,
+) {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("error:")
+        .or_else(|| trimmed.strip_prefix("error["))
+    {
+        let msg = if trimmed.starts_with("error[") {
+            trimmed
+        } else {
+            rest.trim()
+        };
+        if !msg.is_empty() && !is_summary_pseudo_diag(msg, false) {
+            pending_errors.push(msg.to_owned());
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("warning:") {
+        let msg = rest.trim();
+        if !msg.is_empty() && !is_summary_pseudo_diag(msg, false) {
+            pending_warnings.push(msg.to_owned());
+        }
+    }
+}
+
+fn flush_non_json_diags(
+    bag: &mut DiagnosticBag,
+    pending_errors: Vec<String>,
+    pending_warnings: Vec<String>,
+) {
+    if !bag.has_errors() {
+        for msg in pending_errors {
+            let mut diag = Diagnostic::project_config(
+                "E-RUST-COMPILE",
+                msg,
+                "run `utiny --explain E-RUST-COMPILE` for details",
+            );
+            diag.category = "user_source".to_owned();
+            diag.stage = "compile".to_owned();
+            bag.push(*diag);
+        }
+    }
+    if bag.items().iter().all(|d| !d.is_warning()) && bag.has_errors() {
+        for msg in pending_warnings {
+            let mut diag = Diagnostic::project_config(
+                "W-RUST-LINT",
+                msg,
+                "run `utiny --explain W-RUST-LINT` for details",
+            );
+            diag.category = "user_source".to_owned();
+            diag.severity = "warning".to_owned();
+            diag.stage = "compile".to_owned();
+            bag.push(*diag);
         }
     }
 }
@@ -461,7 +574,9 @@ fn convert_rustc_message(
         return None;
     }
     if level == "note" {
-        extract_native_static_libs(message, nsl_tokens);
+        if v.get("code").is_none_or(Value::is_null) {
+            extract_native_static_libs(message, nsl_tokens);
+        }
         return None;
     }
     if level == "failure-note" || level == "help" {
@@ -549,7 +664,6 @@ fn convert_rustc_message(
                     }
                 }
                 "note" if !cmsg.is_empty() => {
-                    extract_native_static_libs(cmsg, nsl_tokens);
                     note.push(cmsg.to_owned());
                 }
                 _ => {}
@@ -593,6 +707,8 @@ pub fn parse_rustc_ndjson(
 ) -> (DiagnosticBag, Vec<String>) {
     let mut bag = DiagnosticBag::new(limits);
     let mut nsl_tokens = Vec::new();
+    let mut pending_errors = Vec::new();
+    let mut pending_warnings = Vec::new();
     for line in stderr.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -603,13 +719,14 @@ pub fn parse_rustc_ndjson(
                 bag.push(diag);
             }
         } else {
-            extract_native_static_libs(trimmed, &mut nsl_tokens);
+            push_non_json_fallback_diag(trimmed, &mut pending_errors, &mut pending_warnings);
         }
     }
+    flush_non_json_diags(&mut bag, pending_errors, pending_warnings);
     (bag, nsl_tokens)
 }
 
-/// Parses `cargo --message-format=json` stdout (and stderr for fallback notes)
+/// Parses `cargo --message-format=json` stdout (and stderr for fallback diagnostics)
 /// into diagnostics, emitted artifact records, and `native-static-libs` tokens.
 pub fn parse_cargo_ndjson(
     stdout: &str,
@@ -620,6 +737,8 @@ pub fn parse_cargo_ndjson(
     let mut bag = DiagnosticBag::new(limits);
     let mut artifacts = Vec::new();
     let mut nsl_tokens = Vec::new();
+    let mut pending_errors = Vec::new();
+    let mut pending_warnings = Vec::new();
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -627,7 +746,7 @@ pub fn parse_cargo_ndjson(
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-            extract_native_static_libs(trimmed, &mut nsl_tokens);
+            push_non_json_fallback_diag(trimmed, &mut pending_errors, &mut pending_warnings);
             continue;
         };
         match v.get("reason").and_then(Value::as_str).unwrap_or("") {
@@ -701,28 +820,38 @@ pub fn parse_cargo_ndjson(
                 bag.push(diag);
             }
         } else {
-            extract_native_static_libs(trimmed, &mut nsl_tokens);
+            push_non_json_fallback_diag(trimmed, &mut pending_errors, &mut pending_warnings);
         }
     }
 
+    flush_non_json_diags(&mut bag, pending_errors, pending_warnings);
     (bag, artifacts, nsl_tokens)
 }
 
-/// Splits raw `native-static-libs` tokens into bare library names (`-lfoo` -> `foo`)
-/// and residual linker arguments.
+/// Validates allowlisted `native-static-libs` tokens and emits them verbatim in
+/// exact preserved relative order inside `extra_link_args` (leaving `extra_link_libs` empty).
 pub fn split_native_static_libs(tokens: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut libs = Vec::new();
     let mut args = Vec::new();
-    for tok in tokens {
-        if let Some(name) = tok.strip_prefix("-l") {
-            if !name.is_empty() {
-                libs.push(name.to_owned());
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = trim_nsl_trailing(&tokens[i]);
+        let next = tokens.get(i + 1).map(|s| trim_nsl_trailing(s));
+        match is_valid_nsl_pair(tok, next) {
+            Some(2) => {
+                args.push("-framework".to_owned());
+                args.push(next.expect("validated framework").to_owned());
+                i += 2;
             }
-        } else if !tok.is_empty() {
-            args.push(tok.clone());
+            Some(1) => {
+                args.push(tok.to_owned());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
         }
     }
-    (libs, args)
+    (Vec::new(), args)
 }
 
 #[cfg(test)]
@@ -752,7 +881,9 @@ mod tests {
     #[test]
     fn maps_rustc_and_cargo_json_records() {
         let raw = concat!(
-            r#"{"message":"borrow of moved value: `v`","code":{"code":"E0382"},"level":"error","spans":[{"file_name":"/tmp/s/src/main.rs","byte_start":10,"byte_end":11,"is_primary":true,"label":"value borrowed here"}],"children":[{"level":"help","message":"consider cloning","spans":[{"suggested_replacement":"v.clone()"}]},{"level":"note","message":"native-static-libs: -lgcc_s -lpthread -lc"}]}"#,
+            r#"{"message":"borrow of moved value: `v`","code":{"code":"E0382"},"level":"error","spans":[{"file_name":"/tmp/s/src/main.rs","byte_start":10,"byte_end":11,"is_primary":true,"label":"value borrowed here"}],"children":[{"level":"help","message":"consider cloning","spans":[{"suggested_replacement":"v.clone()"}]},{"level":"note","message":"move occurs because `v` has type `Vec<i32>`"}]}"#,
+            "\n",
+            r#"{"message":"native-static-libs: -lgcc_s -lpthread -lc","code":null,"level":"note","spans":[],"children":[]}"#,
             "\n",
             r#"{"message":"aborting due to 1 previous error","code":null,"level":"error","spans":[],"children":[]}"#,
             "\n"
@@ -766,13 +897,70 @@ mod tests {
         assert!(d.note.iter().any(|n| n == "rustc[E0382]"));
         assert!(d.help.iter().any(|h| h.contains("v.clone()")));
         let (libs, args) = split_native_static_libs(&nsl);
-        assert_eq!(libs, vec!["gcc_s", "pthread", "c"]);
-        assert!(args.is_empty());
+        assert!(libs.is_empty());
+        assert_eq!(args, vec!["-lgcc_s", "-lpthread", "-lc"]);
 
         let cargo_line = r#"{"reason":"compiler-artifact","target":{"name":"demo","crate_types":["bin"],"kind":["bin"]},"executable":"/tmp/t/demo","filenames":["/tmp/t/demo"]}"#;
         let (_cbag, arts, _) =
             parse_cargo_ndjson(cargo_line, "", None, DiagnosticLimits::default());
         assert_eq!(arts.len(), 1);
         assert_eq!(arts[0].executable.as_deref(), Some("/tmp/t/demo"));
+    }
+
+    #[test]
+    fn p2_5_captures_non_json_cargo_error_and_warning_when_json_omitted() {
+        let stderr =
+            "warning: unused manifest key: foo\nerror: failed to select a version for `bar`\n";
+        let (bag, _arts, _nsl) = parse_cargo_ndjson("", stderr, None, DiagnosticLimits::default());
+        assert!(
+            bag.items()
+                .iter()
+                .any(|d| d.code == "E-RUST-COMPILE" && d.message.contains("failed to select"))
+        );
+        assert!(
+            bag.items()
+                .iter()
+                .any(|d| d.code == "W-RUST-LINT" && d.message.contains("unused manifest key"))
+        );
+    }
+
+    #[test]
+    fn p1_3_nsl_strict_json_note_allowlist_and_order() {
+        let raw = concat!(
+            r#"{"message":"native-static-libs: -framework CoreFoundation -liconv -pthread -Wl,--evil -L/tmp/bad @/tmp/rsp -l-bad -lfoo; -lbar. -lbaz,","code":null,"level":"note","spans":[],"children":[]}"#,
+            "\n",
+            r#"{"message":"native-static-libs: -lcoded_note","code":{"code":"N001"},"level":"note","spans":[],"children":[]}"#,
+            "\n",
+            r#"{"message":"some warning","code":{"code":"dead_code"},"level":"warning","spans":[],"children":[{"level":"note","message":"native-static-libs: -lchild_hack"}]}"#,
+            "\n",
+            "cargo:warning=native-static-libs: -lhack\n",
+            "native-static-libs: -lraw_hack\n",
+        );
+        let (_bag, nsl) = parse_rustc_ndjson(raw, None, DiagnosticLimits::default());
+        let (libs, args) = split_native_static_libs(&nsl);
+        assert!(libs.is_empty(), "extra_link_libs must be empty: {libs:?}");
+        assert_eq!(
+            args,
+            vec![
+                "-framework",
+                "CoreFoundation",
+                "-liconv",
+                "-pthread",
+                "-lfoo",
+                "-lbar",
+                "-lbaz",
+            ]
+        );
+    }
+
+    #[test]
+    fn p2_5_summary_generated_warning_ignored() {
+        let raw = r#"{"reason":"compiler-message","message":{"message":"`pkg` (lib) generated 1 warning","code":null,"level":"warning","spans":[],"children":[]}}"#;
+        let (bag, _arts, _nsl) = parse_cargo_ndjson(raw, "", None, DiagnosticLimits::default());
+        assert!(
+            bag.items().is_empty(),
+            "summary pseudo-diag must be dropped: {:?}",
+            bag.items()
+        );
     }
 }

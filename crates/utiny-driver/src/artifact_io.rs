@@ -854,16 +854,60 @@ fn publish_bridge_artifact(
         .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))
     };
 
+    let foreign_llvm_major = artifacts.iter().find_map(|a| match a {
+        BridgeArtifact::ForeignLlvmIr { llvm_major, .. } => Some(*llvm_major),
+        _ => None,
+    });
+    let toolchain_skew_err = |major: u32, reason: &str| -> DiagnosticReport {
+        DiagnosticReport::from(CommandError::Failed(Diagnostic::project_config(
+            "E-NATIVE-TOOLCHAIN-FAILED",
+            format!("foreign LLVM {major} IR {reason}"),
+            "build without --lto and use --emit llvm-ir to inspect foreign IR, or emit ObjectFile/StaticArchive for native linking",
+        )))
+    };
+
     // Case 1: --emit llvm-ir
     if llvm_emit == EmitKind::LlvmIr {
-        if artifacts
-            .iter()
-            .any(|a| !matches!(a, BridgeArtifact::Llvm18Ir { .. }))
-        {
+        if artifacts.iter().any(|a| {
+            !matches!(
+                a,
+                BridgeArtifact::Llvm18Ir { .. } | BridgeArtifact::ForeignLlvmIr { .. }
+            )
+        }) {
             return Err(emit_unsupported(
                 "cannot emit llvm-ir when a bridge module produced non-IR binary artifacts",
-                "emit exe, cdylib, or staticlib, or configure the bridge to emit LLVM 18 IR",
+                "emit exe, cdylib, or staticlib, or configure the bridge to emit LLVM IR",
             ));
+        }
+        if let Some(major) = foreign_llvm_major {
+            if request.lto {
+                return Err(toolchain_skew_err(
+                    major,
+                    "cannot participate in LLVM-18 LTO",
+                ));
+            }
+            let mut verbatim = Vec::new();
+            if let Some(m) = ssa {
+                let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+                    .map_err(|bag| bag_report(bag, sources))?;
+                warnings.extend(unit.warnings);
+                verbatim.push(unit.llvm_ir);
+            }
+            for art in &artifacts {
+                match art {
+                    BridgeArtifact::Llvm18Ir { ir_text, .. }
+                    | BridgeArtifact::ForeignLlvmIr { ir_text, .. } => {
+                        verbatim.push(ir_text.clone());
+                    }
+                    _ => {}
+                }
+            }
+            let text = if verbatim.len() == 1 {
+                verbatim.into_iter().next().expect("single IR module")
+            } else {
+                verbatim.join("\n; === utiny bridge module ===\n")
+            };
+            return publish_with_mode(output, text.as_bytes(), false);
         }
         let mut ir_modules = Vec::new();
         if let Some(m) = ssa {
@@ -899,6 +943,13 @@ fn publish_bridge_artifact(
             ir_modules.join("\n; === utiny bridge module ===\n")
         };
         return publish_with_mode(output, text.as_bytes(), false);
+    }
+
+    if let Some(major) = foreign_llvm_major {
+        return Err(toolchain_skew_err(
+            major,
+            "cannot be lowered or linked by the LLVM-18 backend",
+        ));
     }
 
     // Case 2: single pre-linked binary from a pure bridge module.
@@ -1054,6 +1105,12 @@ fn publish_bridge_artifact(
                     bytes: bytes.clone(),
                 });
             }
+            BridgeArtifact::ForeignLlvmIr { llvm_major, .. } => {
+                return Err(toolchain_skew_err(
+                    *llvm_major,
+                    "cannot be lowered or linked by the LLVM-18 backend",
+                ));
+            }
             BridgeArtifact::LinkedBinary { .. } => {
                 return Err(emit_unsupported(
                     "BridgeArtifact::LinkedBinary cannot be linked alongside other units",
@@ -1193,5 +1250,86 @@ mod tests {
                 "-Wl,--no-whole-archive",
             ]
         );
+    }
+
+    #[test]
+    fn test_v2_bridge_foreign_llvm_ir_contract() {
+        use std::collections::BTreeMap;
+        use utiny_backend::spi::EmitKind;
+        use utiny_frontends::spi::BridgeArtifact;
+
+        use crate::artifact_io::{NativeBuildRequest, publish_bridge_artifact};
+
+        let dir =
+            std::env::temp_dir().join(format!("utiny-foreign-ir-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut br = empty_bridge("rs", &[], &[]);
+        br.artifacts.push(BridgeArtifact::ForeignLlvmIr {
+            module_id: "rs".to_owned(),
+            llvm_major: 23,
+            ir_text: "; foreign LLVM 23 IR\ndefine void @f() { ret void }\n".to_owned(),
+        });
+        let bridges = vec![br];
+        let sources = BTreeMap::new();
+        let mut warnings = Vec::new();
+
+        // Verbatim publish succeeds for --emit llvm-ir without --lto.
+        let ll_out = dir.join("out.ll");
+        let req_ll = NativeBuildRequest {
+            emit: EmitKind::LlvmIr,
+            lto: false,
+            ..NativeBuildRequest::default()
+        };
+        publish_bridge_artifact(
+            "s",
+            None,
+            &bridges,
+            &ll_out,
+            &req_ll,
+            &[],
+            &mut warnings,
+            &sources,
+        )
+        .expect("ForeignLlvmIr must publish verbatim for --emit llvm-ir");
+        assert!(
+            std::fs::read_to_string(&ll_out)
+                .unwrap()
+                .contains("; foreign LLVM 23 IR")
+        );
+
+        // Reject Object, Executable, and LlvmIr+LTO with E-NATIVE-TOOLCHAIN-FAILED.
+        for (emit, lto, name) in [
+            (EmitKind::LlvmIr, true, "lto.ll"),
+            (EmitKind::Object, false, "out.o"),
+            (EmitKind::Executable, false, "out.bin"),
+        ] {
+            let target = dir.join(name);
+            let req = NativeBuildRequest {
+                emit,
+                lto,
+                ..NativeBuildRequest::default()
+            };
+            let err = publish_bridge_artifact(
+                "s",
+                None,
+                &bridges,
+                &target,
+                &req,
+                &[],
+                &mut warnings,
+                &sources,
+            )
+            .expect_err("ForeignLlvmIr must be rejected");
+            assert!(
+                err.diagnostics
+                    .iter()
+                    .any(|d| d.code == "E-NATIVE-TOOLCHAIN-FAILED"),
+                "expected E-NATIVE-TOOLCHAIN-FAILED for {name}, got: {:#?}",
+                err.diagnostics
+            );
+            assert!(!target.exists(), "must not publish {name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

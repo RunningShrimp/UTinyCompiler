@@ -29,13 +29,17 @@ pub extern "C" fn rust_checksum(value: i32) -> i32 {
 }
 "#;
 
-const RUST_PRIVATE_LIB_RS: &str = r#"#[unsafe(no_mangle)]
-extern "C" fn rust_checksum(value: i32) -> i32 {
+const RUST_PRIVATE_LIB_RS: &str = r#"extern "C" fn rust_checksum(value: i32) -> i32 {
     value * 2 + 1
 }
 
 pub fn unannotated_checksum(value: i32) -> i32 {
     value * 2 + 1
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn non_pub_no_mangle_export(value: i32) -> i32 {
+    value + 1
 }
 "#;
 
@@ -236,6 +240,10 @@ fn test_abi_mixed_rust_03_private_fn_is_not_exported() {
         !header.contains("unannotated_checksum"),
         "unannotated pub fn must not appear in ABI header:\n{header}"
     );
+    assert!(
+        header.contains("int32_t non_pub_no_mangle_export(int32_t"),
+        "non-pub #[unsafe(no_mangle)] extern \"C\" fn IS exported by rustc:\n{header}"
+    );
 
     // Also verify missing pub/extern C export causes link failure.
     let p2 = TempProject::new(
@@ -398,5 +406,99 @@ fn test_abi_mixed_rust_06_mixed_lto_rejects_llvm_version_skew() {
     assert!(
         !exe.exists(),
         "rejected mixed LTO must not publish any output file"
+    );
+}
+
+#[test]
+fn test_abi_mixed_rust_07_export_name_and_rust_main_in_mixed() {
+    ensure_profiles();
+    // P1 #1: #[unsafe(export_name = "custom_c_sym")] participates in ABI header, dump, check & link.
+    let rs_export_name = r#"#[unsafe(export_name = "custom_c_sym")]
+pub extern "C" fn internal_name(x: i32) -> i32 {
+    x * 3 + 1
+}
+"#;
+    let c_export_name = r#"extern int custom_c_sym(int x);
+int main(void) {
+    return custom_c_sym(10) == 31 ? 0 : 1;
+}
+"#;
+    let p_exp = TempProject::new(
+        "07-export-name",
+        &manifest(RUST_MODULES, "native", Some(HOST_TRIPLE), "app"),
+        &[
+            ("src/lib.rs", rs_export_name),
+            ("src/main.c", c_export_name),
+        ],
+    );
+    let inp_exp = p_exp.load();
+    let hdr = Session::new().abi_header(&inp_exp).expect("abi header");
+    assert!(
+        hdr.contains("int32_t custom_c_sym(int32_t"),
+        "expected custom_c_sym in abi header:\n{hdr}"
+    );
+    let dump = Session::new().abi_manifest(&inp_exp).expect("abi manifest");
+    assert!(
+        dump.contains("\"custom_c_sym\""),
+        "expected custom_c_sym in abi manifest:\n{dump}"
+    );
+    let exe_exp = p_exp.path("exp.bin");
+    let req = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        target_triple: Some(HOST_TRIPLE.to_owned()),
+        cache_dir: Some(p_exp.path(".cache")),
+        ..NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&inp_exp, &exe_exp, &req)
+        .expect("mixed build with unsafe(export_name) must succeed");
+    let run = Command::new(&exe_exp).output().expect("run exp.bin");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn test_abi_mixed_rust_08_rust_main_in_mixed() {
+    ensure_profiles();
+    let req = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        target_triple: Some(HOST_TRIPLE.to_owned()),
+        ..NativeBuildRequest::default()
+    };
+    // P1 #5: mixed workspace with Rust fn main() calling C extern "C".
+    let rs_main = r#"unsafe extern "C" {
+    fn c_helper(x: i32) -> i32;
+}
+fn main() {
+    let _ = unsafe { c_helper(7) };
+}
+"#;
+    let c_lib = r#"int c_helper(int x) { return x + 1; }"#;
+    let mixed_rs_entry = r#"[{"id":"rs_app","language_profile":"rust2024/0.1","files":["src/main.rs"]},{"id":"c_lib","language_profile":"c11/0.3","files":["src/lib.c"]}]"#;
+    let p_main = TempProject::new(
+        "07-rs-main",
+        &manifest(mixed_rs_entry, "native", Some(HOST_TRIPLE), "rs_app"),
+        &[("src/main.rs", rs_main), ("src/lib.c", c_lib)],
+    );
+    let inp_main = p_main.load();
+    let chk = Session::new().check(&inp_main);
+    assert!(
+        chk.ok,
+        "mixed workspace with Rust fn main() must check cleanly: {:#?}",
+        chk.diagnostics
+    );
+    let exe_main = p_main.path("rs_main.bin");
+    let err = Session::new()
+        .build_native_artifact(&inp_main, &exe_main, &req)
+        .expect_err("mixed build with Rust fn main() must reject exe emission");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-MIXED-UNSUPPORTED"),
+        "expected E-ABI-MIXED-UNSUPPORTED, got: {:#?}",
+        err.diagnostics
+    );
+    assert!(
+        !exe_main.exists(),
+        "rejected build must not create output file"
     );
 }

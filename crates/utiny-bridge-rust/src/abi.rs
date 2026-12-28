@@ -91,9 +91,7 @@ fn lex_rust(src: &str) -> Vec<Tok> {
             }
             let start = i;
             i += 1;
-            while i < n && is_ident_continue(bytes[i]) {
-                i += 1;
-            }
+            i = scan_ident_continue(src, i);
             if i > start + 1 {
                 out.push(Tok {
                     kind: TokKind::Lifetime,
@@ -108,13 +106,11 @@ fn lex_rust(src: &str) -> Vec<Tok> {
             && i + 1 < n
             && bytes[i + 1] == b'#'
             && i + 2 < n
-            && is_ident_start(bytes[i + 2])
+            && src[i + 2..].chars().next().is_some_and(is_ident_start_char)
         {
             let start = i;
-            let mut j = i + 2;
-            while j < n && is_ident_continue(bytes[j]) {
-                j += 1;
-            }
+            let first = src[i + 2..].chars().next().expect("ident start");
+            let j = scan_ident_continue(src, i + 2 + first.len_utf8());
             out.push(Tok {
                 kind: TokKind::Ident(src[i + 2..j].to_owned()),
                 start,
@@ -125,10 +121,7 @@ fn lex_rust(src: &str) -> Vec<Tok> {
         }
         if is_ident_start(b) {
             let start = i;
-            i += 1;
-            while i < n && is_ident_continue(bytes[i]) {
-                i += 1;
-            }
+            i = scan_ident_continue(src, i + 1);
             out.push(Tok {
                 kind: TokKind::Ident(src[start..i].to_owned()),
                 start,
@@ -136,10 +129,21 @@ fn lex_rust(src: &str) -> Vec<Tok> {
             });
             continue;
         }
-        // Non-ASCII UTF-8 char (skip safely inside identifiers or symbols).
+        // Non-ASCII UTF-8 char: preserve identifiers, skip other symbols safely.
         if b >= 0x80 {
             let ch = src[i..].chars().next().unwrap_or('\0');
-            i += ch.len_utf8().max(1);
+            if is_ident_start_char(ch) {
+                let start = i;
+                let end = scan_ident_continue(src, i + ch.len_utf8());
+                out.push(Tok {
+                    kind: TokKind::Ident(src[start..end].to_owned()),
+                    start,
+                    end,
+                });
+                i = end;
+            } else {
+                i += ch.len_utf8().max(1);
+            }
             continue;
         }
         out.push(Tok {
@@ -157,8 +161,24 @@ fn is_ident_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
 }
 
-fn is_ident_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+fn is_ident_start_char(ch: char) -> bool {
+    ch.is_alphabetic() || ch == '_'
+}
+
+fn is_ident_continue_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn scan_ident_continue(src: &str, mut end: usize) -> usize {
+    while end < src.len() {
+        let ch = src[end..].chars().next().unwrap_or('\0');
+        if is_ident_continue_char(ch) {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 fn try_scan_raw_string(bytes: &[u8], src: &str, start: usize) -> Option<(String, usize)> {
@@ -282,6 +302,7 @@ fn skip_char_literal(src: &str, quote_pos: usize) -> usize {
 struct ItemAttrs {
     no_mangle: bool,
     export_name: Option<String>,
+    link_name: Option<String>,
     is_weak: bool,
     is_cfg_test: bool,
 }
@@ -309,12 +330,26 @@ fn parse_attr(toks: &[Tok], mut idx: usize, attrs: &mut ItemAttrs) -> usize {
         || (is_ident(inner.first(), "unsafe")
             && is_punct(inner.get(1), '(')
             && is_ident(inner.get(2), "no_mangle")
-            && is_punct(inner.get(3), ')'))
+            && is_punct(inner.get(3), ')')
+            && inner.len() == 4)
     {
         attrs.no_mangle = true;
     } else if is_ident(inner.first(), "export_name") && is_punct(inner.get(1), '=') {
         if let Some(TokKind::Str(sym)) = inner.get(2).map(|t| &t.kind) {
             attrs.export_name = Some(sym.clone());
+        }
+    } else if is_ident(inner.first(), "unsafe")
+        && is_punct(inner.get(1), '(')
+        && is_ident(inner.get(2), "export_name")
+        && is_punct(inner.get(3), '=')
+        && is_punct(inner.get(5), ')')
+    {
+        if let Some(TokKind::Str(sym)) = inner.get(4).map(|t| &t.kind) {
+            attrs.export_name = Some(sym.clone());
+        }
+    } else if is_ident(inner.first(), "link_name") && is_punct(inner.get(1), '=') {
+        if let Some(TokKind::Str(sym)) = inner.get(2).map(|t| &t.kind) {
+            attrs.link_name = Some(sym.clone());
         }
     } else if is_ident(inner.first(), "linkage") && is_punct(inner.get(1), '=') {
         if let Some(TokKind::Str(mode)) = inner.get(2).map(|t| &t.kind) {
@@ -359,15 +394,16 @@ fn is_ident(tok: Option<&Tok>, name: &str) -> bool {
 }
 
 fn is_c_abi(abi: &str) -> bool {
-    matches!(abi, "C" | "C-unwind")
+    matches!(abi, "C" | "C-unwind" | "system" | "system-unwind")
 }
 
-/// Extracts the public `utiny.abi.v1` export/import surface across `files`.
+/// Extracts the public `utiny.abi.v1` export/import surface across `files` for `target_triple`.
 pub fn extract_abi_surface(
     module_id: &str,
     language_profile: &str,
     snapshot: &Snapshot,
     files: &[String],
+    target_triple: &str,
 ) -> BridgeAbiSurface {
     let file_set: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let mut exports = Vec::new();
@@ -384,6 +420,7 @@ pub fn extract_abi_surface(
         scan_file_abi(
             &captured.logical_path,
             src,
+            target_triple,
             &mut exports,
             &mut imports,
             &mut has_entry_main,
@@ -405,6 +442,7 @@ pub fn extract_abi_surface(
 fn scan_file_abi(
     file: &str,
     src: &str,
+    target_triple: &str,
     exports: &mut Vec<BridgeAbiFunc>,
     imports: &mut Vec<BridgeAbiFunc>,
     has_entry_main: &mut bool,
@@ -441,29 +479,33 @@ fn scan_file_abi(
             continue;
         }
 
-        // Top-level item: check `[unsafe] extern "C" { ... }` import block.
+        // Top-level item modifiers (`pub[(...)]`, `const`, `async`, `unsafe`).
         let mut cursor = i;
-        let is_pub_bare = is_ident(toks.get(cursor), "pub") && !is_punct(toks.get(cursor + 1), '(');
         if is_ident(toks.get(cursor), "pub") {
             cursor += 1;
             if is_punct(toks.get(cursor), '(') {
                 cursor = skip_balanced(&toks, cursor, '(', ')');
             }
         }
-        if is_ident(toks.get(cursor), "unsafe") {
+        while matches!(
+            toks.get(cursor).map(|t| &t.kind),
+            Some(TokKind::Ident(s)) if matches!(s.as_str(), "const" | "async" | "unsafe")
+        ) {
             cursor += 1;
         }
         if is_ident(toks.get(cursor), "extern") {
-            let abi_ok = match toks.get(cursor + 1).map(|t| &t.kind) {
-                Some(TokKind::Str(abi)) => is_c_abi(abi),
-                _ => false,
+            let (abi_ok, after_abi) = match toks.get(cursor + 1).map(|t| &t.kind) {
+                Some(TokKind::Str(abi)) => (is_c_abi(abi), cursor + 2),
+                // Bare `extern { ... }` / `extern fn ...` defaults to C ABI in Rust.
+                _ => (true, cursor + 1),
             };
-            if abi_ok && is_punct(toks.get(cursor + 2), '{') {
-                let block_end = skip_balanced(&toks, cursor + 2, '{', '}');
+            if abi_ok && is_punct(toks.get(after_abi), '{') {
+                let block_end = skip_balanced(&toks, after_abi, '{', '}');
                 if !attrs.is_cfg_test {
                     scan_extern_block(
                         file,
-                        &toks[cursor + 3..block_end.saturating_sub(1)],
+                        &toks[after_abi + 1..block_end.saturating_sub(1)],
+                        target_triple,
                         imports,
                     );
                 }
@@ -471,15 +513,18 @@ fn scan_file_abi(
                 i = block_end;
                 continue;
             }
-            // Otherwise `[pub] [unsafe] extern "C" fn ...`.
-            if abi_ok && is_ident(toks.get(cursor + 2), "fn") {
-                let fn_start = toks[cursor + 2].start;
-                if let Some((func, next_idx)) = parse_fn_sig(file, &toks, cursor + 2, fn_start) {
-                    if func.symbol == "main" {
+            // Otherwise `[pub] [const] [unsafe] extern ["C"|"system"] fn ...`.
+            if abi_ok && is_ident(toks.get(after_abi), "fn") {
+                let fn_start = toks[after_abi].start;
+                if let Some((func, next_idx)) =
+                    parse_fn_sig(file, &toks, after_abi, fn_start, target_triple)
+                {
+                    if func.symbol == "main" && !attrs.is_cfg_test {
                         *has_entry_main = true;
                     }
+                    // `no_mangle` / `export_name` emit global linker symbols in rustc regardless of `pub`.
                     let wants_export = attrs.no_mangle || attrs.export_name.is_some();
-                    if is_pub_bare && wants_export && !attrs.is_cfg_test {
+                    if wants_export && !attrs.is_cfg_test {
                         let symbol = attrs.export_name.clone().unwrap_or(func.symbol);
                         exports.push(BridgeAbiFunc {
                             symbol,
@@ -498,19 +543,17 @@ fn scan_file_abi(
             }
         }
 
-        // Plain top-level `fn main(...)` (with optional visibility/unsafe/async/const).
-        let mut main_cursor = cursor;
-        while matches!(
-            toks.get(main_cursor).map(|t| &t.kind),
-            Some(TokKind::Ident(s)) if matches!(s.as_str(), "const" | "async" | "unsafe")
-        ) {
-            main_cursor += 1;
-        }
-        if is_ident(toks.get(main_cursor), "fn")
-            && is_ident(toks.get(main_cursor + 1), "main")
-            && is_punct(toks.get(main_cursor + 2), '(')
+        // Plain top-level `fn main(...)` (excluding `#[cfg(test)]`).
+        if is_ident(toks.get(cursor), "fn")
+            && is_ident(toks.get(cursor + 1), "main")
+            && is_punct(toks.get(cursor + 2), '(')
         {
-            *has_entry_main = true;
+            if !attrs.is_cfg_test {
+                *has_entry_main = true;
+            }
+            attrs = ItemAttrs::default();
+            i = cursor + 2;
+            continue;
         }
 
         // Reset pending attrs once we pass an item terminator or non-modifier token.
@@ -530,7 +573,12 @@ fn scan_file_abi(
     }
 }
 
-fn scan_extern_block(file: &str, toks: &[Tok], imports: &mut Vec<BridgeAbiFunc>) {
+fn scan_extern_block(
+    file: &str,
+    toks: &[Tok],
+    target_triple: &str,
+    imports: &mut Vec<BridgeAbiFunc>,
+) {
     let mut i = 0;
     let mut attrs = ItemAttrs::default();
     while i < toks.len() {
@@ -550,8 +598,13 @@ fn scan_extern_block(file: &str, toks: &[Tok], imports: &mut Vec<BridgeAbiFunc>)
         }
         if is_ident(toks.get(cursor), "fn") {
             let fn_start = toks[cursor].start;
-            if let Some((mut func, next_idx)) = parse_fn_sig(file, toks, cursor, fn_start) {
+            if let Some((mut func, next_idx)) =
+                parse_fn_sig(file, toks, cursor, fn_start, target_triple)
+            {
                 if !attrs.is_cfg_test {
+                    if let Some(link_name) = attrs.link_name.take() {
+                        func.symbol = link_name;
+                    }
                     func.is_exported = false;
                     func.is_hidden = false;
                     imports.push(func);
@@ -573,6 +626,7 @@ fn parse_fn_sig(
     toks: &[Tok],
     fn_idx: usize,
     fn_start: usize,
+    target_triple: &str,
 ) -> Option<(BridgeAbiFunc, usize)> {
     let name_tok = toks.get(fn_idx + 1)?;
     let TokKind::Ident(name) = &name_tok.kind else {
@@ -587,7 +641,10 @@ fn parse_fn_sig(
         return None;
     }
     let params_end = skip_balanced(toks, cursor, '(', ')');
-    let params = parse_params(&toks[cursor + 1..params_end.saturating_sub(1)]);
+    let params = parse_params(
+        &toks[cursor + 1..params_end.saturating_sub(1)],
+        target_triple,
+    );
     cursor = params_end;
 
     let mut ret = None;
@@ -620,7 +677,7 @@ fn parse_fn_sig(
         }
         let ret_tokens = &toks[ret_start..cursor];
         let ret_str = tokens_to_type_string(ret_tokens);
-        ret = map_rust_ret_type(&ret_str);
+        ret = map_rust_ret_type(&ret_str, target_triple);
     }
 
     Some((
@@ -641,7 +698,7 @@ fn parse_fn_sig(
     ))
 }
 
-fn parse_params(toks: &[Tok]) -> Vec<BridgeAbiType> {
+fn parse_params(toks: &[Tok], target_triple: &str) -> Vec<BridgeAbiType> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut angle = 0usize;
@@ -702,7 +759,7 @@ fn parse_params(toks: &[Tok]) -> Vec<BridgeAbiType> {
         }
         if let Some(cidx) = colon {
             let ty_str = tokens_to_type_string(&slice[cidx + 1..]);
-            if let Some(mapped) = map_rust_type(&ty_str) {
+            if let Some(mapped) = map_rust_type(&ty_str, target_triple) {
                 out.push(mapped);
             }
         }
@@ -759,16 +816,64 @@ fn strip_ffi_prefixes(raw: &str) -> &str {
     s
 }
 
-fn map_rust_ret_type(raw: &str) -> Option<BridgeAbiType> {
+#[derive(Clone, Copy)]
+struct TargetIntWidths {
+    ptr_is_32: bool,
+    long_is_32: bool,
+}
+
+fn target_int_widths(target_triple: &str) -> TargetIntWidths {
+    if let Some(spec) = utiny_abi::TargetSpec::from_triple(target_triple) {
+        let ptr_is_32 = spec.pointer_width == 4;
+        return TargetIntWidths {
+            ptr_is_32,
+            long_is_32: ptr_is_32,
+        };
+    }
+    let lower = target_triple.to_ascii_lowercase();
+    let arch = lower.split('-').next().unwrap_or("");
+    let ptr_is_32 = matches!(
+        arch,
+        "wasm32"
+            | "i686"
+            | "i586"
+            | "i486"
+            | "i386"
+            | "arm"
+            | "armv6"
+            | "armv7"
+            | "armv7a"
+            | "armv7l"
+            | "armv7r"
+            | "armv7s"
+            | "thumb"
+            | "riscv32"
+            | "mips"
+            | "mipsel"
+            | "powerpc"
+            | "sparc"
+    ) || arch.starts_with("thumbv")
+        || arch.starts_with("riscv32")
+        || arch.starts_with("wasm32")
+        || (arch.starts_with("armv") && !arch.starts_with("armv8_64"));
+    let is_windows = lower.contains("-windows-") || lower.ends_with("-windows");
+    TargetIntWidths {
+        ptr_is_32,
+        long_is_32: ptr_is_32 || is_windows,
+    }
+}
+
+fn map_rust_ret_type(raw: &str, target_triple: &str) -> Option<BridgeAbiType> {
     let s = raw.trim();
     if s.is_empty() || s == "()" {
         return None;
     }
-    map_rust_type(s)
+    map_rust_type(s, target_triple)
 }
 
-/// Maps a Rust FFI type spelling to the canonical `utiny.abi.v1` key and C spelling.
-pub fn map_rust_type(raw: &str) -> Option<BridgeAbiType> {
+/// Maps a Rust FFI type spelling to the canonical `utiny.abi.v1` key and C spelling
+/// strictly according to `target_triple` (never host `cfg(target_*)`).
+pub fn map_rust_type(raw: &str, target_triple: &str) -> Option<BridgeAbiType> {
     let s = raw.trim();
     if s.is_empty() || s == "()" {
         return None;
@@ -777,8 +882,10 @@ pub fn map_rust_type(raw: &str) -> Option<BridgeAbiType> {
         || s.starts_with("*mut")
         || s.starts_with("extern \"C\" fn")
         || s.starts_with("extern \"C-unwind\" fn")
+        || s.starts_with("extern \"system\" fn")
         || s.starts_with("unsafe extern \"C\" fn")
         || s.starts_with("unsafe extern \"C-unwind\" fn")
+        || s.starts_with("unsafe extern \"system\" fn")
         || (s.starts_with("Option<") && s.contains("fn("))
     {
         return Some(BridgeAbiType {
@@ -786,6 +893,7 @@ pub fn map_rust_type(raw: &str) -> Option<BridgeAbiType> {
             c_spelling: "void *".to_owned(),
         });
     }
+    let widths = target_int_widths(target_triple);
     let norm = strip_ffi_prefixes(s);
     let (key, c_spelling) = match norm {
         "bool" => ("i1", "bool"),
@@ -796,8 +904,36 @@ pub fn map_rust_type(raw: &str) -> Option<BridgeAbiType> {
         "u16" | "c_ushort" => ("i16", "uint16_t"),
         "i32" | "c_int" => ("i32", "int32_t"),
         "u32" | "c_uint" => ("i32", "uint32_t"),
-        "i64" | "isize" | "c_long" | "c_longlong" => ("i64", "int64_t"),
-        "u64" | "usize" | "c_ulong" | "c_ulonglong" => ("i64", "uint64_t"),
+        "i64" | "c_longlong" => ("i64", "int64_t"),
+        "u64" | "c_ulonglong" => ("i64", "uint64_t"),
+        "isize" | "c_ssize_t" | "c_ptrdiff_t" => {
+            if widths.ptr_is_32 {
+                ("i32", "int32_t")
+            } else {
+                ("i64", "int64_t")
+            }
+        }
+        "usize" | "c_size_t" => {
+            if widths.ptr_is_32 {
+                ("i32", "uint32_t")
+            } else {
+                ("i64", "uint64_t")
+            }
+        }
+        "c_long" => {
+            if widths.long_is_32 {
+                ("i32", "int32_t")
+            } else {
+                ("i64", "int64_t")
+            }
+        }
+        "c_ulong" => {
+            if widths.long_is_32 {
+                ("i32", "uint32_t")
+            } else {
+                ("i64", "uint64_t")
+            }
+        }
         "i128" => ("i128", "__int128"),
         "u128" => ("i128", "unsigned __int128"),
         "f32" | "c_float" => ("f32", "float"),
@@ -906,26 +1042,35 @@ pub extern "C" fn rust_ok(x: i32, p: *mut u8, cb: Option<extern "C" fn(i32)>) ->
 #[export_name = "custom_sym"]
 pub unsafe extern "C" fn renamed(a: usize) -> f32 { a as f32 }
 
+extern "C" fn plain_private_c(x: i32) -> i32 { x }
+
 #[unsafe(no_mangle)]
-extern "C" fn private_hidden(x: i32) -> i32 { x }
+extern "C" fn private_no_mangle_exported(x: i32) -> i32 { x }
 
 pub fn mangled_rust(x: i32) -> i32 { x }
 
 fn main() {}
 "##;
         let s = snap("src/lib.rs", src);
-        let surf = extract_abi_surface("calc", "rust", &s, &["src/lib.rs".to_owned()]);
+        let surf = extract_abi_surface(
+            "calc",
+            "rust",
+            &s,
+            &["src/lib.rs".to_owned()],
+            "x86_64-unknown-linux-gnu",
+        );
         assert!(surf.has_entry_main);
-        assert_eq!(surf.exports.len(), 2);
+        assert_eq!(surf.exports.len(), 3);
         assert_eq!(surf.exports[0].symbol, "custom_sym");
         assert_eq!(surf.exports[0].params[0].key, "i64");
         assert_eq!(surf.exports[0].ret.as_ref().unwrap().key, "f32");
-        assert_eq!(surf.exports[1].symbol, "rust_ok");
-        assert_eq!(surf.exports[1].params.len(), 3);
-        assert_eq!(surf.exports[1].params[0].key, "i32");
-        assert_eq!(surf.exports[1].params[1].key, "ptr");
-        assert_eq!(surf.exports[1].params[2].key, "ptr");
-        assert_eq!(surf.exports[1].ret.as_ref().unwrap().key, "i64");
+        assert_eq!(surf.exports[1].symbol, "private_no_mangle_exported");
+        assert_eq!(surf.exports[2].symbol, "rust_ok");
+        assert_eq!(surf.exports[2].params.len(), 3);
+        assert_eq!(surf.exports[2].params[0].key, "i32");
+        assert_eq!(surf.exports[2].params[1].key, "ptr");
+        assert_eq!(surf.exports[2].params[2].key, "ptr");
+        assert_eq!(surf.exports[2].ret.as_ref().unwrap().key, "i64");
         assert_eq!(surf.imports.len(), 2);
         assert_eq!(surf.imports[0].symbol, "c_add");
         assert_eq!(surf.imports[0].params[0].key, "i32");
@@ -933,9 +1078,19 @@ fn main() {}
         assert_eq!(surf.imports[0].ret.as_ref().unwrap().key, "f64");
         assert_eq!(surf.imports[1].symbol, "c_flag");
         assert!(surf.imports[1].ret.is_none());
-        assert_eq!(map_rust_type("core::ffi::c_char").unwrap().key, "i8");
-        assert_eq!(map_rust_type("i128").unwrap().key, "i128");
-        assert!(map_rust_type("()").is_none());
+        assert_eq!(
+            map_rust_type("core::ffi::c_char", "x86_64-unknown-linux-gnu")
+                .unwrap()
+                .key,
+            "i8"
+        );
+        assert_eq!(
+            map_rust_type("i128", "x86_64-unknown-linux-gnu")
+                .unwrap()
+                .key,
+            "i128"
+        );
+        assert!(map_rust_type("()", "x86_64-unknown-linux-gnu").is_none());
     }
 
     #[test]
@@ -944,5 +1099,155 @@ fn main() {}
             extract_rust_deps("pub mod math;\nuse crate::util::foo;\n// mod fake;\n");
         assert_eq!(mods, vec!["math"]);
         assert_eq!(uses, vec!["crate::util"]);
+    }
+
+    #[test]
+    fn p1_1_export_name_unsafe_cfg_test_const_bare_extern_and_link_name() {
+        let src = r#"
+#[unsafe(export_name = "custom_c_sym")]
+pub extern "C" fn internal_name(x: i32) -> i32 { x + 1 }
+
+#[unsafe(no_mangle)]
+pub const extern "C" fn const_exp(x: i32) -> i32 { x + 2 }
+
+#[unsafe(no_mangle)]
+extern "C" fn priv_exported(x: i32) -> i32 { x + 3 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn sys_exp(x: i32) -> i32 { x + 4 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn café(x: i32) -> i32 { x + 5 }
+
+pub fn plain_pub(x: i32) -> i32 { x }
+fn plain_priv(x: i32) -> i32 { x }
+
+extern {
+    #[link_name = "real_c_imp"]
+    fn alias_imp(x: i32) -> i32;
+}
+
+#[cfg(test)]
+fn main() {}
+"#;
+        let s = snap("src/lib.rs", src);
+        let surf = extract_abi_surface(
+            "m",
+            "rust",
+            &s,
+            &["src/lib.rs".to_owned()],
+            "x86_64-unknown-linux-gnu",
+        );
+        assert!(
+            !surf.has_entry_main,
+            "#[cfg(test)] fn main() must be ignored"
+        );
+        let exp_syms: Vec<&str> = surf.exports.iter().map(|f| f.symbol.as_str()).collect();
+        assert_eq!(
+            exp_syms,
+            vec![
+                "café",
+                "const_exp",
+                "custom_c_sym",
+                "priv_exported",
+                "sys_exp"
+            ]
+        );
+        let imp_syms: Vec<&str> = surf.imports.iter().map(|f| f.symbol.as_str()).collect();
+        assert_eq!(imp_syms, vec!["real_c_imp"]);
+    }
+
+    #[test]
+    fn p1_2_target_dependent_ffi_int_widths() {
+        let src = r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn widths(
+    a: isize,
+    b: usize,
+    c: core::ffi::c_long,
+    d: core::ffi::c_ulong,
+    e: core::ffi::c_size_t,
+    f: core::ffi::c_ssize_t,
+    g: libc::c_ptrdiff_t,
+) -> usize {
+    let _ = (a, b, c, d, e, f, g);
+    0
+}
+"#;
+        let s = snap("src/lib.rs", src);
+        let wasm = extract_abi_surface(
+            "w",
+            "rust",
+            &s,
+            &["src/lib.rs".to_owned()],
+            "wasm32-unknown-unknown",
+        );
+        assert_eq!(
+            wasm.exports[0]
+                .params
+                .iter()
+                .map(|p| (p.key.as_str(), p.c_spelling.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("i32", "int32_t"),
+                ("i32", "uint32_t"),
+                ("i32", "int32_t"),
+                ("i32", "uint32_t"),
+                ("i32", "uint32_t"),
+                ("i32", "int32_t"),
+                ("i32", "int32_t"),
+            ]
+        );
+        assert_eq!(wasm.exports[0].ret.as_ref().unwrap().key, "i32");
+
+        let linux = extract_abi_surface(
+            "l",
+            "rust",
+            &s,
+            &["src/lib.rs".to_owned()],
+            "x86_64-unknown-linux-gnu",
+        );
+        assert_eq!(
+            linux.exports[0]
+                .params
+                .iter()
+                .map(|p| (p.key.as_str(), p.c_spelling.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("i64", "int64_t"),
+                ("i64", "uint64_t"),
+                ("i64", "int64_t"),
+                ("i64", "uint64_t"),
+                ("i64", "uint64_t"),
+                ("i64", "int64_t"),
+                ("i64", "int64_t"),
+            ]
+        );
+        assert_eq!(linux.exports[0].ret.as_ref().unwrap().key, "i64");
+
+        let win = extract_abi_surface(
+            "win",
+            "rust",
+            &s,
+            &["src/lib.rs".to_owned()],
+            "x86_64-pc-windows-msvc",
+        );
+        assert_eq!(
+            win.exports[0]
+                .params
+                .iter()
+                .map(|p| (p.key.as_str(), p.c_spelling.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("i64", "int64_t"),
+                ("i64", "uint64_t"),
+                ("i32", "int32_t"),
+                ("i32", "uint32_t"),
+                ("i64", "uint64_t"),
+                ("i64", "int64_t"),
+                ("i64", "int64_t"),
+            ]
+        );
+        assert_eq!(win.exports[0].ret.as_ref().unwrap().key, "i64");
     }
 }

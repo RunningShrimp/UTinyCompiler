@@ -376,7 +376,14 @@ fn main() {
 
 #[test]
 fn test_v2_bridge_rust_04_real_rust_features_differential_vs_rustc() {
+    struct FileGuard(PathBuf);
+    impl Drop for FileGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
     let fs_path = std::env::temp_dir().join(format!("utiny-bridge-fs-{}.txt", std::process::id()));
+    let _fs_guard = FileGuard(fs_path.clone());
     let src = format!(
         r#"use std::cell::RefCell;
 use std::collections::HashMap;
@@ -618,6 +625,252 @@ fn test_v2_bridge_rust_08_malformed_inputs_never_panic() {
     ];
     for (i, bad) in malformed.iter().enumerate() {
         let (_p, input) = TempProject::single_file(&format!("fuzz-{i}"), bad);
-        let _ = Session::new().check(&input);
+        let out = Session::new().check(&input);
+        if !bad.is_empty() {
+            assert!(!out.ok, "malformed input {i} must fail: {bad:?}");
+        }
     }
+}
+
+#[test]
+fn test_v2_bridge_rust_09_llvm_ir_and_lto_version_skew() {
+    let src =
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() { println!(\"{}\", add(2, 3)); }\n";
+    let (p, input) = TempProject::single_file("llvm-ir-o2", src);
+
+    let ll = p.path("out.ll");
+    let req_ir = NativeBuildRequest {
+        emit: EmitKind::LlvmIr,
+        opt_level: 2,
+        cache_dir: Some(p.path(".cache-ir")),
+        ..NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &ll, &req_ir)
+        .expect("pure Rust --emit llvm-ir -O2 must succeed verbatim");
+    let ir_text = fs::read_to_string(&ll).expect("read out.ll");
+    assert!(
+        ir_text.contains("define "),
+        "expected LLVM IR define:\n{}",
+        &ir_text[..ir_text.len().min(300)]
+    );
+
+    let ll_lto = p.path("out_lto.ll");
+    let req_ir_lto = NativeBuildRequest {
+        emit: EmitKind::LlvmIr,
+        lto: true,
+        cache_dir: Some(p.path(".cache-ir-lto")),
+        ..NativeBuildRequest::default()
+    };
+    let err_ir = Session::new()
+        .build_native_artifact(&input, &ll_lto, &req_ir_lto)
+        .expect_err("pure Rust --emit llvm-ir --lto must fail on LLVM version skew");
+    assert!(
+        err_ir
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-NATIVE-TOOLCHAIN-FAILED"),
+        "expected E-NATIVE-TOOLCHAIN-FAILED, got: {:#?}",
+        err_ir.diagnostics
+    );
+    assert!(
+        !ll_lto.exists(),
+        "rejected llvm-ir --lto must not publish output"
+    );
+
+    let exe_lto = p.path("out_lto.bin");
+    let req_exe_lto = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        lto: true,
+        cache_dir: Some(p.path(".cache-exe-lto")),
+        ..NativeBuildRequest::default()
+    };
+    let err_exe = Session::new()
+        .build_native_artifact(&input, &exe_lto, &req_exe_lto)
+        .expect_err("pure Rust --emit exe --lto must fail on LLVM version skew");
+    assert!(
+        err_exe
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-NATIVE-TOOLCHAIN-FAILED"),
+        "expected E-NATIVE-TOOLCHAIN-FAILED, got: {:#?}",
+        err_exe.diagnostics
+    );
+    assert!(
+        !exe_lto.exists(),
+        "rejected exe --lto must not publish output"
+    );
+}
+
+#[test]
+fn test_v2_bridge_rust_10_pure_bin_obj_and_ir_no_dead_code_main() {
+    let src = "fn main() { println!(\"hi\"); }\n";
+    let (p, input) = TempProject::single_file("bin-obj-ir", src);
+    for (emit, name) in [(EmitKind::Object, "main.o"), (EmitKind::LlvmIr, "main.ll")] {
+        let out_path = p.path(name);
+        let req = NativeBuildRequest {
+            emit,
+            cache_dir: Some(p.path(&format!(".cache-{name}"))),
+            ..NativeBuildRequest::default()
+        };
+        let res = Session::new()
+            .build_native_artifact(&input, &out_path, &req)
+            .unwrap_or_else(|e| panic!("pure bin {name} failed: {:#?}", e.diagnostics));
+        assert!(out_path.exists(), "missing output {name}");
+        assert!(
+            !res.warnings
+                .iter()
+                .any(|w| w.code == "W-RUST-DEAD-CODE" && w.message.contains("main")),
+            "unexpected dead_code warning on main for {name}: {:#?}",
+            res.warnings
+        );
+    }
+}
+
+#[test]
+fn test_v2_bridge_rust_11_cargo_digest_lockfile_isolation_and_hyphen_pkg() {
+    use std::collections::BTreeMap;
+    use utiny_base::diagnostic::DiagnosticLimits;
+    use utiny_base::workspace_model::DiscoveryMode;
+    use utiny_frontends::registry::FrontendRegistry;
+    use utiny_frontends::spi::{BridgeBuildKind, BridgeCompileContext};
+
+    let p = TempProject::new("cargo-lock-iso");
+    p.write(
+        "Cargo.toml",
+        "[package]\nname = \"my-hyphen-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    p.write(
+        "build.rs",
+        "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n",
+    );
+    p.write("src/main.rs", "fn main() { println!(\"hyphen-ok\"); }\n");
+
+    let chk = run_cli(&p.0, &["check", "--root", "."]);
+    assert_eq!(
+        chk.status.code(),
+        Some(0),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    assert!(
+        !p.path("Cargo.lock").exists(),
+        "utiny check must not create Cargo.lock in source directory"
+    );
+
+    let exe = p.path("hyphen.bin");
+    let bld = run_cli(
+        &p.0,
+        &["build", "--root", ".", "--out", exe.to_str().unwrap()],
+    );
+    assert_eq!(
+        bld.status.code(),
+        Some(0),
+        "build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    assert!(
+        !p.path("Cargo.lock").exists(),
+        "utiny build must not create Cargo.lock in source directory"
+    );
+    let run = Command::new(&exe).output().expect("run hyphen.bin");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "hyphen-ok\n");
+
+    // Check digest sensitivity to Cargo.toml, build.rs, and Cargo.lock.
+    let rust_fe = FrontendRegistry::builtin()
+        .get("rust")
+        .expect("rust frontend registered");
+    let bridge = rust_fe.as_upstream_bridge().expect("upstream bridge");
+    let digest_of = |dir: &Path| -> String {
+        use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
+        use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
+
+        let main_bytes = fs::read(dir.join("src/main.rs")).expect("read main.rs");
+        let main_digest = digest_bytes(&main_bytes);
+        let module = ModuleSnapshot {
+            module_id: "my-hyphen-app".to_owned(),
+            language_profile: "rust2024/0.1".to_owned(),
+            dir: None,
+            files: vec!["src/main.rs".to_owned()],
+            include_dirs: Vec::new(),
+            defines: BTreeMap::new(),
+        };
+        let ws = WorkspaceSnapshot {
+            snapshot: Snapshot {
+                id: "snap".to_owned(),
+                files: vec![CapturedFile {
+                    logical_path: "src/main.rs".to_owned(),
+                    bytes: main_bytes,
+                    digest: main_digest,
+                }],
+                diagnostics: Vec::new(),
+            },
+            discovery: DiscoveryMode::CargoToml,
+            module_path: None,
+            modules: vec![module.clone()],
+            headers: Vec::new(),
+            include_dirs: Vec::new(),
+            defines: BTreeMap::new(),
+            stdlib: false,
+            entry_module: Some("my-hyphen-app".to_owned()),
+            forced_includes: Vec::new(),
+            language_standard: Some("2024".to_owned()),
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
+            root_dir: Some(dir.to_string_lossy().into_owned()),
+        };
+        let deps = BTreeMap::new();
+        let ctx = BridgeCompileContext {
+            workspace: &ws,
+            module: &module,
+            target_triple: "x86_64-unknown-linux-gnu",
+            sysroot: None,
+            freestanding: false,
+            opt_level: 0,
+            debug: false,
+            pic: false,
+            lto: false,
+            build_kind: BridgeBuildKind::CheckOnly,
+            link_dirs: &[],
+            link_libs: &[],
+            sanitizers: &[],
+            snapshot_id: &ws.snapshot.id,
+            dep_interfaces: &deps,
+            shared_state: None,
+            is_mixed: false,
+            limits: DiagnosticLimits::default(),
+        };
+        bridge.compile_bridge(&ctx).source_digest
+    };
+    let d0 = digest_of(&p.0);
+    p.write(
+        "Cargo.toml",
+        "[package]\nname = \"my-hyphen-app\"\nversion = \"0.1.1\"\nedition = \"2024\"\n",
+    );
+    let d1 = digest_of(&p.0);
+    assert_ne!(d0, d1, "Cargo.toml change must invalidate source_digest");
+    p.write(
+        "build.rs",
+        "fn main() { println!(\"cargo:rerun-if-changed=Cargo.toml\"); }\n",
+    );
+    let d2 = digest_of(&p.0);
+    assert_ne!(d1, d2, "build.rs change must invalidate source_digest");
+    let lock_body = "# This file is automatically @generated by Cargo.\nversion = 4\n\n[[package]]\nname = \"my-hyphen-app\"\nversion = \"0.1.1\"\n";
+    p.write("Cargo.lock", lock_body);
+    let d3 = digest_of(&p.0);
+    assert_ne!(d2, d3, "Cargo.lock change must invalidate source_digest");
+
+    // Existing Cargo.lock must remain byte-for-byte unchanged under --locked.
+    let chk2 = run_cli(&p.0, &["check", "--root", "."]);
+    assert_eq!(
+        chk2.status.code(),
+        Some(0),
+        "check with Cargo.lock failed: {}",
+        String::from_utf8_lossy(&chk2.stderr)
+    );
+    let after = fs::read_to_string(p.path("Cargo.lock")).expect("read Cargo.lock");
+    assert_eq!(after, lock_body, "existing Cargo.lock must not be mutated");
 }

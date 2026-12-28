@@ -265,10 +265,26 @@ pub enum BridgeBuildKind {
 /// Concrete narrow-waist artifact emitted by an [`UpstreamBridge`] frontend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeArtifact {
-    Llvm18Ir { module_id: String, ir_text: String },
-    ObjectFile { name: String, bytes: Vec<u8> },
-    StaticArchive { name: String, bytes: Vec<u8> },
-    LinkedBinary { bytes: Vec<u8> },
+    Llvm18Ir {
+        module_id: String,
+        ir_text: String,
+    },
+    ForeignLlvmIr {
+        module_id: String,
+        llvm_major: u32,
+        ir_text: String,
+    },
+    ObjectFile {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    StaticArchive {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    LinkedBinary {
+        bytes: Vec<u8>,
+    },
 }
 
 /// Canonical ABI type key and C header spelling reported across a bridge boundary.

@@ -6,11 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::hash::Sha256Builder;
-use utiny_base::workspace_model::DiscoveryMode;
+use utiny_base::source::digest_bytes;
+use utiny_base::workspace_model::{DiscoveryMode, validate_logical_path};
 use utiny_frontend_spi::spi::{
     BridgeAbiSurface, BridgeArtifact, BridgeBuildKind, BridgeCompileContext, BridgeCompileOutput,
 };
@@ -21,6 +23,15 @@ use crate::diagnostics::{
 };
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone)]
+struct HostRustcInfo {
+    host_triple: String,
+    llvm_major: u32,
+}
+
+static HOST_RUSTC_INFO: OnceLock<Option<HostRustcInfo>> = OnceLock::new();
+static ACTIVE_LOCKFILE_ROOTS: OnceLock<(Mutex<BTreeSet<PathBuf>>, Condvar)> = OnceLock::new();
 
 struct StageDir(PathBuf);
 
@@ -33,7 +44,8 @@ impl StageDir {
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        let canonical = fs::canonicalize(&dir)?;
+        Ok(Self(canonical))
     }
 
     fn path(&self) -> &Path {
@@ -44,6 +56,47 @@ impl StageDir {
 impl Drop for StageDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Serializes lockfile-less cargo runs per canonical workspace root and removes
+/// any newly generated `Cargo.lock` on drop so source trees stay untouched.
+struct LockfileGuard {
+    key: PathBuf,
+    created_candidates: Vec<PathBuf>,
+}
+
+impl LockfileGuard {
+    fn acquire(ws_root: &Path, candidates: Vec<PathBuf>) -> Self {
+        let key = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+        let (lock, cvar) =
+            ACTIVE_LOCKFILE_ROOTS.get_or_init(|| (Mutex::new(BTreeSet::new()), Condvar::new()));
+        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while active.contains(&key) {
+            active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        active.insert(key.clone());
+        drop(active);
+        let created_candidates = candidates.into_iter().filter(|p| !p.exists()).collect();
+        Self {
+            key,
+            created_candidates,
+        }
+    }
+}
+
+impl Drop for LockfileGuard {
+    fn drop(&mut self) {
+        for path in &self.created_candidates {
+            if path.is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+        if let Some((lock, cvar)) = ACTIVE_LOCKFILE_ROOTS.get() {
+            let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+            active.remove(&self.key);
+            cvar.notify_all();
+        }
     }
 }
 
@@ -133,27 +186,130 @@ fn sanitize_crate_name(raw: &str) -> String {
     out
 }
 
-fn host_rustc_triple() -> Option<String> {
-    let out = sanitized_command("rustc").args(["-vV"]).output().ok()?;
-    if !out.status.success() {
-        return None;
+fn host_rustc_info() -> Option<&'static HostRustcInfo> {
+    HOST_RUSTC_INFO
+        .get_or_init(|| {
+            let out = sanitized_command("rustc").args(["-vV"]).output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut host_triple = String::new();
+            let mut llvm_major = 0u32;
+            for line in text.lines() {
+                if let Some(triple) = line.strip_prefix("host:") {
+                    host_triple = triple.trim().to_owned();
+                } else if let Some(ver) = line.strip_prefix("LLVM version:") {
+                    if let Some(maj) = ver.trim().split('.').next() {
+                        llvm_major = maj.parse::<u32>().unwrap_or(0);
+                    }
+                }
+            }
+            if host_triple.is_empty() {
+                return None;
+            }
+            Some(HostRustcInfo {
+                host_triple,
+                llvm_major,
+            })
+        })
+        .as_ref()
+}
+
+fn shared_lib_ext(target_triple: &str) -> &'static str {
+    let lower = target_triple.to_ascii_lowercase();
+    if lower.contains("-apple-") || lower.contains("-darwin") {
+        "dylib"
+    } else if lower.contains("-windows-") || lower.ends_with("-windows") {
+        "dll"
+    } else {
+        "so"
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        if let Some(triple) = line.strip_prefix("host:") {
-            let trimmed = triple.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
+}
+
+fn normalize_target_name(raw: &str) -> String {
+    raw.replace('-', "_")
+}
+
+#[derive(Debug, Default)]
+struct CargoManifestInfo {
+    package_name: Option<String>,
+    has_lib_target: bool,
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escape = false;
+    for (idx, ch) in line.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escape = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_cargo_manifest_info(manifest_path: &Path) -> CargoManifestInfo {
+    let mut info = CargoManifestInfo::default();
+    if let Some(parent) = manifest_path.parent() {
+        if parent.join("src/lib.rs").is_file() {
+            info.has_lib_target = true;
+        }
+    }
+    let Ok(text) = fs::read_to_string(manifest_path) else {
+        return info;
+    };
+    let mut section = String::new();
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = rest.trim().to_owned();
+            if section == "lib" {
+                info.has_lib_target = true;
+            }
+            continue;
+        }
+        if section == "package" && info.package_name.is_none() {
+            if let Some((key, val)) = line.split_once('=') {
+                if key.trim() == "name" {
+                    let v = val.trim();
+                    let unquoted = v
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')));
+                    if let Some(name) = unquoted.filter(|s| !s.is_empty()) {
+                        info.package_name = Some(name.to_owned());
+                    }
+                }
             }
         }
     }
-    None
+    info
+}
+
+fn hash_disk_file(sh: &mut Sha256Builder, label: &str, path: &Path) {
+    if let Ok(bytes) = fs::read(path) {
+        sh.field(label);
+        sh.field(&digest_bytes(&bytes));
+    }
 }
 
 fn compute_digests(
     ctx: &BridgeCompileContext<'_>,
     edition: &str,
     abi: &BridgeAbiSurface,
+    cargo_manifest: Option<(&Path, &Path)>,
 ) -> (String, String) {
     let file_set: BTreeSet<&str> = ctx.module.files.iter().map(String::as_str).collect();
     let mut sh = Sha256Builder::new();
@@ -163,6 +319,23 @@ fn compute_digests(
     sh.field(&ctx.opt_level.to_string());
     sh.field(if ctx.debug { "dbg" } else { "nodbg" });
     sh.field(if ctx.pic { "pic" } else { "nopic" });
+    if let Some((ws_root, manifest_path)) = cargo_manifest {
+        hash_disk_file(&mut sh, "cargo.toml", manifest_path);
+        let ws_lock = ws_root.join("Cargo.lock");
+        hash_disk_file(&mut sh, "cargo.lock", &ws_lock);
+        if let Some(manifest_dir) = manifest_path.parent() {
+            let member_lock = manifest_dir.join("Cargo.lock");
+            if member_lock != ws_lock {
+                hash_disk_file(&mut sh, "member.cargo.lock", &member_lock);
+            }
+            hash_disk_file(&mut sh, "build.rs", &manifest_dir.join("build.rs"));
+            if manifest_dir != ws_root {
+                hash_disk_file(&mut sh, "ws.build.rs", &ws_root.join("build.rs"));
+            }
+        } else {
+            hash_disk_file(&mut sh, "ws.build.rs", &ws_root.join("build.rs"));
+        }
+    }
     for f in &ctx.workspace.snapshot.files {
         if file_set.contains(f.logical_path.as_str()) {
             sh.field(&f.logical_path);
@@ -264,6 +437,21 @@ fn bridge_error(code: &str, msg: impl Into<String>, help: impl Into<String>) -> 
     diag
 }
 
+fn make_llvm_ir_artifact(module_id: &str, llvm_major: u32, ir_text: String) -> BridgeArtifact {
+    if llvm_major == 18 {
+        BridgeArtifact::Llvm18Ir {
+            module_id: module_id.to_owned(),
+            ir_text,
+        }
+    } else {
+        BridgeArtifact::ForeignLlvmIr {
+            module_id: module_id.to_owned(),
+            llvm_major,
+            ir_text,
+        }
+    }
+}
+
 /// Compiles a single Rust module via `cargo` (Cargo.toml roots) or `rustc` (standalone staging).
 pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput {
     let edition = resolve_edition(ctx.workspace.language_standard.as_deref());
@@ -272,29 +460,65 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
         &ctx.module.language_profile,
         &ctx.workspace.snapshot,
         &ctx.module.files,
+        ctx.target_triple,
     );
-    let (source_digest, interface_digest) = compute_digests(ctx, edition, &abi_surface);
+    let cargo_manifest = locate_cargo_manifest(ctx);
+    let cargo_refs = cargo_manifest
+        .as_ref()
+        .map(|(ws_root, manifest_path)| (ws_root.as_path(), manifest_path.as_path()));
+    let (source_digest, interface_digest) = compute_digests(ctx, edition, &abi_surface, cargo_refs);
 
-    if ctx.lto && ctx.is_mixed {
+    let host_info = host_rustc_info();
+    let llvm_major = host_info.map_or(0, |i| i.llvm_major);
+
+    if ctx.lto && llvm_major != 18 {
         let mut bag = DiagnosticBag::new(ctx.limits);
+        let ver_desc = if llvm_major == 0 {
+            "an unknown LLVM version".to_owned()
+        } else {
+            format!("LLVM {llvm_major}")
+        };
         bag.push_boxed(bridge_error(
             "E-NATIVE-TOOLCHAIN-FAILED",
-            "cross-language --lto is unsupported when mixing stable rustc (newer bundled LLVM) with UTiny SSA v3 / Clang LLVM 18 IR",
-            "build without --lto so Rust links via staticlib archive at the native ABI boundary",
+            format!(
+                "--lto is unsupported when rustc bundles {ver_desc}, which cannot participate in LLVM-18 LTO"
+            ),
+            "build without --lto so Rust compiles natively or emits verbatim LLVM IR without LLVM-18 LTO",
         ));
         return empty_output(ctx, source_digest, interface_digest, abi_surface, bag);
     }
 
-    let host_triple = host_rustc_triple();
-    let pass_target =
-        !ctx.target_triple.is_empty() && host_triple.as_deref() != Some(ctx.target_triple);
+    if ctx.is_mixed
+        && abi_surface.has_entry_main
+        && matches!(
+            ctx.build_kind,
+            BridgeBuildKind::Executable | BridgeBuildKind::SharedLib
+        )
+    {
+        let mut bag = DiagnosticBag::new(ctx.limits);
+        let mut diag = bridge_error(
+            "E-ABI-MIXED-UNSUPPORTED",
+            format!(
+                "mixed workspace Rust module `{}` defines `fn main()`, which cannot be linked via staticlib alongside UTiny modules",
+                ctx.module.module_id
+            ),
+            "place `main` in C and export `#[unsafe(no_mangle)] pub extern \"C\" fn ...` from Rust for bidirectional C<->Rust calls",
+        );
+        diag.stage = "link".to_owned();
+        bag.push_boxed(diag);
+        return empty_output(ctx, source_digest, interface_digest, abi_surface, bag);
+    }
 
-    if let Some((ws_root, manifest_path)) = locate_cargo_manifest(ctx) {
+    let pass_target = !ctx.target_triple.is_empty()
+        && host_info.map(|i| i.host_triple.as_str()) != Some(ctx.target_triple);
+
+    if let Some((ws_root, manifest_path)) = cargo_manifest {
         return compile_via_cargo(
             ctx,
             &ws_root,
             &manifest_path,
             pass_target,
+            llvm_major,
             source_digest,
             interface_digest,
             abi_surface,
@@ -305,10 +529,24 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
         ctx,
         edition,
         pass_target,
+        llvm_major,
         source_digest,
         interface_digest,
         abi_surface,
     )
+}
+
+fn apply_cargo_profile_flags(cmd: &mut Command, opt_level: u8, debug: bool) {
+    let profile = if opt_level >= 2 { "release" } else { "dev" };
+    if opt_level >= 2 {
+        cmd.arg("--release");
+    }
+    cmd.arg("--config")
+        .arg(format!("profile.{profile}.opt-level={}", opt_level.min(3)));
+    cmd.arg("--config").arg(format!(
+        "profile.{profile}.debug={}",
+        if debug { "true" } else { "false" }
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -317,6 +555,7 @@ fn compile_via_cargo(
     ws_root: &Path,
     manifest_path: &Path,
     pass_target: bool,
+    llvm_major: u32,
     source_digest: String,
     interface_digest: String,
     abi_surface: BridgeAbiSurface,
@@ -333,6 +572,21 @@ fn compile_via_cargo(
             return empty_output(ctx, source_digest, interface_digest, abi_surface, bag);
         }
     };
+    let manifest_info = parse_cargo_manifest_info(manifest_path);
+    let mut lock_candidates = vec![ws_root.join("Cargo.lock")];
+    if let Some(manifest_dir) = manifest_path.parent() {
+        let member_lock = manifest_dir.join("Cargo.lock");
+        if member_lock != lock_candidates[0] {
+            lock_candidates.push(member_lock);
+        }
+    }
+    let has_lockfile = lock_candidates.iter().any(|p| p.is_file());
+    let _lock_guard = if has_lockfile {
+        None
+    } else {
+        Some(LockfileGuard::acquire(ws_root, lock_candidates))
+    };
+
     let target_dir = stage.path().join("target");
     let mut cmd = sanitized_command("cargo");
     let effective_kind = if ctx.is_mixed && ctx.build_kind != BridgeBuildKind::CheckOnly {
@@ -346,9 +600,10 @@ fn compile_via_cargo(
             cmd.args(["check", "--message-format=json", "--manifest-path"]);
             cmd.arg(manifest_path);
             cmd.arg("--target-dir").arg(&target_dir);
-            if ctx.opt_level >= 2 {
-                cmd.arg("--release");
+            if has_lockfile {
+                cmd.arg("--locked");
             }
+            apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
             if pass_target {
                 cmd.args(["--target", ctx.target_triple]);
             }
@@ -357,9 +612,10 @@ fn compile_via_cargo(
             cmd.args(["build", "--message-format=json", "--manifest-path"]);
             cmd.arg(manifest_path);
             cmd.arg("--target-dir").arg(&target_dir);
-            if ctx.opt_level >= 2 {
-                cmd.arg("--release");
+            if has_lockfile {
+                cmd.arg("--locked");
             }
+            apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
             if pass_target {
                 cmd.args(["--target", ctx.target_triple]);
             }
@@ -374,9 +630,10 @@ fn compile_via_cargo(
             ]);
             cmd.arg(manifest_path);
             cmd.arg("--target-dir").arg(&target_dir);
-            if ctx.opt_level >= 2 {
-                cmd.arg("--release");
+            if has_lockfile {
+                cmd.arg("--locked");
             }
+            apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
             if pass_target {
                 cmd.args(["--target", ctx.target_triple]);
             }
@@ -395,32 +652,51 @@ fn compile_via_cargo(
             ]);
             cmd.arg(manifest_path);
             cmd.arg("--target-dir").arg(&target_dir);
-            if ctx.opt_level >= 2 {
-                cmd.arg("--release");
+            if has_lockfile {
+                cmd.arg("--locked");
             }
+            apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
             if pass_target {
                 cmd.args(["--target", ctx.target_triple]);
             }
         }
         BridgeBuildKind::Object => {
-            cmd.args(["rustc", "--lib", "--message-format=json", "--manifest-path"]);
+            cmd.arg("rustc");
+            if manifest_info.has_lib_target {
+                cmd.arg("--lib");
+            } else if let Some(pkg) = manifest_info.package_name.as_deref() {
+                cmd.args(["--bin", pkg]);
+            } else {
+                cmd.arg("--lib");
+            }
+            cmd.args(["--message-format=json", "--manifest-path"]);
             cmd.arg(manifest_path);
             cmd.arg("--target-dir").arg(&target_dir);
-            if ctx.opt_level >= 2 {
-                cmd.arg("--release");
+            if has_lockfile {
+                cmd.arg("--locked");
             }
+            apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
             if pass_target {
                 cmd.args(["--target", ctx.target_triple]);
             }
             cmd.args(["--", "--emit=obj"]);
         }
         BridgeBuildKind::LlvmIr => {
-            cmd.args(["rustc", "--lib", "--message-format=json", "--manifest-path"]);
+            cmd.arg("rustc");
+            if manifest_info.has_lib_target {
+                cmd.arg("--lib");
+            } else if let Some(pkg) = manifest_info.package_name.as_deref() {
+                cmd.args(["--bin", pkg]);
+            } else {
+                cmd.arg("--lib");
+            }
+            cmd.args(["--message-format=json", "--manifest-path"]);
             cmd.arg(manifest_path);
             cmd.arg("--target-dir").arg(&target_dir);
-            if ctx.opt_level >= 2 {
-                cmd.arg("--release");
+            if has_lockfile {
+                cmd.arg("--locked");
             }
+            apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
             if pass_target {
                 cmd.args(["--target", ctx.target_triple]);
             }
@@ -465,7 +741,13 @@ fn compile_via_cargo(
     let (extra_link_libs, extra_link_args) = split_native_static_libs(&nsl_tokens);
     let mut artifacts = Vec::new();
     if effective_kind != BridgeBuildKind::CheckOnly {
-        match collect_cargo_artifact(effective_kind, &ctx.module.module_id, &records) {
+        match collect_cargo_artifact(
+            effective_kind,
+            &ctx.module.module_id,
+            manifest_info.package_name.as_deref(),
+            llvm_major,
+            &records,
+        ) {
             Ok(Some(art)) => artifacts.push(art),
             Ok(None) => {
                 bag.push_boxed(bridge_error(
@@ -502,15 +784,39 @@ fn compile_via_cargo(
 fn collect_cargo_artifact(
     kind: BridgeBuildKind,
     module_id: &str,
+    package_name: Option<&str>,
+    llvm_major: u32,
     records: &[CargoArtifactRecord],
 ) -> Result<Option<BridgeArtifact>, String> {
-    let pick_path = |pred: &dyn Fn(&CargoArtifactRecord) -> Option<String>| -> Option<String> {
-        records
-            .iter()
-            .filter(|r| r.target_name == module_id)
-            .find_map(pred)
-            .or_else(|| records.iter().rev().find_map(pred))
+    let norm_mod = normalize_target_name(module_id);
+    let norm_pkg = package_name.map(normalize_target_name);
+    let matches_target = |r: &CargoArtifactRecord| {
+        let norm_t = normalize_target_name(&r.target_name);
+        norm_t == norm_mod || norm_pkg.as_deref() == Some(norm_t.as_str())
     };
+    let pick_path =
+        |pred: &dyn Fn(&CargoArtifactRecord) -> Option<String>| -> Result<Option<String>, String> {
+            let mut hits: Vec<(String, String)> = Vec::new();
+            for r in records {
+                if !matches_target(r) {
+                    continue;
+                }
+                if let Some(p) = pred(r) {
+                    hits.push((r.target_name.clone(), p));
+                }
+            }
+            match hits.len() {
+                0 => Ok(None),
+                1 => Ok(Some(hits.remove(0).1)),
+                _ => {
+                    let names: Vec<&str> = hits.iter().map(|(n, _)| n.as_str()).collect();
+                    Err(format!(
+                        "ambiguous cargo artifacts for build kind `{kind:?}` matching `{module_id}`: {}",
+                        names.join(", ")
+                    ))
+                }
+            }
+        };
 
     match kind {
         BridgeBuildKind::CheckOnly => Ok(None),
@@ -521,7 +827,8 @@ fn collect_cargo_artifact(
                 } else {
                     None
                 }
-            }) else {
+            })?
+            else {
                 return Ok(None);
             };
             let bytes = fs::read(&path)
@@ -535,7 +842,8 @@ fn collect_cargo_artifact(
                 } else {
                     None
                 }
-            }) else {
+            })?
+            else {
                 return Ok(None);
             };
             let bytes = fs::read(&path)
@@ -551,12 +859,15 @@ fn collect_cargo_artifact(
                 if r.crate_types.iter().any(|k| k == "cdylib") {
                     r.filenames
                         .iter()
-                        .find(|f| f.ends_with(".so") || f.ends_with(".dylib"))
+                        .find(|f| {
+                            f.ends_with(".so") || f.ends_with(".dylib") || f.ends_with(".dll")
+                        })
                         .cloned()
                 } else {
                     None
                 }
-            }) else {
+            })?
+            else {
                 return Ok(None);
             };
             let bytes = fs::read(&path)
@@ -565,7 +876,7 @@ fn collect_cargo_artifact(
         }
         BridgeBuildKind::Object => {
             let Some(path) =
-                pick_path(&|r| r.filenames.iter().find(|f| f.ends_with(".o")).cloned())
+                pick_path(&|r| r.filenames.iter().find(|f| f.ends_with(".o")).cloned())?
             else {
                 return Ok(None);
             };
@@ -579,16 +890,13 @@ fn collect_cargo_artifact(
         }
         BridgeBuildKind::LlvmIr => {
             let Some(path) =
-                pick_path(&|r| r.filenames.iter().find(|f| f.ends_with(".ll")).cloned())
+                pick_path(&|r| r.filenames.iter().find(|f| f.ends_with(".ll")).cloned())?
             else {
                 return Ok(None);
             };
             let ir_text = fs::read_to_string(&path)
                 .map_err(|e| format!("failed to read cargo LLVM IR `{path}`: {e}"))?;
-            Ok(Some(BridgeArtifact::Llvm18Ir {
-                module_id: module_id.to_owned(),
-                ir_text,
-            }))
+            Ok(Some(make_llvm_ir_artifact(module_id, llvm_major, ir_text)))
         }
     }
 }
@@ -597,6 +905,7 @@ fn compile_via_rustc(
     ctx: &BridgeCompileContext<'_>,
     edition: &str,
     pass_target: bool,
+    llvm_major: u32,
     source_digest: String,
     interface_digest: String,
     abi_surface: BridgeAbiSurface,
@@ -618,6 +927,11 @@ fn compile_via_rustc(
     for captured in &ctx.workspace.snapshot.files {
         if !file_set.contains(captured.logical_path.as_str()) {
             continue;
+        }
+        if let Err(diag) = validate_logical_path(&captured.logical_path) {
+            let mut bag = DiagnosticBag::new(ctx.limits);
+            bag.push_boxed(diag);
+            return empty_output(ctx, source_digest, interface_digest, abi_surface, bag);
         }
         let dest = stage.path().join(&captured.logical_path);
         if let Some(parent) = dest.parent() {
@@ -645,7 +959,7 @@ fn compile_via_rustc(
         }
     }
 
-    let prefer_lib = ctx.is_mixed
+    let prefer_lib = (ctx.is_mixed && !abi_surface.has_entry_main)
         || matches!(
             ctx.build_kind,
             BridgeBuildKind::StaticLib | BridgeBuildKind::SharedLib
@@ -696,7 +1010,7 @@ fn compile_via_rustc(
 
     let out_path = match effective_kind {
         BridgeBuildKind::CheckOnly => {
-            let ct = if abi_surface.has_entry_main && !ctx.is_mixed {
+            let ct = if abi_surface.has_entry_main {
                 "bin"
             } else {
                 "lib"
@@ -722,21 +1036,32 @@ fn compile_via_rustc(
             p
         }
         BridgeBuildKind::SharedLib => {
-            let p = stage.path().join(format!("lib{crate_name}.so"));
+            let ext = shared_lib_ext(ctx.target_triple);
+            let p = stage.path().join(format!("lib{crate_name}.{ext}"));
             cmd.arg("--crate-type=cdylib").arg("-o").arg(&p);
             p
         }
         BridgeBuildKind::Object => {
+            let ct = if abi_surface.has_entry_main {
+                "bin"
+            } else {
+                "lib"
+            };
             let p = stage.path().join(format!("{crate_name}.o"));
-            cmd.arg("--crate-type=lib")
+            cmd.arg(format!("--crate-type={ct}"))
                 .arg("--emit=obj")
                 .arg("-o")
                 .arg(&p);
             p
         }
         BridgeBuildKind::LlvmIr => {
+            let ct = if abi_surface.has_entry_main {
+                "bin"
+            } else {
+                "lib"
+            };
             let p = stage.path().join(format!("{crate_name}.ll"));
-            cmd.arg("--crate-type=lib")
+            cmd.arg(format!("--crate-type={ct}"))
                 .arg("--emit=llvm-ir")
                 .arg("-o")
                 .arg(&p);
@@ -814,10 +1139,11 @@ fn compile_via_rustc(
             )),
         },
         BridgeBuildKind::LlvmIr => match fs::read_to_string(&out_path) {
-            Ok(ir_text) => artifacts.push(BridgeArtifact::Llvm18Ir {
-                module_id: ctx.module.module_id.clone(),
+            Ok(ir_text) => artifacts.push(make_llvm_ir_artifact(
+                &ctx.module.module_id,
+                llvm_major,
                 ir_text,
-            }),
+            )),
             Err(e) => bag.push_boxed(bridge_error(
                 "E-RUST-COMPILE",
                 format!("failed to read rustc LLVM IR `{}`: {e}", out_path.display()),
@@ -850,7 +1176,12 @@ fn clip_text(s: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::compiler::{resolve_edition, sanitize_crate_name, select_crate_root};
+    use crate::compiler::{
+        collect_cargo_artifact, resolve_edition, sanitize_crate_name, select_crate_root,
+        shared_lib_ext,
+    };
+    use crate::diagnostics::CargoArtifactRecord;
+    use utiny_frontend_spi::spi::BridgeBuildKind;
 
     #[test]
     fn sanitizes_crate_names_and_editions() {
@@ -860,6 +1191,9 @@ mod tests {
         assert_eq!(resolve_edition(None), "2024");
         assert_eq!(resolve_edition(Some("rust2021")), "2021");
         assert_eq!(resolve_edition(Some("2018")), "2018");
+        assert_eq!(shared_lib_ext("aarch64-apple-darwin"), "dylib");
+        assert_eq!(shared_lib_ext("x86_64-pc-windows-msvc"), "dll");
+        assert_eq!(shared_lib_ext("x86_64-unknown-linux-gnu"), "so");
     }
 
     #[test]
@@ -867,5 +1201,84 @@ mod tests {
         let files = vec!["src/lib.rs".to_owned(), "src/main.rs".to_owned()];
         assert_eq!(select_crate_root(&files, false), Some("src/main.rs"));
         assert_eq!(select_crate_root(&files, true), Some("src/lib.rs"));
+    }
+
+    #[test]
+    fn p1_6_collect_cargo_artifact_rejects_missing_and_ambiguous() {
+        let dir =
+            std::env::temp_dir().join(format!("utiny-bridge-p1-6-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"bin").unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let bin_a = make("bin_a");
+        let bin_b = make("bin_b");
+        let my1 = make("my_app_1");
+        let my2 = make("my_app_2");
+        let recs = vec![
+            CargoArtifactRecord {
+                target_name: "bin_a".to_owned(),
+                crate_types: vec!["bin".to_owned()],
+                target_kinds: vec!["bin".to_owned()],
+                executable: Some(bin_a.clone()),
+                filenames: vec![bin_a],
+            },
+            CargoArtifactRecord {
+                target_name: "bin_b".to_owned(),
+                crate_types: vec!["bin".to_owned()],
+                target_kinds: vec!["bin".to_owned()],
+                executable: Some(bin_b.clone()),
+                filenames: vec![bin_b],
+            },
+        ];
+        let missing =
+            collect_cargo_artifact(BridgeBuildKind::Executable, "my-app", None, 23, &recs);
+        assert!(
+            missing.is_ok() && missing.as_ref().unwrap().is_none(),
+            "unmatched multi-bin must return Ok(None) (not silently pick bin_b): {missing:?}"
+        );
+        let hyphen_match = collect_cargo_artifact(
+            BridgeBuildKind::Executable,
+            "root",
+            Some("my-app"),
+            23,
+            &[CargoArtifactRecord {
+                target_name: "my_app".to_owned(),
+                crate_types: vec!["bin".to_owned()],
+                target_kinds: vec!["bin".to_owned()],
+                executable: Some(my1.clone()),
+                filenames: vec![my1.clone()],
+            }],
+        );
+        assert!(
+            hyphen_match.unwrap().is_some(),
+            "my-app pkg must match my_app target"
+        );
+        let dup_recs = vec![
+            CargoArtifactRecord {
+                target_name: "my_app".to_owned(),
+                crate_types: vec!["bin".to_owned()],
+                target_kinds: vec!["bin".to_owned()],
+                executable: Some(my1.clone()),
+                filenames: vec![my1],
+            },
+            CargoArtifactRecord {
+                target_name: "my-app".to_owned(),
+                crate_types: vec!["bin".to_owned()],
+                target_kinds: vec!["bin".to_owned()],
+                executable: Some(my2.clone()),
+                filenames: vec![my2],
+            },
+        ];
+        let dup =
+            collect_cargo_artifact(BridgeBuildKind::Executable, "my-app", None, 23, &dup_recs);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            dup.is_err(),
+            "duplicate matching artifacts must error: {dup:?}"
+        );
     }
 }

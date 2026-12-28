@@ -1402,7 +1402,7 @@ impl<'a> ModuleLowerer<'a> {
                 {
                     // P1 #9: normalize global _Bool initializer (e.g. `_Bool g = 5;` -> 1).
                     let val = self
-                        .eval_const_expr(e)
+                        .eval_global_const_for_type(e, c_ty)
                         .map(|cv| u128::from(cv.is_nonzero()))
                         .unwrap_or(0);
                     return (
@@ -1415,7 +1415,7 @@ impl<'a> ModuleLowerer<'a> {
                 }
                 if self.type_cache.is_int(ssa_ty) {
                     if let Some(bits) = self.type_cache.int_bits(ssa_ty) {
-                        if let Some(cv) = self.eval_const_expr(e) {
+                        if let Some(cv) = self.eval_global_const_for_type(e, c_ty) {
                             let val = mask_to_bits(bits, cv.as_u128().unwrap_or(0));
                             return (
                                 ssa_ty,
@@ -1432,7 +1432,7 @@ impl<'a> ModuleLowerer<'a> {
                         if let Some(bits) = self.eval_f80_bits(e) {
                             return (ssa_ty, GlobalInit::Float { ty: ssa_ty, bits });
                         }
-                    } else if let Some(cv) = self.eval_const_expr(e) {
+                    } else if let Some(cv) = self.eval_global_const_for_type(e, c_ty) {
                         let f = cv.as_f64();
                         let bits = if ssa_ty == SsaTypeTable::F32 {
                             u128::from((f as f32).to_bits())
@@ -1952,7 +1952,7 @@ impl<'a> ModuleLowerer<'a> {
         let ptr_w = usize::from(self.config.target.pointer_width).max(4);
         if let Some(bw) = f.bit_width {
             if let Initializer::Expr(e) = init {
-                if let Some(cv) = self.eval_const_expr(e) {
+                if let Some(cv) = self.eval_global_const_for_type(e, f.ty) {
                     let bit_off = f.bit_offset.unwrap_or(0) as usize;
                     let byte_start = off + bit_off / 8;
                     let byte_end = off + (bit_off + bw as usize).div_ceil(8);
@@ -2033,7 +2033,7 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
             (_, Initializer::Expr(e)) => {
-                if let Some(cv) = self.eval_const_expr(e) {
+                if let Some(cv) = self.eval_global_const_for_type(e, c_ty) {
                     let sz = self.c_sizeof(c_ty) as usize;
                     relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
                     write_scalar_const_bytes(
@@ -2876,6 +2876,44 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn f80_bits_to_const_val(&self, bits: u128, dst_c_ty: CTypeId) -> Option<ConstVal> {
+        match &self.checked.types.get(dst_c_ty).kind {
+            CTypeKind::Bool => Some(ConstVal::Int(i128::from(crate::c_v2::f80_is_nonzero(bits)))),
+            CTypeKind::Float => Some(ConstVal::Float(f64::from(crate::c_v2::f80_to_f32(bits)))),
+            CTypeKind::Double => Some(ConstVal::Float(crate::c_v2::f80_to_f64(bits))),
+            _ if self.checked.types.is_int(dst_c_ty) => {
+                let w = self.checked.types.int_bit_width(dst_c_ty);
+                let signed = self.c_is_signed(dst_c_ty);
+                let raw = if signed {
+                    crate::c_v2::f80_to_i128(bits)? as u128
+                } else {
+                    crate::c_v2::f80_to_u128(bits)?
+                };
+                Some(Self::wrap_const_int(w, signed, raw))
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_global_const_for_type(&self, e: &Expr, dst_c_ty: CTypeId) -> Option<ConstVal> {
+        if let Some(cv) = self.eval_const_expr(e) {
+            return Some(cv);
+        }
+        if self.uses_f80()
+            && matches!(
+                self.checked
+                    .types
+                    .get(self.checked.expr_type(e.expr_id))
+                    .kind,
+                CTypeKind::LongDouble
+            )
+        {
+            let bits = self.eval_f80_bits(e)?;
+            return self.f80_bits_to_const_val(bits, dst_c_ty);
+        }
+        None
+    }
+
     fn eval_const_expr_depth(&self, e: &Expr, depth: usize) -> Option<ConstVal> {
         if depth > 128 {
             return None;
@@ -2963,6 +3001,19 @@ impl<'a> ModuleLowerer<'a> {
                 .map(|b| ConstVal::Int(i128::from(!b))),
             ExprKind::Cast(tn, inner) => {
                 let dst_c_ty = self.checked.type_name_type(tn.type_name_id);
+                if self.uses_f80()
+                    && !matches!(self.checked.types.get(dst_c_ty).kind, CTypeKind::LongDouble)
+                    && matches!(
+                        self.checked
+                            .types
+                            .get(self.checked.expr_type(inner.expr_id))
+                            .kind,
+                        CTypeKind::LongDouble
+                    )
+                {
+                    let bits = self.eval_f80_bits_depth(inner, next)?;
+                    return self.f80_bits_to_const_val(bits, dst_c_ty);
+                }
                 let v = self.eval_const_expr_depth(inner, next)?;
                 self.cast_const_val(v, dst_c_ty)
             }

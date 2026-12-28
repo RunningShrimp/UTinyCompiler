@@ -1327,3 +1327,54 @@ int main(void) {
     );
     assert_eq!(ret, 0);
 }
+
+#[test]
+fn test_v2_3a3_31_32_native_runtime() {
+    let (ret, _) = run_c_profile(
+        "c11-native/0.5",
+        r#"
+#include <stdint.h>
+#include <stdbool.h>
+
+static long double t_far_hex = 1.0L - 0x1.0000000000000002p-100L;
+static long double t_far_dec = 1.0L - 1e-40L;
+static long double t_just_below = 1.0L - 0x1.0000000000000002p-65L;
+static long double t_exact_tie = 1.0L - 0x1p-65L;
+
+static double d = 1.5L;
+static float f = 2.5L;
+static double d2 = (double)1.5L;
+static double d3 = (double)1.5L + 0.5;
+static _Bool b = 1.5L;
+static _Bool bs = 1e-400L;
+static _Bool bz = 0.0L;
+static int n = (int)3.0L;
+static int n2 = -3.9L;
+static unsigned long long u = (unsigned long long)18446744073709551615.0L;
+struct S { double d; float f; int i; _Bool b; };
+static struct S s = { 1.5L, (float)2.5L, (int)3.0L, 1e-400L };
+struct SP { double d; float f; int i; _Bool b; unsigned bf : 3; };
+static struct SP sp = { 1.5L, 2.5L, -3.9L, 1e-400L, 5.9L };
+
+int main(void) {
+    if (t_far_hex != 1.0L) return 1;
+    if (t_far_dec != 1.0L) return 2;
+    if (t_just_below != (1.0L - 0x1p-64L)) return 3;
+    if (t_exact_tie != 1.0L) return 4;
+    if (d != 1.5) return 10;
+    if (f != 2.5f) return 11;
+    if (d2 != 1.5) return 12;
+    if (d3 != 2.0) return 13;
+    if (b != 1 || bs != 1 || bz != 0) return 14;
+    if (n != 3 || n2 != -3) return 15;
+    if (u != 18446744073709551615ULL) return 16;
+    if (s.d != 1.5 || s.f != 2.5f || s.i != 3 || s.b != 1) return 17;
+    if (sp.d != 1.5 || sp.f != 2.5f || sp.i != -3 || sp.b != 1 || sp.bf != 5) return 18;
+    if (1.0L + 1.0e-18L == 1.0L) return 20;
+    if (1e400L == 1e500L) return 21;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}

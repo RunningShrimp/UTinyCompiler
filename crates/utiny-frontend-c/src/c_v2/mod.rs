@@ -1651,7 +1651,8 @@ pub fn f80_add(a: u128, b: u128) -> u128 {
             } else {
                 ((sb, eb, mb), (sa, ea, ma))
             };
-            let diff = (exp - exp_sm).min(65) as u32;
+            let raw_diff = exp - exp_sm;
+            let diff = raw_diff.min(65) as u32;
             let (aligned_sm, guard, sticky) = shr_u64_sticky(sig_sm, diff, false, false);
             if sign_big == sign_sm {
                 let sum = u128::from(sig_big) + u128::from(aligned_sm);
@@ -1677,11 +1678,67 @@ pub fn f80_add(a: u128, b: u128) -> u128 {
                 let g = ((d >> 63) & 1) != 0;
                 let st = (d & ((1u128 << 63) - 1)) != 0;
                 round_pack_f80(sign_big, exp, hi, g, st)
-            } else if sig_big == (1u64 << 63) && diff == 65 && sig_sm > (1u64 << 63) {
+            } else if sig_big == (1u64 << 63) && raw_diff == 65 && sig_sm > (1u64 << 63) {
                 round_pack_f80(sign_big, exp - 1, u64::MAX, false, false)
             } else {
                 round_pack_f80(sign_big, exp, sig_big, false, false)
             }
+        }
+    }
+}
+
+/// Returns `true` if `bits` represents any non-zero `x86_fp80` value (including subnormals/Inf/NaN).
+pub fn f80_is_nonzero(bits: u128) -> bool {
+    (bits & ((1u128 << 79) - 1)) != 0
+}
+
+/// Truncates an `x86_fp80` value toward zero to `i128`, returning `None` on NaN/Inf/out-of-range.
+pub fn f80_to_i128(bits: u128) -> Option<i128> {
+    match unpack_f80(bits) {
+        F80Val::Zero(_) => Some(0),
+        F80Val::Inf(_) | F80Val::Nan(_) => None,
+        F80Val::Finite { sign, exp, sig } => {
+            if exp < 0 {
+                return Some(0);
+            }
+            if exp > 127 {
+                return None;
+            }
+            let mag = if exp <= 63 {
+                u128::from(sig >> (63 - exp))
+            } else {
+                u128::from(sig) << (exp - 63)
+            };
+            if sign == 0 {
+                (mag <= i128::MAX as u128).then_some(mag as i128)
+            } else if mag == (1u128 << 127) {
+                Some(i128::MIN)
+            } else if mag < (1u128 << 127) {
+                Some(-(mag as i128))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Truncates an `x86_fp80` value toward zero to `u128`, returning `None` on NaN/Inf/out-of-range.
+pub fn f80_to_u128(bits: u128) -> Option<u128> {
+    match unpack_f80(bits) {
+        F80Val::Zero(_) => Some(0),
+        F80Val::Inf(_) | F80Val::Nan(_) => None,
+        F80Val::Finite { sign, exp, sig } => {
+            if exp < 0 {
+                return Some(0);
+            }
+            if sign != 0 || exp > 127 {
+                return None;
+            }
+            Some(if exp <= 63 {
+                u128::from(sig >> (63 - exp))
+            } else {
+                u128::from(sig) << (exp - 63)
+            })
         }
     }
 }

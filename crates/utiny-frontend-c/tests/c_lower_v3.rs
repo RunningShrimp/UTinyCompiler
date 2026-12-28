@@ -3320,3 +3320,140 @@ struct PadMix pm = { 0x11, 0x5, 0x22334455 };
         "pm size must be 8 bytes"
     );
 }
+
+#[test]
+fn test_v2_3a3_31_f80_add_raw_diff_boundary() {
+    let src = r#"
+static long double t_far_hex = 1.0L - 0x1.0000000000000002p-100L;
+static long double t_far_dec = 1.0L - 1e-40L;
+static long double t_just_below = 1.0L - 0x1.0000000000000002p-65L;
+static long double t_exact_tie = 1.0L - 0x1p-65L;
+"#;
+    let m = lower_src("test-3a3-31-f80-diff", "f80d.c", src, CStandard::Gnu11);
+    let get_bits = |name: &str| match find_global(&m, name).init {
+        GlobalInit::Float { bits, .. } => bits,
+        ref other => panic!("expected Float init for `{name}`, got {other:?}"),
+    };
+    let one = 0x3FFF_8000_0000_0000_0000u128;
+    let one_minus_ulp = 0x3FFE_FFFF_FFFF_FFFF_FFFFu128;
+    assert_eq!(
+        get_bits("t_far_hex"),
+        one,
+        "1.0L - 0x1.0000000000000002p-100L must round to exact 1.0L"
+    );
+    assert_eq!(
+        get_bits("t_far_dec"),
+        one,
+        "1.0L - 1e-40L must round to exact 1.0L"
+    );
+    assert_eq!(
+        get_bits("t_just_below"),
+        one_minus_ulp,
+        "1.0L - 0x1.0000000000000002p-65L (raw_diff==65, sig_sm>2^63) must round down to 1.0L - 2^-64"
+    );
+    assert_eq!(
+        get_bits("t_exact_tie"),
+        one,
+        "1.0L - 0x1p-65L (exact halfway tie) must round to even 1.0L"
+    );
+}
+
+#[test]
+fn test_v2_3a3_32_non_f80_globals_and_casts_from_long_double() {
+    let src = r#"
+extern void bad(void);
+extern void good(void);
+
+static double d = 1.5L;
+static float f = 2.5L;
+static double d2 = (double)1.5L;
+static double d3 = (double)1.5L + 0.5;
+static _Bool b = 1.5L;
+static _Bool bs = 1e-400L;
+static _Bool bz = 0.0L;
+static int n = (int)3.0L;
+static int n2 = -3.9L;
+static unsigned long long u = (unsigned long long)18446744073709551615.0L;
+struct S { double d; float f; int i; _Bool b; };
+static struct S s = { 1.5L, (float)2.5L, (int)3.0L, 1e-400L };
+struct SP { double d; float f; int i; _Bool b; unsigned bf : 3; };
+static struct SP sp = { 1.5L, 2.5L, -3.9L, 1e-400L, 5.9L };
+
+void check_no_prune(void) {
+    if (1.0L + 1.0e-18L == 1.0L) { bad(); } else { good(); }
+    if (1e400L == 1e500L) { bad(); } else { good(); }
+}
+"#;
+    let m = lower_src("test-3a3-32-f80-casts", "f80c.c", src, CStandard::Gnu11);
+    let get_f64 = |name: &str| match find_global(&m, name).init {
+        GlobalInit::Float { bits, .. } => f64::from_bits(bits as u64),
+        ref other => panic!("expected Float(f64) for `{name}`, got {other:?}"),
+    };
+    let get_f32 = |name: &str| match find_global(&m, name).init {
+        GlobalInit::Float { bits, .. } => f32::from_bits(bits as u32),
+        ref other => panic!("expected Float(f32) for `{name}`, got {other:?}"),
+    };
+    let get_int = |name: &str| match find_global(&m, name).init {
+        GlobalInit::Int { value, .. } => value,
+        GlobalInit::ZeroInit => 0,
+        ref other => panic!("expected Int for `{name}`, got {other:?}"),
+    };
+    assert_eq!(get_f64("d"), 1.5_f64);
+    assert_eq!(get_f32("f"), 2.5_f32);
+    assert_eq!(get_f64("d2"), 1.5_f64);
+    assert_eq!(get_f64("d3"), 2.0_f64);
+    assert_eq!(get_int("b"), 1);
+    assert_eq!(
+        get_int("bs"),
+        1,
+        "1e-400L must not underflow via f64 for _Bool"
+    );
+    assert_eq!(get_int("bz"), 0);
+    assert_eq!(get_int("n") as i32, 3);
+    assert_eq!(get_int("n2") as i32, -3);
+    assert_eq!(get_int("u") as u64, u64::MAX);
+
+    match &find_global(&m, "s").init {
+        GlobalInit::Aggregate(items) => {
+            assert_eq!(items.len(), 4);
+            assert!(
+                matches!(items[0], GlobalInit::Float { bits, .. } if f64::from_bits(bits as u64) == 1.5)
+            );
+            assert!(
+                matches!(items[1], GlobalInit::Float { bits, .. } if f32::from_bits(bits as u32) == 2.5)
+            );
+            assert!(matches!(items[2], GlobalInit::Int { value: 3, .. }));
+            assert!(matches!(items[3], GlobalInit::Int { value: 1, .. }));
+        }
+        other => panic!("expected Aggregate for `s`, got {other:?}"),
+    }
+    match &find_global(&m, "sp").init {
+        GlobalInit::Bytes(bytes) => {
+            assert_eq!(f64::from_le_bytes(bytes[0..8].try_into().unwrap()), 1.5);
+            assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2.5);
+            assert_eq!(i32::from_le_bytes(bytes[12..16].try_into().unwrap()), -3);
+            assert_eq!(bytes[16], 1, "sp.b must be 1 for 1e-400L");
+            assert_eq!(bytes[17] & 0x7, 5, "sp.bf must be 5 for 5.9L");
+        }
+        other => panic!("expected Bytes for `sp`, got {other:?}"),
+    }
+
+    let check_fn = find_func(&m, "check_no_prune");
+    let good_fn_id = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "good")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("good decl");
+    let mut good_calls = 0usize;
+    for (_, blk) in check_fn.blocks.iter() {
+        for node in &blk.insts {
+            if let Inst::Call { callee, .. } = &node.inst
+                && *callee == good_fn_id
+            {
+                good_calls += 1;
+            }
+        }
+    }
+    assert_eq!(good_calls, 2, "both good() calls must remain unpruned");
+}

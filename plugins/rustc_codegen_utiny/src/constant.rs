@@ -113,12 +113,12 @@ impl<'tcx> ModuleCtx<'tcx> {
         };
         let def_id = instance.def_id();
         let attrs = self.tcx.codegen_fn_attrs(def_id);
-        if attrs.symbol_name.is_some() {
+        if attrs.contains_extern_indicator() {
             return false;
         }
         if self.has_library_output
             && def_id.is_local()
-            && (linkage == Linkage::External || self.tcx.is_reachable_non_generic(def_id))
+            && (linkage != Linkage::Internal || self.tcx.is_reachable_non_generic(def_id))
         {
             return false;
         }
@@ -570,9 +570,17 @@ impl<'tcx> ModuleCtx<'tcx> {
                     value: hash_bits,
                 });
             } else {
-                let addend = match endian {
-                    Endian::Little => i64::from_le_bytes(raw),
-                    Endian::Big => i64::from_be_bytes(raw),
+                let addend = if ptr_size == 4 {
+                    let b4 = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+                    match endian {
+                        Endian::Little => i32::from_le_bytes(b4) as i64,
+                        Endian::Big => i32::from_be_bytes(b4) as i64,
+                    }
+                } else {
+                    match endian {
+                        Endian::Little => i64::from_le_bytes(raw),
+                        Endian::Big => i64::from_be_bytes(raw),
+                    }
                 };
                 let sym = self.resolve_global_alloc(target_alloc);
                 if addend == 0 {

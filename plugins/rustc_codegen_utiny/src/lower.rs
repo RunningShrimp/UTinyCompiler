@@ -2248,6 +2248,21 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     args,
                     rustc_middle::ty::ClosureKind::FnOnce,
                 );
+                let fn_abi = tcx
+                    .fn_abi_of_instance(
+                        TypingEnv::fully_monomorphized()
+                            .as_query_input((inst, rustc_middle::ty::List::empty())),
+                    )
+                    .unwrap_or_else(|e| {
+                        tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: failed to compute FnAbi for closure fn ptr `{inst}`: {e:?}"
+                        ))
+                    });
+                if crate::constant::fn_abi_has_simd(fn_abi) {
+                    tcx.dcx().fatal(
+                        "rustc_codegen_utiny: cannot coerce closure to function pointer for SIMD-vector ABI function",
+                    );
+                }
                 let fid = self.cx.get_or_declare_instance(inst);
                 let ptr = self.emit(
                     SsaTypeTable::PTR,

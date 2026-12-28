@@ -862,6 +862,33 @@ fn main() {
         reify_stderr.contains("reify") || reify_stderr.contains("SIMD"),
         "expected fatal diagnostic mentioning reify/SIMD, got:\n{reify_stderr}"
     );
+
+    // Case C: PointerCoercion::ClosureFnPointer on a non-capturing SIMD closure must fail closed.
+    let closure_src = tmp.write(
+        "simd_closure_fnptr.rs",
+        r#"#![feature(repr_simd)]
+#[repr(simd)]
+#[derive(Copy, Clone)]
+struct U32x4([u32; 4]);
+
+fn main() {
+    let fp: fn(U32x4) -> U32x4 = |x: U32x4| x;
+    let addr = std::hint::black_box(fp) as usize;
+    println!("addr_nonzero={}", addr != 0);
+}
+"#,
+    );
+    let closure_out = tmp.path("simd_closure_fnptr_bin");
+    let closure_build = run_rustc_utiny(&closure_src, &closure_out, &[], None);
+    let closure_stderr = String::from_utf8_lossy(&closure_build.stderr);
+    assert!(
+        !closure_build.status.success(),
+        "expected ClosureFnPointer on SIMD closure to be rejected, stderr:\n{closure_stderr}"
+    );
+    assert!(
+        closure_stderr.contains("SIMD-vector ABI"),
+        "expected fatal diagnostic mentioning SIMD-vector ABI, got:\n{closure_stderr}"
+    );
 }
 
 #[test]

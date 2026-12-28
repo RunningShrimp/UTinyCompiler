@@ -492,8 +492,10 @@ fn classify_arg_abi<'tcx>(
             ref cast,
             pad_i32_count,
         } => {
-            if matches!(arg.layout.backend_repr, BackendRepr::SimdVector { .. })
-                && !allow_simd_indirect
+            if matches!(
+                arg.layout.backend_repr,
+                BackendRepr::SimdVector { .. } | BackendRepr::SimdScalableVector { .. }
+            ) && !allow_simd_indirect
             {
                 return Err(format!(
                     "SimdVector ABI boundary is only allowed for internal CanonAbi::Rust direct calls (`{}`)",

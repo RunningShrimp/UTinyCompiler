@@ -3198,3 +3198,174 @@ int f(void) {
         );
     }
 }
+
+#[test]
+fn test_v2_3a4_17_one_past_end_addr_of_array_bounds() {
+    let ok_src = r#"
+struct item { int x; };
+struct box_s { struct item arr[2]; };
+int ok(struct box_s *s) {
+    int arr[2] = { 1, 2 };
+    int sum = 0;
+    int *p;
+    for (p = &arr[0]; p < &arr[2]; p++) {
+        sum += *p;
+    }
+    int *q1 = &(arr)[2];
+    struct item *q2 = &s->arr[2];
+    struct box_s local = { .arr = { { 1 }, { 2 } } };
+    struct item *q3 = &local.arr[2];
+    return sum + (q1 == &arr[2]) + (q2 == &s->arr[2]) + (q3 == &local.arr[2]);
+}
+"#;
+    for std in [CStandard::C11, CStandard::Gnu11] {
+        let ok = check_src(ok_src, std);
+        assert!(
+            !ok.diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-CHECK-ARRAY-BOUNDS"),
+            "{std:?}: one-past-the-end &arr[2] must not emit E-CHECK-ARRAY-BOUNDS: {:?}",
+            ok.diagnostics.items()
+        );
+    }
+
+    for (name, src) in [
+        (
+            "lvalue one-past-end",
+            "int f(void) { int arr[2] = {0}; return arr[2]; }",
+        ),
+        (
+            "addr past +2",
+            "int *f(void) { static int arr[2]; return &arr[3]; }",
+        ),
+        (
+            "addr negative",
+            "int *f(void) { static int arr[2]; return &arr[-1]; }",
+        ),
+        (
+            "member on one-past-end",
+            "struct item { int x; }; int *f(void) { static struct item arr[2]; return &arr[2].x; }",
+        ),
+    ] {
+        for std in [CStandard::C11, CStandard::Gnu11] {
+            let res = check_src(src, std);
+            assert!(
+                error_codes(&res).contains(&"E-CHECK-ARRAY-BOUNDS"),
+                "{std:?} `{name}` must emit E-CHECK-ARRAY-BOUNDS: {:?}",
+                res.diagnostics.items()
+            );
+        }
+    }
+}
+
+#[test]
+fn test_v2_3a4_18_unreachable_goto_label_after_terminated() {
+    let ok_src = r#"
+int slab_free_repro(int cond) {
+    int prior;
+    int flags;
+    if (1 || cond) {
+        return 0;
+    }
+    do {
+        prior = 1;
+        flags = 2;
+    } while (0);
+    if (cond) goto slab_empty;
+    return 0;
+slab_empty:
+    return prior + flags;
+}
+"#;
+    let ok = check_src(ok_src, CStandard::Gnu11);
+    assert!(
+        warning_codes(&ok).contains(&"W-UNREACHABLE-CODE"),
+        "unreachable label repro must emit W-UNREACHABLE-CODE: {:?}",
+        ok.diagnostics.items()
+    );
+    assert!(
+        !ok.diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-CHECK-UNINIT-READ"),
+        "unreachable goto label after return must not emit E-CHECK-UNINIT-READ: {:?}",
+        ok.diagnostics.items()
+    );
+
+    // 1. Live goto jumping to label with uninit var (definite uninit in both C11 and Gnu11).
+    let live_goto = r#"
+int f(int cond) {
+    int x;
+    if (cond) goto bad;
+    return 0;
+bad:
+    return x;
+}
+"#;
+    for std in [CStandard::C11, CStandard::Gnu11] {
+        let res = check_src(live_goto, std);
+        assert!(
+            error_codes(&res).contains(&"E-CHECK-UNINIT-READ"),
+            "{std:?} live goto must emit E-CHECK-UNINIT-READ: {:?}",
+            res.diagnostics.items()
+        );
+    }
+
+    // 2. Computed goto *(&&bad) making bad potentially reachable.
+    let computed_goto = r#"
+int f(int cond) {
+    int x;
+    void *p = &&bad;
+    if (cond) goto *p;
+    return 0;
+bad:
+    return x;
+}
+"#;
+    let res2 = check_src(computed_goto, CStandard::Gnu11);
+    assert!(
+        error_codes(&res2).contains(&"E-CHECK-UNINIT-READ"),
+        "computed goto must emit E-CHECK-UNINIT-READ: {:?}",
+        res2.diagnostics.items()
+    );
+
+    // 3. asm goto targeting a label after return.
+    let asm_goto = r#"
+int f(void) {
+    int x;
+    __asm__ goto("jmp %l[bad]" : : : : bad);
+    return 0;
+bad:
+    return x;
+}
+"#;
+    let res3 = check_src(asm_goto, CStandard::Gnu11);
+    assert!(
+        error_codes(&res3).contains(&"E-CHECK-UNINIT-READ"),
+        "asm goto must emit E-CHECK-UNINIT-READ: {:?}",
+        res3.diagnostics.items()
+    );
+
+    // 4. switch case after return.
+    let switch_case = r#"
+int f(int c) {
+    int x;
+    switch (c) {
+    case 0:
+        return 0;
+    case 1:
+        return x;
+    }
+    return 0;
+}
+"#;
+    for std in [CStandard::C11, CStandard::Gnu11] {
+        let res4 = check_src(switch_case, std);
+        assert!(
+            error_codes(&res4).contains(&"E-CHECK-UNINIT-READ"),
+            "{std:?} switch case after return must emit E-CHECK-UNINIT-READ: {:?}",
+            res4.diagnostics.items()
+        );
+    }
+}

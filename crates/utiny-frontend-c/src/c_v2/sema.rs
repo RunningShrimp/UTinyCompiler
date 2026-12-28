@@ -329,6 +329,8 @@ struct Sema<'a> {
     fn_pure_written_or_addr_taken: BTreeSet<SymbolId>,
     fn_has_goto: bool,
     seen_label_in_fn: bool,
+    reachable_labels: BTreeSet<String>,
+    fn_has_addr_label: bool,
     label_goto_edges: BTreeMap<String, Vec<EdgeState>>,
     local_label_scopes: Vec<BTreeMap<String, String>>,
     next_local_label_id: u32,
@@ -500,6 +502,8 @@ impl<'a> Sema<'a> {
             fn_pure_written_or_addr_taken: BTreeSet::new(),
             fn_has_goto: false,
             seen_label_in_fn: false,
+            reachable_labels: BTreeSet::new(),
+            fn_has_addr_label: false,
             label_goto_edges: BTreeMap::new(),
             local_label_scopes: Vec::new(),
             next_local_label_id: 0,
@@ -2953,6 +2957,8 @@ impl<'a> Sema<'a> {
         let prev_pure_written_syms = std::mem::take(&mut self.fn_pure_written_or_addr_taken);
         let prev_has_goto = std::mem::replace(&mut self.fn_has_goto, false);
         let prev_seen_label = std::mem::replace(&mut self.seen_label_in_fn, false);
+        let prev_reachable_labels = std::mem::take(&mut self.reachable_labels);
+        let prev_has_addr_label = std::mem::replace(&mut self.fn_has_addr_label, false);
         let prev_label_goto_edges = std::mem::take(&mut self.label_goto_edges);
         let prev_local_label_scopes = std::mem::take(&mut self.local_label_scopes);
         let prev_next_local_label_id = std::mem::replace(&mut self.next_local_label_id, 0);
@@ -3272,6 +3278,8 @@ impl<'a> Sema<'a> {
         self.fn_pure_written_or_addr_taken = prev_pure_written_syms;
         self.fn_has_goto = prev_has_goto;
         self.seen_label_in_fn = prev_seen_label;
+        self.reachable_labels = prev_reachable_labels;
+        self.fn_has_addr_label = prev_has_addr_label;
         self.label_goto_edges = prev_label_goto_edges;
         self.local_label_scopes = prev_local_label_scopes;
         self.next_local_label_id = prev_next_local_label_id;
@@ -3554,11 +3562,14 @@ impl<'a> Sema<'a> {
                     if matches!(item, BlockItem::LocalLabels(..)) {
                         continue;
                     }
-                    let is_label = matches!(
-                        item,
-                        BlockItem::Stmt(Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..))
-                    );
-                    if is_label {
+                    let wakes_from_terminated = match item {
+                        BlockItem::Stmt(Stmt::Case { .. } | Stmt::Default(..)) => true,
+                        BlockItem::Stmt(Stmt::Label(name, ..)) => {
+                            self.fn_has_addr_label || self.reachable_labels.contains(name)
+                        }
+                        _ => false,
+                    };
+                    if wakes_from_terminated {
                         terminated = false;
                         warned_unreachable = false;
                     } else if terminated && !warned_unreachable {
@@ -3587,8 +3598,15 @@ impl<'a> Sema<'a> {
                         BlockItem::StaticAssert(sa) => self.check_static_assert(sa),
                         BlockItem::LocalLabels(..) => {}
                         BlockItem::Stmt(s) => {
-                            self.entering_after_terminated = is_label && was_terminated;
-                            if terminated && !stmt_has_label_or_case(s) {
+                            self.entering_after_terminated =
+                                wakes_from_terminated && was_terminated;
+                            if terminated
+                                && !stmt_has_case_or_reachable_label(
+                                    s,
+                                    &self.reachable_labels,
+                                    self.fn_has_addr_label,
+                                )
+                            {
                                 self.with_unevaluated(|sema| sema.check_stmt(s, true));
                             } else {
                                 self.check_stmt(s, true);
@@ -4407,7 +4425,7 @@ impl<'a> Sema<'a> {
                 let raw_bt = self.check_expr_raw(base);
                 let bt = self.types.decay(raw_bt);
                 let it = self.check_expr_decayed(idx);
-                self.check_array_index_bounds(base, raw_bt, idx);
+                self.check_array_index_bounds(base, raw_bt, idx, false);
                 if let CTypeKind::Ptr(elem) = self.types.get(bt).kind {
                     elem
                 } else if let CTypeKind::Ptr(elem) = self.types.get(it).kind {
@@ -4846,13 +4864,24 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn check_array_index_bounds(&mut self, base: &Expr, raw_bt: TypeId, idx: &Expr) {
+    fn check_array_index_bounds(
+        &mut self,
+        base: &Expr,
+        raw_bt: TypeId,
+        idx: &Expr,
+        allow_one_past_end: bool,
+    ) {
         if let CTypeKind::Array {
             len: Some(arr_len), ..
         } = self.types.get(raw_bt).kind
             && let Some(cv) = self.eval_const_expr_quiet(idx)
             && let Some(iv) = cv.as_i128()
-            && (iv < 0 || (iv as u128) >= u128::from(arr_len))
+            && (iv < 0
+                || if allow_one_past_end {
+                    (iv as u128) > u128::from(arr_len)
+                } else {
+                    (iv as u128) >= u128::from(arr_len)
+                })
         {
             let mut exempt = false;
             if self.config.standard.is_gnu() && iv >= 0 {
@@ -4934,10 +4963,10 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn check_addr_of_lvalue(&mut self, expr: &Expr) -> TypeId {
+    fn check_addr_of_lvalue(&mut self, expr: &Expr, is_outermost: bool) -> TypeId {
         match &expr.kind {
             ExprKind::Paren(inner) => {
-                let t = self.check_addr_of_lvalue(inner);
+                let t = self.check_addr_of_lvalue(inner, is_outermost);
                 self.set_expr_type(expr, t);
                 t
             }
@@ -4956,7 +4985,7 @@ impl<'a> Sema<'a> {
                 t
             }
             ExprKind::Member(base, field) => {
-                let bt = self.check_addr_of_lvalue(base);
+                let bt = self.check_addr_of_lvalue(base, false);
                 let ft = self.check_member_access(bt, field, &expr.span);
                 self.set_expr_type(expr, ft);
                 ft
@@ -4966,13 +4995,13 @@ impl<'a> Sema<'a> {
                     .peek_lvalue_type_readonly(base)
                     .is_some_and(|t| matches!(self.types.get(t).kind, CTypeKind::Array { .. }));
                 let raw_bt = if is_array_base {
-                    self.check_addr_of_lvalue(base)
+                    self.check_addr_of_lvalue(base, false)
                 } else {
                     self.check_expr_raw(base)
                 };
                 let bt = self.types.decay(raw_bt);
                 let it = self.check_expr_decayed(idx);
-                self.check_array_index_bounds(base, raw_bt, idx);
+                self.check_array_index_bounds(base, raw_bt, idx, is_outermost);
                 let elem_ty = if let CTypeKind::Ptr(elem) = self.types.get(bt).kind {
                     elem
                 } else if let CTypeKind::Ptr(elem) = self.types.get(it).kind {
@@ -5013,7 +5042,7 @@ impl<'a> Sema<'a> {
                 self.types.unqual(ty)
             }
             UnaryOp::AddrOf => {
-                let ty = self.check_addr_of_lvalue(operand);
+                let ty = self.check_addr_of_lvalue(operand, true);
                 if matches!(self.types.get(ty).kind, CTypeKind::Error) {
                     CTypeArena::ERROR
                 } else {
@@ -7220,6 +7249,434 @@ impl<'a> Sema<'a> {
         self.prescan_uninit_stmt(body, &mut scopes, &mut pure_written, &mut has_goto, 0);
         self.fn_pure_written_decls = pure_written;
         self.fn_has_goto = has_goto;
+        let (reachable, has_addr_label) = self.compute_reachable_labels(body);
+        self.reachable_labels = reachable;
+        self.fn_has_addr_label = has_addr_label;
+    }
+
+    fn compute_reachable_labels(&self, body: &Stmt) -> (BTreeSet<String>, bool) {
+        let mut labels = BTreeSet::new();
+        let mut has_addr_label = false;
+        loop {
+            let prev_len = labels.len();
+            let prev_addr = has_addr_label;
+            let mut active = true;
+            self.walk_reachability_stmt(
+                body,
+                &mut active,
+                false,
+                &mut labels,
+                &mut has_addr_label,
+                0,
+            );
+            if labels.len() == prev_len && has_addr_label == prev_addr {
+                break;
+            }
+        }
+        (labels, has_addr_label)
+    }
+
+    fn walk_reachability_stmt(
+        &self,
+        stmt: &Stmt,
+        active: &mut bool,
+        in_live_switch: bool,
+        labels: &mut BTreeSet<String>,
+        has_addr_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match stmt {
+            Stmt::Compound(items, _) => {
+                for item in items {
+                    match item {
+                        BlockItem::Decl(d) => {
+                            if *active {
+                                self.walk_reachability_decl(d, labels, has_addr_label, next);
+                            }
+                        }
+                        BlockItem::Stmt(s) => {
+                            self.walk_reachability_stmt(
+                                s,
+                                active,
+                                in_live_switch,
+                                labels,
+                                has_addr_label,
+                                next,
+                            );
+                        }
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
+                    }
+                }
+            }
+            Stmt::Decl(d) => {
+                if *active {
+                    self.walk_reachability_decl(d, labels, has_addr_label, next);
+                }
+            }
+            Stmt::Expr(Some(e), _) => {
+                if *active {
+                    self.walk_reachability_expr(e, labels, has_addr_label, next);
+                    if self.call_is_noreturn(e) {
+                        *active = false;
+                    }
+                }
+            }
+            Stmt::Return(opt, _) => {
+                if *active {
+                    if let Some(e) = opt {
+                        self.walk_reachability_expr(e, labels, has_addr_label, next);
+                    }
+                    *active = false;
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {
+                *active = false;
+            }
+            Stmt::Goto(lbl, _) => {
+                if *active {
+                    labels.insert(lbl.clone());
+                    *active = false;
+                }
+            }
+            Stmt::GotoExpr(e, _) => {
+                if *active {
+                    self.walk_reachability_expr(e, labels, has_addr_label, next);
+                    *has_addr_label = true;
+                    *active = false;
+                }
+            }
+            Stmt::Asm(asm) => {
+                if *active {
+                    for op in asm.outputs.iter().chain(asm.inputs.iter()) {
+                        self.walk_reachability_expr(&op.expr, labels, has_addr_label, next);
+                    }
+                    if asm.is_goto {
+                        for lbl in &asm.goto_labels {
+                            labels.insert(lbl.clone());
+                        }
+                    }
+                }
+            }
+            Stmt::Label(name, _, inner, _) => {
+                if *active || *has_addr_label || labels.contains(name) {
+                    *active = true;
+                }
+                self.walk_reachability_stmt(
+                    inner,
+                    active,
+                    in_live_switch,
+                    labels,
+                    has_addr_label,
+                    next,
+                );
+            }
+            Stmt::Case { stmt: inner, .. } | Stmt::Default(inner, _) => {
+                if in_live_switch {
+                    *active = true;
+                }
+                self.walk_reachability_stmt(
+                    inner,
+                    active,
+                    in_live_switch,
+                    labels,
+                    has_addr_label,
+                    next,
+                );
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                if *active {
+                    self.walk_reachability_expr(cond, labels, has_addr_label, next);
+                }
+                let mut then_active = *active;
+                let mut else_active = *active;
+                match self.eval_const_bool(cond) {
+                    Some(true) => else_active = false,
+                    Some(false) => then_active = false,
+                    None => {}
+                }
+                self.walk_reachability_stmt(
+                    then_branch,
+                    &mut then_active,
+                    in_live_switch,
+                    labels,
+                    has_addr_label,
+                    next,
+                );
+                if let Some(el) = else_branch {
+                    self.walk_reachability_stmt(
+                        el,
+                        &mut else_active,
+                        in_live_switch,
+                        labels,
+                        has_addr_label,
+                        next,
+                    );
+                }
+                *active = then_active || else_active;
+            }
+            Stmt::Switch { cond, body, .. } => {
+                let switch_live = *active;
+                if switch_live {
+                    self.walk_reachability_expr(cond, labels, has_addr_label, next);
+                }
+                let mut body_active = switch_live;
+                self.walk_reachability_stmt(
+                    body,
+                    &mut body_active,
+                    switch_live,
+                    labels,
+                    has_addr_label,
+                    next,
+                );
+                *active = switch_live
+                    && (!switch_has_default(body) || body_active || stmt_has_break(body));
+            }
+            Stmt::While { cond, body, .. } => {
+                if *active {
+                    self.walk_reachability_expr(cond, labels, has_addr_label, next);
+                }
+                let cv = self.eval_const_bool(cond);
+                let mut body_active = *active && cv != Some(false);
+                self.walk_reachability_stmt(
+                    body,
+                    &mut body_active,
+                    in_live_switch,
+                    labels,
+                    has_addr_label,
+                    next,
+                );
+                if cv == Some(true) && !stmt_has_break(body) {
+                    *active = false;
+                }
+            }
+            Stmt::DoWhile { body, cond, .. } => {
+                let entered = *active;
+                self.walk_reachability_stmt(
+                    body,
+                    active,
+                    in_live_switch,
+                    labels,
+                    has_addr_label,
+                    next,
+                );
+                let cond_active = *active || (entered && stmt_has_continue(body));
+                if cond_active {
+                    self.walk_reachability_expr(cond, labels, has_addr_label, next);
+                }
+                let cv = self.eval_const_bool(cond);
+                if cv == Some(true) && !stmt_has_break(body) {
+                    *active = false;
+                } else if entered && stmt_has_break(body) {
+                    *active = true;
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                if *active {
+                    if let Some(fi) = init {
+                        match &**fi {
+                            ForInit::Decl(d) => {
+                                self.walk_reachability_decl(d, labels, has_addr_label, next);
+                            }
+                            ForInit::Expr(e) => {
+                                self.walk_reachability_expr(e, labels, has_addr_label, next);
+                            }
+                        }
+                    }
+                    if let Some(c) = cond {
+                        self.walk_reachability_expr(c, labels, has_addr_label, next);
+                    }
+                }
+                let cv = cond.as_ref().and_then(|c| self.eval_const_bool(c));
+                let entered_body = *active && cv != Some(false);
+                let mut body_active = entered_body;
+                self.walk_reachability_stmt(
+                    body,
+                    &mut body_active,
+                    in_live_switch,
+                    labels,
+                    has_addr_label,
+                    next,
+                );
+                if let Some(st) = step
+                    && (body_active || (entered_body && stmt_has_continue(body)))
+                {
+                    self.walk_reachability_expr(st, labels, has_addr_label, next);
+                }
+                if cond.as_ref().is_none_or(|_| cv == Some(true)) && !stmt_has_break(body) {
+                    *active = false;
+                }
+            }
+            Stmt::Expr(None, _) | Stmt::Error(_) => {}
+        }
+    }
+
+    fn walk_reachability_decl(
+        &self,
+        decl: &Declaration,
+        labels: &mut BTreeSet<String>,
+        has_addr_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        for id_decl in &decl.declarators {
+            if let Some(init) = &id_decl.init {
+                self.walk_reachability_init(init, labels, has_addr_label, depth + 1);
+            }
+        }
+    }
+
+    fn walk_reachability_init(
+        &self,
+        init: &Initializer,
+        labels: &mut BTreeSet<String>,
+        has_addr_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        match init {
+            Initializer::Expr(e) => {
+                self.walk_reachability_expr(e, labels, has_addr_label, depth + 1)
+            }
+            Initializer::List(items, _) => {
+                for item in items {
+                    self.walk_reachability_init(&item.init, labels, has_addr_label, depth + 1);
+                }
+            }
+        }
+    }
+
+    fn walk_reachability_expr(
+        &self,
+        expr: &Expr,
+        labels: &mut BTreeSet<String>,
+        has_addr_label: &mut bool,
+        depth: usize,
+    ) {
+        if depth > MAX_SEMA_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match &expr.kind {
+            ExprKind::LabelAddr(lbl) => {
+                *has_addr_label = true;
+                labels.insert(lbl.clone());
+            }
+            ExprKind::Paren(e)
+            | ExprKind::Unary(_, e)
+            | ExprKind::PostInc(e)
+            | ExprKind::PostDec(e)
+            | ExprKind::Cast(_, e)
+            | ExprKind::Member(e, _)
+            | ExprKind::PtrMember(e, _)
+            | ExprKind::VaArg(e, _) => {
+                self.walk_reachability_expr(e, labels, has_addr_label, next);
+            }
+            ExprKind::Binary(_, l, r)
+            | ExprKind::Assign(_, l, r)
+            | ExprKind::Comma(l, r)
+            | ExprKind::Index(l, r) => {
+                self.walk_reachability_expr(l, labels, has_addr_label, next);
+                self.walk_reachability_expr(r, labels, has_addr_label, next);
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.walk_reachability_expr(cond, labels, has_addr_label, next);
+                let cv = self.eval_const_bool(cond);
+                if cv != Some(false)
+                    && let Some(t) = then_expr
+                {
+                    self.walk_reachability_expr(t, labels, has_addr_label, next);
+                }
+                if cv != Some(true) {
+                    self.walk_reachability_expr(else_expr, labels, has_addr_label, next);
+                }
+            }
+            ExprKind::ChooseExpr(cond, t, e) => match self.eval_const_bool(cond) {
+                Some(true) => self.walk_reachability_expr(t, labels, has_addr_label, next),
+                Some(false) => self.walk_reachability_expr(e, labels, has_addr_label, next),
+                None => {
+                    self.walk_reachability_expr(t, labels, has_addr_label, next);
+                    self.walk_reachability_expr(e, labels, has_addr_label, next);
+                }
+            },
+            ExprKind::CompoundLiteral(_, init) => {
+                self.walk_reachability_init(init, labels, has_addr_label, next);
+            }
+            ExprKind::Call(callee, args) => {
+                self.walk_reachability_expr(callee, labels, has_addr_label, next);
+                for a in args {
+                    self.walk_reachability_expr(a, labels, has_addr_label, next);
+                }
+            }
+            ExprKind::Generic {
+                controlling,
+                assocs,
+            } => {
+                self.walk_reachability_expr(controlling, labels, has_addr_label, next);
+                for a in assocs {
+                    self.walk_reachability_expr(&a.expr, labels, has_addr_label, next);
+                }
+            }
+            ExprKind::StmtExpr(items) => {
+                let mut active = true;
+                for item in items {
+                    match item {
+                        BlockItem::Decl(d) => {
+                            if active {
+                                self.walk_reachability_decl(d, labels, has_addr_label, next);
+                            }
+                        }
+                        BlockItem::Stmt(s) => {
+                            self.walk_reachability_stmt(
+                                s,
+                                &mut active,
+                                false,
+                                labels,
+                                has_addr_label,
+                                next,
+                            );
+                        }
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
+                    }
+                }
+            }
+            ExprKind::Ident(_)
+            | ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Nullptr
+            | ExprKind::SizeofExpr(_)
+            | ExprKind::SizeofType(_)
+            | ExprKind::AlignofExpr(_)
+            | ExprKind::AlignofType(_)
+            | ExprKind::Offsetof(..)
+            | ExprKind::TypesCompatibleP(..)
+            | ExprKind::Error => {}
+        }
     }
 
     fn collect_pure_written_syms_in_stmt(
@@ -8321,6 +8778,52 @@ fn stmt_has_label_or_case(stmt: &Stmt) -> bool {
         }
     }
     inner(stmt, 0)
+}
+
+fn stmt_has_case_or_reachable_label(
+    stmt: &Stmt,
+    reachable_labels: &BTreeSet<String>,
+    has_addr_label: bool,
+) -> bool {
+    fn inner(
+        stmt: &Stmt,
+        reachable_labels: &BTreeSet<String>,
+        has_addr_label: bool,
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_SEMA_DEPTH {
+            return false;
+        }
+        let next = depth + 1;
+        match stmt {
+            Stmt::Case { .. } | Stmt::Default(..) => true,
+            Stmt::Label(name, _, inner_stmt, _) => {
+                has_addr_label
+                    || reachable_labels.contains(name)
+                    || inner(inner_stmt, reachable_labels, has_addr_label, next)
+            }
+            Stmt::Compound(items, _) => items.iter().any(|item| match item {
+                BlockItem::Stmt(s) => inner(s, reachable_labels, has_addr_label, next),
+                _ => false,
+            }),
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                inner(then_branch, reachable_labels, has_addr_label, next)
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(|e| inner(e, reachable_labels, has_addr_label, next))
+            }
+            Stmt::Switch { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::For { body, .. } => inner(body, reachable_labels, has_addr_label, next),
+            _ => false,
+        }
+    }
+    inner(stmt, reachable_labels, has_addr_label, 0)
 }
 
 fn stmt_has_goto(stmt: &Stmt) -> bool {

@@ -2546,11 +2546,11 @@ void other_constraints(int *dst, int a, int b, int c) {
         "expected Nd -> N{{dx}}, got {o_asms:?}"
     );
     assert!(
-        o_asms.iter().any(|c| c.contains("=rm")
+        o_asms.iter().any(|c| c.contains("=*rm")
             && c.contains("ri")
             && c.contains("Yz")
             && c.contains("{rax}")),
-        "expected rm, ri, Yz, {{rax}} preserved verbatim, got {o_asms:?}"
+        "expected =*rm, ri, Yz, {{rax}} preserved, got {o_asms:?}"
     );
 }
 
@@ -3694,7 +3694,7 @@ int out_g(int a) {
     let c2 = get_constraints("multi_g");
     assert_eq!(c2, "=r,imr,imr,imr,0", "multi_g constraints: {c2}");
     let c3 = get_constraints("out_g");
-    assert_eq!(c3, "=r,imr", "out_g constraints: {c3}");
+    assert_eq!(c3, "=*imr,imr", "out_g constraints: {c3}");
 }
 
 #[test]
@@ -3810,4 +3810,242 @@ int *g_top_c = ((int *)0x100 + 2);
         }
         other => panic!("expected Aggregate for g_struct, got {other:?}"),
     }
+}
+
+#[test]
+fn test_v2_3a4_15_mixed_mem_and_multi_alt_asm_outputs_lower() {
+    let src = r#"
+long save_fl(void) {
+    long v;
+    __asm__ __volatile__("pushfq; popq %0" : "=rm"(v));
+    return v;
+}
+long rw_rm(long a) {
+    long v = a;
+    __asm__ __volatile__("addq $7, %0" : "+rm"(v));
+    return v;
+}
+unsigned char out_qm(void) {
+    unsigned char v;
+    __asm__ __volatile__("movb $0x5a, %0" : "=qm"(v));
+    return v;
+}
+long ec_rm(void) {
+    long v;
+    __asm__ __volatile__("movq $42, %0" : "=&rm"(v));
+    return v;
+}
+long rw_ec_rm(long a) {
+    long v = a;
+    __asm__ __volatile__("addq $5, %0" : "+&rm"(v));
+    return v;
+}
+long out_g(long a) {
+    long v;
+    __asm__ __volatile__("movq %1, %0" : "=g"(v) : "g"(a));
+    return v;
+}
+long tie_rm(long a) {
+    long v;
+    __asm__ __volatile__("addq $11, %0" : "=rm"(v) : "0"(a));
+    return v;
+}
+long multi_alt(long a) {
+    long v;
+    __asm__ __volatile__("movq %1, %0" : "=r,m"(v) : "r,r"(a));
+    return v;
+}
+int ccg_flag(int a, int b) {
+    int c;
+    __asm__("cmp %2, %1" : "=@ccg"(c) : "r"(a), "r"(b));
+    return c;
+}
+"#;
+    let m = lower_src("test-3a4-15", "asm_rm.c", src, CStandard::Gnu11);
+    let get_asm = |fname: &str| {
+        let f = find_func(&m, fname);
+        f.blocks
+            .iter()
+            .flat_map(|(_, b)| b.insts.iter())
+            .find_map(|n| match &n.inst {
+                Inst::InlineAsm(p) => Some(p.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected InlineAsm in {fname}"))
+    };
+
+    let p_save = get_asm("save_fl");
+    assert_eq!(p_save.constraints, "=*rm", "save_fl: {p_save:?}");
+    assert_eq!(p_save.arg_types, vec![utiny_ir::ssa::SsaTypeTable::PTR]);
+    assert_eq!(
+        p_save.arg_elem_types,
+        vec![Some(utiny_ir::ssa::SsaTypeTable::I64)]
+    );
+
+    let p_rw = get_asm("rw_rm");
+    assert_eq!(p_rw.constraints, "=*rm,0", "rw_rm: {p_rw:?}");
+    assert_eq!(
+        p_rw.arg_types,
+        vec![
+            utiny_ir::ssa::SsaTypeTable::PTR,
+            utiny_ir::ssa::SsaTypeTable::I64
+        ]
+    );
+    assert_eq!(
+        p_rw.arg_elem_types,
+        vec![Some(utiny_ir::ssa::SsaTypeTable::I64), None]
+    );
+
+    let p_qm = get_asm("out_qm");
+    assert_eq!(p_qm.constraints, "=*qm", "out_qm: {p_qm:?}");
+    assert_eq!(
+        p_qm.arg_elem_types,
+        vec![Some(utiny_ir::ssa::SsaTypeTable::I8)]
+    );
+
+    let p_ec = get_asm("ec_rm");
+    assert_eq!(p_ec.constraints, "=*&rm", "ec_rm: {p_ec:?}");
+    assert_eq!(p_ec.arg_types, vec![utiny_ir::ssa::SsaTypeTable::PTR]);
+
+    let p_rwec = get_asm("rw_ec_rm");
+    assert_eq!(p_rwec.constraints, "=*&rm,0", "rw_ec_rm: {p_rwec:?}");
+    assert_eq!(
+        p_rwec.arg_types,
+        vec![
+            utiny_ir::ssa::SsaTypeTable::PTR,
+            utiny_ir::ssa::SsaTypeTable::I64
+        ]
+    );
+
+    let p_g = get_asm("out_g");
+    assert_eq!(p_g.constraints, "=*imr,imr", "out_g: {p_g:?}");
+    assert_eq!(
+        p_g.arg_types,
+        vec![
+            utiny_ir::ssa::SsaTypeTable::PTR,
+            utiny_ir::ssa::SsaTypeTable::I64
+        ]
+    );
+    assert_eq!(
+        p_g.arg_elem_types,
+        vec![Some(utiny_ir::ssa::SsaTypeTable::I64), None]
+    );
+
+    let p_tie = get_asm("tie_rm");
+    assert_eq!(p_tie.constraints, "=*rm,0", "tie_rm: {p_tie:?}");
+    assert_eq!(
+        p_tie.arg_types,
+        vec![
+            utiny_ir::ssa::SsaTypeTable::PTR,
+            utiny_ir::ssa::SsaTypeTable::I64
+        ]
+    );
+
+    let p_alt = get_asm("multi_alt");
+    assert_eq!(p_alt.constraints, "=*r|m,r|r", "multi_alt: {p_alt:?}");
+    assert_eq!(
+        p_alt.arg_types,
+        vec![
+            utiny_ir::ssa::SsaTypeTable::PTR,
+            utiny_ir::ssa::SsaTypeTable::I64
+        ]
+    );
+
+    let p_ccg = get_asm("ccg_flag");
+    assert_eq!(p_ccg.constraints, "={@ccg},r,r", "ccg_flag: {p_ccg:?}");
+}
+
+#[test]
+fn test_v2_3a4_16_chained_global_designator_nested_union_lower() {
+    let src = r#"
+struct ctl_table {
+    const char *procname;
+    int mode;
+};
+struct rcu_head {
+    void *next;
+    void (*func)(struct rcu_head *head);
+};
+struct ctl_table_root;
+struct ctl_table_set;
+struct ctl_table_header {
+    union {
+        struct {
+            struct ctl_table *ctl_table;
+            int ctl_table_size;
+            int used;
+            int count;
+            int nreg;
+        };
+        struct rcu_head rcu;
+    };
+    void *unregistering;
+    struct ctl_table *ctl_table_arg;
+    struct ctl_table_root *root;
+    struct ctl_table_set *set;
+};
+struct ctl_dir {
+    struct ctl_table_header header;
+};
+struct ctl_table_set {
+    struct ctl_dir dir;
+};
+struct ctl_table_root {
+    struct ctl_table_set default_set;
+};
+static struct ctl_table root_table[] = {
+    { .procname = "", .mode = 0555 },
+    { },
+};
+static struct ctl_table_root sysctl_table_root = {
+    .default_set.dir.header = {
+        {{
+            .count = 1,
+            .nreg = 1,
+            .ctl_table = root_table,
+        }},
+        .ctl_table_arg = root_table,
+        .root = &sysctl_table_root,
+        .set = &sysctl_table_root.default_set,
+    },
+};
+struct ctl_table_header direct_anon = {
+    .count = 3,
+    .nreg = 4,
+    .ctl_table = root_table,
+    .root = &sysctl_table_root,
+};
+struct inner_u {
+    union {
+        int x;
+        long y;
+    } u;
+    void *p;
+};
+struct outer_u {
+    struct inner_u a;
+};
+int g_target = 99;
+struct outer_u g_chained = {
+    .a.u.x = 1,
+    .a.p = &g_target,
+};
+struct ctl_table_root *get_root(void) { return &sysctl_table_root; }
+"#;
+    // lower_src invokes verify_ssa and panics on any E-SSA-GLOBAL mismatch.
+    let m = lower_src("test-3a4-16", "sysctl_desig.c", src, CStandard::Gnu11);
+    assert!(
+        m.globals()
+            .iter()
+            .any(|(_, g)| g.name == "sysctl_table_root"),
+        "missing sysctl_table_root"
+    );
+    assert!(
+        m.globals().iter().any(|(_, g)| g.name == "direct_anon"),
+        "missing direct_anon"
+    );
+    assert!(
+        m.globals().iter().any(|(_, g)| g.name == "g_chained"),
+        "missing g_chained"
+    );
 }

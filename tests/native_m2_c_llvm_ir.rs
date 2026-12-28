@@ -2556,7 +2556,7 @@ int multi_g(int a, int b, int c) {
 }
 int out_g(int a) {
     int r;
-    __asm__("mov %1, %0" : "=g"(r) : "g"(a));
+    __asm__("/* %1 */ movl $7, %0" : "=g"(r) : "g"(a));
     return r;
 }
 "#,
@@ -2564,7 +2564,7 @@ int out_g(int a) {
     let ir = emit_c_gnu11_llvm_ir(&p, "asmg.c", 2, None);
     assert!(ir.contains("\"=r,imr,r,~{cc}\""), "IR:\n{ir}");
     assert!(ir.contains("\"=r,imr,imr,imr,0\""), "IR:\n{ir}");
-    assert!(ir.contains("\"=r,imr\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*imr,imr\""), "IR:\n{ir}");
     verify_and_compile_ir_o2(&p, "asmg", &ir);
 }
 
@@ -2702,5 +2702,207 @@ int main(void) {
         .build_native_artifact(&input, &exe, &req)
         .expect("build inttoptr exe");
     let run = Command::new(&exe).output().expect("run inttoptr exe");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn test_v2_3a4_15_mixed_mem_and_multi_alt_asm_outputs_runtime() {
+    let p = TempProject::new("3a4-15");
+    p.write(
+        "asm_rm.c",
+        r#"
+long save_fl(void) {
+    long v;
+    __asm__ __volatile__("pushfq; popq %0" : "=rm"(v));
+    return v;
+}
+long rw_rm(long a) {
+    long v = a;
+    __asm__ __volatile__("addq $7, %0" : "+rm"(v));
+    return v;
+}
+unsigned char out_qm(void) {
+    unsigned char v;
+    __asm__ __volatile__("movb $0x5a, %0" : "=qm"(v));
+    return v;
+}
+long ec_rm(void) {
+    long v;
+    __asm__ __volatile__("movq $42, %0" : "=&rm"(v));
+    return v;
+}
+long rw_ec_rm(long a) {
+    long v = a;
+    __asm__ __volatile__("addq $5, %0" : "+&rm"(v));
+    return v;
+}
+long out_g(long a) {
+    long v;
+    __asm__ __volatile__("movq %1, %0" : "=g"(v) : "r"(a));
+    return v;
+}
+long out_gg(long a) {
+    long v;
+    __asm__ __volatile__("/* %1 */ movq $33, %0" : "=g"(v) : "g"(a));
+    return v;
+}
+long tie_rm(long a) {
+    long v;
+    __asm__ __volatile__("addq $11, %0" : "=rm"(v) : "0"(a));
+    return v;
+}
+long multi_alt(long a) {
+    long v;
+    __asm__ __volatile__("movq %1, %0" : "=r,m"(v) : "r,r"(a));
+    return v;
+}
+int main(void) {
+    if ((save_fl() & 0x2L) == 0) return 1;
+    if (rw_rm(10) != 17) return 2;
+    if (out_qm() != 0x5a) return 3;
+    if (ec_rm() != 42) return 4;
+    if (rw_ec_rm(10) != 15) return 5;
+    if (out_g(33) != 33) return 6;
+    if (out_gg(99) != 33) return 9;
+    if (tie_rm(20) != 31) return 7;
+    if (multi_alt(77) != 77) return 8;
+    return 0;
+}
+"#,
+    );
+    let ir = emit_c_gnu11_llvm_ir(&p, "asm_rm.c", 2, None);
+    assert!(ir.contains("\"=*rm\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*rm,0\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*qm\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*&rm\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*&rm,0\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*imr,r\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*imr,imr\""), "IR:\n{ir}");
+    assert!(ir.contains("\"=*r|m,r|r\""), "IR:\n{ir}");
+    verify_and_compile_ir_o2(&p, "asm_rm", &ir);
+
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let exe = p.0.join("asm_rm.bin");
+    let req = utiny_compiler::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        opt_level: 2,
+        ..Default::default()
+    };
+    let _ = Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("build asm_rm exe");
+    let run = Command::new(&exe).output().expect("run asm_rm exe");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn test_v2_3a4_16_chained_global_designator_nested_union_runtime() {
+    let p = TempProject::new("3a4-16");
+    p.write(
+        "sysctl_desig.c",
+        r#"
+struct ctl_table {
+    const char *procname;
+    int mode;
+};
+struct rcu_head {
+    void *next;
+    void (*func)(struct rcu_head *head);
+};
+struct ctl_table_root;
+struct ctl_table_set;
+struct ctl_table_header {
+    union {
+        struct {
+            struct ctl_table *ctl_table;
+            int ctl_table_size;
+            int used;
+            int count;
+            int nreg;
+        };
+        struct rcu_head rcu;
+    };
+    void *unregistering;
+    struct ctl_table *ctl_table_arg;
+    struct ctl_table_root *root;
+    struct ctl_table_set *set;
+};
+struct ctl_dir {
+    struct ctl_table_header header;
+};
+struct ctl_table_set {
+    struct ctl_dir dir;
+};
+struct ctl_table_root {
+    struct ctl_table_set default_set;
+};
+static struct ctl_table root_table[] = {
+    { .procname = "ok", .mode = 0555 },
+    { },
+};
+static struct ctl_table_root sysctl_table_root = {
+    .default_set.dir.header = {
+        {{
+            .count = 1,
+            .nreg = 1,
+            .ctl_table = root_table,
+        }},
+        .ctl_table_arg = root_table,
+        .root = &sysctl_table_root,
+        .set = &sysctl_table_root.default_set,
+    },
+};
+static struct ctl_table_header direct_anon = {
+    .count = 3,
+    .nreg = 4,
+    .ctl_table = root_table,
+    .root = &sysctl_table_root,
+};
+struct inner_u {
+    union {
+        int x;
+        long y;
+    } u;
+    int *p;
+};
+struct outer_u {
+    struct inner_u a;
+};
+static int g_target = 99;
+static struct outer_u g_chained = {
+    .a.u.x = 123,
+    .a.p = &g_target,
+};
+int main(void) {
+    struct ctl_table_header *h = &sysctl_table_root.default_set.dir.header;
+    if (h->count != 1) return 1;
+    if (h->nreg != 1) return 2;
+    if (h->ctl_table != root_table) return 3;
+    if (h->ctl_table_arg != root_table) return 4;
+    if (h->ctl_table[0].mode != 0555) return 5;
+    if (h->root != &sysctl_table_root) return 6;
+    if (h->set != &sysctl_table_root.default_set) return 7;
+    if (direct_anon.count != 3 || direct_anon.nreg != 4) return 8;
+    if (direct_anon.ctl_table != root_table || direct_anon.root != &sysctl_table_root) return 9;
+    if (g_chained.a.u.x != 123) return 10;
+    if (g_chained.a.p != &g_target || *g_chained.a.p != 99) return 11;
+    return 0;
+}
+"#,
+    );
+    let ir = emit_c_gnu11_llvm_ir(&p, "sysctl_desig.c", 2, None);
+    verify_and_compile_ir_o2(&p, "sysctl_desig", &ir);
+
+    let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
+    let exe = p.0.join("sysctl_desig.bin");
+    let req = utiny_compiler::NativeBuildRequest {
+        emit: utiny_backend::spi::EmitKind::Executable,
+        opt_level: 2,
+        ..Default::default()
+    };
+    let _ = Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("build sysctl_desig exe");
+    let run = Command::new(&exe).output().expect("run sysctl_desig exe");
     assert_eq!(run.status.code(), Some(0));
 }

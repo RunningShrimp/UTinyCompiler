@@ -12,8 +12,8 @@ pub use archive::{
 };
 pub use emit::emit_ssa_module;
 pub use spi::{
-    EmitKind, EmitOpts, EmittedUnit, LlvmSsaEmitter, NativeEmitter, emit_ssa_c_header,
-    emit_ssa_c_header_manifest, validate_sanitizers,
+    DEFAULT_BACKEND, EmitKind, EmitOpts, EmittedUnit, LlvmSsaEmitter, NativeEmitter,
+    emit_ssa_c_header, emit_ssa_c_header_manifest, native_explain_rules, validate_sanitizers,
 };
 pub use toolchain::{
     CompileObjectOpts, HostToolchain, LinkInput, LinkOpts, ProcessToolchainPort, ToolchainCmd,

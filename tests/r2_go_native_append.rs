@@ -40,7 +40,7 @@ fn native_stdout(tag: &str, src: &str) -> String {
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     let exe = p.0.join("app.bin");
     let req = utiny_driver::artifact_io::NativeBuildRequest {
-        emit: utiny_backend::spi::EmitKind::Executable,
+        emit: utiny_backend_llvm::spi::EmitKind::Executable,
         cache_dir: Some(p.0.join("cache")),
         ..utiny_driver::artifact_io::NativeBuildRequest::default()
     };

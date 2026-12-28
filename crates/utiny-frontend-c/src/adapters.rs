@@ -23,7 +23,7 @@ use utiny_frontend_spi::profiles::{C11_NATIVE_V5_PROFILE, C23_V4_PROFILE, LANG_C
 use utiny_frontend_spi::spi::{
     CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendGraphEdge,
     FrontendGraphNode, FrontendMetadata, FrontendSsaUnitOutput, LanguageFrontend,
-    SsaUnitCompileContext, SsaUnitCompiler, UnitCacheInput, UnitGranularity, UnitInlinedDiscovery,
+    SsaUnitCompileContext, SsaUnitCompiler, UnitCacheInput, UnitInlinedDiscovery,
     WorkspaceDiscoverer,
 };
 use utiny_ir::ssa::{Linkage, SsaModule, Verified, link_ssa_modules};
@@ -400,14 +400,6 @@ impl FrontendMetadata for CFrontend {
     fn compilation_mode(&self) -> CompilationMode {
         CompilationMode::ModularSsaV3
     }
-
-    fn unit_granularity(&self) -> UnitGranularity {
-        UnitGranularity::PerFile
-    }
-
-    fn supports_modular_workspace(&self, _ws: &WorkspaceSnapshot) -> bool {
-        true
-    }
 }
 
 impl WorkspaceDiscoverer for CFrontend {
@@ -507,6 +499,10 @@ impl WorkspaceDiscoverer for CFrontend {
 }
 
 impl SsaUnitCompiler for CFrontend {
+    fn per_file_units(&self) -> bool {
+        true
+    }
+
     fn prepare_ssa_unit_key(
         &self,
         ws: &WorkspaceSnapshot,

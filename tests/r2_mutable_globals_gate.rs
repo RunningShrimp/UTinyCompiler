@@ -172,7 +172,7 @@ fn c_mutable_static_local_is_accepted_and_persists() {
     assert_eq!(
         exec.values,
         vec![native_oracle::ScalarVal::Int {
-            width: utiny_ir::v2::types::IntWidth::I32,
+            width: native_oracle::IntWidth::I32,
             signed: true,
             bits: 3,
         }],

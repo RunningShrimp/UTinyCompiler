@@ -206,16 +206,11 @@ fn test_layout_04_facade_paths_used_by_consumers_stay_resolvable() {
     let _ = PhantomData::<(
         Box<dyn utiny_compiler::utiny_frontends::spi::LanguageFrontend>,
         utiny_frontends::spi::CompilationMode,
-        utiny_frontends::spi::FrontendProgram,
-        utiny_frontends::spi::ProjectCompileContext<'static>,
-        utiny_frontends::spi::UnitCompileContext<'static>,
-        utiny_frontends::spi::UnitGranularity,
+        utiny_frontends::spi::SsaUnitCompileContext<'static>,
+        Box<dyn utiny_frontends::spi::SsaUnitCompiler>,
+        Box<dyn utiny_frontends::spi::UpstreamBridge>,
         utiny_compiler::utiny_frontends::facts::AnalysisFacts,
         utiny_compiler::utiny_frontends::facts::ReferenceTarget,
-        utiny_frontends::TokenSpans,
-        utiny_frontends::CachedBodyV2,
-        Box<dyn utiny_frontends::BodyCacheV2>,
-        Box<dyn utiny_frontends::LexCache>,
     )>;
     // Functions and modules reached through the same paths.
     let _ = (

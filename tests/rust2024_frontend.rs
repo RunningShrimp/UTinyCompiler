@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use utiny_backend::spi::EmitKind;
+use utiny_backend_llvm::spi::EmitKind;
 use utiny_base::workspace_model::{Manifest, TARGET_NATIVE};
 use utiny_compiler::{ProjectInput, Session};
 use utiny_driver::artifact_io::NativeBuildRequest;

@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
 use utiny_compiler::{ProjectInput, Session};
@@ -69,7 +68,7 @@ fn go_native_build_run(p: &TempProject) -> NativeRun {
     let input = ProjectInput::from_go_mod_root(p.0.clone()).expect("discover go.mod");
     let exe = p.0.join("app.bin");
     let req = utiny_driver::artifact_io::NativeBuildRequest {
-        emit: utiny_backend::spi::EmitKind::Executable,
+        emit: utiny_backend_llvm::spi::EmitKind::Executable,
         cache_dir: Some(p.0.join("cache")),
         ..utiny_driver::artifact_io::NativeBuildRequest::default()
     };
@@ -880,7 +879,7 @@ fn probe_exit(x: i32) {
     );
     let exe = p.0.join("rc_test.bin");
     let req = utiny_driver::artifact_io::NativeBuildRequest {
-        emit: utiny_backend::spi::EmitKind::Executable,
+        emit: utiny_backend_llvm::spi::EmitKind::Executable,
         cache_dir: Some(p.0.join(".cache")),
         ..utiny_driver::artifact_io::NativeBuildRequest::default()
     };
@@ -894,137 +893,6 @@ fn probe_exit(x: i32) {
         run.status.code(),
         Some(0),
         "Rc lifecycle must run cleanly (21+2=23 -> 230+1=231 % 64 = 39)"
-    );
-}
-
-// M3-C-07: RefCell runtime semantics via hand-built IR (borrow/mutate/release
-// lifecycle + shared-after-mutable borrow conflict trap). The rust2024 frontend
-// currently dedups generic `borrow`/`borrow_mut` instantiations per single use,
-// so repeated generic calls are a tracked frontend boundary, not a native one.
-#[test]
-fn test_native_m3c_07_refcell_lifecycle_and_conflict_trap() {
-    use utiny_base::diagnostic::SourceSpan;
-    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_base::workspace_model::TARGET_NATIVE;
-    use utiny_ir::v2::{
-        BlockIrV2, FunctionIrV2, InstructionV2, ProgramIrV2, TerminatorV2, TypeId, TypeKind,
-        TypeTable, verify_ir_v2,
-    };
-
-    let span = SourceSpan {
-        file: "rc.mlang".to_owned(),
-        start: 0,
-        end: 1,
-    };
-    let i32_ty = TypeId(6);
-    let mut table = TypeTable::new_v2();
-    let cell_i32 = table.intern(TypeKind::RefCell { elem: i32_ty });
-    let ptr_i32 = table.intern(TypeKind::Pointer {
-        target: i32_ty,
-        qualifiers: Default::default(),
-        allow_arithmetic: true,
-    });
-
-    let main_fn = FunctionIrV2 {
-        name: "main".to_owned(),
-        params: vec![],
-        results: vec![i32_ty],
-        entry: 0,
-        blocks: vec![BlockIrV2 {
-            instructions: vec![
-                InstructionV2::Local(0, cell_i32),
-                // c = RefCell::new(40); store into local 0
-                InstructionV2::ConstInt {
-                    ty: i32_ty,
-                    bits: 40,
-                },
-                InstructionV2::RefCellNewAt {
-                    cell_ty: cell_i32,
-                    source: span.clone(),
-                },
-                InstructionV2::StoreLocal(0),
-                // borrow_mut: *c = 42 (valid exclusive borrow)
-                InstructionV2::LoadLocal(0),
-                InstructionV2::RefCellBorrowAt {
-                    cell_ty: cell_i32,
-                    ptr_ty: ptr_i32,
-                    mutable: true,
-                    source: span.clone(),
-                },
-                InstructionV2::ConstInt {
-                    ty: i32_ty,
-                    bits: 42,
-                },
-                InstructionV2::StorePtrAt {
-                    ptr_ty: ptr_i32,
-                    volatile: false,
-                    atomic: false,
-                    source: span.clone(),
-                },
-                // release mutable borrow
-                InstructionV2::LoadLocal(0),
-                InstructionV2::RefCellReleaseAt {
-                    cell_ty: cell_i32,
-                    mutable: true,
-                    source: span.clone(),
-                },
-                // borrow_mut again, then shared borrow while exclusive -> trap
-                InstructionV2::LoadLocal(0),
-                InstructionV2::RefCellBorrowAt {
-                    cell_ty: cell_i32,
-                    ptr_ty: ptr_i32,
-                    mutable: true,
-                    source: span.clone(),
-                },
-                InstructionV2::Drop,
-                InstructionV2::LoadLocal(0),
-                InstructionV2::RefCellBorrowAt {
-                    cell_ty: cell_i32,
-                    ptr_ty: ptr_i32,
-                    mutable: false,
-                    source: span.clone(),
-                },
-                InstructionV2::Drop,
-                InstructionV2::ConstInt {
-                    ty: i32_ty,
-                    bits: 7,
-                },
-            ],
-            terminator: TerminatorV2::Return { count: 1 },
-        }],
-    };
-
-    let prog = ProgramIrV2 {
-        target: TARGET_NATIVE.to_owned(),
-        snapshot_id: "sha256:refcell".to_owned(),
-        data_model_version: DATA_MODEL_VERSION.to_owned(),
-        type_rules_version: TYPE_RULES_VERSION.to_owned(),
-        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
-        type_table_digest: table.digest(),
-        aggregate_layout_digest: table.aggregate_layout_digest(),
-        type_table: table,
-        functions: vec![main_fn],
-        itables: vec![],
-        extern_imports: Vec::new(),
-        exports: Default::default(),
-    };
-    let verified = verify_ir_v2(prog, "c11/0.3").expect("valid refcell program");
-    let vm_err = native_oracle::run_verified_ir_native(&verified, None, &[], true)
-        .expect_err("VM must trap on RefCell shared-after-mutable borrow");
-    assert_eq!(vm_err.category, "runtime_fault");
-
-    let p = TempProject::new("refcell-ir");
-    let opts = NativeBuildOptions {
-        cache_dir: p.0.join("cache"),
-        ..NativeBuildOptions::default()
-    };
-    let exe = p.0.join("app.bin");
-    build_native_executable(&verified, &exe, &opts).expect("native build");
-    let out = Command::new(&exe).output().expect("run native exe");
-    assert_ne!(
-        out.status.code(),
-        Some(0),
-        "native RefCell borrow conflict must trap non-zero"
     );
 }
 
@@ -1064,7 +932,7 @@ int main() {
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     let exe = p.0.join("cpp_exc.bin");
     let req = utiny_driver::artifact_io::NativeBuildRequest {
-        emit: utiny_backend::spi::EmitKind::Executable,
+        emit: utiny_backend_llvm::spi::EmitKind::Executable,
         cache_dir: Some(p.0.join(".cache")),
         ..utiny_driver::artifact_io::NativeBuildRequest::default()
     };

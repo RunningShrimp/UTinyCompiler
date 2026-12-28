@@ -193,7 +193,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
                 .unwrap()
                 .values,
             vec![native_oracle::ScalarVal::Int {
-                width: utiny_ir::v2::types::IntWidth::I32,
+                width: native_oracle::IntWidth::I32,
                 signed: true,
                 bits: 42
             }]
@@ -214,7 +214,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
                 &inp,
                 &out_bin,
                 &utiny_driver::artifact_io::NativeBuildRequest {
-                    emit: utiny_backend::spi::EmitKind::Executable,
+                    emit: utiny_backend_llvm::spi::EmitKind::Executable,
                     cache_dir: Some(p.0.join(".cache")),
                     ..utiny_driver::artifact_io::NativeBuildRequest::default()
                 },
@@ -301,7 +301,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
                 .unwrap()
                 .values,
             vec![native_oracle::ScalarVal::Int {
-                width: utiny_ir::v2::types::IntWidth::I32,
+                width: native_oracle::IntWidth::I32,
                 signed: true,
                 bits: 42
             }]
@@ -327,7 +327,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
                 &inp,
                 &out_bin,
                 &utiny_driver::artifact_io::NativeBuildRequest {
-                    emit: utiny_backend::spi::EmitKind::Executable,
+                    emit: utiny_backend_llvm::spi::EmitKind::Executable,
                     cache_dir: Some(p.0.join(".cache")),
                     ..utiny_driver::artifact_io::NativeBuildRequest::default()
                 },

@@ -6,8 +6,6 @@ use std::time::Instant;
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
 
-use utiny_backend::codegen::emit_program;
-use utiny_backend::spi::CodegenOptions;
 use utiny_compiler::{CacheMode, CheckOutcome, CompiledProgram, Manifest, ProjectInput, Session};
 
 #[test]
@@ -40,20 +38,6 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                     index > 0,
                     "{profile} edit {index}"
                 );
-            } else {
-                assert_eq!(full.reuse.hits, 0);
-                assert!(!full.reuse.files.is_empty());
-                assert!(
-                    full.reuse
-                        .files
-                        .iter()
-                        .all(|file| file.reason == "forced_full")
-                );
-                assert_eq!(
-                    incremental.reuse.hits > 0,
-                    index > 0,
-                    "{profile} edit {index}"
-                );
             }
             // Filter to error severity so warnings do not mask errors.
             let code = incremental
@@ -72,10 +56,6 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                     assert!(error.is_none(), "{profile} edit {index}");
                     assert_eq!(ib.snapshot_id, fb.snapshot_id);
                     let (inc_ll, full_ll) = match (&ib.program, &fb.program) {
-                        (CompiledProgram::V2(inc_ir), CompiledProgram::V2(full_ir)) => (
-                            emit_program(inc_ir, &CodegenOptions::default()).unwrap(),
-                            emit_program(full_ir, &CodegenOptions::default()).unwrap(),
-                        ),
                         (
                             CompiledProgram::V3 { module: inc_m, .. },
                             CompiledProgram::V3 { module: full_m, .. },
@@ -123,7 +103,7 @@ fn test_inc_01_file_reuse_matches_full_across_edits_for_both_languages() {
                                 exec.values,
                                 vec![native_oracle::ScalarVal::Int {
                                     signed: true,
-                                    width: utiny_ir::v2::types::IntWidth::I32,
+                                    width: native_oracle::IntWidth::I32,
                                     bits: value as i64 as u64,
                                 }]
                             );
@@ -464,12 +444,13 @@ fn test_inc_05_warm_incremental_is_measurable_against_warm_full() {
             let baseline = full.check(&input);
             full_ns += start.elapsed().as_nanos();
             assert_eq!(warm.ok, baseline.ok, "{profile} iteration {iteration}");
-            let has_hit = if profile.starts_with("c11") {
-                warm.reuse.modules.hits > 0
-            } else {
-                warm.reuse.hits > 0
-            };
-            assert!(has_hit, "{profile} iteration {iteration}: {:?}", warm.reuse);
+            if profile.starts_with("c11") {
+                assert!(
+                    warm.reuse.modules.hits > 0,
+                    "{profile} iteration {iteration}: {:?}",
+                    warm.reuse
+                );
+            }
         }
         eprintln!(
             "{profile}: warm_incremental_avg_ns={} warm_full_avg_ns={}",

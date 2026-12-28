@@ -1,13 +1,10 @@
 //! P3.2d: mixed Go + C modular workspaces.
 //!
-//! The go1/0.3 frontend previously only offered a whole-project pipeline, so
-//! a Go module could not join a mixed workspace (the mixed engine rejects
-//! any profile whose frontend is not ModularV2 with E-ABI-MIXED-UNSUPPORTED,
-//! ABI-BOUND-16). This test pins the ModularV2 unit path: a self-contained
-//! Go package compiles into a utiny.abi.v1 module whose exported (capitalized)
-//! top-level funcs become public exports (plain symbol names per SPEC-ABI-001
-//! 11.2), package-private (lowercase) funcs stay off the C ABI, and a C main
-//! drives the Go module through the native linker.
+//! The go1/0.3 frontend compiles via NativeBridge: a self-contained Go package
+//! builds into a utiny.abi.v1 module whose exported (capitalized) top-level
+//! funcs become public exports (plain symbol names per SPEC-ABI-001 11.2),
+//! package-private (lowercase) funcs stay off the C ABI, and a C main drives
+//! the Go module through the native linker.
 
 use std::fs;
 use std::path::PathBuf;
@@ -15,7 +12,7 @@ use std::process::Command;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::spi::EmitKind;
+use utiny_backend_llvm::spi::EmitKind;
 use utiny_compiler::ProjectInput;
 use utiny_driver::Session;
 use utiny_driver::artifact_io::NativeBuildRequest;
@@ -147,7 +144,7 @@ fn test_abi_mixed_go_01_builds_and_runs_c_main_with_go_module() {
     let out = Session::new().check(&input);
     assert!(
         out.ok,
-        "go module must compile as a ModularV2 unit; diagnostics: {:?}",
+        "go module must compile as a NativeBridge unit; diagnostics: {:?}",
         out.diagnostics
             .iter()
             .map(|d| format!("{} {}", d.code, d.message))

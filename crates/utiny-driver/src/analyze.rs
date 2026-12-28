@@ -8,9 +8,8 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::workspace_model::WorkspaceSnapshot;
 use utiny_base::workspace_model::validate_target;
 use utiny_frontends::registry::FrontendRegistry;
-use utiny_frontends::spi::{CompilationMode, FrontendProgram, ProjectCompileContext};
+use utiny_frontends::spi::CompilationMode;
 use utiny_ir::ssa::{SsaModule, Verified};
-use utiny_ir::v2::{ProgramIrV2, VerifiedModuleIrV2, link_modules_v2_bag};
 
 use crate::cache::CacheAccess;
 use crate::diagnostics;
@@ -38,11 +37,9 @@ pub(crate) fn analyze_workspace_bag(
     profile: &str,
     target: &str,
     ws: &WorkspaceSnapshot,
-    require_entry: bool,
     cache: &mut CacheAccess<'_>,
     limits: DiagnosticLimits,
     deny_warnings: bool,
-    native_extern: bool,
     ssa_cfg: &SsaBuildConfig,
 ) -> AnalysisOutcome {
     let sources = workspace_utf8_map(ws);
@@ -54,10 +51,9 @@ pub(crate) fn analyze_workspace_bag(
         bag.push_boxed(err);
         let finalized = bag.finalize_with_options(&sources, deny_warnings);
         return AnalysisOutcome {
-            program: AnalyzedProgram::V2(None),
+            program: AnalyzedProgram::V3(Vec::new()),
             finalized,
             sources,
-            modules: Vec::new(),
             ssa_modules: Vec::new(),
             abi_surfaces: Vec::new(),
         };
@@ -77,89 +73,25 @@ pub(crate) fn analyze_workspace_bag(
         bag.push_boxed(err);
         let finalized = bag.finalize_with_options(&sources, deny_warnings);
         return AnalysisOutcome {
-            program: AnalyzedProgram::V2(None),
+            program: AnalyzedProgram::V3(Vec::new()),
             finalized,
             sources,
-            modules: Vec::new(),
             ssa_modules: Vec::new(),
             abi_surfaces: Vec::new(),
         };
     };
 
-    let mut mode = frontend.compilation_mode();
-    if mode == CompilationMode::ModularV2
-        && !parallel::is_mixed_workspace(ws, profile)
-        && !frontend.supports_modular_workspace(ws)
-    {
-        mode = CompilationMode::WholeProjectV2;
-    }
-
-    let (program, mut bag, modules, ssa_modules, abi_surfaces): (
+    let (program, mut bag, ssa_modules, abi_surfaces): (
         AnalyzedProgram,
         DiagnosticBag,
-        Vec<VerifiedModuleIrV2>,
         Vec<SsaModule<Verified>>,
         Vec<utiny_frontends::spi::BridgeAbiSurface>,
-    ) = match mode {
-        CompilationMode::WholeProjectV2 => {
-            let Some(project_compiler) = frontend.as_project_compiler() else {
-                let mut bag = DiagnosticBag::new(limits);
-                bag.push_boxed(Diagnostic::project_config(
-                    "E-SPI-MODE",
-                    format!(
-                        "frontend `{profile}` does not implement WholeProjectV2 project compilation"
-                    ),
-                    "implement `ProjectCompiler` and return `Some(self)` from `as_project_compiler()`",
-                ));
-                let finalized = bag.finalize_with_options(&sources, deny_warnings);
-                return AnalysisOutcome {
-                    program: AnalyzedProgram::V2(None),
-                    finalized,
-                    sources,
-                    modules: Vec::new(),
-                    ssa_modules: Vec::new(),
-                    abi_surfaces: Vec::new(),
-                };
-            };
-            let jobs = cache.jobs;
-            let out = cache.with_bodies_v2(&ws.snapshot, |lex, bodies| {
-                let mut ctx = ProjectCompileContext {
-                    workspace: ws,
-                    target,
-                    snapshot_id: &ws.snapshot.id,
-                    require_entry,
-                    collect_facts: false,
-                    jobs,
-                    limits,
-                    lex_cache: Some(lex),
-                    body_cache_v2: Some(bodies),
-                };
-                let out = project_compiler.compile_project(&mut ctx);
-                if out.diagnostics.has_errors() {
-                    Err(Box::new(out))
-                } else {
-                    Ok(out)
-                }
-            });
-            let out = match out {
-                Ok(o) => o,
-                Err(o) => *o,
-            };
-            if !out.package_interfaces.is_empty() {
-                parallel::record_package_interfaces(profile, &out.package_interfaces, cache);
-            }
-            let prog = match out.program {
-                FrontendProgram::V2(p) => AnalyzedProgram::V2(Some(p)),
-                _ => AnalyzedProgram::V2(None),
-            };
-            (prog, out.diagnostics, Vec::new(), Vec::new(), Vec::new())
-        }
+    ) = match frontend.compilation_mode() {
         CompilationMode::ModularSsaV3 => {
             let jobs = cache.jobs;
-            let mixed = parallel::is_mixed_workspace(ws, profile);
-            if mixed {
+            if parallel::is_mixed_workspace(ws, profile) {
                 let outcome = parallel::compile_mixed_modular_parallel(
-                    registry, ws, profile, target, ssa_cfg, cache, jobs, limits, false,
+                    registry, ws, profile, ssa_cfg, cache, jobs, limits,
                 );
                 let mut bag = outcome.diagnostics;
                 let surfaces: Vec<_> = outcome
@@ -167,7 +99,7 @@ pub(crate) fn analyze_workspace_bag(
                     .iter()
                     .map(|b| b.abi_surface.clone())
                     .collect();
-                if !outcome.bridge_outputs.is_empty() && outcome.v2_modules.is_empty() {
+                if !outcome.bridge_outputs.is_empty() {
                     if !bag.has_errors() {
                         check_bridge_abi_contract(&outcome.ssa_modules, &surfaces, &mut bag);
                         if ws.stdlib && !outcome.ssa_modules.is_empty() {
@@ -178,41 +110,17 @@ pub(crate) fn analyze_workspace_bag(
                         ssa: outcome.ssa_modules.clone(),
                         bridges: outcome.bridge_outputs,
                     };
-                    (prog, bag, Vec::new(), outcome.ssa_modules, surfaces)
+                    (prog, bag, outcome.ssa_modules, surfaces)
                 } else {
-                    let linked_v2 = link_v2_modules_if_ready(
-                        registry,
-                        ws,
-                        frontend.as_ref(),
-                        profile,
-                        target,
-                        &outcome.v2_modules,
-                        &outcome.ssa_modules,
-                        true,
-                        true,
-                        require_entry,
-                        limits,
-                        &mut bag,
-                    );
-                    if !bag.has_errors() {
-                        check_mixed_v2_v3_signatures(
-                            &outcome.v2_modules,
-                            &outcome.ssa_modules,
-                            &mut bag,
-                        );
-                        if ws.stdlib {
-                            check_c_stdlib_decl_signatures(&outcome.ssa_modules, &mut bag);
-                        }
+                    if !bag.has_errors() && ws.stdlib {
+                        check_c_stdlib_decl_signatures(&outcome.ssa_modules, &mut bag);
                     }
-                    let prog = if linked_v2.is_none() && !outcome.ssa_modules.is_empty() {
-                        AnalyzedProgram::V3(outcome.ssa_modules.clone())
-                    } else {
-                        AnalyzedProgram::Mixed {
-                            v2: linked_v2,
-                            v3: outcome.ssa_modules.clone(),
-                        }
-                    };
-                    (prog, bag, outcome.v2_modules, outcome.ssa_modules, surfaces)
+                    (
+                        AnalyzedProgram::V3(outcome.ssa_modules.clone()),
+                        bag,
+                        outcome.ssa_modules,
+                        surfaces,
+                    )
                 }
             } else {
                 if frontend.as_ssa_unit_compiler().is_none() {
@@ -229,7 +137,6 @@ pub(crate) fn analyze_workspace_bag(
                         program: AnalyzedProgram::V3(Vec::new()),
                         finalized,
                         sources,
-                        modules: Vec::new(),
                         ssa_modules: Vec::new(),
                         abi_surfaces: Vec::new(),
                     };
@@ -250,7 +157,6 @@ pub(crate) fn analyze_workspace_bag(
                 (
                     AnalyzedProgram::V3(outcome.modules.clone()),
                     outcome.diagnostics,
-                    Vec::new(),
                     outcome.modules,
                     Vec::new(),
                 )
@@ -260,37 +166,13 @@ pub(crate) fn analyze_workspace_bag(
             let jobs = cache.jobs;
             let (ssa_mods, bridge_outputs, mut bag) = if parallel::is_mixed_workspace(ws, profile) {
                 let outcome = parallel::compile_mixed_modular_parallel(
-                    registry, ws, profile, target, ssa_cfg, cache, jobs, limits, false,
+                    registry, ws, profile, ssa_cfg, cache, jobs, limits,
                 );
                 (
                     outcome.ssa_modules,
                     outcome.bridge_outputs,
                     outcome.diagnostics,
                 )
-            } else if profile == utiny_frontends::profiles::GO1_PROFILE {
-                let mut missed_files = Vec::new();
-                for file in &ws.snapshot.files {
-                    if utiny_frontends::LexCache::load(cache, file).is_none() {
-                        missed_files.push(file);
-                    }
-                }
-                let result = parallel::compile_native_bridge_group(
-                    frontend.as_ref(),
-                    ws,
-                    profile,
-                    ssa_cfg,
-                    false,
-                    limits,
-                );
-                if !result.2.has_errors() {
-                    for file in missed_files {
-                        if let Ok(src) = std::str::from_utf8(&file.bytes) {
-                            let spans = scan_go_lex_spans(src);
-                            utiny_frontends::LexCache::store(cache, file, spans);
-                        }
-                    }
-                }
-                result
             } else {
                 parallel::compile_native_bridge_group(
                     frontend.as_ref(),
@@ -315,77 +197,7 @@ pub(crate) fn analyze_workspace_bag(
                 ssa: ssa_mods.clone(),
                 bridges: bridge_outputs,
             };
-            (prog, bag, Vec::new(), ssa_mods, surfaces)
-        }
-        CompilationMode::ModularV2 => {
-            let jobs = cache.jobs;
-            let mixed = parallel::is_mixed_workspace(ws, profile);
-            let (v2_modules, ssa_modules, mut bag) = if mixed {
-                let outcome = parallel::compile_mixed_modular_parallel(
-                    registry, ws, profile, target, ssa_cfg, cache, jobs, limits, false,
-                );
-                (outcome.v2_modules, outcome.ssa_modules, outcome.diagnostics)
-            } else {
-                let Some(unit_compiler) = frontend.as_unit_compiler() else {
-                    let mut bag = DiagnosticBag::new(limits);
-                    bag.push_boxed(Diagnostic::project_config(
-                        "E-SPI-MODE",
-                        format!(
-                            "frontend `{profile}` declares ModularV2 but does not implement UnitCompiler"
-                        ),
-                        "implement `UnitCompiler` and return `Some(self)` from `as_unit_compiler()`",
-                    ));
-                    let finalized = bag.finalize_with_options(&sources, deny_warnings);
-                    return AnalysisOutcome {
-                        program: AnalyzedProgram::V2(None),
-                        finalized,
-                        sources,
-                        modules: Vec::new(),
-                        ssa_modules: Vec::new(),
-                        abi_surfaces: Vec::new(),
-                    };
-                };
-                let outcome = parallel::compile_modular_v2_parallel(
-                    frontend.as_ref(),
-                    unit_compiler,
-                    ws,
-                    &ws.snapshot,
-                    profile,
-                    target,
-                    cache,
-                    jobs,
-                    limits,
-                    false,
-                );
-                (outcome.modules, Vec::new(), outcome.diagnostics)
-            };
-            let is_mixed_v2v3 = !ssa_modules.is_empty();
-            let linked_prog = link_v2_modules_if_ready(
-                registry,
-                ws,
-                frontend.as_ref(),
-                profile,
-                target,
-                &v2_modules,
-                &ssa_modules,
-                mixed,
-                native_extern || is_mixed_v2v3,
-                require_entry,
-                limits,
-                &mut bag,
-            );
-            if is_mixed_v2v3 && !bag.has_errors() {
-                check_mixed_v2_v3_signatures(&v2_modules, &ssa_modules, &mut bag);
-            }
-            let prog = if is_mixed_v2v3 {
-                AnalyzedProgram::Mixed {
-                    v2: linked_prog,
-                    v3: ssa_modules.clone(),
-                }
-            } else {
-                AnalyzedProgram::V2(linked_prog)
-            };
-            (prog, bag, v2_modules, ssa_modules, Vec::new())
+            (prog, bag, ssa_mods, surfaces)
         }
     };
 
@@ -405,216 +217,8 @@ pub(crate) fn analyze_workspace_bag(
         program,
         finalized,
         sources,
-        modules,
         ssa_modules,
         abi_surfaces,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn link_v2_modules_if_ready(
-    registry: &FrontendRegistry,
-    ws: &WorkspaceSnapshot,
-    frontend: &dyn utiny_frontends::spi::LanguageFrontend,
-    profile: &str,
-    target: &str,
-    v2_modules: &[VerifiedModuleIrV2],
-    ssa_modules: &[SsaModule<Verified>],
-    mixed: bool,
-    native_extern: bool,
-    require_entry: bool,
-    limits: DiagnosticLimits,
-    bag: &mut DiagnosticBag,
-) -> Option<ProgramIrV2> {
-    if bag.has_errors() || v2_modules.is_empty() {
-        return None;
-    }
-    let entry_sym = frontend.entry_symbol();
-    let stdlib_libs = if mixed {
-        parallel::mixed_stdlib_archives(registry, ws, profile)
-    } else {
-        frontend.stdlib_archives(ws)
-    };
-    let has_entry = v2_modules
-        .iter()
-        .any(|m| m.module().exports.iter().any(|e| e.symbol == entry_sym));
-    let v3_has_entry = ssa_modules.iter().any(|m| {
-        m.functions()
-            .iter()
-            .any(|(_, f)| !f.is_declaration && f.name == entry_sym)
-    });
-    let effective_entry = if has_entry {
-        entry_sym
-    } else if v3_has_entry {
-        v2_modules.iter().find_map(|m| {
-            m.module()
-                .exports
-                .iter()
-                .find(|e| e.is_public)
-                .map(|e| e.symbol.as_str())
-        })?
-    } else {
-        entry_sym
-    };
-    if !(require_entry || has_entry) {
-        return None;
-    }
-    let link_result = if native_extern || !require_entry {
-        utiny_ir::v2::link_modules_v2_bag_extern(
-            profile,
-            target,
-            &ws.snapshot.id,
-            effective_entry,
-            v2_modules,
-            &stdlib_libs,
-            limits,
-            true,
-        )
-    } else {
-        link_modules_v2_bag(
-            profile,
-            target,
-            &ws.snapshot.id,
-            effective_entry,
-            v2_modules,
-            &stdlib_libs,
-            limits,
-        )
-    };
-    match link_result {
-        Ok(verified) => require_entry.then(|| verified.program().clone()),
-        Err(link_bag) => {
-            bag.merge(link_bag);
-            None
-        }
-    }
-}
-
-fn check_mixed_v2_v3_signatures(
-    v2_modules: &[VerifiedModuleIrV2],
-    ssa_modules: &[SsaModule<Verified>],
-    bag: &mut DiagnosticBag,
-) {
-    use utiny_base::diagnostic::{RelatedSpan, SourceSpan};
-
-    struct V2Export<'a> {
-        module_id: &'a str,
-        profile: &'a str,
-        param_count: usize,
-        source: Option<&'a SourceSpan>,
-    }
-
-    let mut v2_exports: BTreeMap<&str, V2Export<'_>> = BTreeMap::new();
-    for vm in v2_modules {
-        let m = vm.module();
-        for exp in &m.exports {
-            if exp.is_public && !exp.is_hidden {
-                v2_exports.insert(
-                    exp.symbol.as_str(),
-                    V2Export {
-                        module_id: m.module_id.as_str(),
-                        profile: m.language_profile.as_str(),
-                        param_count: exp.params.len(),
-                        source: exp.source.as_ref(),
-                    },
-                );
-            }
-        }
-    }
-
-    for sm in ssa_modules {
-        let data = sm.data();
-        for (_, func) in data.functions.iter() {
-            if !func.is_declaration {
-                continue;
-            }
-            if let Some(exp) = v2_exports.get(func.name.as_str()) {
-                if func.params.len() != exp.param_count {
-                    let primary = func.span.clone().unwrap_or_else(|| SourceSpan {
-                        file: data
-                            .source_file
-                            .clone()
-                            .unwrap_or_else(|| data.module_id.clone()),
-                        start: 0,
-                        end: 0,
-                    });
-                    let mut diag = Diagnostic::user_source_with_span(
-                        "E-ABI-SIGNATURE-MISMATCH",
-                        "link",
-                        format!(
-                            "signature mismatch for external symbol {:?}: module {:?} imports {} parameter(s) but module {:?} ({}) defines {} parameter(s) (ABI-BOUND-01)",
-                            func.name,
-                            data.module_id,
-                            func.params.len(),
-                            exp.module_id,
-                            exp.profile,
-                            exp.param_count,
-                        ),
-                        primary,
-                        "declare the shared ABI symbol with matching parameter count and types on both sides (SPEC-ABI-001 7.2)",
-                    );
-                    if let Some(src) = exp.source {
-                        diag.related.push(RelatedSpan::new(
-                            src.file.clone(),
-                            src.start,
-                            src.end,
-                            format!("definition of {:?} exported here", func.name),
-                        ));
-                    }
-                    bag.push_boxed(diag);
-                }
-            }
-        }
-    }
-
-    let mut v3_defs: BTreeMap<&str, (&str, usize, Option<&SourceSpan>)> = BTreeMap::new();
-    for sm in ssa_modules {
-        let data = sm.data();
-        for (_, func) in data.functions.iter() {
-            if !func.is_declaration {
-                v3_defs.insert(
-                    func.name.as_str(),
-                    (
-                        data.module_id.as_str(),
-                        func.params.len(),
-                        func.span.as_ref(),
-                    ),
-                );
-            }
-        }
-    }
-    for vm in v2_modules {
-        let m = vm.module();
-        for imp in &m.imports {
-            if let Some(&(def_mod, def_params, def_span)) = v3_defs.get(imp.symbol.as_str()) {
-                if imp.params.len() != def_params {
-                    let mut diag = Diagnostic::user_source_with_span(
-                        "E-ABI-SIGNATURE-MISMATCH",
-                        "link",
-                        format!(
-                            "signature mismatch for external symbol {:?}: module {:?} ({}) imports {} parameter(s) but module {:?} defines {} parameter(s) (ABI-BOUND-01)",
-                            imp.symbol,
-                            m.module_id,
-                            m.language_profile,
-                            imp.params.len(),
-                            def_mod,
-                            def_params,
-                        ),
-                        imp.source.clone(),
-                        "declare the shared ABI symbol with matching parameter count and types on both sides (SPEC-ABI-001 7.2)",
-                    );
-                    if let Some(src) = def_span {
-                        diag.related.push(RelatedSpan::new(
-                            src.file.clone(),
-                            src.start,
-                            src.end,
-                            format!("definition of {:?} exported here", imp.symbol),
-                        ));
-                    }
-                    bag.push_boxed(diag);
-                }
-            }
-        }
     }
 }
 
@@ -1129,32 +733,4 @@ fn check_bridge_abi_contract(
             }
         }
     }
-}
-
-fn scan_go_lex_spans(src: &str) -> utiny_frontends::TokenSpans {
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    let mut spans = Vec::new();
-    while i < bytes.len() {
-        let ch = src[i..].chars().next().expect("valid utf8 boundary");
-        if ch.is_whitespace() {
-            i += ch.len_utf8();
-            continue;
-        }
-        let start = i;
-        if ch.is_alphanumeric() || ch == '_' {
-            while i < bytes.len() {
-                let c = src[i..].chars().next().expect("valid utf8 boundary");
-                if c.is_alphanumeric() || c == '_' {
-                    i += c.len_utf8();
-                } else {
-                    break;
-                }
-            }
-        } else {
-            i += ch.len_utf8();
-        }
-        spans.push((start, i));
-    }
-    spans
 }

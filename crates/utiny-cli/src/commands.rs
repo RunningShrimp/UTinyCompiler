@@ -5,8 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use utiny_backend::pipeline::DEFAULT_BACKEND;
-use utiny_backend::spi::{EmitKind, validate_sanitizers};
+use utiny_backend_llvm::{DEFAULT_BACKEND, EmitKind, validate_sanitizers};
 use utiny_driver::artifact_io::{
     self, CommandError, DiagnosticReport, NativeArtifactIdentity, NativeBuildRequest,
 };

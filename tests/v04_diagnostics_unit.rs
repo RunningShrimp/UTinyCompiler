@@ -630,7 +630,6 @@ fn test_fb_suggest_01_concise_suggestions_and_idempotency() {
 #[test]
 fn test_v2_diag_unique_01_zero_duplicate_explain_ids_and_nonempty_examples() {
     use std::collections::BTreeSet;
-    use utiny_backend::registry::BackendRegistry;
     use utiny_driver::diagnostics::core_explain_rules_raw;
     use utiny_frontends::registry::FrontendRegistry;
 
@@ -656,16 +655,12 @@ fn test_v2_diag_unique_01_zero_duplicate_explain_ids_and_nonempty_examples() {
         }
     }
 
-    let backends = BackendRegistry::builtin();
-    for backend_id in backends.backends() {
-        let be = backends.get(backend_id).expect("registered backend");
-        let source = format!("backend:{backend_id}");
-        for rule in be.explain_rules() {
-            seen.entry(rule.explain_id.clone())
-                .or_default()
-                .push(source.clone());
-            all_rules.push((source.clone(), rule));
-        }
+    for rule in utiny_backend_llvm::native_explain_rules() {
+        let source = "backend:llvm-ir".to_owned();
+        seen.entry(rule.explain_id.clone())
+            .or_default()
+            .push(source.clone());
+        all_rules.push((source, rule));
     }
 
     let duplicates: Vec<String> = seen

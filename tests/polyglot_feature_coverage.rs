@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
 
+use utiny_compiler::ProjectInput;
 use utiny_compiler::driver::{CacheMode, Session};
-use utiny_compiler::{CompiledProgram, ProjectInput};
 
 struct TempProject(PathBuf);
 
@@ -67,7 +67,7 @@ fn build_and_run_with_exit(
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
     let exe = p.0.join("bridge_app.bin");
     let req = utiny_compiler::driver::artifact_io::NativeBuildRequest {
-        emit: utiny_backend::spi::EmitKind::Executable,
+        emit: utiny_backend_llvm::spi::EmitKind::Executable,
         cache_dir: Some(p.0.join(".cache")),
         ..utiny_compiler::driver::artifact_io::NativeBuildRequest::default()
     };
@@ -118,10 +118,7 @@ fn build_and_run(
     let built = sess
         .build(&input)
         .unwrap_or_else(|e| panic!("build failed for {tag}:\n{e:#?}"));
-    let CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let r = native_oracle::run_verified_ir_native(ir, None, &[], true)
+    let r = native_oracle::run_compiled_program_native(&built.program, None, &[], true)
         .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
     (
         String::from_utf8(r.stdout).expect("utf8 stdout"),

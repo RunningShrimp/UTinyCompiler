@@ -38,17 +38,8 @@ pub fn check_resp(session: &Session, input: &ProjectInput) -> TestResp {
 pub fn build_resp(session: &Session, input: &ProjectInput) -> TestResp {
     match session.build(input) {
         Ok(built) => {
-            let (tt_digest, agg_digest) = match &built.program {
-                CompiledProgram::V2(ir) => (
-                    Some(ir.program().type_table.digest()),
-                    Some(ir.program().type_table.aggregate_layout_digest()),
-                ),
-                CompiledProgram::V3 { .. } => (None, None),
-                CompiledProgram::Mixed { v2, .. } => (
-                    Some(v2.program().type_table.digest()),
-                    Some(v2.program().type_table.aggregate_layout_digest()),
-                ),
-                CompiledProgram::Bridge { .. } => (None, None),
+            let (tt_digest, agg_digest): (Option<String>, Option<String>) = match &built.program {
+                CompiledProgram::V3 { .. } | CompiledProgram::Bridge { .. } => (None, None),
             };
             let (lang_res, stdout, stderr) =
                 if matches!(&built.program, CompiledProgram::Bridge { .. }) {
@@ -62,7 +53,7 @@ pub fn build_resp(session: &Session, input: &ProjectInput) -> TestResp {
                     let _ = std::fs::create_dir_all(&tmp_dir);
                     let tmp_exe = tmp_dir.join("app.bin");
                     let req = utiny_driver::artifact_io::NativeBuildRequest {
-                        emit: utiny_backend::spi::EmitKind::Executable,
+                        emit: utiny_backend_llvm::spi::EmitKind::Executable,
                         cache_dir: Some(tmp_dir.join(".cache")),
                         ..utiny_driver::artifact_io::NativeBuildRequest::default()
                     };
@@ -299,14 +290,14 @@ fn go_arg_literal(v: &ScalarVal) -> String {
             signed,
             bits,
         } => match (width, signed) {
-            (utiny_ir::v2::types::IntWidth::I8, true) => (bits as i8).to_string(),
-            (utiny_ir::v2::types::IntWidth::I16, true) => (bits as i16).to_string(),
-            (utiny_ir::v2::types::IntWidth::I32, true) => (bits as i32).to_string(),
-            (utiny_ir::v2::types::IntWidth::I64, true) => (bits as i64).to_string(),
-            (utiny_ir::v2::types::IntWidth::I8, false) => (bits as u8).to_string(),
-            (utiny_ir::v2::types::IntWidth::I16, false) => (bits as u16).to_string(),
-            (utiny_ir::v2::types::IntWidth::I32, false) => (bits as u32).to_string(),
-            (utiny_ir::v2::types::IntWidth::I64, false) => bits.to_string(),
+            (native_oracle::IntWidth::I8, true) => (bits as i8).to_string(),
+            (native_oracle::IntWidth::I16, true) => (bits as i16).to_string(),
+            (native_oracle::IntWidth::I32, true) => (bits as i32).to_string(),
+            (native_oracle::IntWidth::I64, true) => (bits as i64).to_string(),
+            (native_oracle::IntWidth::I8, false) => (bits as u8).to_string(),
+            (native_oracle::IntWidth::I16, false) => (bits as u16).to_string(),
+            (native_oracle::IntWidth::I32, false) => (bits as u32).to_string(),
+            (native_oracle::IntWidth::I64, false) => bits.to_string(),
         },
         ScalarVal::Float32(bits) => format!("math.Float32frombits(uint32({bits}))"),
         ScalarVal::Float64(bits) => format!("math.Float64frombits(uint64({bits}))"),
@@ -588,7 +579,7 @@ fn run_go_bridge_test_plan(
 
     let exe = tmp_dir.join("plan.bin");
     let req = utiny_driver::artifact_io::NativeBuildRequest {
-        emit: utiny_backend::spi::EmitKind::Executable,
+        emit: utiny_backend_llvm::spi::EmitKind::Executable,
         cache_dir: Some(tmp_dir.join(".cache")),
         ..utiny_driver::artifact_io::NativeBuildRequest::default()
     };

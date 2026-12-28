@@ -376,7 +376,9 @@ fn check_accepts_both_profiles_without_main() {
         assert_exit(&checked, 0);
         assert!(output_field(&checked, "snapshot_id").starts_with("sha256:"));
         assert!(!exe.exists());
-        assert!(project.root.join(".utiny/cache/parse-v1").is_dir());
+        if profile == "c11/0.2" {
+            assert!(project.root.join(".utiny/cache/parse-v1/ssa-v3").is_dir());
+        }
         assert_exit(&project.build(&exe), 1);
         assert!(!exe.exists());
     }

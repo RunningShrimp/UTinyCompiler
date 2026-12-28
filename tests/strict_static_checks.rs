@@ -355,7 +355,7 @@ func main() {
     );
 
     // 2. Go1 unused import -> ERROR (E-GO1-UNUSED-IMPORT), blank `_` exempt.
-    //    Superseded by P3.2d: go1/0.3 now compiles ModularV2 units, and
+    //    Superseded by Wave 3: go1/0.3 compiles via NativeBridge, and
     //    cross-workspace-package imports are unit out-of-scope (SPEC-ABI-001
     //    11.2), so the unused import is exercised against the deterministic
     //    virtual stdlib ("math" unused; "strings" blank-exempt) instead of a

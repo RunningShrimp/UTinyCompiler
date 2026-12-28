@@ -12,10 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use std::sync::Arc;
-use utiny_backend::codegen::emit_program;
-use utiny_backend::driver::{ToolchainDriver, ToolchainOptions};
-use utiny_backend::runtime::required_components;
-use utiny_backend::spi::CodegenOptions;
 use utiny_backend_llvm::spi::{EmitOpts, LlvmSsaEmitter, NativeEmitter};
 use utiny_backend_llvm::toolchain::{
     CompileObjectOpts, HostToolchain, LinkOpts, ProcessToolchainPort, ToolchainConfig,
@@ -25,8 +21,14 @@ use utiny_compiler::{CompiledProgram, ProjectInput, Session};
 use utiny_driver::artifact_io::NativeBuildRequest;
 use utiny_ir::ssa::types::{FloatKind, SsaType};
 use utiny_ir::ssa::{SsaModule, Verified};
-use utiny_ir::v2::VerifiedIrV2;
-use utiny_ir::v2::types::{FloatWidth, IntWidth, TypeKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntWidth {
+    I8,
+    I16,
+    I32,
+    I64,
+}
 
 static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -248,7 +250,7 @@ void __utiny_rep_c128(const char *p, uint64_t r, uint64_t i) { write_u64_pair(p,
 "#
 }
 
-fn cached_harness_obj(driver: &ToolchainDriver) -> PathBuf {
+fn cached_harness_obj() -> PathBuf {
     let obj_path = shared_rt_cache().join("oracle_reporter_v1.o");
     if obj_path.is_file() {
         return obj_path;
@@ -259,7 +261,7 @@ fn cached_harness_obj(driver: &ToolchainDriver) -> PathBuf {
         UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed)
     );
     let tmp = shared_rt_cache().join(format!(".oracle_reporter_{uniq}.o.tmp"));
-    let mut child = Command::new(driver.cc_path())
+    let mut child = Command::new("clang")
         .args(["-x", "c", "-std=c11", "-O2", "-c", "-", "-o"])
         .arg(&tmp)
         .stdin(Stdio::piped())
@@ -314,54 +316,15 @@ fn extract_trap_diagnostic(stderr: &[u8], exit_code: i32) -> Box<Diagnostic> {
     d
 }
 
-/// Compiles `program` via `utiny-backend`'s LLVM IR codegen + host `clang`,
-/// calls `entry` (or the program's entry function) directly in native code with
-/// exact scalar bit patterns, and returns the native return value plus stdout/stderr.
-pub fn run_verified_ir_native(
-    program: &VerifiedIrV2,
-    entry: Option<&str>,
-    args: &[ScalarVal],
-    safety_checks: bool,
-) -> Result<NativeExecResult, Box<Diagnostic>> {
-    run_verified_ir_native_inner(program, entry, args, safety_checks, &[])
-}
-
-/// Same as [`run_verified_ir_native`], compiling and linking with the requested
-/// LLVM/GCC sanitizers (using `/usr/bin/gcc` as linker on Linux where `clang`
-/// lacks `libclang_rt.asan`). Enables `detect_stack_use_after_return=1` with
-/// `detect_leaks=0` (arena-allocated runtimes intentionally release at exit).
-pub fn run_verified_ir_native_sanitized(
-    program: &VerifiedIrV2,
-    entry: Option<&str>,
-    args: &[ScalarVal],
-    safety_checks: bool,
-    sanitizers: &[&str],
-) -> Result<NativeExecResult, Box<Diagnostic>> {
-    run_verified_ir_native_inner(program, entry, args, safety_checks, sanitizers)
-}
-
-/// Dispatches native execution across `CompiledProgram::{V2, V3, Mixed}`.
+/// Dispatches native execution for `CompiledProgram::V3`.
 pub fn run_compiled_program_native(
     program: &CompiledProgram,
     entry: Option<&str>,
     args: &[ScalarVal],
-    safety_checks: bool,
+    _safety_checks: bool,
 ) -> Result<NativeExecResult, Box<Diagnostic>> {
     match program {
-        CompiledProgram::V2(ir) => run_verified_ir_native(ir, entry, args, safety_checks),
         CompiledProgram::V3 { module, .. } => run_verified_ssa_native(module, entry, args),
-        CompiledProgram::Mixed { v2, v3 } => {
-            let target = entry.unwrap_or("main");
-            let in_v3 = v3
-                .functions()
-                .iter()
-                .any(|(_, f)| !f.is_declaration && f.name == target);
-            if in_v3 {
-                run_verified_ssa_native(v3, entry, args)
-            } else {
-                run_verified_ir_native(v2, entry, args, safety_checks)
-            }
-        }
         CompiledProgram::Bridge { .. } => Err(Diagnostic::project_config(
             "E-NATIVE-EMIT-UNSUPPORTED",
             "CompiledProgram::Bridge runs via build_native_artifact rather than in-memory oracle",
@@ -562,8 +525,7 @@ fn run_verified_ssa_native_inner(
         },
     )?;
 
-    let driver = ToolchainDriver::discover(ToolchainOptions::default())?;
-    let harness_bytes = fs::read(cached_harness_obj(&driver)).map_err(|e| {
+    let harness_bytes = fs::read(cached_harness_obj()).map_err(|e| {
         Diagnostic::project_config("E-NATIVE-HARNESS", format!("read oracle harness: {e}"), "")
     })?;
 
@@ -627,255 +589,6 @@ fn run_verified_ssa_native_inner(
         }],
         ("f32", _) => vec![ScalarVal::Float32(a as u32)],
         ("f64", _) => vec![ScalarVal::Float64(a)],
-        _ => Vec::new(),
-    };
-
-    Ok(NativeExecResult {
-        values,
-        stdout: out.stdout,
-        stderr: out.stderr,
-        exit_code,
-    })
-}
-
-fn run_verified_ir_native_inner(
-    program: &VerifiedIrV2,
-    entry: Option<&str>,
-    args: &[ScalarVal],
-    safety_checks: bool,
-    sanitizers: &[&str],
-) -> Result<NativeExecResult, Box<Diagnostic>> {
-    let ir = program.program();
-    let san_vec: Vec<String> = sanitizers.iter().map(|s| (*s).to_owned()).collect();
-    let opts = CodegenOptions {
-        debug: false,
-        safety_checks,
-        opt_level: 0,
-        sources: std::collections::BTreeMap::new(),
-        target_triple: None,
-        sanitizers: san_vec.clone(),
-    };
-    let mut ll = emit_program(program, &opts)?;
-
-    // Determine target function IR entry and LLVM symbol.
-    let target_name = entry.unwrap_or("main");
-    let fn_ir = ir
-        .functions
-        .iter()
-        .find(|f| f.name == target_name)
-        .ok_or_else(|| {
-            Diagnostic::project_config(
-                "E-NATIVE-ENTRY-MISSING",
-                format!("entry function `{target_name}` not found in program"),
-                "",
-            )
-        })?;
-
-    let mut renamed_main = false;
-    if ll.contains("define i32 @main(") {
-        ll = ll.replacen("define i32 @main(", "define i32 @__utiny_orig_main(", 1);
-        renamed_main = true;
-    } else if ll.contains("define void @main(") {
-        ll = ll.replacen("define void @main(", "define void @__utiny_orig_main(", 1);
-        renamed_main = true;
-    }
-
-    let sym = if target_name == "main" {
-        if ll.contains("define void @utiny_user_main(") {
-            "@utiny_user_main".to_owned()
-        } else if renamed_main {
-            "@__utiny_orig_main".to_owned()
-        } else {
-            llvm_symbol_name(target_name)
-        }
-    } else {
-        llvm_symbol_name(target_name)
-    };
-
-    // Build LLVM IR call arguments (for C `main(int argc, char **argv)` pass defaults).
-    let call_args: Vec<String> = if !args.is_empty() {
-        args.iter().map(ScalarVal::llvm_arg).collect()
-    } else if entry.is_none() && fn_ir.params.len() == 2 {
-        vec!["i32 0".to_owned(), "ptr null".to_owned()]
-    } else {
-        Vec::new()
-    };
-
-    // Append tiny LLVM IR wrapper calling the target function and writing exact return bits.
-    let mut wrap_san = String::new();
-    for s in &san_vec {
-        match s.as_str() {
-            "address" => wrap_san.push_str(" sanitize_address"),
-            "thread" => wrap_san.push_str(" sanitize_thread"),
-            _ => {}
-        }
-    }
-    let mut wrap = format!(
-        "\ndeclare void @__utiny_rep_unit(ptr)\n\
-         declare void @__utiny_rep_bool(ptr, i8)\n\
-         declare void @__utiny_rep_i64(ptr, i64)\n\
-         declare void @__utiny_rep_f32(ptr, i32)\n\
-         declare void @__utiny_rep_f64(ptr, i64)\n\
-         declare void @__utiny_rep_c64(ptr, i32, i32)\n\
-         declare void @__utiny_rep_c128(ptr, i64, i64)\n\
-         define i32 @main(i32 %__argc, ptr %__argv){wrap_san} {{\n\
-         entry:\n\
-           %__slot = getelementptr ptr, ptr %__argv, i64 1\n\
-           %__path = load ptr, ptr %__slot\n"
-    );
-
-    let ret_ty_kind = fn_ir
-        .results
-        .first()
-        .and_then(|&id| ir.type_table.get(ir.type_table.unwrap_named(id)))
-        .cloned();
-    let arg_csv = call_args.join(", ");
-
-    match &ret_ty_kind {
-        None | Some(TypeKind::Unit) => {
-            wrap.push_str(&format!(
-                "  call void {sym}({arg_csv})\n  call void @__utiny_rep_unit(ptr %__path)\n"
-            ));
-        }
-        Some(TypeKind::Bool) => {
-            wrap.push_str(&format!(
-                "  %__r = call i1 {sym}({arg_csv})\n  %__rz = zext i1 %__r to i8\n  call void @__utiny_rep_bool(ptr %__path, i8 %__rz)\n"
-            ));
-        }
-        Some(TypeKind::Int { width, signed }) => {
-            let (lt, ext) = match width {
-                IntWidth::I8 => ("i8", if *signed { "sext" } else { "zext" }),
-                IntWidth::I16 => ("i16", if *signed { "sext" } else { "zext" }),
-                IntWidth::I32 => ("i32", if *signed { "sext" } else { "zext" }),
-                IntWidth::I64 => ("i64", ""),
-            };
-            if ext.is_empty() {
-                wrap.push_str(&format!(
-                    "  %__r = call i64 {sym}({arg_csv})\n  call void @__utiny_rep_i64(ptr %__path, i64 %__r)\n"
-                ));
-            } else {
-                wrap.push_str(&format!(
-                    "  %__r = call {lt} {sym}({arg_csv})\n  %__rx = {ext} {lt} %__r to i64\n  call void @__utiny_rep_i64(ptr %__path, i64 %__rx)\n"
-                ));
-            }
-        }
-        Some(TypeKind::Float {
-            width: FloatWidth::F32,
-        }) => {
-            wrap.push_str(&format!(
-                "  %__r = call float {sym}({arg_csv})\n  %__rb = bitcast float %__r to i32\n  call void @__utiny_rep_f32(ptr %__path, i32 %__rb)\n"
-            ));
-        }
-        Some(TypeKind::Float {
-            width: FloatWidth::F64,
-        }) => {
-            wrap.push_str(&format!(
-                "  %__r = call double {sym}({arg_csv})\n  %__rb = bitcast double %__r to i64\n  call void @__utiny_rep_f64(ptr %__path, i64 %__rb)\n"
-            ));
-        }
-        Some(TypeKind::Complex {
-            elem: FloatWidth::F32,
-        }) => {
-            wrap.push_str(&format!(
-                "  %__r = call {{ float, float }} {sym}({arg_csv})\n  %__re = extractvalue {{ float, float }} %__r, 0\n  %__im = extractvalue {{ float, float }} %__r, 1\n  %__reb = bitcast float %__re to i32\n  %__imb = bitcast float %__im to i32\n  call void @__utiny_rep_c64(ptr %__path, i32 %__reb, i32 %__imb)\n"
-            ));
-        }
-        Some(TypeKind::Complex {
-            elem: FloatWidth::F64,
-        }) => {
-            wrap.push_str(&format!(
-                "  %__r = call {{ double, double }} {sym}({arg_csv})\n  %__re = extractvalue {{ double, double }} %__r, 0\n  %__im = extractvalue {{ double, double }} %__r, 1\n  %__reb = bitcast double %__re to i64\n  %__imb = bitcast double %__im to i64\n  call void @__utiny_rep_c128(ptr %__path, i64 %__reb, i64 %__imb)\n"
-            ));
-        }
-        Some(other) => {
-            return Err(Diagnostic::project_config(
-                "E-NATIVE-ORACLE-RETURN",
-                format!("unsupported oracle return type: {other:?}"),
-                "",
-            ));
-        }
-    }
-    wrap.push_str("  ret i32 0\n}\n");
-    ll.push_str(&wrap);
-
-    let dir = next_temp_dir("ir");
-    let tc_opts = ToolchainOptions {
-        linker_override: (!san_vec.is_empty()
-            && cfg!(target_os = "linux")
-            && Path::new("/usr/bin/gcc").is_file())
-        .then(|| PathBuf::from("/usr/bin/gcc")),
-        ..ToolchainOptions::default()
-    };
-    let driver = ToolchainDriver::discover(tc_opts)?;
-    let obj_bytes = driver.compile_ll_text_to_object(&ll, 0, false, &san_vec)?;
-    let mut rt_objs = Vec::new();
-    for comp in required_components(ir, safety_checks) {
-        rt_objs.push(driver.ensure_runtime_object(
-            comp,
-            shared_rt_cache(),
-            0,
-            safety_checks,
-            &san_vec,
-        )?);
-    }
-    rt_objs.push(cached_harness_obj(&driver));
-
-    let exe = dir.join("oracle_prog");
-    driver.link_executable(
-        &[obj_bytes],
-        &rt_objs,
-        &exe,
-        &dir,
-        false,
-        &[],
-        &[],
-        &san_vec,
-    )?;
-
-    let res_path = dir.join("result.txt");
-    let mut cmd = Command::new(&exe);
-    cmd.arg(&res_path);
-    if !san_vec.is_empty() {
-        cmd.env(
-            "ASAN_OPTIONS",
-            "detect_stack_use_after_return=1:abort_on_error=0:detect_leaks=0",
-        );
-        cmd.env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1");
-    }
-    let out = cmd
-        .output()
-        .map_err(|e| Diagnostic::project_config("E-NATIVE-SPAWN", e.to_string(), ""))?;
-    let exit_code = out.status.code().unwrap_or(-1);
-    if exit_code != 0 {
-        let _ = fs::remove_dir_all(&dir);
-        return Err(extract_trap_diagnostic(&out.stderr, exit_code));
-    }
-
-    let res_text = fs::read_to_string(&res_path).unwrap_or_default();
-    let _ = fs::remove_dir_all(&dir);
-    let mut parts = res_text.split_whitespace();
-    let tag = parts.next().unwrap_or("unit");
-    let a: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let b: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-
-    let values = match (tag, &ret_ty_kind) {
-        ("unit", _) | (_, None | Some(TypeKind::Unit)) => Vec::new(),
-        ("bool", _) => vec![ScalarVal::Bool(a != 0)],
-        ("int", Some(TypeKind::Int { width, signed })) => vec![ScalarVal::Int {
-            width: *width,
-            signed: *signed,
-            bits: a,
-        }],
-        ("f32", _) => vec![ScalarVal::Float32(a as u32)],
-        ("f64", _) => vec![ScalarVal::Float64(a)],
-        ("c64", _) => vec![ScalarVal::Complex64 {
-            re_bits: a as u32,
-            im_bits: b as u32,
-        }],
-        ("c128", _) => vec![ScalarVal::Complex128 {
-            re_bits: a,
-            im_bits: b,
-        }],
         _ => Vec::new(),
     };
 

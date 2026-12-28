@@ -8,12 +8,16 @@ use utiny_abi::{
 };
 use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
 use utiny_ir::ssa::arena::TypeId;
 use utiny_ir::ssa::inst::Linkage;
 use utiny_ir::ssa::module::{SsaFunction, SsaModule, Verified};
 use utiny_ir::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 
 use crate::emit::emit_ssa_module;
+
+/// Default native code generation backend identifier.
+pub const DEFAULT_BACKEND: &str = "llvm-ir";
 
 /// Supported downstream artifact forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -487,4 +491,192 @@ fn c_type_spelling(
             "use C-compatible scalars, pointers, or structs",
         )),
     }
+}
+
+/// Returns the 13 active `E-NATIVE-*` / `W-NATIVE-*` diagnostic explanation rules.
+pub fn native_explain_rules() -> Vec<ExplainRule> {
+    vec![
+        ExplainRule {
+            explain_id: "E-NATIVE-BACKEND-UNKNOWN".to_owned(),
+            code: "E-NATIVE-BACKEND-UNKNOWN".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Unknown native code generation backend".to_owned(),
+            rule: "the requested `--backend` identifier is not supported; use `llvm-ir`".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --target native --backend foo".to_owned(),
+                good: "utiny build --target native --backend llvm-ir".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-DUPLICATE-BACKEND".to_owned(),
+            code: "E-NATIVE-DUPLICATE-BACKEND".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Duplicate code generation backend registration".to_owned(),
+            rule: "each downstream `NativeEmitter` backend must use a globally unique backend identifier".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "registering two native emitters with the same id `llvm-ir`".to_owned(),
+                good: "assigning distinct backend ids to distinct `NativeEmitter` implementations".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-EMIT-UNSUPPORTED".to_owned(),
+            code: "E-NATIVE-EMIT-UNSUPPORTED".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Requested emit form is unsupported by backend or target".to_owned(),
+            rule: "the requested `--emit` form is not supported by the selected native backend or bridge artifact combination".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --emit utir".to_owned(),
+                good: "utiny build --target native --emit exe".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-SANITIZER-UNKNOWN".to_owned(),
+            code: "E-NATIVE-SANITIZER-UNKNOWN".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Unknown sanitizer requested via --sanitize".to_owned(),
+            rule: "only LLVM sanitizers `address`, `undefined`, and `thread` are supported by `--sanitize`".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --sanitize memory".to_owned(),
+                good: "utiny build --sanitize address,undefined".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "W-NATIVE-SAFETY-DISABLED".to_owned(),
+            code: "W-NATIVE-SAFETY-DISABLED".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Deterministic runtime safety checks are disabled for this native build".to_owned(),
+            rule: "`--safety-checks off` suppresses deterministic div-by-zero / overflow / bounds / null / shift / cast traps in the emitted native build; the result is faster but no longer traps deterministically on invalid operations".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --target native --safety-checks off  # silent UB on div-by-zero".to_owned(),
+                good: "utiny build --target native --safety-checks on   # deterministic traps (default)".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-TARGET-MISMATCH".to_owned(),
+            code: "E-NATIVE-TARGET-MISMATCH".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Incompatible profile or target requested for a native build".to_owned(),
+            rule: "`--target native` requires a compatible native language profile (`c`, `c11/0.3`, `c23/0.4`, `cpp20/0.1`, `rust2024/0.1`, `py3/0.1`, `go1/0.3`)".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --target native  # with an incompatible profile/target".to_owned(),
+                good: "utiny build --target native  # with a c11/0.3 native project".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-TOOLCHAIN-NOT-FOUND".to_owned(),
+            code: "E-NATIVE-TOOLCHAIN-NOT-FOUND".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "project_input".to_owned(),
+            summary: "Native host toolchain not found".to_owned(),
+            rule: "no usable native `clang`/`cc` could be located on the host PATH or via explicit `--cc` / `UTINY_CC` override".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --target native --cc /missing/clang".to_owned(),
+                good: "utiny build --target native --cc /usr/bin/clang".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-TOOLCHAIN-FAILED".to_owned(),
+            code: "E-NATIVE-TOOLCHAIN-FAILED".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "codegen".to_owned(),
+            summary: "Native toolchain invocation failed".to_owned(),
+            rule: "the external native compiler or linker exited with a non-zero status while processing a verified `.ll` module".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "clang -x ir -c -o module.o module.ll  # exits 1 with an LLVM parse error".to_owned(),
+                good: "clang -x ir -c -o module.o module.ll  # exits 0 after fixing the emitted IR".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-UNSUPPORTED-TYPE".to_owned(),
+            code: "E-NATIVE-UNSUPPORTED-TYPE".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "codegen".to_owned(),
+            summary: "Native backend does not yet support this IR type".to_owned(),
+            rule: "the LLVM SSA IR v3 emitter cannot lower this verified SSA type for the requested target".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "emitting an unsupported SSA type through the `llvm-ir` emitter".to_owned(),
+                good: "use target-supported scalars, vectors, arrays, structs, or pointers".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-UNSUPPORTED-INST".to_owned(),
+            code: "E-NATIVE-UNSUPPORTED-INST".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "codegen".to_owned(),
+            summary: "Native backend does not yet support this IR instruction".to_owned(),
+            rule: "the LLVM SSA IR v3 emitter cannot lower this verified SSA instruction form for the requested target".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "emitting an unsupported SSA instruction variant through the `llvm-ir` emitter".to_owned(),
+                good: "ensure the frontend lowers into verified SSA IR v3 forms supported by `utiny-backend-llvm`".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-ASM".to_owned(),
+            code: "E-NATIVE-ASM".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "codegen".to_owned(),
+            summary: "Inline assembly is not representable in the llvm-ir backend".to_owned(),
+            rule: "the `llvm-ir` emitter encountered an inline-assembly form that cannot be lowered to LLVM IR for the selected target".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "utiny build --target native --backend llvm-ir  # unsupported inline assembly constraint".to_owned(),
+                good: "// use LLVM-supported GCC extended asm constraints or portable C".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-STACK-UNDERFLOW".to_owned(),
+            code: "E-NATIVE-STACK-UNDERFLOW".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "codegen".to_owned(),
+            summary: "Internal code generator operand stack underflow".to_owned(),
+            rule: "the code generator encountered an unbalanced verified IR operand state, indicating an internal compiler defect".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "an internal compiler bug produced an invalid SSA operand state".to_owned(),
+                good: "report this internal error; verified IR must pass `verify_ssa`".to_owned(),
+                note: None,
+            }],
+        },
+        ExplainRule {
+            explain_id: "E-NATIVE-LINKER-FAILED".to_owned(),
+            code: "E-NATIVE-LINKER-FAILED".to_owned(),
+            category: "project_config".to_owned(),
+            stage: "link".to_owned(),
+            summary: "Native linker invocation failed".to_owned(),
+            rule: "the external native linker/compiler driver exited with a non-zero status while linking native objects into the final artifact".to_owned(),
+            applicable_profiles: vec!["*".to_owned()],
+            examples: vec![ExplainExample {
+                bad: "clang module.o -o app  # exits 1: undefined symbol".to_owned(),
+                good: "clang module.o -lfoo -o app  # exits 0 after supplying the missing library".to_owned(),
+                note: None,
+            }],
+        },
+    ]
 }

@@ -355,7 +355,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         &[
             "serde_json",
             "utiny-abi",
-            "utiny-backend",
             "utiny-backend-llvm",
             "utiny-base",
             "utiny-db",
@@ -365,18 +364,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
         ],
     ),
     ("utiny-abi", &["serde"]),
-    (
-        "utiny-backend",
-        &[
-            "serde",
-            "serde_json",
-            "sha2",
-            "utiny-abi",
-            "utiny-backend-llvm",
-            "utiny-base",
-            "utiny-ir",
-        ],
-    ),
     (
         "utiny-backend-llvm",
         &["object", "utiny-abi", "utiny-base", "utiny-ir"],
@@ -388,7 +375,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "clap",
             "serde_json",
             "utiny-abi",
-            "utiny-backend",
+            "utiny-backend-llvm",
             "utiny-base",
             "utiny-driver",
         ],
@@ -404,7 +391,6 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "serde",
             "serde_json",
             "utiny-abi",
-            "utiny-backend",
             "utiny-backend-llvm",
             "utiny-base",
             "utiny-db",
@@ -461,10 +447,7 @@ const ALLOWED_DEPENDENCIES: &[(&str, &[&str])] = &[
             "utiny-ir",
         ],
     ),
-    (
-        "utiny-frontend-kit",
-        &["utiny-abi", "utiny-base", "utiny-ir"],
-    ),
+    ("utiny-frontend-kit", &["utiny-abi", "utiny-base"]),
     ("utiny-frontend-spi", &["serde", "utiny-base", "utiny-ir"]),
     (
         "utiny-frontends",

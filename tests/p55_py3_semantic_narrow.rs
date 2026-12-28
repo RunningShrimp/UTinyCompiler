@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::spi::EmitKind;
+use utiny_backend_llvm::spi::EmitKind;
 use utiny_compiler::driver::artifact_io::NativeBuildRequest;
 use utiny_compiler::{ProjectInput, Session};
 

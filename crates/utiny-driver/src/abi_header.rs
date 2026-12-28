@@ -1,5 +1,5 @@
 //! The "utiny abi header" entry point: one deterministic header for a modular
-//! v2 or SSA IR v3 project (SPEC-ABI-001 section 4.6, ABI-LAYOUT-08).
+//! SSA IR v3 or NativeBridge project (SPEC-ABI-001 section 4.6, ABI-LAYOUT-08).
 
 use crate::workspace::ProjectInput;
 use utiny_abi::{
@@ -14,10 +14,7 @@ use crate::compile::analyze_any_with_session_full;
 use crate::session::Session;
 
 impl Session {
-    /// Renders the deterministic utiny_abi.h header for a modular v2/v3 or NativeBridge project.
-    ///
-    /// Whole-project profiles carry no per-module export list, so they fail with
-    /// E-ABI-HEADER-UNSUPPORTED instead of guessing an export set.
+    /// Renders the deterministic utiny_abi.h header for a modular SSA IR v3 or NativeBridge project.
     pub fn abi_header(&self, input: &ProjectInput) -> Result<String, DiagnosticReport> {
         if self
             .registry()
@@ -29,7 +26,7 @@ impl Session {
             )));
         }
         let mut cache = self.cache_access(input);
-        let full = analyze_any_with_session_full(self, input, false, &mut cache)
+        let full = analyze_any_with_session_full(self, input, &mut cache)
             .map_err(DiagnosticReport::from)?;
         let bridge_funcs = collect_bridge_header_funcs(&full.abi_surfaces);
         if !full.ssa_modules.is_empty() {
@@ -52,15 +49,9 @@ impl Session {
                 manifest.functions.extend(bridge_funcs);
                 manifest.functions.sort_by(|a, b| a.symbol.cmp(&b.symbol));
             }
-            let ssa_hdr = emit_c_header(&manifest);
-            if full.modules.is_empty() {
-                return Ok(ssa_hdr);
-            }
-            let v2_hdr = utiny_backend::abi_header::emit_abi_header_for_modules(&full.modules)
-                .map_err(|diagnostic| DiagnosticReport::from(CommandError::Invalid(diagnostic)))?;
-            return Ok(format!("{ssa_hdr}\n{v2_hdr}"));
+            return Ok(emit_c_header(&manifest));
         }
-        if !full.abi_surfaces.is_empty() && full.modules.is_empty() {
+        if !full.abi_surfaces.is_empty() {
             let target_triple = input
                 .workspace
                 .as_ref()
@@ -76,13 +67,9 @@ impl Session {
             };
             return Ok(emit_c_header(&manifest));
         }
-        if full.modules.is_empty() {
-            return Err(DiagnosticReport::from(CommandError::Invalid(
-                header_unsupported(&input.manifest.language_profile),
-            )));
-        }
-        utiny_backend::abi_header::emit_abi_header_for_modules(&full.modules)
-            .map_err(|diagnostic| DiagnosticReport::from(CommandError::Invalid(diagnostic)))
+        Err(DiagnosticReport::from(CommandError::Invalid(
+            header_unsupported(&input.manifest.language_profile),
+        )))
     }
 }
 

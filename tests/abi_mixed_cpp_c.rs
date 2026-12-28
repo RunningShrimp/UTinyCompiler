@@ -1,11 +1,11 @@
 //! P3.2b ABI-BOUND-16: mixed-language modular workspaces.
 //!
 //! A schema_version 2 workspace may list modules with different language
-//! profiles. The driver compiles each language group with its own ModularV2
-//! frontend and the linker joins the modules through utiny.abi.v1. This test
+//! profiles. The driver compiles each language group with its own ModularSsaV3
+//! or NativeBridge frontend and joins the modules through utiny.abi.v1. This test
 //! builds a real C + C++ program (C owns main, C++ owns an extern "C"
 //! implementation), a C + synthetic program, rejects a profile whose frontend
-//! has no module boundary (Go), and pins --jobs determinism for the mixed path.
+//! lacks a valid SsaUnitCompiler implementation, and pins --jobs determinism for the mixed path.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::spi::EmitKind;
+use utiny_backend_llvm::spi::EmitKind;
 use utiny_compiler::ProjectInput;
 use utiny_driver::Session;
 use utiny_driver::artifact_io::NativeBuildRequest;
@@ -238,7 +238,7 @@ fn test_abi_mixed_03_rejects_a_profile_without_module_boundary() {
         }
 
         fn compilation_mode(&self) -> CompilationMode {
-            CompilationMode::WholeProjectV2
+            CompilationMode::ModularSsaV3
         }
     }
 

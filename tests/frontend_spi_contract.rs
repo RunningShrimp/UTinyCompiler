@@ -5,11 +5,11 @@
 //! - custom registration via `FrontendRegistry::register` & `Session::with_registry`
 //! - duplicate profile rejection (`E-SPI-DUPLICATE-PROFILE`)
 //! - `explain_rules` lookup via `Session::explain`
-//! - `CompilationMode::ModularV2` wave compilation, linking, and VM execution
+//! - `CompilationMode::ModularSsaV3` wave compilation, linking, and native execution
 //! - cycle detection (`E-DEP-CYCLE`)
 //! - `--jobs 1` vs `--jobs 4` determinism and persistent Early Cutoff caching
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,31 +17,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_base::DiagnosticBag;
 use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
-use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
 use utiny_base::workspace_model::{
     EntrySignaturePolicy, IrVersion, ProfileDescriptor, TARGET_NATIVE,
 };
 use utiny_base::workspace_model::{ModuleSnapshot, WorkspaceSnapshot};
 use utiny_compiler::driver::Session;
 use utiny_compiler::source::digest_bytes;
-use utiny_compiler::utiny_frontends::facts::AnalysisFacts;
 use utiny_compiler::utiny_frontends::registry::FrontendRegistry;
 use utiny_compiler::utiny_frontends::spi::{
-    CompilationMode, DiagnosticCatalog, FrontendDependencyGraph, FrontendMetadata, FrontendProgram,
-    FrontendProjectOutput, FrontendUnitOutput, LanguageFrontend, ProjectCompileContext,
-    ProjectCompiler, UnitCacheInput, UnitCompileContext, UnitCompiler, WorkspaceDiscoverer,
+    BridgeAbiSurface, BridgeCompileContext, BridgeCompileOutput, CompilationMode,
+    DiagnosticCatalog, FrontendDependencyGraph, FrontendMetadata, FrontendSsaUnitOutput,
+    LanguageFrontend, SsaUnitCompileContext, SsaUnitCompiler, UnitCacheInput, UpstreamBridge,
+    WorkspaceDiscoverer,
 };
 use utiny_compiler::{CompiledProgram, ProjectInput};
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
-use utiny_ir::v2::{
-    BlockIrV2, ExportFunc, FunctionIrV2, InstructionV2, IntWidth, ModuleIrV2, TerminatorV2, TypeId,
-    TypeTable,
-};
+use utiny_ir::ssa::{CallingConv, Inst, Linkage, SsaModuleBuilder, SsaTypeTable, Term, verify_ssa};
 
 const DUMMY_PROFILE: &str = "dummy-spi/0.1";
 const DUMMY_EXPLAIN_CODE: &str = "E-DUMMY-SPI-DEMO";
-const I32_TY: TypeId = TypeId(6);
 
 struct TempProject(PathBuf);
 
@@ -108,7 +103,7 @@ impl FrontendMetadata for DummyFrontend {
             profile: DUMMY_PROFILE.to_owned(),
             language_family: "dummy".to_owned(),
             target: TARGET_NATIVE.to_owned(),
-            ir_version: IrVersion::V2,
+            ir_version: IrVersion::V3,
             supports_workspace_manifest: true,
             allow_inserted_lex_spans: false,
             header_extensions: Vec::new(),
@@ -121,7 +116,7 @@ impl FrontendMetadata for DummyFrontend {
     }
 
     fn compilation_mode(&self) -> CompilationMode {
-        CompilationMode::ModularV2
+        CompilationMode::ModularSsaV3
     }
 }
 
@@ -150,16 +145,19 @@ impl WorkspaceDiscoverer for DummyFrontend {
     }
 }
 
-impl UnitCompiler for DummyFrontend {
-    fn prepare_unit_key(
+impl SsaUnitCompiler for DummyFrontend {
+    fn prepare_ssa_unit_key(
         &self,
         ws: &WorkspaceSnapshot,
         module: &ModuleSnapshot,
+        target_triple: &str,
+        _sysroot: Option<&str>,
         dep_interfaces: &BTreeMap<String, String>,
     ) -> Result<UnitCacheInput, DiagnosticBag> {
         let mut material = Vec::new();
-        material.extend_from_slice(b"utiny.dummy.spi.unit.key.v1\0");
+        material.extend_from_slice(b"utiny.dummy.spi.unit.key.v3\0");
         material.extend_from_slice(module.module_id.as_bytes());
+        material.extend_from_slice(target_triple.as_bytes());
         let mut src_buf = Vec::new();
         let mut sorted_files = module.files.clone();
         sorted_files.sort();
@@ -181,7 +179,7 @@ impl UnitCompiler for DummyFrontend {
         })
     }
 
-    fn compile_unit(&self, ctx: &UnitCompileContext<'_>) -> FrontendUnitOutput {
+    fn compile_ssa_unit(&self, ctx: &SsaUnitCompileContext<'_>) -> FrontendSsaUnitOutput {
         let mut ret_val = 0_i64;
         for file in &ctx.module.files {
             if let Some(captured) = ctx
@@ -200,51 +198,59 @@ impl UnitCompiler for DummyFrontend {
         } else {
             format!("fn_{}", ctx.module.module_id)
         };
-        let export_sym = fn_name.clone();
-        let mut module_ir = ModuleIrV2 {
-            module_id: ctx.module.module_id.clone(),
-            language_profile: DUMMY_PROFILE.to_owned(),
-            target: ctx.target.to_owned(),
-            snapshot_id: ctx.snapshot_id.to_owned(),
-            data_model_version: DATA_MODEL_VERSION.to_owned(),
-            type_rules_version: TYPE_RULES_VERSION.to_owned(),
-            numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
-            interface_digest: String::new(),
-            local_type_table: TypeTable::new_v2(),
-            exports: vec![ExportFunc {
-                symbol: export_sym,
-                local_fn_idx: 0,
-                params: Vec::new(),
-                results: vec![I32_TY],
-                is_public: true,
-                is_hidden: false,
-                source: None,
-            }],
-            imports: Vec::new(),
-            functions: vec![FunctionIrV2 {
-                name: fn_name,
-                params: Vec::new(),
-                results: vec![I32_TY],
-                entry: 0,
-                blocks: vec![BlockIrV2 {
-                    instructions: vec![InstructionV2::ConstInt {
-                        ty: I32_TY,
-                        bits: ret_val as u64,
-                    }],
-                    terminator: TerminatorV2::Return { count: 1 },
-                }],
-            }],
-            init_functions: Vec::new(),
-            itables: Vec::new(),
+        let mut builder = SsaModuleBuilder::new(&ctx.module.module_id, ctx.target_triple);
+        let mut func = builder.begin_function(
+            &fn_name,
+            Linkage::External,
+            CallingConv::C,
+            Vec::new(),
+            SsaTypeTable::I32,
+            false,
+        );
+        let entry = func.new_block("entry");
+        func.set_entry(entry);
+        let val = func.emit(
+            entry,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: ret_val as u128,
+            },
+        );
+        func.terminate(entry, Term::Ret(Some(val)));
+        builder.finish_function(func);
+        let mut bag = DiagnosticBag::new(ctx.limits);
+        let module = match verify_ssa(builder.finish()) {
+            Ok(m) => Some(m),
+            Err(err_bag) => {
+                bag.merge(err_bag);
+                None
+            }
         };
-        module_ir.interface_digest = module_ir.compute_interface_digest();
-        FrontendUnitOutput {
+        let source_digest = digest_bytes(
+            ctx.module
+                .files
+                .iter()
+                .filter_map(|file| {
+                    ctx.workspace
+                        .snapshot
+                        .files
+                        .iter()
+                        .find(|f| &f.logical_path == file)
+                        .map(|f| f.digest.as_bytes())
+                })
+                .collect::<Vec<_>>()
+                .concat()
+                .as_slice(),
+        );
+        let interface_digest = digest_bytes(format!("{fn_name}:()->i32").as_bytes());
+        FrontendSsaUnitOutput {
             module_id: ctx.module.module_id.clone(),
-            source_digest: String::new(),
-            interface_digest: module_ir.interface_digest.clone(),
-            module_ir: Some(module_ir),
-            facts: AnalysisFacts::default(),
-            diagnostics: DiagnosticBag::new(ctx.limits),
+            source_digest,
+            interface_digest,
+            included_files: BTreeSet::new(),
+            module,
+            diagnostics: bag,
         }
     }
 }
@@ -269,7 +275,7 @@ impl DiagnosticCatalog for DummyFrontend {
 }
 
 impl LanguageFrontend for DummyFrontend {
-    fn as_unit_compiler(&self) -> Option<&dyn UnitCompiler> {
+    fn as_ssa_unit_compiler(&self) -> Option<&dyn SsaUnitCompiler> {
         Some(self)
     }
 }
@@ -297,7 +303,7 @@ fn test_spi_dummy_01_registry_explain_and_duplicate_rejection() {
         .get(DUMMY_PROFILE)
         .expect("DummyFrontend registered");
     assert_eq!(fe.descriptor().profile, DUMMY_PROFILE);
-    assert_eq!(fe.compilation_mode(), CompilationMode::ModularV2);
+    assert_eq!(fe.compilation_mode(), CompilationMode::ModularSsaV3);
 
     let rule = session
         .explain(DUMMY_EXPLAIN_CODE, Some(DUMMY_PROFILE))
@@ -338,15 +344,15 @@ fn test_spi_dummy_02_modular_build_run_cycle_parallel_and_cache() {
         .expect("cold dummy build");
     assert_eq!(cold.reuse.modules.misses, 3);
     assert_eq!(cold.reuse.modules.hits, 0);
-    let CompiledProgram::V2(ref verified) = cold.program else {
-        panic!("expected IR v2");
+    let CompiledProgram::V3 { ref module, .. } = cold.program else {
+        panic!("expected SSA IR v3");
     };
-    let exec = native_oracle::run_verified_ir_native(verified, None, &[], true)
+    let exec = native_oracle::run_verified_ssa_native(module, None, &[])
         .expect("execute dummy program natively");
     assert_eq!(
         exec.values,
         vec![native_oracle::ScalarVal::Int {
-            width: IntWidth::I32,
+            width: native_oracle::IntWidth::I32,
             signed: true,
             bits: 42,
         }]
@@ -403,14 +409,14 @@ fn test_v2_spi_no_unreachable_and_segregated_traits() {
         hits.join("\n  ")
     );
 
-    struct WholeOnlyDummy;
-    impl FrontendMetadata for WholeOnlyDummy {
+    struct BridgeOnlyDummy;
+    impl FrontendMetadata for BridgeOnlyDummy {
         fn descriptor(&self) -> ProfileDescriptor {
             ProfileDescriptor {
-                profile: "whole-only/0.1".to_owned(),
+                profile: "bridge-only/0.1".to_owned(),
                 language_family: "dummy".to_owned(),
                 target: TARGET_NATIVE.to_owned(),
-                ir_version: IrVersion::V2,
+                ir_version: IrVersion::V3,
                 supports_workspace_manifest: true,
                 allow_inserted_lex_spans: false,
                 header_extensions: Vec::new(),
@@ -422,10 +428,10 @@ fn test_v2_spi_no_unreachable_and_segregated_traits() {
             }
         }
         fn compilation_mode(&self) -> CompilationMode {
-            CompilationMode::WholeProjectV2
+            CompilationMode::NativeBridge
         }
     }
-    impl WorkspaceDiscoverer for WholeOnlyDummy {
+    impl WorkspaceDiscoverer for BridgeOnlyDummy {
         fn extract_dependencies(
             &self,
             _ws: &WorkspaceSnapshot,
@@ -433,19 +439,24 @@ fn test_v2_spi_no_unreachable_and_segregated_traits() {
             Ok(FrontendDependencyGraph::default())
         }
     }
-    impl ProjectCompiler for WholeOnlyDummy {
-        fn compile_project(&self, _ctx: &mut ProjectCompileContext<'_>) -> FrontendProjectOutput {
-            FrontendProjectOutput {
-                program: FrontendProgram::None,
-                facts: AnalysisFacts::default(),
-                diagnostics: DiagnosticBag::default(),
-                package_interfaces: BTreeMap::new(),
+    impl UpstreamBridge for BridgeOnlyDummy {
+        fn compile_bridge(&self, ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput {
+            BridgeCompileOutput {
+                module_id: ctx.module.module_id.clone(),
+                source_digest: String::new(),
+                interface_digest: String::new(),
+                ssa_modules: Vec::new(),
+                artifacts: Vec::new(),
+                abi_surface: BridgeAbiSurface::default(),
+                extra_link_libs: Vec::new(),
+                extra_link_args: Vec::new(),
+                diagnostics: DiagnosticBag::new(ctx.limits),
             }
         }
     }
-    impl DiagnosticCatalog for WholeOnlyDummy {}
-    impl LanguageFrontend for WholeOnlyDummy {
-        fn as_project_compiler(&self) -> Option<&dyn ProjectCompiler> {
+    impl DiagnosticCatalog for BridgeOnlyDummy {}
+    impl LanguageFrontend for BridgeOnlyDummy {
+        fn as_upstream_bridge(&self) -> Option<&dyn UpstreamBridge> {
             Some(self)
         }
     }
@@ -457,7 +468,7 @@ fn test_v2_spi_no_unreachable_and_segregated_traits() {
                 profile: "mismatch/0.1".to_owned(),
                 language_family: "dummy".to_owned(),
                 target: TARGET_NATIVE.to_owned(),
-                ir_version: IrVersion::V2,
+                ir_version: IrVersion::V3,
                 supports_workspace_manifest: true,
                 allow_inserted_lex_spans: false,
                 header_extensions: Vec::new(),
@@ -469,7 +480,7 @@ fn test_v2_spi_no_unreachable_and_segregated_traits() {
             }
         }
         fn compilation_mode(&self) -> CompilationMode {
-            CompilationMode::ModularV2
+            CompilationMode::ModularSsaV3
         }
     }
     impl WorkspaceDiscoverer for MismatchedDummy {
@@ -483,10 +494,10 @@ fn test_v2_spi_no_unreachable_and_segregated_traits() {
     impl DiagnosticCatalog for MismatchedDummy {}
     impl LanguageFrontend for MismatchedDummy {}
 
-    assert!(DummyFrontend.as_unit_compiler().is_some());
-    assert!(DummyFrontend.as_project_compiler().is_none());
-    assert!(WholeOnlyDummy.as_project_compiler().is_some());
-    assert!(WholeOnlyDummy.as_unit_compiler().is_none());
+    assert!(DummyFrontend.as_ssa_unit_compiler().is_some());
+    assert!(DummyFrontend.as_upstream_bridge().is_none());
+    assert!(BridgeOnlyDummy.as_upstream_bridge().is_some());
+    assert!(BridgeOnlyDummy.as_ssa_unit_compiler().is_none());
 
     let proj = TempProject::new("spi-mismatch");
     proj.write("main.dum", "return 0\n");
@@ -767,7 +778,7 @@ fn host_triple() -> &'static str {
 #[test]
 fn test_v2_bridge_spi_01_native_bridge_pure_and_mixed_with_c_ssa() {
     use std::process::Command;
-    use utiny_backend::spi::EmitKind;
+    use utiny_backend_llvm::spi::EmitKind;
     use utiny_backend_llvm::{
         ArchiveMemberInput, CompileObjectOpts, HostToolchain, ProcessToolchainPort,
         ToolchainConfig, build_static_archive,
@@ -1068,7 +1079,7 @@ fn test_v2_bridge_spi_01_native_bridge_pure_and_mixed_with_c_ssa() {
 // TEST-V2-BRIDGE-SPI-02: ABI violations block publication; hidden exports are ignored cleanly.
 #[test]
 fn test_v2_bridge_spi_02_abi_contract_violations_block_publication() {
-    use utiny_backend::spi::EmitKind;
+    use utiny_backend_llvm::spi::EmitKind;
     use utiny_compiler::driver::artifact_io::NativeBuildRequest;
     use utiny_compiler::utiny_frontends::spi::{
         BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,
@@ -1339,7 +1350,7 @@ fn test_v2_bridge_spi_03_missing_upstream_bridge_reports_e_spi_mode() {
 // LinkedBinary for --emit obj, and rejects mismatched SSA target triples.
 #[test]
 fn test_v2_bridge_spi_04_preserves_repeatable_link_args_and_libs() {
-    use utiny_backend::spi::EmitKind;
+    use utiny_backend_llvm::spi::EmitKind;
     use utiny_compiler::driver::artifact_io::NativeBuildRequest;
     use utiny_compiler::utiny_frontends::spi::{
         BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,
@@ -1603,7 +1614,7 @@ fn test_v2_bridge_spi_04_preserves_repeatable_link_args_and_libs() {
 // hidden aliases do not collide.
 #[test]
 fn test_v2_bridge_spi_05_ssa_symbol_alias_collision_and_signature_check() {
-    use utiny_backend::spi::EmitKind;
+    use utiny_backend_llvm::spi::EmitKind;
     use utiny_compiler::driver::artifact_io::NativeBuildRequest;
     use utiny_compiler::utiny_frontends::spi::{
         BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,
@@ -1742,7 +1753,7 @@ fn test_v2_bridge_spi_05_ssa_symbol_alias_collision_and_signature_check() {
 #[test]
 fn test_v2_bridge_spi_06_weak_ssa_definition_overridden_by_strong_bridge_export() {
     use std::process::Command;
-    use utiny_backend::spi::EmitKind;
+    use utiny_backend_llvm::spi::EmitKind;
     use utiny_base::diagnostic::SourceSpan;
     use utiny_compiler::driver::artifact_io::NativeBuildRequest;
     use utiny_compiler::utiny_frontends::spi::{
@@ -2007,7 +2018,7 @@ fn test_v2_bridge_spi_06_weak_ssa_definition_overridden_by_strong_bridge_export(
 #[test]
 fn test_v2_bridge_spi_07_workspace_target_triple_forwarded_to_check_abi_and_build() {
     use std::sync::Mutex;
-    use utiny_backend::spi::EmitKind;
+    use utiny_backend_llvm::spi::EmitKind;
     use utiny_compiler::driver::artifact_io::NativeBuildRequest;
     use utiny_compiler::utiny_frontends::spi::{
         BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,

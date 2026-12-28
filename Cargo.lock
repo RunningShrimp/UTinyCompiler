@@ -590,19 +590,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "utiny-backend"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2",
- "utiny-abi",
- "utiny-backend-llvm",
- "utiny-base",
- "utiny-ir",
-]
-
-[[package]]
 name = "utiny-backend-llvm"
 version = "0.1.0"
 dependencies = [
@@ -673,7 +660,7 @@ dependencies = [
  "clap",
  "serde_json",
  "utiny-abi",
- "utiny-backend",
+ "utiny-backend-llvm",
  "utiny-base",
  "utiny-driver",
 ]
@@ -684,7 +671,6 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "utiny-abi",
- "utiny-backend",
  "utiny-backend-llvm",
  "utiny-base",
  "utiny-db",
@@ -712,7 +698,6 @@ dependencies = [
  "serde",
  "serde_json",
  "utiny-abi",
- "utiny-backend",
  "utiny-backend-llvm",
  "utiny-base",
  "utiny-db",
@@ -736,7 +721,6 @@ version = "0.1.0"
 dependencies = [
  "utiny-abi",
  "utiny-base",
- "utiny-ir",
 ]
 
 [[package]]

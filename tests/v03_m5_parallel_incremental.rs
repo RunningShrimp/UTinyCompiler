@@ -191,11 +191,6 @@ int leaf_val(int x) { return helper(x); }
 
 fn emit_program_ll(program: &utiny_compiler::CompiledProgram) -> Vec<u8> {
     match program {
-        utiny_compiler::CompiledProgram::V2(ir) => {
-            utiny_backend::codegen::emit_program(ir, &utiny_backend::spi::CodegenOptions::default())
-                .expect("emit ll")
-                .into_bytes()
-        }
         utiny_compiler::CompiledProgram::V3 { module, .. } => utiny_backend_llvm::emit_ssa_module(
             module,
             &utiny_backend_llvm::spi::EmitOpts::default(),

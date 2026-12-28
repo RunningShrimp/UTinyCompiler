@@ -162,11 +162,9 @@ impl Session {
             &input.manifest.language_profile,
             &input.manifest.target,
             &ws,
-            false,
             &mut cache,
             limits,
             self.deny_warnings,
-            self.native_extern,
             &ssa_cfg,
         );
         let ok = !outcome.finalized.has_errors();
@@ -207,14 +205,14 @@ impl Session {
     /// Looks up a diagnostic explanation rule for `utiny --explain CODE`.
     pub fn explain(&self, id: &str, language_profile: Option<&str>) -> Option<ExplainRule> {
         let mut extra = self.registry().all_explain_rules();
-        extra.extend(utiny_backend::registry::BackendRegistry::builtin().all_explain_rules());
+        extra.extend(utiny_backend_llvm::native_explain_rules());
         diagnostics::lookup_explain_rule(id, language_profile, &extra)
     }
 
     /// Returns all known diagnostic explain IDs registered across core and all SPI frontends.
     pub fn all_explain_ids(&self) -> Vec<String> {
         let mut extra = self.registry().all_explain_rules();
-        extra.extend(utiny_backend::registry::BackendRegistry::builtin().all_explain_rules());
+        extra.extend(utiny_backend_llvm::native_explain_rules());
         diagnostics::build_explain_registry(&extra).all_ids()
     }
 }

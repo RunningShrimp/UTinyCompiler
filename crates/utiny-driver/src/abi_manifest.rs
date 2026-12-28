@@ -1,5 +1,5 @@
 //! The "utiny abi dump" entry point: the deterministic utiny.abi.v1 manifest
-//! of a modular v2 or SSA IR v3 project (SPEC-ABI-001 ABI-SYM-09).
+//! of a modular SSA IR v3 or NativeBridge project (SPEC-ABI-001 ABI-SYM-09).
 
 use crate::workspace::ProjectInput;
 use utiny_base::diagnostic::Diagnostic;
@@ -12,10 +12,7 @@ use crate::compile::analyze_any_with_session_full;
 use crate::session::Session;
 
 impl Session {
-    /// Renders the deterministic ABI manifest for a modular v2/v3 or NativeBridge project.
-    ///
-    /// Whole-project profiles carry no per-module export list, so they fail with
-    /// E-ABI-MANIFEST-UNSUPPORTED instead of guessing an export set.
+    /// Renders the deterministic ABI manifest for a modular SSA IR v3 or NativeBridge project.
     pub fn abi_manifest(&self, input: &ProjectInput) -> Result<String, DiagnosticReport> {
         if self
             .registry()
@@ -27,23 +24,17 @@ impl Session {
             )));
         }
         let mut cache = self.cache_access(input);
-        let full = analyze_any_with_session_full(self, input, false, &mut cache)
+        let full = analyze_any_with_session_full(self, input, &mut cache)
             .map_err(DiagnosticReport::from)?;
-        if (!full.ssa_modules.is_empty() || !full.abi_surfaces.is_empty())
-            && full.modules.is_empty()
-        {
+        if !full.ssa_modules.is_empty() || !full.abi_surfaces.is_empty() {
             return Ok(emit_ssa_and_bridge_abi_manifest(
                 &full.ssa_modules,
                 &full.abi_surfaces,
             ));
         }
-        if full.modules.is_empty() {
-            return Err(DiagnosticReport::from(CommandError::Invalid(
-                manifest_unsupported(&input.manifest.language_profile),
-            )));
-        }
-        utiny_backend::abi_manifest::emit_abi_manifest(&full.modules)
-            .map_err(|diagnostic| DiagnosticReport::from(CommandError::Invalid(diagnostic)))
+        Err(DiagnosticReport::from(CommandError::Invalid(
+            manifest_unsupported(&input.manifest.language_profile),
+        )))
     }
 }
 

@@ -175,9 +175,9 @@ pub struct NativeArtifactIdentity {
 /// overrides. Defaults: `exe` emit, `llvm-ir` backend, opt 0, safety on.
 #[derive(Debug, Clone)]
 pub struct NativeBuildRequest {
-    /// Downstream `CodegenBackend` id: `llvm-ir` (reads verified IR v2).
+    /// Downstream `NativeEmitter` backend id: `llvm-ir`.
     pub backend: String,
-    pub emit: utiny_backend::spi::EmitKind,
+    pub emit: utiny_backend_llvm::EmitKind,
     pub opt_level: u8,
     pub debug: bool,
     pub safety_checks: bool,
@@ -201,8 +201,8 @@ pub struct NativeBuildRequest {
 impl Default for NativeBuildRequest {
     fn default() -> Self {
         Self {
-            backend: utiny_backend::pipeline::DEFAULT_BACKEND.to_owned(),
-            emit: utiny_backend::spi::EmitKind::Executable,
+            backend: utiny_backend_llvm::DEFAULT_BACKEND.to_owned(),
+            emit: utiny_backend_llvm::EmitKind::Executable,
             opt_level: 0,
             debug: false,
             safety_checks: true,
@@ -227,31 +227,44 @@ pub struct NativeBuildResult {
     pub reuse: Reuse,
 }
 
+fn validate_backend_id(backend: &str) -> Result<(), DiagnosticReport> {
+    if backend == utiny_backend_llvm::DEFAULT_BACKEND {
+        Ok(())
+    } else {
+        Err(DiagnosticReport::from(CommandError::Invalid(
+            Diagnostic::project_config(
+                "E-NATIVE-BACKEND-UNKNOWN",
+                format!("unknown native code generation backend `{backend}`"),
+                "use `--backend llvm-ir`",
+            ),
+        )))
+    }
+}
+
 impl Session {
     pub fn check_manifest(&self, manifest_path: &Path) -> Result<String, CommandError> {
         let input = read_project(manifest_path).map_err(CommandError::Invalid)?;
-        let (snapshot_id, _, _, _, _, _) =
-            analyze_any_with_session(self, &input, false, &mut self.cache_access(&input))?;
+        let (snapshot_id, _, _, _, _) =
+            analyze_any_with_session(self, &input, &mut self.cache_access(&input))?;
         Ok(snapshot_id)
     }
 
-    /// Builds the project into a standalone native artifact (`--target native`,
-    /// `SPEC-NATIVE-001` AC-NATIVE-02/05/08). Compiles the whole program via the
-    /// normal frontend/verify pipeline, then lowers it through `utiny-backend`
-    /// (IR v2) or `utiny-backend-llvm` (SSA IR v3) into the requested `EmitKind`.
+    /// Builds the project into a standalone native artifact (`--target native`)
+    /// through `utiny-backend-llvm` into the requested `EmitKind`.
     pub fn build_native_artifact(
         &self,
         input: &ProjectInput,
         output: &Path,
         request: &NativeBuildRequest,
     ) -> Result<NativeBuildResult, DiagnosticReport> {
+        validate_backend_id(&request.backend)?;
         let ws_cfg = input.workspace.as_ref();
         let codegen_flags = match ws_cfg {
             Some(ws) => utiny_base::workspace_model::validate_codegen_flags(&ws.codegen_flags)
                 .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?,
             None => Vec::new(),
         };
-        let llvm_emit = map_emit_kind(request.emit);
+        let llvm_emit = request.emit;
         let ssa_cfg = crate::parallel::SsaBuildConfig {
             target_triple: request
                 .target_triple
@@ -288,7 +301,7 @@ impl Session {
         };
         let mut cache = self.cache_access(input);
         let (compiled, mut warnings, sources) =
-            compile_any_with_session_extern(self, input, &mut cache, true, &ssa_cfg)
+            compile_any_with_session_extern(self, input, &mut cache, &ssa_cfg)
                 .map_err(DiagnosticReport::from)?;
         let reuse = cache.reuse;
         // AC-NATIVE-07: emit the suppressible W-NATIVE-SAFETY-DISABLED warning when
@@ -317,55 +330,8 @@ impl Session {
             warnings.push(*w);
         }
 
-        let cache_dir = request
-            .cache_dir
-            .clone()
-            .unwrap_or_else(|| Path::new(".utiny/cache").to_path_buf());
         match &compiled {
-            CompiledProgram::V2(verified) => {
-                let opts = utiny_backend::pipeline::NativeBuildOptions {
-                    cache_dir,
-                    debug: request.debug,
-                    opt_level: request.opt_level,
-                    safety_checks: request.safety_checks,
-                    sources: sources.clone(),
-                    cc_override: request.cc_override.clone(),
-                    linker_override: request.linker_override.clone(),
-                    sysroot: request.sysroot.clone(),
-                    link_dirs: request.link_dirs.clone(),
-                    link_libs: request.link_libs.clone(),
-                    target_triple: request.target_triple.clone(),
-                    sanitizers: request.sanitizers.clone(),
-                };
-                let backend = utiny_backend::registry::BackendRegistry::builtin()
-                    .get(&request.backend)
-                    .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
-                let info = utiny_backend::pipeline::build_native_artifact_with_backend(
-                    verified,
-                    output,
-                    request.emit,
-                    &opts,
-                    backend.as_ref(),
-                )
-                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                let artifact_bytes = std::fs::read(&info.artifact_path).unwrap_or_default();
-                Ok(NativeBuildResult {
-                    identity: NativeArtifactIdentity {
-                        snapshot_id: compiled.snapshot_id().to_owned(),
-                        artifact_digest: digest_bytes(&artifact_bytes),
-                        target: "native".to_owned(),
-                        format: request.emit.as_str().to_owned(),
-                    },
-                    warnings,
-                    sources,
-                    reuse,
-                })
-            }
             CompiledProgram::V3 { module, .. } => {
-                let _backend = utiny_backend::registry::BackendRegistry::builtin()
-                    .get(&request.backend)
-                    .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
-                let llvm_emit = map_emit_kind(request.emit);
                 let emit_opts = utiny_backend_llvm::EmitOpts {
                     debug: request.debug,
                     opt_level: request.opt_level,
@@ -445,214 +411,6 @@ impl Session {
                             truncated_total: None,
                         })?;
                     warnings.extend(unit.warnings);
-                }
-                let artifact_bytes = std::fs::read(output).unwrap_or_default();
-                Ok(NativeBuildResult {
-                    identity: NativeArtifactIdentity {
-                        snapshot_id: compiled.snapshot_id().to_owned(),
-                        artifact_digest: digest_bytes(&artifact_bytes),
-                        target: "native".to_owned(),
-                        format: request.emit.as_str().to_owned(),
-                    },
-                    warnings,
-                    sources,
-                    reuse,
-                })
-            }
-            CompiledProgram::Mixed { v2, v3 } => {
-                let backend = utiny_backend::registry::BackendRegistry::builtin()
-                    .get(&request.backend)
-                    .map_err(|d| DiagnosticReport::from(CommandError::Invalid(d)))?;
-                let cg_opts = utiny_backend::spi::CodegenOptions {
-                    debug: request.debug,
-                    safety_checks: request.safety_checks,
-                    opt_level: request.opt_level,
-                    sources: sources.clone(),
-                    target_triple: request.target_triple.clone(),
-                    sanitizers: request.sanitizers.clone(),
-                };
-                let v2_ll = backend
-                    .compile_program_ir(v2, utiny_backend::spi::EmitKind::LlvmIr, &cg_opts)
-                    .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?
-                    .text;
-                let llvm_emit = map_emit_kind(request.emit);
-                let emit_opts = utiny_backend_llvm::EmitOpts {
-                    debug: request.debug,
-                    opt_level: request.opt_level,
-                    pic: llvm_emit == utiny_backend_llvm::EmitKind::SharedLib,
-                    target_triple: request
-                        .target_triple
-                        .clone()
-                        .or_else(|| Some(v3.target_triple().to_owned())),
-                    sanitizers: request.sanitizers.clone(),
-                    codegen_flags: ssa_cfg.codegen_flags.clone(),
-                };
-                let v3_unit =
-                    utiny_backend_llvm::emit_ssa_module(v3, &emit_opts).map_err(|bag| {
-                        DiagnosticReport {
-                            exit_code: 1,
-                            diagnostics: bag.items().to_vec(),
-                            sources: sources.clone(),
-                            suppressed_cascade_count: 0,
-                            truncated_total: None,
-                        }
-                    })?;
-                warnings.extend(v3_unit.warnings);
-                if llvm_emit == utiny_backend_llvm::EmitKind::LlvmIr {
-                    let combined = format!(
-                        "; === utiny.ir.v2 ===\n{v2_ll}\n; === utiny.ir.v3 ===\n{}\n",
-                        v3_unit.llvm_ir
-                    );
-                    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-                        fs::create_dir_all(parent).map_err(|e| {
-                            DiagnosticReport::from(CommandError::Failed(file_error(
-                                "E-NATIVE-WRITE",
-                                "create dir for",
-                                parent,
-                                e,
-                            )))
-                        })?;
-                    }
-                    publish(output, combined.as_bytes()).map_err(|e| {
-                        DiagnosticReport::from(CommandError::Failed(file_error(
-                            "E-NATIVE-WRITE",
-                            "write",
-                            output,
-                            e,
-                        )))
-                    })?;
-                } else if llvm_emit == utiny_backend_llvm::EmitKind::Object {
-                    return Err(DiagnosticReport::from(CommandError::Invalid(
-                        Diagnostic::project_config(
-                            "E-NATIVE-EMIT-UNSUPPORTED",
-                            "cannot emit a single relocatable object file for a mixed v2+v3 workspace",
-                            "use --emit exe, cdylib, or staticlib for mixed workspaces",
-                        ),
-                    )));
-                } else {
-                    let v2_driver = utiny_backend::driver::ToolchainDriver::discover(
-                        utiny_backend::driver::ToolchainOptions {
-                            cc_override: request.cc_override.clone(),
-                            linker_override: request.linker_override.clone(),
-                            sysroot: request.sysroot.clone(),
-                            target_triple_override: request.target_triple.clone(),
-                        },
-                    )
-                    .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                    let is_pic = llvm_emit == utiny_backend_llvm::EmitKind::SharedLib;
-                    let v2_obj = v2_driver
-                        .compile_ll_text_to_object_with_pic(
-                            &v2_ll,
-                            request.opt_level,
-                            request.debug,
-                            is_pic,
-                            &request.sanitizers,
-                        )
-                        .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                    let v3_toolchain = utiny_backend_llvm::HostToolchain::discover(
-                        utiny_backend_llvm::ToolchainConfig {
-                            cc_override: request.cc_override.clone(),
-                            linker_override: request.linker_override.clone(),
-                            sysroot: request.sysroot.clone(),
-                            target_triple: emit_opts.target_triple.clone(),
-                            llvm_link_override: None,
-                            opt_override: None,
-                        },
-                        std::sync::Arc::new(utiny_backend_llvm::ProcessToolchainPort),
-                    )
-                    .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                    let v3_obj = v3_toolchain
-                        .compile_ir_to_object(
-                            &v3_unit.llvm_ir,
-                            &utiny_backend_llvm::CompileObjectOpts {
-                                opt_level: request.opt_level,
-                                debug: request.debug,
-                                pic: is_pic,
-                                sanitizers: request.sanitizers.clone(),
-                                codegen_flags: ssa_cfg.codegen_flags.clone(),
-                            },
-                        )
-                        .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                    let comps = utiny_backend::runtime::required_components(
-                        v2.program(),
-                        request.safety_checks,
-                    );
-                    let mut runtime_objs = Vec::new();
-                    for comp in &comps {
-                        let p = v2_driver
-                            .ensure_runtime_object(
-                                *comp,
-                                &cache_dir,
-                                request.opt_level,
-                                request.safety_checks,
-                                &request.sanitizers,
-                            )
-                            .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                        runtime_objs.push(p);
-                    }
-                    let objs = vec![v2_obj, v3_obj];
-                    match llvm_emit {
-                        utiny_backend_llvm::EmitKind::StaticLib => {
-                            let mut rt_bytes = Vec::new();
-                            for p in &runtime_objs {
-                                rt_bytes.push((
-                                    p.file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("rt.o")
-                                        .to_owned(),
-                                    fs::read(p).unwrap_or_default(),
-                                ));
-                            }
-                            let mut members = vec![
-                                utiny_backend_llvm::ArchiveMemberInput {
-                                    name: "utiny_v2.o",
-                                    bytes: &objs[0],
-                                },
-                                utiny_backend_llvm::ArchiveMemberInput {
-                                    name: "utiny_v3.o",
-                                    bytes: &objs[1],
-                                },
-                            ];
-                            for (name, bytes) in &rt_bytes {
-                                members.push(utiny_backend_llvm::ArchiveMemberInput {
-                                    name: name.as_str(),
-                                    bytes: bytes.as_slice(),
-                                });
-                            }
-                            v3_toolchain
-                                .build_staticlib(&members, output)
-                                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                        }
-                        utiny_backend_llvm::EmitKind::SharedLib => {
-                            v2_driver
-                                .link_shared(
-                                    &objs,
-                                    &runtime_objs,
-                                    output,
-                                    &cache_dir,
-                                    request.debug,
-                                    &request.link_dirs,
-                                    &request.link_libs,
-                                    &request.sanitizers,
-                                )
-                                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                        }
-                        utiny_backend_llvm::EmitKind::Executable => {
-                            v2_driver
-                                .link_executable(
-                                    &objs,
-                                    &runtime_objs,
-                                    output,
-                                    &cache_dir,
-                                    request.debug,
-                                    &request.link_dirs,
-                                    &request.link_libs,
-                                    &request.sanitizers,
-                                )
-                                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;
-                        }
-                        _ => {}
-                    }
                 }
                 let artifact_bytes = std::fs::read(output).unwrap_or_default();
                 Ok(NativeBuildResult {
@@ -813,7 +571,7 @@ fn publish_bridge_artifact(
     };
     use utiny_frontends::spi::BridgeArtifact;
 
-    let llvm_emit = map_emit_kind(request.emit);
+    let llvm_emit = request.emit;
     let (link_libs, extra_args) = collect_bridge_link_flags(&request.link_libs, bridges);
     let mut artifacts: Vec<&BridgeArtifact> = Vec::new();
     for br in bridges {
@@ -1184,25 +942,15 @@ fn publish_bridge_artifact(
     }
 }
 
-fn map_emit_kind(emit: utiny_backend::spi::EmitKind) -> utiny_backend_llvm::EmitKind {
-    match emit {
-        utiny_backend::spi::EmitKind::LlvmIr => utiny_backend_llvm::EmitKind::LlvmIr,
-        utiny_backend::spi::EmitKind::Object => utiny_backend_llvm::EmitKind::Object,
-        utiny_backend::spi::EmitKind::StaticLib => utiny_backend_llvm::EmitKind::StaticLib,
-        utiny_backend::spi::EmitKind::SharedLib => utiny_backend_llvm::EmitKind::SharedLib,
-        utiny_backend::spi::EmitKind::Executable => utiny_backend_llvm::EmitKind::Executable,
-    }
-}
-
 fn map_bridge_build_kind(
-    emit: utiny_backend::spi::EmitKind,
+    emit: utiny_backend_llvm::EmitKind,
 ) -> utiny_frontends::spi::BridgeBuildKind {
     match emit {
-        utiny_backend::spi::EmitKind::LlvmIr => utiny_frontends::spi::BridgeBuildKind::LlvmIr,
-        utiny_backend::spi::EmitKind::Object => utiny_frontends::spi::BridgeBuildKind::Object,
-        utiny_backend::spi::EmitKind::StaticLib => utiny_frontends::spi::BridgeBuildKind::StaticLib,
-        utiny_backend::spi::EmitKind::SharedLib => utiny_frontends::spi::BridgeBuildKind::SharedLib,
-        utiny_backend::spi::EmitKind::Executable => {
+        utiny_backend_llvm::EmitKind::LlvmIr => utiny_frontends::spi::BridgeBuildKind::LlvmIr,
+        utiny_backend_llvm::EmitKind::Object => utiny_frontends::spi::BridgeBuildKind::Object,
+        utiny_backend_llvm::EmitKind::StaticLib => utiny_frontends::spi::BridgeBuildKind::StaticLib,
+        utiny_backend_llvm::EmitKind::SharedLib => utiny_frontends::spi::BridgeBuildKind::SharedLib,
+        utiny_backend_llvm::EmitKind::Executable => {
             utiny_frontends::spi::BridgeBuildKind::Executable
         }
     }
@@ -1262,7 +1010,7 @@ mod tests {
     #[test]
     fn test_v2_bridge_foreign_llvm_ir_contract() {
         use std::collections::BTreeMap;
-        use utiny_backend::spi::EmitKind;
+        use utiny_backend_llvm::EmitKind;
         use utiny_frontends::spi::BridgeArtifact;
 
         use crate::artifact_io::{NativeBuildRequest, publish_bridge_artifact};

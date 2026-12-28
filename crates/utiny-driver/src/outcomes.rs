@@ -4,7 +4,6 @@ use utiny_base::diagnostic::{Diagnostic, TruncationMeta};
 use utiny_base::diagnostic_bag::FinalizedDiagnostics;
 use utiny_frontends::spi::{BridgeAbiSurface, BridgeCompileOutput};
 use utiny_ir::ssa::{SsaModule, Verified};
-use utiny_ir::v2::{ProgramIrV2, VerifiedIrV2, VerifiedModuleIrV2};
 
 use crate::artifact_io::DiagnosticReport;
 use crate::cache::Reuse;
@@ -44,16 +43,8 @@ impl CompileFailure {
     }
 }
 
-/// Whole-project analysis result, one value per compilation. `ProgramIrV2`
-/// carries its full type table inline; boxing it would only move the cost.
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum AnalyzedProgram {
-    V2(Option<ProgramIrV2>),
     V3(Vec<SsaModule<Verified>>),
-    Mixed {
-        v2: Option<ProgramIrV2>,
-        v3: Vec<SsaModule<Verified>>,
-    },
     Bridge {
         ssa: Vec<SsaModule<Verified>>,
         bridges: Vec<BridgeCompileOutput>,
@@ -61,17 +52,11 @@ pub(crate) enum AnalyzedProgram {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum CompiledProgram {
-    V2(VerifiedIrV2),
     V3 {
         snapshot_id: String,
         target: String,
         module: SsaModule<Verified>,
-    },
-    Mixed {
-        v2: VerifiedIrV2,
-        v3: SsaModule<Verified>,
     },
     Bridge {
         snapshot_id: String,
@@ -84,27 +69,21 @@ pub enum CompiledProgram {
 impl CompiledProgram {
     pub fn snapshot_id(&self) -> &str {
         match self {
-            Self::V2(ir) => &ir.program().snapshot_id,
             Self::V3 { snapshot_id, .. } => snapshot_id,
-            Self::Mixed { v2, .. } => &v2.program().snapshot_id,
             Self::Bridge { snapshot_id, .. } => snapshot_id,
         }
     }
 
     pub fn target(&self) -> &str {
         match self {
-            Self::V2(ir) => &ir.program().target,
             Self::V3 { target, .. } => target,
-            Self::Mixed { v2, .. } => &v2.program().target,
             Self::Bridge { target, .. } => target,
         }
     }
 
     pub fn artifact_format(&self) -> &'static str {
         match self {
-            Self::V2(_) => "utiny.ir.v2",
             Self::V3 { .. } => "utiny.ir.v3",
-            Self::Mixed { .. } => "utiny.ir.mixed.v2v3",
             Self::Bridge { .. } => "utiny.ir.bridge",
         }
     }
@@ -148,7 +127,7 @@ impl CheckOutcome {
     }
 }
 
-/// Pure-compiler in-memory `build` outcome (verified executable IR + warnings + cache reuse stats).
+/// Pure-compiler in-memory `build` outcome (verified IR + warnings + cache reuse stats).
 #[derive(Debug, Clone)]
 pub struct BuildOutcome {
     pub snapshot_id: String,
@@ -164,8 +143,6 @@ pub(crate) struct AnalysisOutcome {
     pub(crate) program: AnalyzedProgram,
     pub(crate) finalized: FinalizedDiagnostics,
     pub(crate) sources: BTreeMap<String, String>,
-    /// Verified per-file modules of a modular v2 frontend; empty otherwise.
-    pub(crate) modules: Vec<VerifiedModuleIrV2>,
     /// Verified per-unit modules of a modular SSA IR v3 frontend; empty otherwise.
     pub(crate) ssa_modules: Vec<SsaModule<Verified>>,
     /// ABI surfaces exported/imported by `NativeBridge` modules; empty otherwise.

@@ -13,11 +13,6 @@ fn emit_ll_bytes(sess: &Session, manifest: &std::path::Path) -> Vec<u8> {
     let inp = ProjectInput::from_manifest_file(manifest).expect("load manifest");
     let built = sess.build(&inp).expect("build");
     match &built.program {
-        utiny_compiler::CompiledProgram::V2(ir) => {
-            utiny_backend::codegen::emit_program(ir, &utiny_backend::spi::CodegenOptions::default())
-                .expect("emit ll")
-                .into_bytes()
-        }
         utiny_compiler::CompiledProgram::V3 { module, .. } => utiny_backend_llvm::emit_ssa_module(
             module,
             &utiny_backend_llvm::spi::EmitOpts::default(),

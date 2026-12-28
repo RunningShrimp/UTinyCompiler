@@ -22,7 +22,6 @@ members = [
     "crates/utiny-frontends",
     "crates/utiny-driver",
     "crates/utiny-cli",
-    "crates/utiny-backend",
     "crates/utiny-backend-llvm",
 ]
 default-members = [
@@ -41,7 +40,6 @@ default-members = [
     "crates/utiny-frontends",
     "crates/utiny-driver",
     "crates/utiny-cli",
-    "crates/utiny-backend",
     "crates/utiny-backend-llvm",
 ]
 
@@ -72,7 +70,6 @@ utiny-bridge-python = { path = "crates/utiny-bridge-python" }
 utiny-bridge-rust = { path = "crates/utiny-bridge-rust" }
 utiny-frontends = { path = "crates/utiny-frontends" }
 utiny-driver = { path = "crates/utiny-driver" }
-utiny-backend = { path = "crates/utiny-backend" }
 utiny-backend-llvm = { path = "crates/utiny-backend-llvm" }
 
 [dependencies]
@@ -82,7 +79,6 @@ utiny-db.workspace = true
 utiny-ir.workspace = true
 utiny-frontends.workspace = true
 utiny-driver.workspace = true
-utiny-backend.workspace = true
 utiny-backend-llvm.workspace = true
 
 [dev-dependencies]

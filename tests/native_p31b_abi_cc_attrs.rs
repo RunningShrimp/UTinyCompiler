@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::spi::EmitKind;
+use utiny_backend_llvm::spi::EmitKind;
 use utiny_compiler::{ProjectInput, Session};
 use utiny_driver::artifact_io::NativeBuildRequest;
 
@@ -133,85 +133,4 @@ fn test_p31b_02_call_sites_carry_extension_attributes() {
             "call `{call_line}` missing `{needle_arg}`"
         );
     }
-}
-/// Module emission: an `ImportFunc` with narrow integer parameters must be
-/// declared with the same extension attributes clang puts on `declare`.
-#[test]
-fn test_p31b_03_module_import_declare_carries_extension_attributes() {
-    use utiny_base::diagnostic::SourceSpan;
-    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
-    use utiny_base::workspace_model::TARGET_NATIVE;
-    use utiny_ir::v2::module::{ExportFunc, ImportFunc, ModuleIrV2, verify_module_ir_v2};
-    use utiny_ir::v2::types::{TypeId, TypeTable};
-    use utiny_ir::v2::{BlockIrV2, FunctionIrV2, InstructionV2, TerminatorV2};
-
-    let i8_signed = TypeId(2);
-    let i32_ty = TypeId(6);
-    let span = SourceSpan {
-        file: "m.mlang".to_owned(),
-        start: 0,
-        end: 1,
-    };
-    let mut m = ModuleIrV2 {
-        module_id: "main".to_owned(),
-        language_profile: "synthetic/0.1".to_owned(),
-        target: TARGET_NATIVE.to_owned(),
-        snapshot_id: "sha256:main".to_owned(),
-        data_model_version: DATA_MODEL_VERSION.to_owned(),
-        type_rules_version: TYPE_RULES_VERSION.to_owned(),
-        numeric_semantics_version: NUMERIC_SEMANTICS_VERSION.to_owned(),
-        interface_digest: String::new(),
-        local_type_table: TypeTable::new_v2(),
-        exports: vec![ExportFunc {
-            symbol: "main".to_owned(),
-            local_fn_idx: 0,
-            params: vec![],
-            results: vec![i32_ty],
-            is_public: true,
-            is_hidden: false,
-            source: None,
-        }],
-        imports: vec![ImportFunc {
-            symbol: "utiny_ext_i8".to_owned(),
-            params: vec![i8_signed],
-            results: vec![i8_signed],
-            source: span,
-        }],
-        functions: vec![FunctionIrV2 {
-            name: "main".to_owned(),
-            params: vec![],
-            results: vec![i32_ty],
-            entry: 0,
-            blocks: vec![BlockIrV2 {
-                instructions: vec![
-                    InstructionV2::ConstInt {
-                        ty: i8_signed,
-                        bits: 7,
-                    },
-                    InstructionV2::CallExtern { import_idx: 0 },
-                    InstructionV2::Drop,
-                    InstructionV2::ConstInt {
-                        ty: i32_ty,
-                        bits: 0,
-                    },
-                ],
-                terminator: TerminatorV2::Return { count: 1 },
-            }],
-        }],
-        init_functions: vec![],
-        itables: vec![],
-    };
-    m.interface_digest = m.compute_interface_digest();
-    let vmod = verify_module_ir_v2(m).expect("valid module");
-    let ll =
-        utiny_backend::codegen::emit_module(&vmod, &utiny_backend::spi::CodegenOptions::default())
-            .expect("module emission must succeed");
-    assert!(
-        ll.contains("declare signext i8 @utiny_ext_i8(i8 signext)"),
-        "missing attributed import declare:\n{ll}"
-    );
-    assert!(
-        ll.contains("call signext i8 @utiny_ext_i8(i8 signext "),
-        "missing attributed extern call:\n{ll}"
-    );
 }

@@ -569,7 +569,7 @@ int main(void) {
     assert_eq!(
         exec.values,
         vec![common::native_oracle::ScalarVal::Int {
-            width: utiny_ir::v2::types::IntWidth::I32,
+            width: common::native_oracle::IntWidth::I32,
             signed: true,
             bits: 5,
         }]
@@ -702,7 +702,7 @@ int main(void) {
     assert_eq!(
         exec.values,
         vec![common::native_oracle::ScalarVal::Int {
-            width: utiny_ir::v2::types::IntWidth::I32,
+            width: common::native_oracle::IntWidth::I32,
             signed: true,
             bits: 75,
         }]

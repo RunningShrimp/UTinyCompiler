@@ -7,4 +7,3 @@ rust-version.workspace = true
 [dependencies]
 utiny-abi.workspace = true
 utiny-base.workspace = true
-utiny-ir.workspace = true

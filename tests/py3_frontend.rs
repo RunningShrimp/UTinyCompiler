@@ -1,63 +1,44 @@
-//! Comprehensive Strict TDD Acceptance Suite for Python 3.12+ (`py3/0.1`) Frontend (`SPEC-PY-001`).
-
-#[path = "common/native_oracle.rs"]
-mod native_oracle;
-use native_oracle::utiny_bin;
+//! Strict TDD Acceptance Suite for `utiny-bridge-python` (Milestone 3B.4).
+//! Covers `TEST-V2-BRIDGE-PY-01..08`.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::Value;
-use utiny_compiler::driver::cache::CacheMode;
+use utiny_backend::spi::EmitKind;
+use utiny_compiler::driver::artifact_io::NativeBuildRequest;
 use utiny_compiler::{ProjectInput, Session};
 
-const ALL_PY3_SPEC_CODES: &[&str] = &[
-    "E-PY-LEX",
-    "E-PY-INDENT",
-    "E-PY-SYNTAX",
-    "E-PY-BIND",
-    "E-PY-NONLOCAL",
-    "E-PY-TYPE",
-    "E-PY-CALL-ARGS",
-    "E-PY-RETURN-TYPE",
-    "E-PY-MISSING-RETURN",
-    "E-PY-IMPORT-NOT-FOUND",
-    "E-PY-IMPORT-CYCLE",
-    "E-PY-MRO-INCONSISTENT",
-    "E-PY-CONST-DIV-ZERO",
-    "E-PY-CONST-BOUNDS",
-    "E-PY-UNSUPPORTED",
-    "W-PY-UNUSED-LOCAL",
-    "W-PY-UNUSED-PARAM",
-    "W-PY-UNUSED-IMPORT",
-    "W-PY-UNREACHABLE",
-    "W-PY-CONST-CONDITION",
-    "W-PY-DEFAULT-MUTABLE",
-];
+const HOST_TRIPLE: &str = match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+    (true, true) => "aarch64-apple-darwin",
+    (false, true) => "aarch64-unknown-linux-gnu",
+    (true, false) => "x86_64-apple-darwin",
+    (false, false) => "x86_64-unknown-linux-gnu",
+};
 
 struct TempProject(PathBuf);
 
 impl TempProject {
     fn new(tag: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let path = std::env::temp_dir().join(format!(
-            "utiny-py3-tdd-{tag}-{}-{}",
+        let dir = std::env::temp_dir().join(format!(
+            "utiny-bridge-py-test-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&path).expect("create temp project dir");
-        Self(path)
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
     }
 
-    fn write(&self, rel: &str, contents: &str) -> PathBuf {
+    fn write(&self, rel: &str, content: &str) -> PathBuf {
         let full = self.0.join(rel);
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).expect("create parent");
         }
-        fs::write(&full, contents).expect("write fixture");
+        fs::write(&full, content).expect("write file");
         full
     }
 
@@ -72,1355 +53,1043 @@ impl Drop for TempProject {
     }
 }
 
-fn write_single_manifest(p: &TempProject, main_src: &str) -> PathBuf {
-    p.write("main.py", main_src);
-    p.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "files": ["main.py"],
-  "stdlib": true
-}"#,
+fn py_manifest(files: &[&str]) -> String {
+    let list: Vec<String> = files.iter().map(|f| format!("\"{f}\"")).collect();
+    format!(
+        r#"{{"language_profile":"python","target":"native","files":[{}],"stdlib":false}}"#,
+        list.join(",")
     )
 }
 
-fn build_and_run_single(tag: &str, src: &str) -> String {
-    build_and_run_single_with_steps(tag, src, 0)
+fn mixed_manifest(entry: &str, modules: &str) -> String {
+    format!(
+        r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c","target":"native","target_triple":"{HOST_TRIPLE}","entry_module":"{entry}","stdlib":true,"modules":{modules}}}"#
+    )
 }
 
-/// Runs a single-file project with an explicit VM step budget. The heavy
-/// acceptance programs (full stdlib sweep, real-world idioms) legitimately
-/// need more than the 1M-step default on the DynValue tree-walking VM: every
-/// Python local is a heap cell and every attribute resolves dynamically.
-/// The budget here is a runaway-guard only (well under `MAX_STEP_BUDGET` =
-/// 10M); determinism is enforced by the exact-stdout assertions and the `re`
-/// engine's own fixed backtracking budget, not by the step ceiling.
-fn build_and_run_single_with_steps(tag: &str, src: &str, _max_steps: u64) -> String {
-    let p = TempProject::new(tag);
-    let manifest = write_single_manifest(&p, src);
-    let sess = Session::new();
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load manifest");
-    let built = sess.build(&input).unwrap_or_else(|e| {
-        panic!("build failed for {tag}:\n{e:#?}");
-    });
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let res = native_oracle::run_verified_ir_native(ir, None, &[], true)
-        .unwrap_or_else(|e| panic!("runtime fault for {tag}: {e:#?}"));
-    String::from_utf8(res.stdout).expect("UTF-8 stdout")
+fn load_input(p: &TempProject, manifest_json: &str) -> ProjectInput {
+    let m = p.write("project.json", manifest_json);
+    ProjectInput::from_manifest_file(&m).expect("load project manifest")
 }
 
-fn check_single(tag: &str, src: &str, deny_warnings: bool) -> utiny_compiler::driver::CheckOutcome {
-    let p = TempProject::new(tag);
-    let manifest = write_single_manifest(&p, src);
-    let sess = Session::new().with_deny_warnings(deny_warnings);
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load manifest");
-    sess.check(&input)
+fn build_req(emit: EmitKind, lto: bool, opt_level: u8, cache: &Path) -> NativeBuildRequest {
+    NativeBuildRequest {
+        emit,
+        lto,
+        opt_level,
+        cache_dir: Some(cache.to_path_buf()),
+        ..NativeBuildRequest::default()
+    }
 }
 
-fn run_cli(cwd: &Path, args: &[&str]) -> Output {
-    Command::new(utiny_bin())
-        .current_dir(cwd)
-        .args(args)
+fn py_ext_suffix() -> String {
+    let out = Command::new("python3")
+        .args([
+            "-c",
+            "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX') or '.so', end='')",
+        ])
         .output()
-        .expect("spawn utiny")
+        .expect("query EXT_SUFFIX");
+    assert!(out.status.success(), "python3 EXT_SUFFIX failed");
+    String::from_utf8(out.stdout).expect("utf8 EXT_SUFFIX")
 }
 
-// ============================================================================
-// TEST-PY-LEX-01: Indentation, Continuation, f-strings, raw/bytes, underscores
-// ============================================================================
-#[test]
-fn test_py_lex_01_indentation_strings_fstrings_and_numbers() {
-    let src = r#"# Leading comment
-def demo():
-    x = (
-        1_000
-        + 0xff_00
-        + 0b1010_0101
-        + 0o7_7
+fn run_py_check(script: &str, dir: &Path) -> (i32, String, String) {
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .current_dir(dir)
+        .output()
+        .expect("run python3 script");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
     )
-    y = 1 + \
-        2 + \
-        3
-    pi_approx = 3.14_159
-    raw = r"line1\nline2"
-    raw_f = rf"val={y}\t{{ok}}"
-    tri = """alpha
-beta"""
-    adj = "hello" " " "world"
-    bs = b"ABC\x44"
-    f_basic = f"{adj}: {pi_approx:.2f} {raw!r}"
-    print(x)
-    print(y)
-    print(raw)
-    print(raw_f)
-    print(tri)
-    print(bs[0], bs[3], len(bs))
-    print(f_basic)
-
-demo()
-"#;
-    let stdout = build_and_run_single("lex01", src);
-    let expected = concat!(
-        "66508\n",
-        "6\n",
-        "line1\\nline2\n",
-        "val=6\\t{ok}\n",
-        "alpha\nbeta\n",
-        "65 68 4\n",
-        "hello world: 3.14 'line1\\\\nline2'\n",
-    );
-    assert_eq!(stdout, expected);
-
-    // Mixed tabs and spaces must report E-PY-INDENT
-    let bad_indent = "def f():\n    x = 1\n\ty = 2\n    return x + y\n";
-    let res = check_single("lex-indent", bad_indent, false);
-    assert!(!res.ok);
-    assert!(
-        res.diagnostics.iter().any(|d| d.code == "E-PY-INDENT"),
-        "expected E-PY-INDENT, got: {:#?}",
-        res.diagnostics
-    );
-
-    // Unterminated string literal must report E-PY-LEX
-    let bad_lex = "x = \"unterminated\n";
-    let res2 = check_single("lex-unterm", bad_lex, false);
-    assert!(!res2.ok);
-    assert!(
-        res2.diagnostics.iter().any(|d| d.code == "E-PY-LEX"),
-        "expected E-PY-LEX, got: {:#?}",
-        res2.diagnostics
-    );
 }
 
-// ============================================================================
-// TEST-PY-TYPES-01: BigInt, Containers, Insertion-Ordered Dict, Slicing, Unpacking, Comprehensions
-// ============================================================================
 #[test]
-fn test_py_types_01_bigint_containers_slicing_unpacking_and_comprehensions() {
-    let src = r#"# Arbitrary precision integers & Python floor division/mod
-big = 2 ** 100
-print(big)
-print(-7 // 2, -7 % 2)
-print(True + True, isinstance(True, int))
-
-# Complex & UTF-8 str indexing/slicing
-c = (3 + 4j) + (1 - 2j)
-print(c)
-u = "héllo世界"
-print(len(u), u[1], u[-2:], u[::-1])
-
-# List slicing & slice assignment
-xs = [0, 1, 2, 3, 4, 5]
-print(xs[-1], xs[1:5:2], xs[::-2])
-xs[1:3] = [10, 20, 30]
-print(xs)
-
-# Insertion-ordered dict & dict merge `|`
-d1 = {"b": 1, "a": 2, "c": 3}
-d2 = {"a": 20, "d": 4}
-dm = d1 | d2
-print(list(dm.keys()), list(dm.values()))
-
-# Tuple & Set operations
-t = (1, "x", (2, 3))
-print(t[2][1])
-s1 = {1, 2, 3}
-s2 = {2, 3, 4}
-print(sorted(list(s1 | s2)), sorted(list(s1 & s2)), sorted(list(s1 - s2)), sorted(list(s1 ^ s2)))
-
-# Starred unpacking, chained comparisons, conditional expr, walrus
-first, *mid, last = [10, 20, 30, 40, 50]
-print(first, mid, last)
-n = 7
-print(0 <= n < 10, 0 <= n < 5)
-msg = "big" if (k := n * 2) > 10 else "small"
-print(msg, k)
-
-# List/Dict/Set comprehensions & generator expression
-sq = [x * x for x in range(6) if x % 2 == 0]
-mp = {x: x + 1 for x in range(3)}
-st = sorted(list({x % 3 for x in range(7)}))
-gsum = sum(x * 3 for x in range(5) if x > 0)
-print(sq)
-print(mp)
-print(st)
-print(gsum)
-"#;
-    let stdout = build_and_run_single("types01", src);
-    let expected = concat!(
-        "1267650600228229401496703205376\n",
-        "-4 1\n",
-        "2 True\n",
-        "(4+2j)\n",
-        "7 é 世界 界世olléh\n",
-        "5 [1, 3] [5, 3, 1]\n",
-        "[0, 10, 20, 30, 3, 4, 5]\n",
-        "['b', 'a', 'c', 'd'] [1, 20, 3, 4]\n",
-        "3\n",
-        "[1, 2, 3, 4] [2, 3] [1] [1, 4]\n",
-        "10 [20, 30, 40] 50\n",
-        "True False\n",
-        "big 14\n",
-        "[0, 4, 16]\n",
-        "{0: 1, 1: 2, 2: 3}\n",
-        "[0, 1, 2]\n",
-        "30\n",
-    );
-    assert_eq!(stdout, expected);
-}
-
-// ============================================================================
-// TEST-PY-GEN-DECOR-01: Closures, nonlocal, *args/**kwargs, Decorators, Generators
-// ============================================================================
-#[test]
-fn test_py_gen_decor_01_closures_params_decorators_and_generators() {
-    let src = r#"total_calls = 0
-
-def make_counter(start: int):
-    count = start
-    def inc(step: int = 1) -> int:
-        nonlocal count
-        global total_calls
-        count += step
-        total_calls += 1
-        return count
-    return inc
-
-c = make_counter(10)
-print(c(), c(5), total_calls)
-
-def flexible(a, /, b=2, *args, scale=1, **kwargs):
-    s = a + b + sum(args)
-    for v in kwargs.values():
-        s += v
-    return s * scale
-
-print(flexible(1, 3, 4, 5, scale=2, x=6, y=7))
-
-def add_tag(prefix: str):
-    def deco(fn):
-        def wrapper(*args, **kwargs):
-            return f"{prefix}:{fn(*args, **kwargs)}"
-        return wrapper
-    return deco
-
-@add_tag("OK")
-def greet(name: str) -> str:
-    return f"hi {name}"
-
-print(greet("utiny"))
-
-# Generators with yield, yield from, next(), StopIteration, try/finally
-def sub_gen(n: int):
-    try:
-        for i in range(n):
-            yield i * 10
-    finally:
-        print("sub-done")
-
-def pipeline(n: int):
-    yield -1
-    yield from sub_gen(n)
-    yield 99
-
-g = pipeline(3)
-print(next(g), next(g), list(g))
-
-# Exhausted generator raises StopIteration
-try:
-    next(g)
-except StopIteration:
-    print("stopped")
-"#;
-    let stdout = build_and_run_single("gen_decor01", src);
-    let expected = concat!(
-        "11 16 2\n",
-        "52\n",
-        "OK:hi utiny\n",
-        "sub-done\n",
-        "-1 0 [10, 20, 99]\n",
-        "stopped\n",
-    );
-    assert_eq!(stdout, expected);
-}
-
-// ============================================================================
-// TEST-PY-MRO-EXC-01: Classes, Diamond C3 MRO, super(), Magic Methods, @dataclass, with, Exceptions
-// ============================================================================
-#[test]
-fn test_py_mro_exc_01_classes_c3_mro_magic_dataclass_with_and_exceptions() {
-    let src = r#"from dataclasses import dataclass, field, asdict, astuple
-
-class A:
-    def trace(self):
-        return ["A"]
-
-class B(A):
-    def trace(self):
-        return ["B"] + super().trace()
-
-class C(A):
-    def trace(self):
-        return ["C"] + super().trace()
-
-class D(B, C):
-    def trace(self):
-        return ["D"] + super().trace()
-
-d = D()
-print(d.trace(), isinstance(d, A), issubclass(D, C))
-
-class Vec:
-    def __init__(self, x: int, y: int):
-        self._x = x
-        self._y = y
-
-    @property
-    def x(self) -> int:
-        return self._x
-
-    @x.setter
-    def x(self, val: int) -> None:
-        self._x = val
-
-    @staticmethod
-    def origin():
-        return Vec(0, 0)
-
-    @classmethod
-    def unit(cls):
-        return cls(1, 1)
-
-    def __add__(self, other):
-        return Vec(self._x + other._x, self._y + other._y)
-
-    def __neg__(self):
-        return Vec(-self._x, -self._y)
-
-    def __eq__(self, other):
-        return self._x == other._x and self._y == other._y
-
-    def __lt__(self, other):
-        return (self._x, self._y) < (other._x, other._y)
-
-    def __len__(self):
-        return 2
-
-    def __getitem__(self, idx):
-        return self._x if idx == 0 else self._y
-
-    def __call__(self, scale):
-        return Vec(self._x * scale, self._y * scale)
-
-    def __repr__(self):
-        return f"Vec({self._x}, {self._y})"
-
-v1 = Vec(2, 3)
-v1.x = 4
-v2 = Vec.unit()
-v3 = (v1 + v2)(2)
-print(repr(v3), repr(-v2), v2 < v1, len(v3), v3[0], v3 == Vec(10, 8))
-
-@dataclass(order=True)
-class Point:
-    x: int
-    y: int = 0
-    tags: list[str] = field(default_factory=list)
-
-p1 = Point(1, 2)
-p2 = Point(1, 3)
-p1.tags.append("ok")
-print(p1 < p2, asdict(p1), astuple(p2))
-
-class Guard:
-    def __init__(self, label: str):
-        self.label = label
-    def __enter__(self):
-        print(f"enter:{self.label}")
-        return self.label
-    def __exit__(self, exc_type, exc_val, tb):
-        print(f"exit:{self.label}")
-        return False
-
-class DomainError(Exception):
-    pass
-
-def risky(denom: int):
-    try:
-        with Guard("g1") as lbl:
-            print(f"in:{lbl}")
-            res = 10 // denom
-            return res
-    except ZeroDivisionError as e:
-        print("caught-zdiv")
-        raise DomainError("wrapped") from e
-    else:
-        print("no-error")
-    finally:
-        print("finally-ran")
-
-try:
-    risky(0)
-except DomainError as e:
-    print("outer-domain")
-"#;
-    let stdout = build_and_run_single("mro_exc01", src);
-    let expected = concat!(
-        "['D', 'B', 'C', 'A'] True True\n",
-        "Vec(10, 8) Vec(-1, -1) True 2 10 True\n",
-        "True {'x': 1, 'y': 2, 'tags': ['ok']} (1, 3, [])\n",
-        "enter:g1\n",
-        "in:g1\n",
-        "exit:g1\n",
-        "caught-zdiv\n",
-        "finally-ran\n",
-        "outer-domain\n",
-    );
-    assert_eq!(stdout, expected);
-
-    // Inconsistent C3 MRO must be statically rejected with E-PY-MRO-INCONSISTENT
-    let bad_mro = r#"class X:
-    pass
-class Y:
-    pass
-class A(X, Y):
-    pass
-class B(Y, X):
-    pass
-class Bad(A, B):
-    pass
-"#;
-    let res = check_single("bad-mro", bad_mro, false);
-    assert!(!res.ok);
-    assert!(
-        res.diagnostics
-            .iter()
-            .any(|d| d.code == "E-PY-MRO-INCONSISTENT"),
-        "expected E-PY-MRO-INCONSISTENT, got: {:#?}",
-        res.diagnostics
-    );
-
-    // Uncaught exception -> E-TRAP-UNCAUGHT-EXCEPTION
-    let p = TempProject::new("uncaught");
-    let manifest = write_single_manifest(&p, "raise ValueError(\"bad-boom\")\n");
-    let built = {
-        let _sess = Session::new();
-        let input = ProjectInput::from_manifest_file(&manifest).expect("load");
-        _sess.build(&input).expect("build")
-    };
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let err = native_oracle::run_verified_ir_native(ir, None, &[], true)
-        .expect_err("expected uncaught exception");
-    assert_eq!(
-        err.code, "E-TRAP-UNCAUGHT-EXCEPTION",
-        "expected E-TRAP-UNCAUGHT-EXCEPTION, got: {err:#?}"
-    );
-}
-
-// ============================================================================
-// TEST-PY-STDLIB-01: All 8 Virtual Stdlib Modules + Core Helpers
-// ============================================================================
-#[test]
-fn test_py_stdlib_01_eight_virtual_stdlib_modules_and_helpers() {
-    let src = r#"import math
-import itertools
-import functools
-import collections
-import json
-import re
-from dataclasses import dataclass
-from typing import Optional, Union, Callable, List, Dict, Any, TYPE_CHECKING, cast
-import operator
-import heapq
-import bisect
-import string
-import copy
-import sys
-
-# 1. math
-print(math.isqrt(26), math.gcd(24, 36), math.lcm(4, 6), math.factorial(5), math.comb(5, 2), math.perm(5, 2))
-print(math.floor(3.7), math.ceil(3.2), math.trunc(-3.9), math.isclose(0.1 + 0.2, 0.3))
-print(math.prod([2, 3, 4]))
-
-# 2. itertools
-print(list(itertools.chain([1, 2], [3, 4])))
-print(list(itertools.islice(itertools.count(10, 2), 4)))
-print(list(itertools.accumulate([1, 2, 3, 4])))
-print(list(itertools.pairwise([10, 20, 30, 40])))
-print(list(itertools.combinations([1, 2, 3], 2)))
-print(list(itertools.permutations([1, 2], 2)))
-print(list(itertools.product([1, 2], ["a", "b"])))
-print(list(itertools.batched([1, 2, 3, 4, 5], 2)))
-print(list(itertools.zip_longest([1, 2], [10], fillvalue=0)))
-
-# 3. functools
-print(functools.reduce(operator.mul, [1, 2, 3, 4, 5]))
-add10 = functools.partial(operator.add, 10)
-print(add10(32))
-
-@functools.lru_cache(maxsize=64)
-def fib(n: int) -> int:
-    if n <= 1:
-        return n
-    return fib(n - 1) + fib(n - 2)
-
-print(fib(15))
-
-# 4. collections
-dq = collections.deque([1, 2, 3])
-dq.appendleft(0)
-dq.append(4)
-print(dq.popleft(), dq.pop(), list(dq))
-cnt = collections.Counter("abracadabra")
-print(cnt["a"], cnt["z"], cnt.most_common(2))
-dd = collections.defaultdict(list)
-dd["k"].append(7)
-print(dd["k"])
-Pair = collections.namedtuple("Pair", ["a", "b"])
-pr = Pair(3, 4)
-print(pr.a, pr.b, pr[0])
-
-# 5. json
-obj = json.loads('{"b": [1, true, null, "hi"], "a": 42}')
-print(json.dumps(obj, sort_keys=True))
-
-# 6. re
-pat = re.compile(r"(?P<word>[a-z]+)-(\d+)", re.IGNORECASE)
-m = pat.search("ID: Foo-123!")
-print(m.group(0), m.group("word"), m.group(2))
-print(re.findall(r"\d+", "a1b22c333"))
-print(re.sub(r"\s+", "_", "hello   world\t!"))
-print(re.split(r"[,;]+", "a,b;;c"))
-
-# 7. typing & helpers
-val: Optional[int] = cast(int, 99)
-print(val, TYPE_CHECKING)
-h = [5, 1, 3, 2]
-heapq.heapify(h)
-heapq.heappush(h, 0)
-print(heapq.heappop(h), heapq.heappop(h))
-print(bisect.bisect_left([10, 20, 30, 40], 25))
-print("0" in string.digits, "a" in string.ascii_lowercase)
-orig = [[1, 2], [3]]
-deep = copy.deepcopy(orig)
-deep[0].append(99)
-print(orig[0], deep[0])
-sys.stdout.write("sys-ok\n")
-"#;
-    // See `build_and_run_single_with_steps`: bounded runaway-guard budget.
-    let stdout = build_and_run_single_with_steps("stdlib01", src, 8_000_000);
-    let expected = concat!(
-        "5 12 12 120 10 20\n",
-        "3 4 -3 True\n",
-        "24\n",
-        "[1, 2, 3, 4]\n",
-        "[10, 12, 14, 16]\n",
-        "[1, 3, 6, 10]\n",
-        "[(10, 20), (20, 30), (30, 40)]\n",
-        "[(1, 2), (1, 3), (2, 3)]\n",
-        "[(1, 2), (2, 1)]\n",
-        "[(1, 'a'), (1, 'b'), (2, 'a'), (2, 'b')]\n",
-        "[(1, 2), (3, 4), (5,)]\n",
-        "[(1, 10), (2, 0)]\n",
-        "120\n",
-        "42\n",
-        "610\n",
-        "0 4 [1, 2, 3]\n",
-        "5 0 [('a', 5), ('b', 2)]\n",
-        "[7]\n",
-        "3 4 3\n",
-        "{\"a\": 42, \"b\": [1, true, null, \"hi\"]}\n",
-        "Foo-123 Foo 123\n",
-        "['1', '22', '333']\n",
-        "hello_world_!\n",
-        "['a', 'b', 'c']\n",
-        "99 False\n",
-        "0 1\n",
-        "2\n",
-        "True True\n",
-        "[1, 2] [1, 2, 99]\n",
-        "sys-ok\n",
-    );
-    assert_eq!(stdout, expected);
-}
-
-// ============================================================================
-// TEST-PY-CHECK-01: PEP 484/604 Strict Checks, Typo Help, Warnings, --deny-warnings,
-//                   recognized_unsupported, 100% --explain
-// ============================================================================
-#[test]
-fn test_py_check_01_static_checks_warnings_unsupported_and_explain() {
-    // 1. Strict annotated type errors, call arg errors, missing return, typo help, const div0/bounds
-    let bad_src = r#"def add(a: int, b: int) -> int:
-    return a + b
-
-def bad_ret(x: int) -> int:
-    if x > 0:
-        return "wrong"
-
-def bad_nonlocal():
-    nonlocal ghost
-    ghost = 1
-
-def check_all():
-    total = 42
-    x: int = "str"
-    y = add(1, "two")
-    z = 10 // 0
-    arr = [1, 2]
-    oob = arr[5]
-    return totla + x + y + z + oob
-"#;
-    let res = check_single("check-errors", bad_src, false);
-    assert!(!res.ok);
-    let codes: BTreeSet<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    for expected_code in [
-        "E-PY-RETURN-TYPE",
-        "E-PY-MISSING-RETURN",
+fn test_v2_bridge_py_01_diagnostics_and_explain_parity() {
+    let sess = Session::new();
+    let expected_codes = [
+        "E-PY-LEX",
+        "E-PY-INDENT",
+        "E-PY-SYNTAX",
+        "E-PY-BIND",
         "E-PY-NONLOCAL",
         "E-PY-TYPE",
         "E-PY-CALL-ARGS",
+        "E-PY-RETURN-TYPE",
+        "E-PY-IMPORT-NOT-FOUND",
+        "E-PY-IMPORT-CYCLE",
         "E-PY-CONST-DIV-ZERO",
-        "E-PY-CONST-BOUNDS",
-        "E-PY-BIND",
-    ] {
-        assert!(
-            codes.contains(expected_code),
-            "expected {expected_code} in diagnostics, got {codes:?}\n{:#?}",
-            res.diagnostics
-        );
-    }
-    let bind_diag = res
-        .diagnostics
-        .iter()
-        .find(|d| d.code == "E-PY-BIND")
-        .expect("E-PY-BIND");
-    assert!(
-        bind_diag
-            .help
-            .iter()
-            .any(|h| h.contains("similar name") && h.contains("total")),
-        "expected typo suggestion for 'totla' -> 'total', got help: {:?}",
-        bind_diag.help
-    );
-
-    // 2. Warnings & --deny-warnings
-    let warn_src = r#"import math
-
-def f(a: int, unused_p: int, bad_def=[]) -> int:
-    tmp = 99
-    if True:
-        return a + len(bad_def)
-    dead = 1
-    return dead
-"#;
-    let w_ok = check_single("check-warn-allow", warn_src, false);
-    assert!(w_ok.ok, "warnings should not fail without --deny-warnings");
-    let w_codes: BTreeSet<&str> = w_ok.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    for wc in [
-        "W-PY-UNUSED-IMPORT",
-        "W-PY-UNUSED-PARAM",
-        "W-PY-DEFAULT-MUTABLE",
+        "E-PY-AOT-UNSUPPORTED",
+        "E-PY-ABI-UNSUPPORTED",
+        "E-PY-TOOLCHAIN",
         "W-PY-UNUSED-LOCAL",
-        "W-PY-CONST-CONDITION",
+        "W-PY-UNUSED-PARAM",
+        "W-PY-UNUSED-IMPORT",
         "W-PY-UNREACHABLE",
-    ] {
+        "W-PY-CONST-CONDITION",
+        "W-PY-DEFAULT-MUTABLE",
+    ];
+    let mut seen = BTreeSet::new();
+    for code in expected_codes {
+        assert!(seen.insert(code), "duplicate code {code}");
+        let rule = sess
+            .explain(code, Some("python"))
+            .unwrap_or_else(|| panic!("missing explain rule for {code}"));
+        assert_eq!(rule.code, code);
+        assert!(!rule.summary.is_empty());
+        assert!(!rule.examples.is_empty());
+    }
+    let all_rules = sess
+        .registry()
+        .get("python")
+        .expect("python registered")
+        .explain_rules();
+    let mut unique_ids = BTreeSet::new();
+    for r in &all_rules {
         assert!(
-            w_codes.contains(wc),
-            "expected warning {wc}, got {w_codes:?}"
+            unique_ids.insert(r.explain_id.as_str()),
+            "duplicate explain id {}",
+            r.explain_id
         );
     }
-    let w_deny = check_single("check-warn-deny", warn_src, true);
-    assert!(
-        !w_deny.ok,
-        "warnings MUST fail under --deny-warnings and block artifact emission"
-    );
 
-    // 3. recognized_unsupported: eval, exec, compile, open, metaclass, host IO imports (os/socket)
-    for (tag, bad_feat) in [
-        ("eval", "x = eval('1 + 1')\n"),
-        ("exec", "exec('x = 1')\n"),
-        ("compile", "c = compile('1', 'a.py', 'eval')\n"),
-        ("open", "f = open('a.txt')\n"),
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (&[("main.py", "msg = \"unterminated\n")], "E-PY-LEX"),
         (
-            "metaclass",
-            "class M(type):\n    pass\nclass C(metaclass=M):\n    pass\n",
+            &[("main.py", "def f():\n    x = 1\n  return x\n")],
+            "E-PY-INDENT",
         ),
-        ("os", "import os\n"),
-        ("socket", "import socket\n"),
-    ] {
-        let u_res = check_single(&format!("unsup-{tag}"), bad_feat, false);
-        assert!(!u_res.ok, "expected {tag} to be rejected");
+        (&[("main.py", "if True\n    print(1)\n")], "E-PY-SYNTAX"),
+        (
+            &[("main.py", "def f():\n    total = 10\n    return totla\n")],
+            "E-PY-BIND",
+        ),
+        (
+            &[(
+                "main.py",
+                "def outer():\n    def inner():\n        nonlocal missing\n        missing = 1\n",
+            )],
+            "E-PY-NONLOCAL",
+        ),
+        (&[("main.py", "count: int = \"bad\"\n")], "E-PY-TYPE"),
+        (
+            &[("main.py", "def f(x: int) -> int:\n    return x\nf(\"s\")\n")],
+            "E-PY-CALL-ARGS",
+        ),
+        (
+            &[("main.py", "def f(x: int) -> int:\n    return \"s\"\n")],
+            "E-PY-RETURN-TYPE",
+        ),
+        (
+            &[("main.py", "import nonexistent_utiny_pkg_999\n")],
+            "E-PY-IMPORT-NOT-FOUND",
+        ),
+        (
+            &[("a.py", "import b\n"), ("b.py", "import a\n")],
+            "E-PY-IMPORT-CYCLE",
+        ),
+        (&[("main.py", "x = 1 // 0\n")], "E-PY-CONST-DIV-ZERO"),
+    ];
+    for (idx, (files, want)) in cases.iter().enumerate() {
+        let p = TempProject::new(&format!("diag-e-{idx}"));
+        let mut names = Vec::new();
+        for (name, src) in *files {
+            p.write(name, src);
+            names.push(*name);
+        }
+        let input = load_input(&p, &py_manifest(&names));
+        let out = sess.check(&input);
+        assert!(!out.ok, "case {idx} ({want}) must fail");
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
         assert!(
-            u_res
+            codes.contains(want),
+            "case {idx} expected {want}, got {codes:?}: {:#?}",
+            out.diagnostics
+        );
+        if *want == "E-PY-BIND" {
+            let bind = out
                 .diagnostics
                 .iter()
-                .any(|d| d.code == "E-PY-UNSUPPORTED"),
-            "expected E-PY-UNSUPPORTED for {tag}, got: {:#?}",
-            u_res.diagnostics
-        );
+                .find(|d| d.code == "E-PY-BIND")
+                .expect("E-PY-BIND diag");
+            let hay = format!("{:?}", bind);
+            assert!(
+                hay.contains("total"),
+                "E-PY-BIND should suggest `total`: {hay}"
+            );
+        }
     }
 
-    // 4. Untyped dynamic code MUST NOT produce false positive type errors
-    let dyn_src = r#"def poly(x):
-    if isinstance(x, int):
-        return x + 1
-    return x + "!"
+    // Warnings + non-warning idioms (`while True:` and `if __name__ == "__main__":`).
+    let p_warn = TempProject::new("diag-w");
+    let warn_src = r#"import math
 
-print(poly(5), poly("hi"))
+def foo(unused_param: int, buf=[]) -> int:
+    unused_local = 99
+    if True:
+        return 1
+    return 2
+
+def loop_ok() -> int:
+    while True:
+        return 7
+
+if __name__ == "__main__":
+    print(foo(1), loop_ok())
 "#;
-    assert_eq!(build_and_run_single("untyped-ok", dyn_src), "6 hi!\n");
-
-    // 5. 100% --explain coverage for every E-PY-* / W-PY-* code with non-empty bad, good, note
-    let session = Session::new();
-    for code in ALL_PY3_SPEC_CODES {
-        let rule = session
-            .explain(code, Some("py3/0.1"))
-            .unwrap_or_else(|| panic!("missing --explain entry for {code}"));
-        assert!(!rule.summary.trim().is_empty(), "empty summary for {code}");
-        assert!(!rule.rule.trim().is_empty(), "empty rule for {code}");
-        assert!(!rule.examples.is_empty(), "missing examples for {code}");
-        let ex = &rule.examples[0];
-        assert!(!ex.bad.trim().is_empty(), "empty bad example for {code}");
-        assert!(!ex.good.trim().is_empty(), "empty good example for {code}");
+    p_warn.write("main.py", warn_src);
+    let input = load_input(&p_warn, &py_manifest(&["main.py"]));
+    let out = sess.check(&input);
+    assert!(out.ok, "warnings alone should pass: {:#?}", out.diagnostics);
+    let wcodes: BTreeSet<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    for want in [
+        "W-PY-UNUSED-LOCAL",
+        "W-PY-UNUSED-PARAM",
+        "W-PY-UNUSED-IMPORT",
+        "W-PY-UNREACHABLE",
+        "W-PY-CONST-CONDITION",
+        "W-PY-DEFAULT-MUTABLE",
+    ] {
         assert!(
-            ex.note.as_deref().is_some_and(|n| !n.trim().is_empty()),
-            "empty note in ExplainExample for {code}"
+            wcodes.contains(want),
+            "missing warning {want}, got {wcodes:?}"
         );
     }
-}
-
-// ============================================================================
-// TEST-PY-MOD-GRAPH-01: Multi-module pyproject.toml, imports, utiny graph, cycle recovery
-// ============================================================================
-#[test]
-fn test_py_mod_graph_01_multi_module_pyproject_graph_and_cycles() {
-    // PY-01: Multi-module pyproject.toml with src/ layout, decorators, C3 MRO, generators
-    let p = TempProject::new("mod-py01");
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
-    );
-    p.write("src/pkg/__init__.py", "from .memo import memoize\n");
-    p.write(
-        "src/pkg/memo.py",
-        r#"def memoize(fn):
-    cache = {}
-    def wrapped(n):
-        if n not in cache:
-            cache[n] = fn(n)
-        return cache[n]
-    return wrapped
-"#,
-    );
-    p.write(
-        "src/pkg/hierarchy.py",
-        r#"class Base:
-    def tag(self):
-        return ["Base"]
-
-class Left(Base):
-    def tag(self):
-        return ["Left"] + super().tag()
-
-class Right(Base):
-    def tag(self):
-        return ["Right"] + super().tag()
-
-class Diamond(Left, Right):
-    def tag(self):
-        return ["Diamond"] + super().tag()
-"#,
-    );
-    p.write(
-        "src/pkg/stream.py",
-        r#"import math
-
-def squares(n: int):
-    for i in range(1, n + 1):
-        yield i * i
-
-def pipe(n: int):
-    yield math.isqrt(16)
-    yield from squares(n)
-"#,
-    );
-    p.write(
-        "src/main.py",
-        r#"from pkg import memoize
-from pkg.hierarchy import Diamond
-from pkg.stream import pipe
-
-@memoize
-def fact(n: int) -> int:
-    return 1 if n <= 1 else n * fact(n - 1)
-
-print(fact(6))
-print(Diamond().tag())
-print(list(pipe(4)))
-"#,
-    );
-
-    let input = ProjectInput::from_auto_root(p.0.clone()).expect("discover pyproject");
-    let sess = Session::new();
-    let graph = sess.graph(&input).expect("build dependency graph");
-    assert!(
-        graph
-            .edges
-            .iter()
-            .any(|e| e.kind == "imports" && e.from == "main" && e.to == "pkg.hierarchy"),
-        "expected imports edge main -> pkg.hierarchy, got: {:#?}",
-        graph.edges
-    );
-    assert!(
-        graph
-            .edges
-            .iter()
-            .any(|e| e.kind == "links_stdlib" && e.from == "pkg.stream" && e.to == "stdlib:math"),
-        "expected links_stdlib edge pkg.stream -> stdlib:math, got: {:#?}",
-        graph.edges
-    );
-
-    let built = sess.build(&input).expect("build multi-module py3");
-    let utiny_compiler::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let r =
-        native_oracle::run_verified_ir_native(ir, None, &[], true).expect("run multi-module py3");
-    let stdout = String::from_utf8(r.stdout).unwrap();
-    assert_eq!(
-        stdout,
-        "720\n['Diamond', 'Left', 'Right', 'Base']\n[4, 1, 4, 9, 16]\n"
-    );
-
-    // PY-02: Circular import + PEP 484 return type mismatch recovered in ONE pass
-    let cyc = TempProject::new("mod-cycle");
-    cyc.write(
-        "a.py",
-        "import b\n\ndef scale(x: int) -> int:\n    return \"bad\"\n",
-    );
-    cyc.write("b.py", "import a\n\nVAL = 1\n");
-    let cyc_manifest = cyc.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "a", "files": ["a.py"]},
-    {"id": "b", "files": ["b.py"]}
-  ],
-  "stdlib": true
-}"#,
-    );
-    let cyc_input = ProjectInput::from_manifest_file(&cyc_manifest).expect("load");
-    let cyc_check = sess.check(&cyc_input);
-    assert!(!cyc_check.ok);
-    let cyc_codes: BTreeSet<&str> = cyc_check
+    let const_conds: Vec<_> = out
         .diagnostics
         .iter()
-        .map(|d| d.code.as_str())
+        .filter(|d| d.code == "W-PY-CONST-CONDITION")
         .collect();
-    assert!(
-        cyc_codes.contains("E-PY-IMPORT-CYCLE"),
-        "expected E-PY-IMPORT-CYCLE, got {cyc_codes:?}"
-    );
-    assert!(
-        cyc_codes.contains("E-PY-RETURN-TYPE"),
-        "expected E-PY-RETURN-TYPE recovered alongside cycle, got {cyc_codes:?}"
+    assert_eq!(
+        const_conds.len(),
+        1,
+        "only `if True:` should warn, not `while True:` or `if __name__ == '__main__':`: {const_conds:#?}"
     );
 
-    // Missing module import -> E-PY-IMPORT-NOT-FOUND
-    let miss = check_single("missing-import", "import nonexistent_mod_xyz\n", false);
-    assert!(!miss.ok);
+    // --deny-warnings rejects and publishes zero artifact.
+    let deny_sess = Session::new().with_deny_warnings(true);
+    let deny_exe = p_warn.path("should_not_exist.bin");
+    let deny_res = deny_sess.build_native_artifact(
+        &input,
+        &deny_exe,
+        &build_req(EmitKind::Executable, false, 0, &p_warn.path("cache")),
+    );
+    assert!(deny_res.is_err(), "--deny-warnings must fail build");
     assert!(
-        miss.diagnostics
-            .iter()
-            .any(|d| d.code == "E-PY-IMPORT-NOT-FOUND"),
-        "expected E-PY-IMPORT-NOT-FOUND, got: {:#?}",
-        miss.diagnostics
+        !deny_exe.exists(),
+        "must not publish artifact on --deny-warnings"
     );
 }
 
-// ============================================================================
-// TEST-PY-PARITY-01: Parallel (--jobs 1 == 4), Warm Incremental, Early Cutoff, 3 CLI Formats
-// ============================================================================
 #[test]
-fn test_py_parity_01_parallel_jobs_incremental_and_early_cutoff() {
-    let p = TempProject::new("parity01");
-    let cache_dir = p.path(".utiny-cache");
-    p.write(
-        "leaf.py",
-        r#"def _secret(x: int) -> int:
-    return x + 10
+fn test_v2_bridge_py_02_tier1_aot_cdylib_differential() {
+    let p = TempProject::new("aot-cdylib");
+    let src = r#"def fib(n: int) -> int:
+    if n <= 1:
+        return n
+    a: int = 0
+    b: int = 1
+    for _ in range(2, n + 1):
+        tmp: int = a + b
+        a = b
+        b = tmp
+    return b
 
-def compute(x: int) -> int:
-    return _secret(x)
-"#,
+def count_primes(limit: int) -> int:
+    total: int = 0
+    for n in range(2, limit):
+        is_p: bool = True
+        d: int = 2
+        while d * d <= n:
+            if n % d == 0:
+                is_p = False
+                break
+            d += 1
+        if is_p:
+            total += 1
+    return total
+
+def poly_score(x: float, y: float, bonus: bool) -> float:
+    base: float = (x * x - y * 0.5) / 2.0
+    return base + (10.0 if bonus else -3.0)
+
+def fdiv(a: int, b: int) -> int:
+    return a // b
+
+def fmod(a: int, b: int) -> int:
+    return a % b
+
+def tdiv(a: float, b: float) -> float:
+    return a / b
+
+def range_step(start: int, stop: int, step: int) -> int:
+    acc: int = 0
+    for i in range(start, stop, step):
+        if i == 3:
+            continue
+        acc += i
+    return acc
+
+def shift_left(a: int, b: int) -> int:
+    return a << b
+
+def shift_right(a: int, b: int) -> int:
+    return a >> b
+
+def chained(x: int) -> bool:
+    return 0 <= x < 10
+
+def short_and(a: int, b: int) -> int:
+    return 1 if (a != 0 and (b // a) > 2) else 0
+
+def short_or(a: int, b: int) -> int:
+    return 1 if (a == 0 or (b // a) > 2) else 0
+
+def power_int(a: int, b: int) -> int:
+    return a ** b
+
+def power_flt(a: float, b: float) -> float:
+    return a ** b
+
+def bits_and_builtins(a: int, b: int) -> int:
+    c: int = abs(a) + min(a, b) + max(a, b) + int(2.9) + int(True)
+    return (c ^ (~b)) & 0xFFFF
+
+def rec_fact(n: int) -> int:
+    if n <= 1:
+        return 1
+    return n * rec_fact(n - 1)
+
+def ret_none(flag: bool) -> None:
+    if flag:
+        return
+    return None
+"#;
+    p.write("compute.py", src);
+    let input = load_input(&p, &py_manifest(&["compute.py"]));
+    let ext = py_ext_suffix();
+    let so_path = p.path(&format!("compute{ext}"));
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &so_path,
+            &build_req(EmitKind::SharedLib, false, 2, &p.path("cache")),
+        )
+        .expect("build compute cdylib");
+    assert!(so_path.is_file(), "shared library must exist");
+
+    let verify_script = r#"
+import importlib.util, json, math, sys
+so_path = sys.argv[1]
+py_path = sys.argv[2]
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+nat = load("compute", so_path)
+ref = load("compute_ref", py_path)
+
+for args in [(0,), (1,), (10,), (25,)]:
+    assert nat.fib(*args) == ref.fib(*args), ("fib", args)
+for n in [2, 20, 500]:
+    assert nat.count_primes(n) == ref.count_primes(n), ("primes", n)
+for args in [(3.5, 2.0, True), (-1.25, 4.0, False)]:
+    assert math.isclose(nat.poly_score(*args), ref.poly_score(*args), rel_tol=1e-12), ("score", args)
+for a, b in [(-7, 2), (7, -2), (-7, -2), (7, 2), (0, 5), (-8, 2)]:
+    assert nat.fdiv(a, b) == ref.fdiv(a, b), ("fdiv", a, b, nat.fdiv(a, b), ref.fdiv(a, b))
+    assert nat.fmod(a, b) == ref.fmod(a, b), ("fmod", a, b, nat.fmod(a, b), ref.fmod(a, b))
+assert math.isclose(nat.tdiv(7.0, 2.0), ref.tdiv(7.0, 2.0))
+for args in [(0, 10, 2), (10, 0, -2), (0, 6, 1), (5, 5, 1)]:
+    assert nat.range_step(*args) == ref.range_step(*args), ("range_step", args)
+assert nat.shift_left(3, 4) == ref.shift_left(3, 4)
+assert nat.shift_left(3, 64) == 0
+assert nat.shift_left(3, 100) == 0
+assert nat.shift_right(-16, 2) == ref.shift_right(-16, 2)
+assert nat.shift_right(-16, 64) == -1
+assert nat.shift_right(16, 64) == 0
+for x in [-1, 0, 5, 9, 10]:
+    assert nat.chained(x) is ref.chained(x), ("chained", x)
+assert nat.short_and(0, 10) == ref.short_and(0, 10) == 0
+assert nat.short_and(2, 10) == ref.short_and(2, 10) == 1
+assert nat.short_or(0, 10) == ref.short_or(0, 10) == 1
+assert nat.short_or(2, 4) == ref.short_or(2, 4) == 0
+assert nat.power_int(2, 10) == ref.power_int(2, 10)
+assert nat.power_int(5, 0) == 1
+assert math.isclose(nat.power_flt(2.0, 0.5), ref.power_flt(2.0, 0.5))
+assert nat.bits_and_builtins(-5, 3) == ref.bits_and_builtins(-5, 3)
+assert nat.rec_fact(10) == ref.rec_fact(10)
+assert nat.ret_none(True) is None
+assert nat.ret_none(False) is None
+
+def expect_exc(exc_ty, fn, *args):
+    try:
+        fn(*args)
+    except exc_ty:
+        return
+    raise AssertionError(f"expected {exc_ty.__name__} for {fn.__name__}{args}")
+
+expect_exc(ZeroDivisionError, nat.fdiv, 10, 0)
+expect_exc(ZeroDivisionError, nat.fmod, 10, 0)
+expect_exc(ZeroDivisionError, nat.tdiv, 10.0, 0.0)
+expect_exc(OverflowError, nat.fdiv, -(1 << 63), -1)
+expect_exc(OverflowError, nat.fmod, -(1 << 63), -1)
+expect_exc(ValueError, nat.range_step, 0, 10, 0)
+expect_exc(ValueError, nat.shift_left, 1, -1)
+expect_exc(ValueError, nat.shift_right, 1, -1)
+expect_exc(TypeError, nat.fib, "bad")
+expect_exc(TypeError, nat.fib, 1, 2)
+print("PY_AOT_PARITY_OK")
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(verify_script)
+        .arg(&so_path)
+        .arg(p.path("compute.py"))
+        .output()
+        .expect("run differential python3 check");
+    assert!(
+        out.status.success(),
+        "differential failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
-    p.write(
-        "mid.py",
-        r#"from leaf import compute
+    assert!(String::from_utf8_lossy(&out.stdout).contains("PY_AOT_PARITY_OK"));
+}
 
-def double_compute(x: int) -> int:
-    return compute(x) * 2
+#[test]
+fn test_v2_bridge_py_03_bidirectional_c_python_cross_lto_and_abi() {
+    // Direction 1: C main() calls Python py_compute(10) -> folds to ret i32 37.
+    let p1 = TempProject::new("lto-c-calls-py");
+    p1.write(
+        "main.c",
+        "extern long long py_compute(long long x);\nint main(void) { return (int)py_compute(10); }\n",
+    );
+    p1.write(
+        "pymod.py",
+        "def py_compute(x: int) -> int:\n    return x * 3 + 7\n",
+    );
+    let m1 = mixed_manifest(
+        "c_app",
+        r#"[{"id":"c_app","language_profile":"c","files":["main.c"]},{"id":"py_mod","language_profile":"python","files":["pymod.py"]}]"#,
+    );
+    let in1 = load_input(&p1, &m1);
+    let ll1 = p1.path("merged.ll");
+    Session::new()
+        .build_native_artifact(
+            &in1,
+            &ll1,
+            &build_req(EmitKind::LlvmIr, true, 0, &p1.path("cache")),
+        )
+        .expect("C->Python LTO llvm-ir");
+    let ir1 = fs::read_to_string(&ll1).expect("read merged.ll");
+    assert!(
+        !ir1.contains("call i64 @py_compute"),
+        "expected Cross-LTO to eliminate call i64 @py_compute:\n{ir1}"
+    );
+    assert!(
+        ir1.contains("ret i32 37"),
+        "expected Cross-LTO constant fold to `ret i32 37`:\n{ir1}"
+    );
+    let exe1 = p1.path("app.bin");
+    Session::new()
+        .build_native_artifact(
+            &in1,
+            &exe1,
+            &build_req(EmitKind::Executable, true, 0, &p1.path("cache")),
+        )
+        .expect("C->Python LTO exe");
+    let run1 = Command::new(&exe1).output().expect("run exe1");
+    assert_eq!(run1.status.code(), Some(37), "exe1 exit code must be 37");
+
+    // Direction 2: Python py_run(6) calls C c_kernel(6, 7) via `...` stub -> 47.
+    let p2 = TempProject::new("lto-py-calls-c");
+    p2.write(
+        "c_accel.c",
+        "long long c_kernel(long long a, long long b) { return a * b; }\n",
+    );
+    p2.write(
+        "mixed_compute.py",
+        "def c_kernel(a: int, b: int) -> int: ...\n\ndef py_run(x: int) -> int:\n    return c_kernel(x, 7) + 5\n",
+    );
+    let m2 = mixed_manifest(
+        "py_mod",
+        r#"[{"id":"c_mod","language_profile":"c","files":["c_accel.c"]},{"id":"py_mod","language_profile":"python","files":["mixed_compute.py"]}]"#,
+    );
+    let in2 = load_input(&p2, &m2);
+    let ll2 = p2.path("mixed.ll");
+    Session::new()
+        .build_native_artifact(
+            &in2,
+            &ll2,
+            &build_req(EmitKind::LlvmIr, true, 0, &p2.path("cache")),
+        )
+        .expect("Python->C LTO llvm-ir");
+    let ir2 = fs::read_to_string(&ll2).expect("read mixed.ll");
+    assert!(
+        !ir2.contains("call i64 @c_kernel"),
+        "expected Cross-LTO to inline call i64 @c_kernel:\n{ir2}"
+    );
+    let so2 = p2.path(&format!("mixed_compute{}", py_ext_suffix()));
+    Session::new()
+        .build_native_artifact(
+            &in2,
+            &so2,
+            &build_req(EmitKind::SharedLib, true, 2, &p2.path("cache")),
+        )
+        .expect("Python->C LTO cdylib");
+    let (rc, stdout, stderr) = run_py_check(
+        &format!(
+            "import importlib.util; s=importlib.util.spec_from_file_location('mixed_compute', r'{}'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); assert m.py_run(6)==47; print('OK')",
+            so2.display()
+        ),
+        &p2.0,
+    );
+    assert_eq!(rc, 0, "stdout={stdout}\nstderr={stderr}");
+
+    // Deterministic ABI header and manifest (`utiny.abi.v1`).
+    let sess = Session::new();
+    let hdr_a = sess.abi_header(&in1).expect("abi_header a");
+    let hdr_b = sess.abi_header(&in1).expect("abi_header b");
+    assert_eq!(hdr_a, hdr_b, "abi_header must be deterministic");
+    assert!(
+        hdr_a.contains("py_compute"),
+        "abi_header missing py_compute:\n{hdr_a}"
+    );
+    let man_a = sess.abi_manifest(&in1).expect("abi_manifest a");
+    let man_b = sess.abi_manifest(&in1).expect("abi_manifest b");
+    assert_eq!(man_a, man_b, "abi_manifest must be deterministic");
+    assert!(
+        man_a.contains("py_compute"),
+        "abi_manifest missing py_compute:\n{man_a}"
+    );
+
+    // Signature mismatch emits E-ABI-SIGNATURE-MISMATCH.
+    let p_bad = TempProject::new("abi-mismatch");
+    p_bad.write(
+        "main.c",
+        "extern double py_compute(int x);\nint main(void) { return (int)py_compute(10); }\n",
+    );
+    p_bad.write(
+        "pymod.py",
+        "def py_compute(x: int) -> int:\n    return x * 3 + 7\n",
+    );
+    let in_bad = load_input(&p_bad, &m1);
+    let chk_bad = sess.check(&in_bad);
+    assert!(!chk_bad.ok, "signature mismatch must fail");
+    assert!(
+        chk_bad
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-SIGNATURE-MISMATCH"),
+        "expected E-ABI-SIGNATURE-MISMATCH, got: {:#?}",
+        chk_bad.diagnostics
+    );
+}
+
+#[test]
+fn test_v2_bridge_py_04_fastapi_starlette_pydantic_uvicorn_differential() {
+    let p = TempProject::new("fastapi-diff");
+    let compute_py = r#"def fib(n: int) -> int:
+    if n <= 1:
+        return n
+    a: int = 0
+    b: int = 1
+    for _ in range(2, n + 1):
+        c: int = a + b
+        a = b
+        b = c
+    return b
+
+def count_primes(limit: int) -> int:
+    total: int = 0
+    for n in range(2, limit):
+        is_p: bool = True
+        d: int = 2
+        while d * d <= n:
+            if n % d == 0:
+                is_p = False
+                break
+            d += 1
+        if is_p:
+            total += 1
+    return total
+
+def score(x: float, y: float, bonus: bool) -> float:
+    return (x * 2.5 + y) + (10.0 if bonus else 0.0)
+
+def safe_div(a: int, b: int) -> int:
+    return a // b
+"#;
+    p.write("compute.py", compute_py);
+    let input = load_input(&p, &py_manifest(&["compute.py"]));
+    let so_path = p.path(&format!("compute{}", py_ext_suffix()));
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &so_path,
+            &build_req(EmitKind::SharedLib, false, 2, &p.path("cache")),
+        )
+        .expect("build compute.so for fastapi");
+
+    let harness = r#"
+import importlib.util, json, socket, sys, threading, time, urllib.error, urllib.request
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+import uvicorn
+
+so_path, py_path = sys.argv[1], sys.argv[2]
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+class ScoreReq(BaseModel):
+    x: float
+    y: float
+    bonus: bool = False
+
+def make_app(mod):
+    app = FastAPI()
+
+    @app.get("/fib/{n}")
+    def get_fib(n: int):
+        return {"value": mod.fib(n)}
+
+    @app.get("/primes/{limit}")
+    def get_primes(limit: int):
+        return {"count": mod.count_primes(limit)}
+
+    @app.post("/score")
+    def post_score(body: ScoreReq):
+        return {"score": mod.score(body.x, body.y, body.bonus)}
+
+    @app.get("/div/{a}/{b}")
+    def get_div(a: int, b: int):
+        try:
+            return {"q": mod.safe_div(a, b)}
+        except ZeroDivisionError:
+            raise HTTPException(status_code=400, detail="ZeroDivisionError")
+
+    return app
+
+def start_server(app):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(16)
+    port = sock.getsockname()[1]
+    cfg = uvicorn.Config(app, log_level="critical", lifespan="off")
+    srv = uvicorn.Server(cfg)
+    t = threading.Thread(target=srv.run, kwargs={"sockets": [sock]}, daemon=True)
+    t.start()
+    while not srv.started:
+        time.sleep(0.01)
+    return srv, t, port
+
+def req(port, method, path, payload=None):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+nat_srv, nat_t, nat_port = start_server(make_app(load("compute", so_path)))
+ref_srv, ref_t, ref_port = start_server(make_app(load("compute_ref", py_path)))
+try:
+    cases = [
+        ("GET", "/fib/25", None, 200),
+        ("GET", "/primes/2000", None, 200),
+        ("POST", "/score", {"x": 4.0, "y": 1.5, "bonus": True}, 200),
+        ("GET", "/div/10/0", None, 400),
+        ("POST", "/score", {"x": "not-a-float", "y": 1.0}, 422),
+    ]
+    for method, path, payload, expect_status in cases:
+        s_nat, b_nat = req(nat_port, method, path, payload)
+        s_ref, b_ref = req(ref_port, method, path, payload)
+        assert s_nat == expect_status == s_ref, (path, s_nat, s_ref, expect_status)
+        assert b_nat == b_ref, (path, b_nat, b_ref)
+    print("FASTAPI_DIFF_OK")
+finally:
+    nat_srv.should_exit = True
+    ref_srv.should_exit = True
+    nat_t.join(timeout=5)
+    ref_t.join(timeout=5)
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(harness)
+        .arg(&so_path)
+        .arg(p.path("compute.py"))
+        .output()
+        .expect("run fastapi differential");
+    assert!(
+        out.status.success(),
+        "FastAPI diff failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("FASTAPI_DIFF_OK"));
+}
+
+#[test]
+fn test_v2_bridge_py_05_standalone_exe_dynamic_python() {
+    let p = TempProject::new("standalone-exe");
+    p.write(
+        "helper.py",
+        r#"def make_adder(k):
+    def add(x):
+        return x + k
+    return add
+
+def squares(n):
+    for i in range(n):
+        yield i * i
 "#,
     );
     p.write(
         "main.py",
-        r#"from mid import double_compute
-print(double_compute(5))
+        r#"import collections, json, os, re, sys
+from helper import make_adder, squares
+
+class Box:
+    def __init__(self, v):
+        self.v = v
+
+add10 = make_adder(10)
+c = collections.Counter(re.findall(r"[a-z]+", "alpha beta alpha gamma"))
+b = Box(add10(sum(squares(5))))
+payload = {"box": b.v, "alpha": c["alpha"], "sep": os.sep, "n": len(c)}
+print(json.dumps(payload, sort_keys=True))
+sys.exit(0)
 "#,
     );
-    let manifest = p.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "leaf", "files": ["leaf.py"]},
-    {"id": "mid", "files": ["mid.py"]},
-    {"id": "main", "files": ["main.py"]}
-  ],
-  "stdlib": true,
-  "entry_module": "main"
-}"#,
-    );
+    let input = load_input(&p, &py_manifest(&["helper.py", "main.py"]));
+    let py_ref = Command::new("python3")
+        .arg(p.path("main.py"))
+        .current_dir(&p.0)
+        .output()
+        .expect("run ref python3");
+    assert!(py_ref.status.success());
 
-    // 1. --full --jobs 1 vs --jobs 4 produce byte-identical artifacts
-    let inp0 = ProjectInput::from_manifest_file(&manifest).expect("load0");
-    let b1 = Session::new()
-        .with_cache_mode(CacheMode::Full)
-        .with_jobs(1)
-        .build(&inp0)
-        .expect("build j1");
-    let b4 = Session::new()
-        .with_cache_mode(CacheMode::Full)
-        .with_jobs(4)
-        .build(&inp0)
-        .expect("build j4");
-    let utiny_compiler::CompiledProgram::V2(ir1) = &b1.program else {
-        panic!("expected IR v2");
-    };
-    let utiny_compiler::CompiledProgram::V2(ir4) = &b4.program else {
-        panic!("expected IR v2");
-    };
-    assert_eq!(
-        utiny_backend::codegen::emit_program(ir1, &utiny_backend::spi::CodegenOptions::default())
-            .unwrap(),
-        utiny_backend::codegen::emit_program(ir4, &utiny_backend::spi::CodegenOptions::default())
-            .unwrap(),
-    );
+    let exe = p.path("app.bin");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &exe,
+            &build_req(EmitKind::Executable, false, 0, &p.path("cache")),
+        )
+        .expect("build standalone python exe");
 
-    // 2. Cold -> Warm incremental build parity + Early Cutoff on private body change
-    let inp1 = ProjectInput::from_manifest_file(&manifest).expect("load1");
-    let cold = Session::with_cache_dir(cache_dir.clone())
-        .with_jobs(4)
-        .build(&inp1)
-        .expect("cold");
-    let warm = Session::with_cache_dir(cache_dir.clone())
-        .with_jobs(4)
-        .build(&inp1)
-        .expect("warm");
+    // Delete original sources to prove embedding works offline.
+    fs::remove_file(p.path("helper.py")).expect("remove helper.py");
+    fs::remove_file(p.path("main.py")).expect("remove main.py");
+
+    let nat = Command::new(&exe).output().expect("run standalone exe");
+    assert_eq!(nat.status.code(), py_ref.status.code());
+    assert_eq!(nat.stdout, py_ref.stdout);
+}
+
+#[test]
+fn test_v2_bridge_py_06_fail_closed_aot_boundary() {
+    let sess = Session::new();
+
+    // 1. Non-scalar def in cdylib -> E-PY-AOT-UNSUPPORTED.
+    let p1 = TempProject::new("fail-nonscalar");
+    p1.write(
+        "mod_ok.py",
+        "def f(xs: list[int]) -> int:\n    return len(xs)\n",
+    );
+    let in1 = load_input(&p1, &py_manifest(&["mod_ok.py"]));
+    let out1 = p1.path("mod_ok.so");
+    let err1 = sess
+        .build_native_artifact(
+            &in1,
+            &out1,
+            &build_req(EmitKind::SharedLib, false, 0, &p1.path("c")),
+        )
+        .expect_err("non-scalar def must fail AOT cdylib");
     assert!(
-        warm.reuse.modules.hits >= 3,
-        "expected warm module hits, got: {:#?}",
-        warm.reuse
+        err1.diagnostics
+            .iter()
+            .any(|d| d.code == "E-PY-AOT-UNSUPPORTED"),
+        "{err1:#?}"
     );
+    assert!(!out1.exists());
 
-    // Modify private `_secret` body without changing public `compute(x: int) -> int` interface
+    // 2. Invalid module stem -> E-PY-ABI-UNSUPPORTED.
+    let p2 = TempProject::new("fail-stem");
+    p2.write(
+        "bad-name.py",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+    );
+    let in2 = load_input(&p2, &py_manifest(&["bad-name.py"]));
+    let out2 = p2.path("bad.so");
+    let err2 = sess
+        .build_native_artifact(
+            &in2,
+            &out2,
+            &build_req(EmitKind::SharedLib, false, 0, &p2.path("c")),
+        )
+        .expect_err("invalid stem must fail");
+    assert!(
+        err2.diagnostics
+            .iter()
+            .any(|d| d.code == "E-PY-ABI-UNSUPPORTED"),
+        "{err2:#?}"
+    );
+    assert!(!out2.exists());
+
+    // 3. PyInit_<mod> collision -> E-PY-ABI-UNSUPPORTED.
+    let p3 = TempProject::new("fail-pyinit");
+    p3.write("demo.py", "def PyInit_demo() -> int:\n    return 1\n");
+    let in3 = load_input(&p3, &py_manifest(&["demo.py"]));
+    let out3 = p3.path("demo.so");
+    let err3 = sess
+        .build_native_artifact(
+            &in3,
+            &out3,
+            &build_req(EmitKind::SharedLib, false, 0, &p3.path("c")),
+        )
+        .expect_err("PyInit collision must fail");
+    assert!(
+        err3.diagnostics
+            .iter()
+            .any(|d| d.code == "E-PY-ABI-UNSUPPORTED"),
+        "{err3:#?}"
+    );
+    assert!(!out3.exists());
+
+    // 4. Zero functions in cdylib -> E-PY-ABI-UNSUPPORTED.
+    let p4 = TempProject::new("fail-empty");
+    p4.write("empty.py", "\"\"\"just a docstring\"\"\"\n");
+    let in4 = load_input(&p4, &py_manifest(&["empty.py"]));
+    let out4 = p4.path("empty.so");
+    let err4 = sess
+        .build_native_artifact(
+            &in4,
+            &out4,
+            &build_req(EmitKind::SharedLib, false, 0, &p4.path("c")),
+        )
+        .expect_err("empty cdylib must fail");
+    assert!(
+        err4.diagnostics
+            .iter()
+            .any(|d| d.code == "E-PY-ABI-UNSUPPORTED"),
+        "{err4:#?}"
+    );
+    assert!(!out4.exists());
+
+    // 5. wasm32 target -> E-PY-ABI-UNSUPPORTED.
+    let p5 = TempProject::new("fail-wasm");
+    p5.write(
+        "ok.py",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+    );
+    let in5 = load_input(&p5, &py_manifest(&["ok.py"]));
+    let out5 = p5.path("ok.wasm");
+    let mut req5 = build_req(EmitKind::SharedLib, false, 0, &p5.path("c"));
+    req5.target_triple = Some("wasm32-unknown-unknown".to_owned());
+    let err5 = sess
+        .build_native_artifact(&in5, &out5, &req5)
+        .expect_err("wasm32 target must fail");
+    assert!(
+        err5.diagnostics
+            .iter()
+            .any(|d| d.code == "E-PY-ABI-UNSUPPORTED"),
+        "{err5:#?}"
+    );
+    assert!(!out5.exists());
+
+    // 6. Mismatched host triple -> E-ABI-TARGET-UNSUPPORTED.
+    let p6 = TempProject::new("fail-triple");
+    p6.write(
+        "ok.py",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+    );
+    let in6 = load_input(&p6, &py_manifest(&["ok.py"]));
+    let out6 = p6.path("ok.so");
+    let mut req6 = build_req(EmitKind::SharedLib, false, 0, &p6.path("c"));
+    let other_triple = if HOST_TRIPLE.starts_with("x86_64") {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    req6.target_triple = Some(other_triple.to_owned());
+    let err6 = sess
+        .build_native_artifact(&in6, &out6, &req6)
+        .expect_err("cross-arch host libpython must fail");
+    assert!(
+        err6.diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-TARGET-UNSUPPORTED"),
+        "{err6:#?}"
+    );
+    assert!(!out6.exists());
+}
+
+#[test]
+fn test_v2_bridge_py_07_graph_parallel_and_cache_warning_parity() {
+    let p = TempProject::new("graph-par");
+    p.write("pkg/__init__.py", "from .util import inc\n");
+    p.write("pkg/util.py", "def inc(x: int) -> int:\n    return x + 1\n");
     p.write(
-        "leaf.py",
-        r#"def _secret(x: int) -> int:
-    return x + 20
-
-def compute(x: int) -> int:
-    return _secret(x)
-"#,
+        "main.py",
+        "import json\nfrom pkg import inc\n\ndef run() -> int:\n    dead = 1\n    return inc(41)\n\nprint(run())\n",
     );
-    let inp2 = ProjectInput::from_manifest_file(&manifest).expect("load2");
-    let ec = Session::with_cache_dir(cache_dir.clone())
-        .with_jobs(4)
-        .build(&inp2)
-        .expect("early cutoff");
+    let input = load_input(
+        &p,
+        &py_manifest(&["pkg/__init__.py", "pkg/util.py", "main.py"]),
+    );
+    let g1 = Session::new().graph(&input).expect("graph 1");
+    let g2 = Session::new().graph(&input).expect("graph 2");
+    assert_eq!(g1.nodes, g2.nodes, "graph nodes must be deterministic");
+    assert_eq!(g1.edges, g2.edges, "graph edges must be deterministic");
     assert!(
-        ec.reuse.modules.early_cutoffs >= 1,
-        "expected early cutoff after private edit: {:#?}",
-        ec.reuse
+        g1.nodes.iter().any(|n| n.id == "py_import:json"),
+        "expected external py_import:json node: {:?}",
+        g1.nodes
     );
-    let b_inc = Session::with_cache_dir(cache_dir)
-        .with_jobs(4)
-        .build(&inp2)
-        .expect("inc build");
-    let b_full = Session::new()
-        .with_cache_mode(CacheMode::Full)
-        .with_jobs(1)
-        .build(&inp2)
-        .expect("full build");
-    let utiny_compiler::CompiledProgram::V2(ir_inc) = &b_inc.program else {
-        panic!("expected IR v2");
-    };
-    let utiny_compiler::CompiledProgram::V2(ir_full) = &b_full.program else {
-        panic!("expected IR v2");
-    };
-    assert_eq!(
-        utiny_backend::codegen::emit_program(
-            ir_inc,
-            &utiny_backend::spi::CodegenOptions::default()
-        )
-        .unwrap(),
-        utiny_backend::codegen::emit_program(
-            ir_full,
-            &utiny_backend::spi::CodegenOptions::default()
-        )
-        .unwrap(),
+    assert!(
+        g1.edges
+            .iter()
+            .any(|e| e.from == "file:main.py" && e.to == "file:pkg/__init__.py"),
+        "expected edge main.py -> pkg/__init__.py: {:?}",
+        g1.edges
     );
-    let _ = cold;
 
-    // 3. CLI short/human/json check parity & zero Agent keys
-    let cli_p = TempProject::new("cli-formats");
-    let cli_manifest = write_single_manifest(&cli_p, "x: int = \"oops\"\n");
-    for fmt in ["short", "human", "json"] {
-        let o1 = run_cli(
-            &cli_p.0,
-            &[
-                "check",
-                "--manifest",
-                cli_manifest.to_str().unwrap(),
-                "--full",
-                "--jobs",
-                "1",
-                "--error-format",
-                fmt,
-            ],
+    let cache = p.path("cache");
+    let s1 = Session::with_cache_dir(cache.clone()).with_jobs(1);
+    let s4 = Session::with_cache_dir(cache).with_jobs(4);
+    let c1 = s1.check(&input);
+    let c4 = s4.check(&input);
+    let c_cached = s1.check(&input);
+    assert_eq!(
+        c1.diagnostics, c4.diagnostics,
+        "--jobs 1 vs --jobs 4 must match"
+    );
+    assert_eq!(
+        c1.diagnostics, c_cached.diagnostics,
+        "cached re-check must preserve warnings"
+    );
+    assert!(
+        c1.diagnostics.iter().any(|d| d.code == "W-PY-UNUSED-LOCAL"),
+        "expected W-PY-UNUSED-LOCAL: {:?}",
+        c1.diagnostics
+    );
+}
+
+fn utiny_cli_bin() -> PathBuf {
+    let exe = std::env::current_exe().expect("current_exe");
+    let profile_dir = exe
+        .ancestors()
+        .find(|d| d.file_name().is_some_and(|n| n == "deps" || n == "build"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug"));
+    let bin = profile_dir.join(if cfg!(windows) { "utiny.exe" } else { "utiny" });
+    if !bin.is_file() {
+        let status = Command::new("cargo")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("CARGO_INCREMENTAL", "0")
+            .args(["build", "--locked", "-p", "utiny-cli", "--bin", "utiny"])
+            .status()
+            .expect("build utiny cli");
+        assert!(status.success(), "failed to build utiny cli");
+    }
+    bin
+}
+
+#[test]
+fn test_v2_bridge_py_08_pure_compiler_cli_contract() {
+    let bin = utiny_cli_bin();
+    let p = TempProject::new("cli-contract");
+    p.write("main.py", "def f() -> int:\n    abc = 1\n    return abd\n");
+    let manifest = p.write("project.json", &py_manifest(&["main.py"]));
+
+    let chk = Command::new(&bin)
+        .args(["check", "--manifest"])
+        .arg(&manifest)
+        .args(["--error-format", "json"])
+        .output()
+        .expect("run utiny check");
+    assert!(
+        !chk.status.success(),
+        "utiny check must fail on undefined name"
+    );
+    let chk_err = String::from_utf8(chk.stderr).expect("utf8 stderr");
+    let lines: Vec<&str> = chk_err.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(!lines.is_empty(), "expected NDJSON diagnostic line");
+    let mut saw_bind = false;
+    for line in lines {
+        let obj: serde_json::Value = serde_json::from_str(line).expect("valid NDJSON object");
+        assert!(
+            obj.is_object(),
+            "diagnostic JSON line must be object: {line}"
         );
-        let o4 = run_cli(
-            &cli_p.0,
-            &[
-                "check",
-                "--manifest",
-                cli_manifest.to_str().unwrap(),
-                "--full",
-                "--jobs",
-                "4",
-                "--error-format",
-                fmt,
-            ],
-        );
-        assert_eq!(o1.status.code(), Some(1));
-        assert_eq!(o1.stderr, o4.stderr, "jobs parity mismatch for fmt={fmt}");
-        if fmt == "json" {
-            let txt = String::from_utf8(o1.stderr).unwrap();
-            let v: Value = serde_json::from_str(txt.lines().next().unwrap()).unwrap();
-            assert_eq!(v["code"], "E-PY-TYPE");
-            assert!(v.get("action_plan").is_none());
+        if obj.get("code").and_then(|v| v.as_str()) == Some("E-PY-BIND") {
+            saw_bind = true;
+        }
+        for banned in ["agent", "mcp", "tool_call", "next_action"] {
+            assert!(
+                obj.get(banned).is_none(),
+                "unexpected agent field `{banned}` in {line}"
+            );
         }
     }
-}
+    assert!(saw_bind, "expected E-PY-BIND in NDJSON: {chk_err}");
 
-// ============================================================================
-// TEST-PY-FUZZ-01: Adversarial Malformed Input Fuzzing (Zero Panic, Zero Infinite Loop)
-// ============================================================================
-#[test]
-fn test_py_fuzz_01_adversarial_malformed_inputs_never_panic_or_hang() {
-    let deep_defs = "def f():\n".repeat(32);
-    let cases = [
-        "",
-        "   \n\t\n  ",
-        "def (",
-        "class :\n    pass\n",
-        "if True\n    x = 1\nelse\n",
-        "f\"unclosed {1 + (2 * [3\"\n",
-        "\"\"\"unclosed triple",
-        "b\"\\xZZ\"",
-        "x = (((((((((((((((((((((",
-        "    indented_first_line = 1\n  bad_dedent = 2\n",
-        "try:\n    pass\nexcept:\n    pass\nexcept ValueError:\n    pass\n",
-        "def f(a, /, *, **kw, *args):\n    yield from\n",
-        "a = 1 + * / - ** // % @ := == != <= >=\n",
-        "@\n@\ndef ():\n    ...\n",
-        "for in range(10):\n    break\n    continue\n",
-        "from .... import\nimport ..a..b\n",
-        "lambda a, b= : \n",
-        "[x for x in for y in]\n",
-        "0x_g 0b2 0o9 1e+ 1..2..3\n",
-        deep_defs.as_str(),
-    ];
-    for (idx, src) in cases.iter().enumerate() {
-        let res = check_single(&format!("fuzz-{idx}"), src, false);
-        let _ = res.diagnostics.len();
-    }
-}
-
-// ============================================================================
-// TEST-PY-REAL-IDIOMS-01: Real-World Idioms from TheAlgorithms, keon/algorithms, tomli
-// ============================================================================
-#[test]
-fn test_py_real_idioms_01_pep695_protocol_dijkstra_and_tomli_patterns() {
-    let src = r#"from __future__ import annotations
-
-import re
-import sys
-from typing import Any, Final, Protocol
-
-TYPE_CHECKING = False
-if TYPE_CHECKING:
-    from typing import IO
-
-class Comparable(Protocol):
-    def __lt__(self, other: object, /) -> bool: ...
-
-def merge_sort[T: Comparable](collection: list[T]) -> list[T]:
-    def merge(left: list[T], right: list[T]) -> list[T]:
-        result: list[T] = []
-        while left and right:
-            if right[0] < left[0]:
-                result.append(right.pop(0))
-            else:
-                result.append(left.pop(0))
-        result.extend(left)
-        result.extend(right)
-        return result
-
-    if len(collection) <= 1:
-        return collection
-    mid = len(collection) // 2
-    return merge(merge_sort(collection[:mid]), merge_sort(collection[mid:]))
-
-# Dijkstra idiom (list[float] with int assignment + float("inf"))
-dist: list[float] = [float("inf")] * 3
-dist[0] = 0
-print(merge_sort([5, 1, 4, 2, 3]), dist[0], dist[1] > 1e100)
-
-# tomli idioms: VERBOSE regex with named group, frozenset, int(s, 0), IndexError loop, raise from None
-RE_NUM: Final = re.compile(
-    r"""
-    0(?:x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|b[01](?:_?[01])*)
-    |
-    [+-]?(?:0|[1-9](?:_?[0-9])*)(?P<floatpart>(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)
-    """,
-    flags=re.VERBOSE,
-)
-m1 = RE_NUM.match("0x1_a", 0)
-m2 = RE_NUM.match("3.25", 0)
-print(int(m1.group(), 0), m2.group("floatpart"), float(m2.group()))
-
-ws = frozenset(" \t")
-s = "  abc"
-pos = 0
-try:
-    while s[pos] in ws:
-        pos += 1
-except IndexError:
-    pass
-print(pos, s[pos:], sys.version_info[0])
-"#;
-    // Bounded runaway-guard budget (see `build_and_run_single_with_steps`).
-    let stdout = build_and_run_single_with_steps("real-idioms", src, 8_000_000);
-    let expected = concat!("[1, 2, 3, 4, 5] 0 True\n", "26 .25 3.25\n", "2 abc 3\n",);
-    assert_eq!(stdout, expected);
-}
-
-// ---------------------------------------------------------------------
-// FIX-08: relative imports of ancestor packages and deferred
-// (function-body) imports must not be reported as circular imports.
-// ---------------------------------------------------------------------
-
-#[test]
-fn test_py_fix08_rel_parent_import_not_a_cycle() {
-    let proj = TempProject::new("fix08-parent");
-    proj.write("pkg/__init__.py", "from .core import Core as Core\n");
-    proj.write(
-        "pkg/core.py",
-        "from . import util\n\n\nclass Core:\n    def v(self) -> int:\n        return util.helper()\n",
-    );
-    proj.write("pkg/util.py", "def helper() -> int:\n    return 7\n");
-    let manifest = proj.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "pkg", "files": ["pkg/__init__.py", "pkg/core.py", "pkg/util.py"]}
-  ],
-  "stdlib": true
-}"#,
-    );
-    let sess = Session::new();
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
-    let check = sess.check(&input);
-    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    let exp = Command::new(&bin)
+        .args(["--explain", "E-PY-BIND"])
+        .output()
+        .expect("run utiny --explain");
     assert!(
-        !codes.contains("E-PY-IMPORT-CYCLE"),
-        "a child importing its own ancestor package is not a cycle: {codes:?}"
+        exp.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&exp.stderr)
     );
-}
+    let exp_out = String::from_utf8_lossy(&exp.stdout);
+    assert!(exp_out.contains("E-PY-BIND"), "explain stdout: {exp_out}");
 
-#[test]
-fn test_py_fix08_deferred_function_import_not_a_cycle() {
-    // Top-level down-edge (decorators -> core) plus a deferred up-edge
-    // (core -> decorators inside a function body) is NOT a cycle in CPython.
-    let proj = TempProject::new("fix08-deferred");
-    proj.write(
-        "core.py",
-        "import leaf\n\n\ndef register(fn):\n    from decorators import command\n    return command(fn)\n\n\ndef use(x: int) -> int:\n    return x\n",
-    );
-    proj.write(
-        "decorators.py",
-        "from core import use\n\n\ndef command(fn):\n    return fn\n",
-    );
-    proj.write("leaf.py", "VAL = 1\n");
-    let manifest = proj.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "core", "files": ["core.py"]},
-    {"id": "decorators", "files": ["decorators.py"]},
-    {"id": "leaf", "files": ["leaf.py"]}
-  ],
-  "stdlib": true
-}"#,
-    );
-    let sess = Session::new();
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
-    let check = sess.check(&input);
-    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    p.write("ok.py", "print(123)\n");
+    let ok_manifest = p.write("ok.json", &py_manifest(&["ok.py"]));
+    let grp = Command::new(&bin)
+        .args(["graph", "--manifest"])
+        .arg(&ok_manifest)
+        .args(["--format", "json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run utiny graph");
     assert!(
-        !codes.contains("E-PY-IMPORT-CYCLE"),
-        "function-body imports never execute at import time: {codes:?}"
+        grp.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&grp.stderr)
     );
 
-    // Guard: a REAL top-level cycle must still be detected.
-    let real = TempProject::new("fix08-real-cycle");
-    real.write("x.py", "import y\n\n\ndef fx() -> int:\n    return 1\n");
-    real.write(
-        "y.py",
-        "import x\n\n\ndef fy() -> int:\n    return x.fx()\n",
-    );
-    let real_manifest = real.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "x", "files": ["x.py"]},
-    {"id": "y", "files": ["y.py"]}
-  ],
-  "stdlib": true
-}"#,
-    );
-    let real_input = ProjectInput::from_manifest_file(&real_manifest).expect("load");
-    let real_check = sess.check(&real_input);
-    assert!(!real_check.ok, "a real top-level cycle must fail check");
-    let real_codes: BTreeSet<&str> = real_check
-        .diagnostics
-        .iter()
-        .map(|d| d.code.as_str())
-        .collect();
+    let exe = p.path("ok.bin");
+    let bld = Command::new(&bin)
+        .args(["build", "--manifest"])
+        .arg(&ok_manifest)
+        .args(["--emit", "exe", "--out"])
+        .arg(&exe)
+        .output()
+        .expect("run utiny build");
     assert!(
-        real_codes.contains("E-PY-IMPORT-CYCLE"),
-        "real cycle must still be reported: {real_codes:?}"
+        bld.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&bld.stderr)
     );
-}
-
-// ---------------------------------------------------------------------
-// FIX-10: builtin exception table + virtual stdlib coverage.
-// ---------------------------------------------------------------------
-
-#[test]
-fn test_py_fix10_builtin_exception_table() {
-    let proj = TempProject::new("fix10-exc");
-    proj.write(
-        "m.py",
-        "def loader() -> int:\n    try:\n        return 1\n    except ImportError:\n        return 0\n    except OSError:\n        return 2\n    except FileNotFoundError:\n        return 3\n    except KeyError:\n        return 4\n",
-    );
-    let manifest = proj.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "m", "files": ["m.py"]}
-  ],
-  "stdlib": true
-}"#,
-    );
-    let sess = Session::new();
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
-    let check = sess.check(&input);
-    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    assert!(
-        !codes.contains("E-PY-BIND"),
-        "ImportError/OSError/FileNotFoundError must be known builtins: {codes:?}"
-    );
-    assert!(
-        check.ok,
-        "deterministic exception handling must check clean"
-    );
-}
-
-#[test]
-fn test_py_fix10_virtual_stdlib_pure_modules() {
-    let proj = TempProject::new("fix10-stdlib");
-    proj.write(
-        "m.py",
-        "import contextlib\nimport queue\nimport weakref\nimport codecs\nimport hashlib\n\n\ndef run() -> int:\n    q = queue.Queue()\n    q.put(3)\n    v = q.get()\n    ref = weakref.ref(v)\n    wd = weakref.WeakKeyDictionary()\n    info = codecs.lookup(\"utf-8\")\n    name = info.name\n    h = hashlib.sha1()\n    h.update(\"x\")\n    with contextlib.closing(q):\n        pass\n    return v\n",
-    );
-    let manifest = proj.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "m", "files": ["m.py"]}
-  ],
-  "stdlib": true
-}"#,
-    );
-    let sess = Session::new();
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
-    let check = sess.check(&input);
-    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    assert!(
-        !codes.contains("E-PY-IMPORT-NOT-FOUND"),
-        "contextlib/queue/weakref/codecs/hashlib are pure-computation modules: {codes:?}"
-    );
-}
-
-#[test]
-fn test_py_fix10_closure_and_conditional_def_binding() {
-    let proj = TempProject::new("fix10-bind");
-    proj.write(
-        "m.py",
-        "FLAG = 1\n\nif FLAG:\n    def early_use(x: int) -> int:\n        return helper(x)\n\n\ndef helper(x: int) -> int:\n    return x * 2\n\n\ndef outer(items):\n    def _inner(i):\n        return size * i\n\n    size = len(items)\n    return _inner(1)\n",
-    );
-    let manifest = proj.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "modules": [
-    {"id": "m", "files": ["m.py"]}
-  ],
-  "stdlib": true
-}"#,
-    );
-    let sess = Session::new();
-    let input = ProjectInput::from_manifest_file(&manifest).expect("load");
-    let check = sess.check(&input);
-    let codes: BTreeSet<&str> = check.diagnostics.iter().map(|d| d.code.as_str()).collect();
-    assert!(
-        !codes.contains("E-PY-BIND"),
-        "closure over later assignment and forward refs to conditionally-defined functions are valid Python: {codes:?}"
-    );
-    assert!(
-        check.ok,
-        "valid closure/conditional-def module must check clean"
-    );
+    let run = Command::new(&exe).output().expect("run built exe");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "123\n");
 }

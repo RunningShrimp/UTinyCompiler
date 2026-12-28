@@ -623,6 +623,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "utiny-bridge-python"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "utiny-abi",
+ "utiny-base",
+ "utiny-frontend-spi",
+ "utiny-ir",
+]
+
+[[package]]
 name = "utiny-bridge-rust"
 version = "0.1.0"
 dependencies = [
@@ -738,17 +749,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "utiny-frontend-python"
-version = "0.1.0"
-dependencies = [
- "utiny-base",
- "utiny-frontend-kit",
- "utiny-frontend-spi",
- "utiny-ir",
- "utiny-stdlib",
-]
-
-[[package]]
 name = "utiny-frontend-spi"
 version = "0.1.0"
 dependencies = [
@@ -762,12 +762,12 @@ name = "utiny-frontends"
 version = "0.1.0"
 dependencies = [
  "utiny-base",
+ "utiny-bridge-python",
  "utiny-bridge-rust",
  "utiny-frontend-c",
  "utiny-frontend-cpp",
  "utiny-frontend-cpreproc",
  "utiny-frontend-go",
- "utiny-frontend-python",
  "utiny-frontend-spi",
  "utiny-ir",
  "utiny-stdlib",

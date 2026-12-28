@@ -1019,7 +1019,11 @@ fn check_bridge_abi_contract(
             {
                 continue;
             }
-            let Some(exp) = bridge_exports.get(func.name.as_str()) else {
+            let Some(exp) = bridge_exports.get(func.name.as_str()).or_else(|| {
+                ssa_func_defs
+                    .get(func.name.as_str())
+                    .filter(|def| def.module_id != data.module_id)
+            }) else {
                 continue;
             };
             let decl_params: Vec<String> = func

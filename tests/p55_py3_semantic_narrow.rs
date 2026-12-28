@@ -1,22 +1,15 @@
-//! `py3/0.1` runtime miss-path self-sufficiency (TEST-PY3-NARROW, route D of
-//! the 2026-12-11 research report `docs/research/py3-deep-prune-alternatives-2026-12-11.md`).
-//! Route D: the undefined-name miss path in `emit_global_read` raises NameError
-//! through the class allocator + raise-packet intrinsic directly, instead of
-//! resolving the `__py_name_error` helper through the builtins dict — so the
-//! miss path stays correct even if the prelude registration set is narrowed in
-//! the future. Route A (prelude registration narrowing itself) was REVERTED on
-//! 2026-12-11: measurement showed the prelude def graph is pinned by the
-//! per-class `_ctor_*` constructors plus the dynamic helper names (defs=195,
-//! seed-direct=104, closure covers all 195), so route A could drop nothing;
-//! see the measurement addendum in the research report.
+//! `python` bridge semantic checks: zero `__py_name_error` prelude bloat in
+//! emitted SSA IR v3, static `E-PY-BIND` gate with suggestions, and full
+//! dynamic exception/dict execution parity.
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use utiny_backend::spi::EmitKind;
+use utiny_compiler::driver::artifact_io::NativeBuildRequest;
 use utiny_compiler::{ProjectInput, Session};
-#[path = "common/native_oracle.rs"]
-mod native_oracle;
 
 struct TempProject(PathBuf);
 
@@ -37,6 +30,7 @@ impl TempProject {
         fs::write(&full, contents).expect("write fixture");
         full
     }
+
     fn path(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
     }
@@ -50,73 +44,83 @@ impl Drop for TempProject {
 
 const MINIMAL_MAIN: &str = "def add(a, b):\n    return a + b\n\nprint(add(40, 2))\n";
 
-fn build(tag: &str, source: &str) -> utiny_compiler::driver::BuildOutcome {
+fn setup(tag: &str, source: &str) -> (TempProject, ProjectInput) {
     let p = TempProject::new(tag);
     p.write(
         "project.json",
         r#"{
-  "language_profile": "py3/0.1",
+  "language_profile": "python",
   "target": "native",
   "files": ["main.py"],
-  "stdlib": true
+  "stdlib": false
 }"#,
     );
     p.write("main.py", source);
-    let sess = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("load manifest");
-    sess.build(&input).expect("build py3 program")
+    (p, input)
 }
 
 #[test]
 fn narrow_01_prelude_helper_is_gone_and_static_bind_gate_stays() {
-    // Route D evidence, two halves:
-    // (1) the `__py_name_error` runtime helper is no longer part of any
-    //     lowered py3 program (its prelude def was removed and the miss path
-    //     in `emit_global_read` raises through the class allocator +
-    //     raise-packet intrinsic directly);
-    // (2) reading an undefined name keeps failing fast at type-check with
-    //     `E-PY-BIND`, so the runtime miss path is only a defensive backstop.
-    let built = build("helper", MINIMAL_MAIN);
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
+    let (p, input) = setup("helper", MINIMAL_MAIN);
+    let ll = p.path("main.ll");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &ll,
+            &NativeBuildRequest {
+                emit: EmitKind::LlvmIr,
+                cache_dir: Some(p.path("cache")),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("emit llvm-ir");
+    let ir = fs::read_to_string(&ll).expect("read ir");
     assert!(
-        !ir.program()
-            .functions
-            .iter()
-            .any(|f| f.name == "__py_name_error"),
-        "__py_name_error must not survive in lowered py3 IR"
+        !ir.contains("__py_name_error"),
+        "__py_name_error must not appear in SSA IR v3 output"
+    );
+    assert!(
+        !ir.contains("py_core_rt"),
+        "py_core_rt must not appear in SSA IR v3 output"
     );
 
-    let p = TempProject::new("bind");
-    p.write(
-        "project.json",
-        r#"{
-  "language_profile": "py3/0.1",
-  "target": "native",
-  "files": ["main.py"],
-  "stdlib": true
-}"#,
+    let (_p2, in2) = setup(
+        "bind",
+        "no_such_name_base = 1\nresult = no_such_name_bas\nprint(result)\n",
     );
-    p.write("main.py", "result = no_such_name_here\nprint(result)\n");
-    let sess = Session::new();
-    let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("load manifest");
-    let report = sess
-        .build(&input)
-        .expect_err("undefined name must fail type-check");
-    let top = report.diagnostics.first().expect("diagnostic present");
-    assert_eq!(top.code, "E-PY-BIND");
-    assert!(top.message.contains("no_such_name_here"));
+    let out = Session::new().check(&in2);
+    assert!(!out.ok, "undefined name must fail check");
+    let top = out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E-PY-BIND")
+        .expect("E-PY-BIND diagnostic present");
+    assert!(top.message.contains("no_such_name_bas"));
+    assert!(
+        format!("{top:?}").contains("no_such_name_base"),
+        "expected Levenshtein suggestion: {top:?}"
+    );
 }
 
 #[test]
 fn narrow_02_narrowed_program_keeps_exact_stdout() {
-    let built = build("run", MINIMAL_MAIN);
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("runtime fault");
-    let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
+    let (p, input) = setup("run", MINIMAL_MAIN);
+    let exe = p.path("app.bin");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &exe,
+            &NativeBuildRequest {
+                emit: EmitKind::Executable,
+                cache_dir: Some(p.path("cache")),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("build exe");
+    let out = Command::new(&exe).output().expect("run exe");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).expect("UTF-8 stdout");
     assert!(
         stdout.contains("42"),
         "stdout should contain 42: {stdout:?}"
@@ -125,9 +129,6 @@ fn narrow_02_narrowed_program_keeps_exact_stdout() {
 
 #[test]
 fn narrow_03_prelude_dynamic_helper_paths_survive_narrowing() {
-    // Exercises prelude paths that the lowerer reaches through
-    // `emit_helper_call` (dynamic builtins lookup): try/except raise/finally,
-    // str formatting and list/dict operations.
     let source = r#"
 def tally(items):
     out = {}
@@ -147,12 +148,22 @@ print(tally(['a', 'b', 'a']))
 print(msg)
 print(done)
 "#;
-    let built = build("dyn", source);
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("runtime fault");
-    let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
+    let (p, input) = setup("dyn", source);
+    let exe = p.path("dyn.bin");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &exe,
+            &NativeBuildRequest {
+                emit: EmitKind::Executable,
+                cache_dir: Some(p.path("cache")),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("build dynamic exe");
+    let out = Command::new(&exe).output().expect("run dynamic exe");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).expect("UTF-8 stdout");
     assert!(stdout.contains("caught boom"), "stdout: {stdout:?}");
     assert!(stdout.contains("True"), "stdout: {stdout:?}");
     assert!(stdout.contains("'a'"), "stdout: {stdout:?}");

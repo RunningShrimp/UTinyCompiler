@@ -1,5 +1,5 @@
 //! Phase 1 M3-d (second half) tests: full `DynValue` object model native
-//! lowering — scalars/str/list/dict/set/tuple/slice/BigInt/comparison/len/repr/
+//! execution — scalars/str/list/dict/set/tuple/slice/BigInt/comparison/len/repr/
 //! membership/object-attr/dynamic-call — compared against host `python3`.
 
 use std::fs;
@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use utiny_backend::pipeline::{NativeBuildOptions, build_native_executable};
-use utiny_compiler::{CompiledProgram, ProjectInput, Session};
+use utiny_backend::spi::EmitKind;
+use utiny_compiler::driver::artifact_io::NativeBuildRequest;
+use utiny_compiler::{ProjectInput, Session};
 
 struct TempProject(PathBuf);
 
@@ -47,42 +48,26 @@ struct NativeRun {
     stderr: String,
 }
 
-fn build_py3(p: &TempProject, src: &str) -> utiny_compiler::BuildOutcome {
+fn native_build_run(p: &TempProject, src: &str) -> NativeRun {
     p.write("main.py", src);
     let manifest = p.write(
         "project.json",
         r#"{
-  "language_profile": "py3/0.1",
+  "language_profile": "python",
   "target": "native",
   "files": ["main.py"]
 }"#,
     );
     let input = ProjectInput::from_manifest_file(&manifest).expect("load manifest");
-    Session::new()
-        .build(&input)
-        .expect("py3 frontend build must succeed")
-}
-
-fn verified_v2(outcome: &utiny_compiler::BuildOutcome) -> &utiny_compiler::ir::v2::VerifiedIrV2 {
-    match &outcome.program {
-        CompiledProgram::V2(v) => v,
-        other => panic!("expected IR v2, got {}", other.artifact_format()),
-    }
-}
-
-fn native_build_run(p: &TempProject, outcome: &utiny_compiler::BuildOutcome) -> NativeRun {
-    let verified = verified_v2(outcome);
-    let opts = NativeBuildOptions {
-        cache_dir: p.0.join("cache"),
-        debug: false,
-        opt_level: 0,
-        safety_checks: true,
-        sources: outcome.sources.clone(),
-        cc_override: None,
-        ..Default::default()
-    };
     let exe = p.0.join("app.bin");
-    build_native_executable(verified, &exe, &opts).expect("native build must succeed");
+    let req = NativeBuildRequest {
+        emit: EmitKind::Executable,
+        cache_dir: Some(p.0.join("cache")),
+        ..NativeBuildRequest::default()
+    };
+    Session::new()
+        .build_native_artifact(&input, &exe, &req)
+        .expect("native build must succeed");
     let out = Command::new(&exe).output().expect("run native exe");
     NativeRun {
         exit_code: out.status.code().unwrap_or(-1),
@@ -111,7 +96,7 @@ fn assert_matches_python3(p: &TempProject, native: &NativeRun) {
 #[test]
 fn test_native_m3d2_01_scalar_arith_bigint() {
     let p = TempProject::new("scalar");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"big = 2 ** 100
 print(big)
@@ -121,14 +106,13 @@ print(1 + 2 * 3 - 4)
 print(10 % 3, -10 % 3)
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }
 
 #[test]
 fn test_native_m3d2_02_string_ops() {
     let p = TempProject::new("str");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"s = "hello" + " " + "world"
 print(s, len(s))
@@ -137,14 +121,13 @@ print("ab" * 3)
 print("abc" == "abc", "abc" < "abd")
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }
 
 #[test]
 fn test_native_m3d2_03_list_ops() {
     let p = TempProject::new("list");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"xs = [1, 2, 3]
 xs.append(4)
@@ -154,14 +137,13 @@ print(xs + [5, 6])
 print([0] * 3)
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }
 
 #[test]
 fn test_native_m3d2_04_dict_ops() {
     let p = TempProject::new("dict");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"d = {"a": 1, "b": 2}
 d["c"] = 3
@@ -170,14 +152,13 @@ print(d["a"], "b" in d, "z" in d)
 print(sorted(d.keys()))
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }
 
 #[test]
 fn test_native_m3d2_05_tuple_set() {
     let p = TempProject::new("tupset");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"t = (1, 2, 3)
 print(t, len(t), t[1])
@@ -185,14 +166,13 @@ st = {1, 2, 2, 3}
 print(len(st), 2 in st, 5 in st)
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }
 
 #[test]
 fn test_native_m3d2_06_cmp_bool_str() {
     let p = TempProject::new("cmp");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"print(1 < 2, 3 == 3.0, "x" != "y")
 print(True and False, not True, 5 in [1, 5, 9])
@@ -200,14 +180,13 @@ print(str(42), str([1, 2]), repr("a\nb"))
 print(bool(0), bool(""), bool([1]))
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }
 
 #[test]
 fn test_native_m3d2_07_object_attr() {
     let p = TempProject::new("obj");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"class P:
     def __init__(self, x, y):
@@ -220,14 +199,13 @@ p.x = 30
 print(p.x)
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }
 
 #[test]
 fn test_native_m3d2_08_dynamic_call() {
     let p = TempProject::new("dyncall");
-    let outcome = build_py3(
+    let native = native_build_run(
         &p,
         r#"def add(a, b):
     return a + b
@@ -240,6 +218,5 @@ for f in fns:
     print(f(10, 3))
 "#,
     );
-    let native = native_build_run(&p, &outcome);
     assert_matches_python3(&p, &native);
 }

@@ -1,12 +1,12 @@
 [package]
-name = "utiny-frontend-python"
+name = "utiny-bridge-python"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+serde_json.workspace = true
+utiny-abi.workspace = true
 utiny-base.workspace = true
 utiny-frontend-spi.workspace = true
-utiny-frontend-kit.workspace = true
 utiny-ir.workspace = true
-utiny-stdlib.workspace = true

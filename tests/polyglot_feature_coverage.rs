@@ -66,7 +66,7 @@ fn build_and_run(
     );
     let sess = Session::new();
     let input = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load manifest");
-    if profile == "rust2024/0.1" || profile == "rust" {
+    if matches!(profile, "rust2024/0.1" | "rust" | "py3/0.1" | "python") {
         let exe = p.0.join("bridge_app.bin");
         let req = utiny_compiler::driver::artifact_io::NativeBuildRequest {
             emit: utiny_backend::spi::EmitKind::Executable,
@@ -889,8 +889,13 @@ fn test_polyglot_diagnostics_sweep() {
             "E-PY-IMPORT-NOT-FOUND",
         ),
         ("py3/0.1", "main.py", "x = 1 / 0\n", "E-PY-CONST-DIV-ZERO"),
-        ("py3/0.1", "main.py", "eval(\"1+1\")\n", "E-PY-UNSUPPORTED"),
-        ("py3/0.1", "main.py", "import os\n", "E-PY-UNSUPPORTED"),
+        ("py3/0.1", "main.py", "if True\n    x = 1\n", "E-PY-SYNTAX"),
+        (
+            "py3/0.1",
+            "main.py",
+            "def outer():\n    def inner():\n        nonlocal missing\n        missing = 1\n",
+            "E-PY-NONLOCAL",
+        ),
     ];
     for (i, (profile, file, src, expect)) in cases.iter().enumerate() {
         let (ok, codes) = check_outcome(&format!("sweep-{i}"), profile, &[(file, src)], false);

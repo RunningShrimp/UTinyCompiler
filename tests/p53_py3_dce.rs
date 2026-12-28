@@ -1,17 +1,14 @@
-//! `py3/0.1` runtime-injection pruning (`TEST-PY3-DCE`, roadmap successor task
-//! "py3 runtime 注入裁剪"). A minimal program must not carry the full
-//! `py_core_rt.py` + intrinsics library in its IR: unreachable runtime
-//! functions are dropped after lowering, keeping only the functions reachable
-//! from `main` through `CallDirect` / `make_closure` edges. Semantics are
-//! anchored by exact stdout comparisons on the pruned program.
+//! `python` Tier-1 SSA IR v3 emission has zero `py_core_rt` / `__py_name_error`
+//! bloat while preserving exact native execution semantics.
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use utiny_backend::spi::EmitKind;
+use utiny_compiler::driver::artifact_io::NativeBuildRequest;
 use utiny_compiler::{ProjectInput, Session};
-#[path = "common/native_oracle.rs"]
-mod native_oracle;
 
 struct TempProject(PathBuf);
 
@@ -32,6 +29,7 @@ impl TempProject {
         fs::write(&full, contents).expect("write fixture");
         full
     }
+
     fn path(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
     }
@@ -45,48 +43,66 @@ impl Drop for TempProject {
 
 const MINIMAL_MAIN: &str = "def add(a, b):\n    return a + b\n\nprint(add(40, 2))\n";
 
-fn build_minimal(tag: &str) -> utiny_compiler::driver::BuildOutcome {
+fn setup(tag: &str) -> (TempProject, ProjectInput) {
     let p = TempProject::new(tag);
     p.write(
         "project.json",
         r#"{
-  "language_profile": "py3/0.1",
+  "language_profile": "python",
   "target": "native",
   "files": ["main.py"],
-  "stdlib": true
+  "stdlib": false
 }"#,
     );
     p.write("main.py", MINIMAL_MAIN);
-    let sess = Session::new();
     let input = ProjectInput::from_manifest_file(p.path("project.json")).expect("load manifest");
-    sess.build(&input).expect("build minimal py3 program")
+    (p, input)
 }
 
 #[test]
-fn t01_minimal_program_drops_unreachable_runtime_functions() {
-    let built = build_minimal("count");
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let total = ir.program().functions.len();
-    // Conservative first cut: the `<builtins>` module init registers every
-    // runtime function object (MakeClosure edges are load-bearing for dynamic
-    // lookup), so only the functions never referenced from the reachable set
-    // are dropped. Deeper cuts need emit-side on-demand registration.
+fn t01_minimal_program_has_zero_py_core_rt_bloat() {
+    let (p, input) = setup("ir");
+    let ll = p.path("main.ll");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &ll,
+            &NativeBuildRequest {
+                emit: EmitKind::LlvmIr,
+                cache_dir: Some(p.path("cache")),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("emit llvm-ir");
+    let ir = fs::read_to_string(&ll).expect("read llvm-ir");
     assert!(
-        total < 400,
-        "minimal py3 program should drop unreachable runtime functions, got {total}"
+        !ir.contains("py_core_rt"),
+        "unexpected py_core_rt bloat:\n{ir}"
+    );
+    assert!(
+        !ir.contains("__py_name_error"),
+        "unexpected __py_name_error helper:\n{ir}"
     );
 }
 
 #[test]
 fn t02_pruned_program_keeps_exact_stdout() {
-    let built = build_minimal("run");
-    let utiny_compiler::driver::CompiledProgram::V2(ir) = &built.program else {
-        panic!("expected IR v2");
-    };
-    let res = native_oracle::run_verified_ir_native(ir, None, &[], true).expect("runtime fault");
-    let stdout = String::from_utf8(res.stdout).expect("UTF-8 stdout");
+    let (p, input) = setup("run");
+    let exe = p.path("app.bin");
+    Session::new()
+        .build_native_artifact(
+            &input,
+            &exe,
+            &NativeBuildRequest {
+                emit: EmitKind::Executable,
+                cache_dir: Some(p.path("cache")),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("build exe");
+    let out = Command::new(&exe).output().expect("run exe");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).expect("UTF-8 stdout");
     assert!(
         stdout.contains("42"),
         "stdout should contain 42: {stdout:?}"

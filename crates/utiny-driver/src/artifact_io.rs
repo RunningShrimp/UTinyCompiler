@@ -671,6 +671,7 @@ impl Session {
                     bridges,
                     output,
                     request,
+                    &ssa_cfg.target_triple,
                     &ssa_cfg.codegen_flags,
                     &mut warnings,
                     &sources,
@@ -798,6 +799,7 @@ fn publish_bridge_artifact(
     bridges: &[utiny_frontends::spi::BridgeCompileOutput],
     output: &Path,
     request: &NativeBuildRequest,
+    default_target_triple: &str,
     codegen_flags: &[String],
     warnings: &mut Vec<Diagnostic>,
     sources: &BTreeMap<String, String>,
@@ -817,7 +819,8 @@ fn publish_bridge_artifact(
     let eff_target = request
         .target_triple
         .clone()
-        .or_else(|| ssa.map(|m| m.target_triple().to_owned()));
+        .or_else(|| ssa.map(|m| m.target_triple().to_owned()))
+        .or_else(|| (!default_target_triple.is_empty()).then(|| default_target_triple.to_owned()));
     if let (Some(m), Some(req_triple)) = (ssa, eff_target.as_deref()) {
         if m.target_triple() != req_triple {
             return Err(DiagnosticReport::from(CommandError::Failed(
@@ -928,7 +931,7 @@ fn publish_bridge_artifact(
                 "ensure the bridge emits BridgeArtifact::Llvm18Ir or includes an SSA v3 module",
             ));
         }
-        let text = if request.lto && (ir_modules.len() > 1 || request.opt_level > 0) {
+        let text = if request.lto {
             let tc = discover_tc()?;
             let refs: Vec<&str> = ir_modules.iter().map(String::as_str).collect();
             let eff_opt = if request.opt_level == 0 {
@@ -1295,6 +1298,7 @@ mod tests {
             &bridges,
             &ll_out,
             &req_ll,
+            "",
             &[],
             &mut warnings,
             &sources,
@@ -1324,6 +1328,7 @@ mod tests {
                 &bridges,
                 &target,
                 &req,
+                "",
                 &[],
                 &mut warnings,
                 &sources,

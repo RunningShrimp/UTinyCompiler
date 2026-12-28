@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
@@ -204,9 +203,13 @@ impl GoAnalysisResult {
         widths: TargetIntWidths,
         stage_root: &Path,
         include_implicit_exports: bool,
+        skip_cgo_exports: bool,
     ) -> BridgeAbiSurface {
         let mut funcs = Vec::new();
         for exp in &self.exports {
+            if exp.is_cgo && skip_cgo_exports {
+                continue;
+            }
             if !exp.is_cgo && !include_implicit_exports {
                 continue;
             }
@@ -260,6 +263,10 @@ impl GoAnalysisResult {
     }
 }
 
+fn go_quote(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| format!("{s:?}"))
+}
+
 /// Generates an isolated `package main` cgo wrapper exporting only capitalized C-ABI-compatible
 /// top-level functions of a pure Go library package.
 pub fn synthesize_cgo_bridge(
@@ -270,7 +277,8 @@ pub fn synthesize_cgo_bridge(
     let mut needs_unsafe = false;
     let mut cgo_funcs = Vec::new();
     for exp in exports {
-        if exp.is_cgo {
+        if exp.is_cgo || exp.symbol == "C" || exp.go_name == "C" || exp.symbol.starts_with("utiny_")
+        {
             continue;
         }
         if exp
@@ -293,15 +301,16 @@ pub fn synthesize_cgo_bridge(
         }
         cgo_funcs.push(exp);
     }
+    let quoted_import = go_quote(import_path);
     let mut out = String::new();
     out.push_str("package main\n\n/*\n#include <stdint.h>\n*/\nimport \"C\"\n");
     if needs_unsafe {
         out.push_str("import \"unsafe\"\n");
     }
     if cgo_funcs.is_empty() {
-        out.push_str(&format!("import _ \"{import_path}\"\n\n"));
+        out.push_str(&format!("import _ {quoted_import}\n\n"));
     } else {
-        out.push_str(&format!("import targetpkg \"{import_path}\"\n\n"));
+        out.push_str(&format!("import targetpkg {quoted_import}\n\n"));
     }
     for exp in cgo_funcs {
         let mut param_decls = Vec::new();
@@ -502,78 +511,506 @@ pub fn extract_go_imports(src: &str) -> Vec<String> {
     imports.into_iter().collect()
 }
 
-/// Ensures the embedded Go analyzer binary is compiled once into a content-addressed
-/// cache path under `std::env::temp_dir().join("utiny-go-tools")` atomically.
-pub fn ensure_analyzer_binary(go_bin: &Path, go_version: &str) -> Result<PathBuf, String> {
-    let key_material = format!("{go_version}\ngo 1.24\n{GO_ANALYZER_SRC}");
+pub(crate) fn host_go_directive(go_version: &str) -> String {
+    if let Some(rest) = go_version.split("go version go").nth(1) {
+        let ver_tok = rest.split_whitespace().next().unwrap_or("");
+        let mut parts = ver_tok.split('.');
+        if let (Some(maj_s), Some(min_s)) = (parts.next(), parts.next()) {
+            let maj_digits: String = maj_s.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let min_digits: String = min_s.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let (Ok(maj), Ok(min)) = (maj_digits.parse::<u32>(), min_digits.parse::<u32>()) {
+                if (maj, min) < (1, 22) {
+                    return "1.22".to_owned();
+                }
+                return format!("{maj}.{min}");
+            }
+        }
+    }
+    "1.24".to_owned()
+}
+
+pub(crate) fn analyzer_cache_key(
+    go_version: &str,
+    host_os: &str,
+    host_arch: &str,
+    go_mod_directive: &str,
+    src: &str,
+) -> String {
+    let key_material =
+        format!("{go_version}\0{host_os}\0{host_arch}\0go {go_mod_directive}\0{src}");
     let full_hash = digest_bytes(key_material.as_bytes());
-    let short_hash = full_hash
+    full_hash
         .strip_prefix("sha256:")
         .unwrap_or(&full_hash)
-        .chars()
-        .take(20)
-        .collect::<String>();
-    let tools_dir = std::env::temp_dir().join("utiny-go-tools");
-    fs::create_dir_all(&tools_dir)
-        .map_err(|e| format!("failed to create Go analyzer cache dir: {e}"))?;
+        .to_owned()
+}
+
+#[cfg(unix)]
+fn current_effective_uid() -> Option<u32> {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                if let Some(euid) = rest.split_whitespace().nth(1) {
+                    if let Ok(uid) = euid.parse::<u32>() {
+                        return Some(uid);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let p = Path::new(&home);
+        if p.is_absolute() {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = fs::symlink_metadata(p) {
+                return Some(meta.uid());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn current_effective_uid() -> Option<u32> {
+    None
+}
+
+fn validate_private_dir(dir: &Path, expected_uid: Option<u32>) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir).map_err(|e| {
+        format!(
+            "failed to stat Go analyzer cache dir `{}`: {e}",
+            dir.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "refusing unsafe Go analyzer cache path `{}` (not a real directory)",
+            dir.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.mode() & 0o077) != 0 {
+            return Err(format!(
+                "refusing unsafe Go analyzer cache dir `{}` (mode {:o} is group/world accessible)",
+                dir.display(),
+                meta.mode() & 0o777
+            ));
+        }
+        if let Some(uid) = expected_uid {
+            if meta.uid() != uid {
+                return Err(format!(
+                    "refusing unsafe Go analyzer cache dir `{}` (owned by uid {}, expected {uid})",
+                    dir.display(),
+                    meta.uid()
+                ));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = expected_uid;
+    Ok(())
+}
+
+fn ensure_base_dir(dir: &Path, expected_uid: Option<u32>) -> Result<(), String> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to create cache base dir `{}`: {e}",
+                dir.display()
+            ));
+        }
+    }
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("failed to stat cache base dir `{}`: {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "refusing unsafe cache base path `{}` (not a real directory)",
+            dir.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(uid) = expected_uid {
+            if meta.uid() != uid {
+                return Err(format!(
+                    "refusing unsafe cache base dir `{}` (owned by uid {}, expected {uid})",
+                    dir.display(),
+                    meta.uid()
+                ));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = expected_uid;
+    Ok(())
+}
+
+fn ensure_private_subdir(
+    parent: &Path,
+    name: &str,
+    expected_uid: Option<u32>,
+) -> Result<PathBuf, String> {
+    let dir = parent.join(name);
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to create private Go analyzer cache dir `{}`: {e}",
+                dir.display()
+            ));
+        }
+    }
+    validate_private_dir(&dir, expected_uid)?;
+    Ok(dir)
+}
+
+#[cfg(test)]
+pub(crate) fn ensure_private_tools_dir_under(
+    base: &Path,
+    expected_uid: Option<u32>,
+) -> Result<PathBuf, String> {
+    ensure_base_dir(base, expected_uid)?;
+    let utiny = ensure_private_subdir(base, "utiny", expected_uid)?;
+    ensure_private_subdir(&utiny, "go-tools", expected_uid)
+}
+
+fn resolve_tools_cache_dir() -> Result<PathBuf, String> {
+    let uid = current_effective_uid();
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        let base = PathBuf::from(xdg);
+        if base.is_absolute() {
+            ensure_base_dir(&base, uid)?;
+            let utiny = ensure_private_subdir(&base, "utiny", uid)?;
+            return ensure_private_subdir(&utiny, "go-tools", uid);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let home_dir = PathBuf::from(home);
+        if home_dir.is_absolute() {
+            ensure_base_dir(&home_dir, uid)?;
+            let dot_cache = home_dir.join(".cache");
+            ensure_base_dir(&dot_cache, uid)?;
+            let utiny = ensure_private_subdir(&dot_cache, "utiny", uid)?;
+            return ensure_private_subdir(&utiny, "go-tools", uid);
+        }
+    }
+    if let Some(u) = uid {
+        return ensure_private_subdir(
+            &std::env::temp_dir(),
+            &format!("utiny-go-tools-{u}"),
+            Some(u),
+        );
+    }
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let seq = TOOL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("utiny-go-tools-{pid}-{nanos:x}-{seq}"));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => {
+                validate_private_dir(&dir, None)?;
+                return Ok(dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "failed to create Go analyzer cache dir `{}`: {e}",
+                    dir.display()
+                ));
+            }
+        }
+    }
+    Err("failed to allocate private Go analyzer cache dir".to_owned())
+}
+
+fn verify_cached_binary(
+    target_bin: &Path,
+    sidecar: &Path,
+    expected_uid: Option<u32>,
+) -> Result<bool, String> {
+    let meta = match fs::symlink_metadata(target_bin) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "failed to stat cached Go analyzer `{}`: {e}",
+                target_bin.display()
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "refusing untrusted Go analyzer binary `{}` (not a regular file)",
+            target_bin.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(uid) = expected_uid {
+            if meta.uid() != uid {
+                return Err(format!(
+                    "refusing untrusted Go analyzer binary `{}` (owned by uid {}, expected {uid})",
+                    target_bin.display(),
+                    meta.uid()
+                ));
+            }
+        }
+        if (meta.mode() & 0o022) != 0 {
+            return Err(format!(
+                "refusing untrusted Go analyzer binary `{}` (group/world writable mode {:o})",
+                target_bin.display(),
+                meta.mode() & 0o777
+            ));
+        }
+        if (meta.mode() & 0o111) == 0 {
+            return Ok(false);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = expected_uid;
+    let sc_meta = match fs::symlink_metadata(sidecar) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Ok(false),
+    };
+    if sc_meta.file_type().is_symlink() || !sc_meta.file_type().is_file() {
+        return Err(format!(
+            "refusing untrusted Go analyzer sidecar `{}` (not a regular file)",
+            sidecar.display()
+        ));
+    }
+    let Ok(expected_digest) = fs::read_to_string(sidecar) else {
+        return Ok(false);
+    };
+    let Ok(bytes) = fs::read(target_bin) else {
+        return Ok(false);
+    };
+    Ok(digest_bytes(&bytes) == expected_digest.trim())
+}
+
+struct BuildArtifactsGuard {
+    build_dir: PathBuf,
+    tmp_bin: Option<PathBuf>,
+    tmp_sha: Option<PathBuf>,
+}
+
+impl Drop for BuildArtifactsGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.build_dir);
+        if let Some(p) = &self.tmp_bin {
+            let _ = fs::remove_file(p);
+        }
+        if let Some(p) = &self.tmp_sha {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+/// Ensures the embedded Go analyzer binary is compiled once into a private user-owned
+/// content-addressed cache directory with sanitized toolchain environment.
+pub fn ensure_analyzer_binary(
+    go_bin: &Path,
+    go_version: &str,
+    host_os: &str,
+    host_arch: &str,
+) -> Result<PathBuf, String> {
+    let go_mod_directive = host_go_directive(go_version);
+    let full_hex = analyzer_cache_key(
+        go_version,
+        host_os,
+        host_arch,
+        &go_mod_directive,
+        GO_ANALYZER_SRC,
+    );
+    let tools_dir = resolve_tools_cache_dir()?;
+    #[cfg(unix)]
+    let expected_uid = {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(&tools_dir).ok().map(|m| m.uid())
+    };
+    #[cfg(not(unix))]
+    let expected_uid = None;
+
     let bin_name = if cfg!(windows) {
-        format!("utiny-go-analyze-{short_hash}.exe")
+        format!("utiny-go-analyze-{full_hex}.exe")
     } else {
-        format!("utiny-go-analyze-{short_hash}")
+        format!("utiny-go-analyze-{full_hex}")
     };
     let target_bin = tools_dir.join(&bin_name);
-    if target_bin.is_file() {
+    let sidecar = tools_dir.join(format!("{bin_name}.sha256"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::{Mutex, OnceLock};
+        type VerifiedEntry = (u64, u64, u64, i64, i64, u32);
+        static VERIFIED_ANALYZERS: OnceLock<
+            Mutex<std::collections::BTreeMap<PathBuf, VerifiedEntry>>,
+        > = OnceLock::new();
+        let meta_sig = |m: &fs::Metadata| -> VerifiedEntry {
+            (
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.mode(),
+            )
+        };
+        if let Ok(meta) = fs::symlink_metadata(&target_bin) {
+            if !meta.file_type().is_symlink()
+                && meta.file_type().is_file()
+                && expected_uid.is_none_or(|uid| meta.uid() == uid)
+                && (meta.mode() & 0o022) == 0
+                && (meta.mode() & 0o111) != 0
+            {
+                let sig = meta_sig(&meta);
+                let cache = VERIFIED_ANALYZERS.get_or_init(|| Mutex::new(Default::default()));
+                if cache.lock().ok().and_then(|g| g.get(&target_bin).copied()) == Some(sig) {
+                    return Ok(target_bin);
+                }
+                if verify_cached_binary(&target_bin, &sidecar, expected_uid)? {
+                    if let Ok(mut g) = cache.lock() {
+                        g.insert(target_bin.clone(), sig);
+                    }
+                    return Ok(target_bin);
+                }
+            } else {
+                // Delegate rejection message to verify_cached_binary.
+                let _ = verify_cached_binary(&target_bin, &sidecar, expected_uid)?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    if verify_cached_binary(&target_bin, &sidecar, expected_uid)? {
         return Ok(target_bin);
     }
 
-    let seq = TOOL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let build_dir = tools_dir.join(format!("build-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&build_dir);
-    fs::create_dir_all(&build_dir)
-        .map_err(|e| format!("failed to create Go analyzer build dir: {e}"))?;
+    let pid = std::process::id();
+    let mut build_dir_opt = None;
+    for _ in 0..64 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let seq = TOOL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let cand = tools_dir.join(format!("build-{pid}-{nanos:x}-{seq}"));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&cand) {
+            Ok(()) => {
+                build_dir_opt = Some((cand, seq));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("failed to create Go analyzer build dir: {e}")),
+        }
+    }
+    let (build_dir, seq) = build_dir_opt
+        .ok_or_else(|| "failed to allocate unique Go analyzer build dir".to_owned())?;
+    let tmp_bin = tools_dir.join(format!(".tmp-{pid}-{seq}-{bin_name}"));
+    let tmp_sha = tools_dir.join(format!(".tmp-{pid}-{seq}-{bin_name}.sha256"));
+    let mut guard = BuildArtifactsGuard {
+        build_dir: build_dir.clone(),
+        tmp_bin: Some(tmp_bin.clone()),
+        tmp_sha: Some(tmp_sha.clone()),
+    };
+
     let src_path = build_dir.join("main.go");
     let mod_path = build_dir.join("go.mod");
-    let tmp_bin = tools_dir.join(format!(".tmp-{}-{seq}-{bin_name}", std::process::id()));
+    let mod_contents = format!("module utiny.local/analyzer\n\ngo {go_mod_directive}\n");
+    fs::write(&mod_path, mod_contents.as_bytes())
+        .and_then(|()| fs::write(&src_path, GO_ANALYZER_SRC))
+        .map_err(|e| format!("failed to write Go analyzer source: {e}"))?;
 
-    let write_res = fs::write(&mod_path, "module utiny.local/analyzer\n\ngo 1.24\n")
-        .and_then(|()| fs::write(&src_path, GO_ANALYZER_SRC));
-    if let Err(e) = write_res {
-        let _ = fs::remove_dir_all(&build_dir);
-        return Err(format!("failed to write Go analyzer source: {e}"));
-    }
-
-    let out = Command::new(go_bin)
+    let mut cmd = crate::compiler::sanitized_go_command(go_bin);
+    let out = cmd
         .current_dir(&build_dir)
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .env("GOWORK", "off")
+        .env_remove("GOOS")
+        .env_remove("GOARCH")
+        .env_remove("GOFLAGS")
+        .env_remove("GOEXPERIMENT")
+        .env("GOTOOLCHAIN", "local")
         .env("CGO_ENABLED", "0")
+        .env("GOPROXY", "off")
+        .env("GOWORK", "off")
         .args(["build", "-trimpath", "-buildvcs=false", "-o"])
         .arg(&tmp_bin)
         .arg(".")
-        .output();
-    let _ = fs::remove_dir_all(&build_dir);
-
-    let out = out.map_err(|e| format!("failed to invoke go to build analyzer: {e}"))?;
+        .output()
+        .map_err(|e| format!("failed to invoke go to build analyzer: {e}"))?;
     if !out.status.success() {
-        let _ = fs::remove_file(&tmp_bin);
         return Err(format!(
             "failed to build Go analyzer: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
 
-    match fs::rename(&tmp_bin, &target_bin) {
-        Ok(()) => Ok(target_bin),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_bin);
-            if target_bin.is_file() {
-                Ok(target_bin)
-            } else {
-                Err(format!("failed to install Go analyzer binary: {e}"))
-            }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_bin, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("failed to restrict Go analyzer permissions: {e}"))?;
+    }
+    let bin_bytes =
+        fs::read(&tmp_bin).map_err(|e| format!("failed to read compiled Go analyzer: {e}"))?;
+    let bin_digest = digest_bytes(&bin_bytes);
+    fs::write(&tmp_sha, bin_digest.as_bytes())
+        .map_err(|e| format!("failed to write Go analyzer sidecar digest: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_sha, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("failed to restrict Go analyzer sidecar permissions: {e}"))?;
+    }
+
+    // Re-check target_bin wasn't swapped to a symlink before installing.
+    if let Ok(meta) = fs::symlink_metadata(&target_bin) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!(
+                "refusing to overwrite unsafe Go analyzer path `{}`",
+                target_bin.display()
+            ));
         }
     }
+    fs::rename(&tmp_bin, &target_bin)
+        .map_err(|e| format!("failed to install Go analyzer binary: {e}"))?;
+    guard.tmp_bin = None;
+    if fs::rename(&tmp_sha, &sidecar).is_ok() {
+        guard.tmp_sha = None;
+    }
+    Ok(target_bin)
 }
 
 /// Embedded pure-Go stdlib analyzer (`go/parser`, `go/ast`, `go/token`, `go/types`,
@@ -893,7 +1330,11 @@ func extractExports(fset *token.FileSet, root string, p *parsedPkg) ([]AbiFunc, 
 			if fn.Type.TypeParams != nil && len(fn.Type.TypeParams.List) > 0 {
 				continue
 			}
-			sym, isCgo := hasExportDirective(fn, fset)
+			var sym string
+			var isCgo bool
+			if p.hasCgo {
+				sym, isCgo = hasExportDirective(fn, fset)
+			}
 			if !isCgo {
 				if p.hasCgo || p.pkgName == "main" || !isExportedName(fn.Name.Name) {
 					continue
@@ -1158,43 +1599,61 @@ func collectScopeCandidates(fset *token.FileSet, root string, info *types.Info, 
 	return cands
 }
 
-func isStmtTerminating(stmt ast.Stmt) bool {
+func isBuiltinCall(call *ast.CallExpr, name string, info *types.Info) bool {
+	if call == nil {
+		return false
+	}
+	id, ok := call.Fun.(*ast.Ident)
+	if !ok || id.Name != name {
+		return false
+	}
+	if info != nil {
+		if obj, found := info.Uses[id]; found {
+			_, isB := obj.(*types.Builtin)
+			return isB
+		}
+		if tv, found := info.Types[id]; found {
+			return tv.IsBuiltin()
+		}
+	}
+	return true
+}
+
+func isStmtTerminating(stmt ast.Stmt, info *types.Info) bool {
 	switch s := stmt.(type) {
 	case *ast.ReturnStmt:
 		return true
 	case *ast.BranchStmt:
 		return s.Tok == token.BREAK || s.Tok == token.CONTINUE || s.Tok == token.GOTO
 	case *ast.ExprStmt:
-		if call, ok := s.X.(*ast.CallExpr); ok {
-			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "panic" {
-				return true
-			}
+		if call, ok := s.X.(*ast.CallExpr); ok && isBuiltinCall(call, "panic", info) {
+			return true
 		}
 	case *ast.IfStmt:
 		if s.Else == nil {
 			return false
 		}
-		if !blockTerminates(s.Body) {
+		if !blockTerminates(s.Body, info) {
 			return false
 		}
 		switch el := s.Else.(type) {
 		case *ast.BlockStmt:
-			return blockTerminates(el)
+			return blockTerminates(el, info)
 		case *ast.IfStmt:
-			return isStmtTerminating(el)
+			return isStmtTerminating(el, info)
 		}
 	case *ast.BlockStmt:
-		return blockTerminates(s)
+		return blockTerminates(s, info)
 	}
 	return false
 }
 
-func blockTerminates(b *ast.BlockStmt) bool {
+func blockTerminates(b *ast.BlockStmt, info *types.Info) bool {
 	if b == nil {
 		return false
 	}
 	for _, st := range b.List {
-		if isStmtTerminating(st) {
+		if isStmtTerminating(st, info) {
 			return true
 		}
 	}
@@ -1205,6 +1664,13 @@ func isConstBool(expr ast.Expr, info *types.Info) (bool, bool) {
 	if info != nil {
 		if tv, ok := info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.Bool {
 			return constant.BoolVal(tv.Value), true
+		}
+		if id, ok := expr.(*ast.Ident); ok && (id.Name == "true" || id.Name == "false") {
+			if obj, found := info.Uses[id]; found {
+				if _, isConst := obj.(*types.Const); !isConst {
+					return false, false
+				}
+			}
 		}
 	}
 	if id, ok := expr.(*ast.Ident); ok {
@@ -1218,17 +1684,127 @@ func isConstBool(expr ast.Expr, info *types.Info) (bool, bool) {
 	return false, false
 }
 
-func isNilExpr(expr ast.Expr) bool {
-	if id, ok := expr.(*ast.Ident); ok && id.Name == "nil" {
+func isNilExpr(expr ast.Expr, info *types.Info) bool {
+	if p, ok := expr.(*ast.ParenExpr); ok {
+		return isNilExpr(p.X, info)
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		if id.Name != "nil" {
+			return false
+		}
+		if info != nil {
+			if obj, found := info.Uses[id]; found {
+				_, isNil := obj.(*types.Nil)
+				return isNil
+			}
+			if tv, found := info.Types[id]; found {
+				return tv.IsNil()
+			}
+		}
 		return true
 	}
-	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 && isNilExpr(call.Args[0]) {
+	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 && isNilExpr(call.Args[0], info) {
 		if _, isStar := call.Fun.(*ast.StarExpr); isStar {
 			return true
 		}
 		if p, isParen := call.Fun.(*ast.ParenExpr); isParen {
 			if _, isStar := p.X.(*ast.StarExpr); isStar {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+func isPointerType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Pointer)
+	return ok
+}
+
+func exprIsPointerType(expr ast.Expr, info *types.Info) bool {
+	if info == nil {
+		return true
+	}
+	if tv, ok := info.Types[expr]; ok && tv.Type != nil {
+		return isPointerType(tv.Type)
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		if obj := info.Defs[id]; obj != nil {
+			return isPointerType(obj.Type())
+		}
+		if obj := info.Uses[id]; obj != nil {
+			return isPointerType(obj.Type())
+		}
+	}
+	return false
+}
+
+func nilCheckVar(cond ast.Expr, info *types.Info) (string, bool, bool) {
+	for {
+		if p, ok := cond.(*ast.ParenExpr); ok {
+			cond = p.X
+		} else {
+			break
+		}
+	}
+	bin, ok := cond.(*ast.BinaryExpr)
+	if !ok || (bin.Op != token.NEQ && bin.Op != token.EQL) {
+		return "", false, false
+	}
+	isNotNil := bin.Op == token.NEQ
+	if id, ok := bin.X.(*ast.Ident); ok && isNilExpr(bin.Y, info) {
+		return id.Name, isNotNil, true
+	}
+	if id, ok := bin.Y.(*ast.Ident); ok && isNilExpr(bin.X, info) {
+		return id.Name, isNotNil, true
+	}
+	return "", false, false
+}
+
+func narrowNotNilCond(cond ast.Expr, info *types.Info, target map[string]bool) {
+	for {
+		if p, ok := cond.(*ast.ParenExpr); ok {
+			cond = p.X
+		} else {
+			break
+		}
+	}
+	if bin, ok := cond.(*ast.BinaryExpr); ok && bin.Op == token.LAND {
+		narrowNotNilCond(bin.X, info, target)
+		narrowNotNilCond(bin.Y, info, target)
+		return
+	}
+	if name, isNotNil, ok := nilCheckVar(cond, info); ok && isNotNil {
+		delete(target, name)
+	}
+}
+
+func initDeclares(init ast.Stmt, name string) bool {
+	if init == nil {
+		return false
+	}
+	switch s := init.(type) {
+	case *ast.AssignStmt:
+		if s.Tok == token.DEFINE {
+			for _, lhs := range s.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && id.Name == name {
+					return true
+				}
+			}
+		}
+	case *ast.DeclStmt:
+		if gd, ok := s.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+			for _, sp := range gd.Specs {
+				if vs, ok := sp.(*ast.ValueSpec); ok {
+					for _, nm := range vs.Names {
+						if nm.Name == name {
+							return true
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1323,14 +1899,16 @@ func runFlowChecks(fset *token.FileSet, root string, p *parsedPkg, info *types.I
 		}
 	}
 
-	var walkBlock func(b *ast.BlockStmt, nilVars map[string]bool, closedChans map[string]bool)
-	walkBlock = func(b *ast.BlockStmt, nilVars map[string]bool, closedChans map[string]bool) {
-		if b == nil {
-			return
+	var walkStmts func(stmts []ast.Stmt, nilVars map[string]bool, closedChans map[string]bool)
+	walkBlock := func(b *ast.BlockStmt, nilVars map[string]bool, closedChans map[string]bool) {
+		if b != nil {
+			walkStmts(b.List, nilVars, closedChans)
 		}
+	}
+	walkStmts = func(stmts []ast.Stmt, nilVars map[string]bool, closedChans map[string]bool) {
 		terminated := false
 		reportedDead := false
-		for _, stmt := range b.List {
+		for _, stmt := range stmts {
 			if terminated && !reportedDead {
 				if _, isLbl := stmt.(*ast.LabeledStmt); !isLbl {
 					f, s, ee := posSpan(fset, root, stmt.Pos(), stmt.End())
@@ -1359,6 +1937,10 @@ func runFlowChecks(fset *token.FileSet, root string, p *parsedPkg, info *types.I
 						isPtrType := false
 						if _, ok := vs.Type.(*ast.StarExpr); ok {
 							isPtrType = true
+						} else if vs.Type != nil && info != nil {
+							if tv, ok := info.Types[vs.Type]; ok {
+								isPtrType = isPointerType(tv.Type)
+							}
 						}
 						for i, nm := range vs.Names {
 							if nm.Name == "_" {
@@ -1367,12 +1949,17 @@ func runFlowChecks(fset *token.FileSet, root string, p *parsedPkg, info *types.I
 							if len(vs.Values) == 0 {
 								if isPtrType {
 									nilVars[nm.Name] = true
+								} else {
+									delete(nilVars, nm.Name)
 								}
-							} else if i < len(vs.Values) && isNilExpr(vs.Values[i]) {
-								if isPtrType {
+							} else if len(vs.Values) == len(vs.Names) {
+								val := vs.Values[i]
+								if isNilExpr(val, info) && (isPtrType || (vs.Type == nil && exprIsPointerType(val, info))) {
 									nilVars[nm.Name] = true
+								} else {
+									delete(nilVars, nm.Name)
 								}
-							} else if isPtrType {
+							} else {
 								delete(nilVars, nm.Name)
 							}
 							delete(closedChans, nm.Name)
@@ -1399,12 +1986,19 @@ func runFlowChecks(fset *token.FileSet, root string, p *parsedPkg, info *types.I
 						if !ok || id.Name == "_" {
 							continue
 						}
-						if isNilExpr(s.Rhs[i]) {
+						if isNilExpr(s.Rhs[i], info) && exprIsPointerType(s.Lhs[i], info) {
 							nilVars[id.Name] = true
 						} else {
 							delete(nilVars, id.Name)
 						}
 						delete(closedChans, id.Name)
+					}
+				} else {
+					for _, lhs := range s.Lhs {
+						if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
+							delete(nilVars, id.Name)
+							delete(closedChans, id.Name)
+						}
 					}
 				}
 			case *ast.IncDecStmt:
@@ -1416,7 +2010,7 @@ func runFlowChecks(fset *token.FileSet, root string, p *parsedPkg, info *types.I
 			case *ast.ExprStmt:
 				checkNilExpr(s.X, nilVars)
 				if call, ok := s.X.(*ast.CallExpr); ok {
-					if fnId, ok := call.Fun.(*ast.Ident); ok && fnId.Name == "close" && len(call.Args) == 1 {
+					if isBuiltinCall(call, "close", info) && len(call.Args) == 1 {
 						if chId, ok := call.Args[0].(*ast.Ident); ok && chId.Name != "_" {
 							closedChans[chId.Name] = true
 						}
@@ -1440,10 +2034,12 @@ func runFlowChecks(fset *token.FileSet, root string, p *parsedPkg, info *types.I
 			case *ast.DeferStmt:
 				checkNilExpr(s.Call, nilVars)
 			case *ast.IfStmt:
+				ifNil := cloneMap(nilVars)
+				ifClosed := cloneMap(closedChans)
 				if s.Init != nil {
-					walkBlock(&ast.BlockStmt{List: []ast.Stmt{s.Init}}, nilVars, closedChans)
+					walkStmts([]ast.Stmt{s.Init}, ifNil, ifClosed)
 				}
-				checkNilExpr(s.Cond, nilVars)
+				checkNilExpr(s.Cond, ifNil)
 				if val, isConst := isConstBool(s.Cond, info); isConst {
 					f, ss, ee := posSpan(fset, root, s.Cond.Pos(), s.Cond.End())
 					diags = append(diags, Diag{
@@ -1455,40 +2051,52 @@ func runFlowChecks(fset *token.FileSet, root string, p *parsedPkg, info *types.I
 						Message: fmt.Sprintf("constant boolean condition `%t` in `if` statement", val),
 					})
 				}
-				walkBlock(s.Body, cloneMap(nilVars), cloneMap(closedChans))
+				bodyNil := cloneMap(ifNil)
+				narrowNotNilCond(s.Cond, info, bodyNil)
+				elseNil := cloneMap(ifNil)
+				if name, isNotNil, ok := nilCheckVar(s.Cond, info); ok && !isNotNil {
+					delete(elseNil, name)
+				}
+				walkBlock(s.Body, bodyNil, cloneMap(ifClosed))
 				if s.Else != nil {
 					if eb, ok := s.Else.(*ast.BlockStmt); ok {
-						walkBlock(eb, cloneMap(nilVars), cloneMap(closedChans))
+						walkBlock(eb, elseNil, cloneMap(ifClosed))
 					} else {
-						walkBlock(&ast.BlockStmt{List: []ast.Stmt{s.Else}}, cloneMap(nilVars), cloneMap(closedChans))
+						walkStmts([]ast.Stmt{s.Else}, elseNil, cloneMap(ifClosed))
 					}
 				}
-			case *ast.ForStmt:
-				if s.Init != nil {
-					walkBlock(&ast.BlockStmt{List: []ast.Stmt{s.Init}}, cloneMap(nilVars), cloneMap(closedChans))
+				if name, isNotNil, ok := nilCheckVar(s.Cond, info); ok && !isNotNil && blockTerminates(s.Body, info) && !initDeclares(s.Init, name) {
+					delete(nilVars, name)
 				}
-				checkNilExpr(s.Cond, nilVars)
-				walkBlock(s.Body, cloneMap(nilVars), cloneMap(closedChans))
+			case *ast.ForStmt:
+				forNil := cloneMap(nilVars)
+				forClosed := cloneMap(closedChans)
+				if s.Init != nil {
+					walkStmts([]ast.Stmt{s.Init}, forNil, forClosed)
+				}
+				checkNilExpr(s.Cond, forNil)
+				walkBlock(s.Body, cloneMap(forNil), cloneMap(forClosed))
 			case *ast.RangeStmt:
 				checkNilExpr(s.X, nilVars)
 				walkBlock(s.Body, cloneMap(nilVars), cloneMap(closedChans))
 			case *ast.BlockStmt:
 				walkBlock(s, cloneMap(nilVars), cloneMap(closedChans))
 			case *ast.SwitchStmt:
-				checkNilExpr(s.Tag, nilVars)
-				walkBlock(s.Body, cloneMap(nilVars), cloneMap(closedChans))
-			case *ast.CaseClause:
-				for _, st := range s.Body {
-					walkBlock(&ast.BlockStmt{List: []ast.Stmt{st}}, cloneMap(nilVars), cloneMap(closedChans))
+				swNil := cloneMap(nilVars)
+				swClosed := cloneMap(closedChans)
+				if s.Init != nil {
+					walkStmts([]ast.Stmt{s.Init}, swNil, swClosed)
 				}
+				checkNilExpr(s.Tag, swNil)
+				walkBlock(s.Body, swNil, swClosed)
+			case *ast.CaseClause:
+				walkStmts(s.Body, cloneMap(nilVars), cloneMap(closedChans))
 			case *ast.SelectStmt:
 				walkBlock(s.Body, cloneMap(nilVars), cloneMap(closedChans))
 			case *ast.CommClause:
-				for _, st := range s.Body {
-					walkBlock(&ast.BlockStmt{List: []ast.Stmt{st}}, cloneMap(nilVars), cloneMap(closedChans))
-				}
+				walkStmts(s.Body, cloneMap(nilVars), cloneMap(closedChans))
 			}
-			if isStmtTerminating(stmt) {
+			if isStmtTerminating(stmt, info) {
 				terminated = true
 			}
 		}
@@ -1731,36 +2339,107 @@ func archForPtrWidth(w int) string {
 	return "amd64"
 }
 
+func isSafeImportPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "-") {
+		return false
+	}
+	for _, r := range p {
+		if r == 0 || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func safeGoListEnv() []string {
+	env := []string{
+		"LC_ALL=C",
+		"TZ=UTC",
+		"CGO_ENABLED=0",
+		"GOPROXY=off",
+		"GOTOOLCHAIN=local",
+		"GOWORK=off",
+	}
+	hasPath := false
+	for _, k := range []string{"PATH", "HOME", "GOROOT", "GOPATH", "GOCACHE", "GOMODCACHE", "TMPDIR"} {
+		if v := os.Getenv(k); v != "" {
+			if k == "PATH" {
+				hasPath = true
+			}
+			env = append(env, k+"="+v)
+		}
+	}
+	if !hasPath {
+		env = append(env, "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin")
+	}
+	return env
+}
+
 func preloadExports(goBin, root string, paths []string) map[string]string {
 	outMap := map[string]string{}
-	if len(paths) == 0 {
+	var safePaths []string
+	for _, p := range paths {
+		if isSafeImportPath(p) {
+			safePaths = append(safePaths, p)
+		}
+	}
+	if len(safePaths) == 0 {
 		return outMap
 	}
 	if goBin == "" {
 		goBin = "go"
 	}
-	args := append([]string{"list", "-e", "-export", "-json", "-deps"}, paths...)
+	args := append([]string{"list", "-e", "-export", "-json", "-deps", "--"}, safePaths...)
 	cmd := exec.Command(goBin, args...)
 	cmd.Dir = root
-	stdout, _ := cmd.Output()
-	dec := json.NewDecoder(bytes.NewReader(stdout))
-	for {
+	cmd.Env = safeGoListEnv()
+	stdout, err := cmd.Output()
+	if err != nil && len(stdout) == 0 {
+		return outMap
+	}
+	data := stdout
+	for len(data) > 0 {
+		idx := bytes.IndexByte(data, '{')
+		if idx < 0 {
+			break
+		}
+		data = data[idx:]
+		dec := json.NewDecoder(bytes.NewReader(data))
 		var item goListPkg
-		if err := dec.Decode(&item); err != nil {
-			if err == io.EOF {
+		if decErr := dec.Decode(&item); decErr != nil {
+			if decErr == io.EOF {
 				break
 			}
-			break
+			// Skip past non-JSON noise starting at this '{' and keep scanning.
+			if len(data) <= 1 {
+				break
+			}
+			data = data[1:]
+			continue
 		}
 		if item.ImportPath != "" && item.Export != "" {
 			outMap[item.ImportPath] = item.Export
 		}
+		off := int(dec.InputOffset())
+		if off <= 0 {
+			break
+		}
+		data = data[off:]
 	}
 	return outMap
 }
 
-func detectCycles(fset *token.FileSet, root string, byImport map[string]*parsedPkg, diags *[]Diag) {
+func analyzeReachableImports(
+	fset *token.FileSet,
+	root string,
+	targetPkg *parsedPkg,
+	byImport map[string]*parsedPkg,
+	diags *[]Diag,
+) (map[string]bool, bool) {
+	extImports := map[string]bool{}
 	color := map[string]int{}
+	hasCycle := false
+	var targetFirstImp *ast.ImportSpec
 	var dfs func(p *parsedPkg)
 	dfs = func(p *parsedPkg) {
 		color[p.importPath] = 1
@@ -1770,12 +2449,33 @@ func detectCycles(fset *token.FileSet, root string, byImport map[string]*parsedP
 				if err != nil {
 					continue
 				}
-				tgt, ok := byImport[ip]
-				if !ok {
+				if ip == "C" || ip == "unsafe" {
 					continue
 				}
+				if !isSafeImportPath(ip) {
+					continue
+				}
+				tgt, ok := byImport[ip]
+				if !ok {
+					extImports[ip] = true
+					continue
+				}
+				if p.importPath == targetPkg.importPath {
+					targetFirstImp = imp
+				}
 				if color[tgt.importPath] == 1 {
+					hasCycle = true
 					rf, rs, re := posSpan(fset, root, imp.Pos(), imp.End())
+					var rels []RelSpan
+					if p.importPath != targetPkg.importPath && targetFirstImp != nil && tgt.importPath == targetPkg.importPath {
+						rels = append(rels, RelSpan{
+							File:  rf,
+							Start: rs,
+							End:   re,
+							Label: fmt.Sprintf("cycle closes here: %s -> %s", p.importPath, tgt.importPath),
+						})
+						rf, rs, re = posSpan(fset, root, targetFirstImp.Pos(), targetFirstImp.End())
+					}
 					*diags = append(*diags, Diag{
 						Kind:    "dep_cycle",
 						Level:   "error",
@@ -1783,6 +2483,7 @@ func detectCycles(fset *token.FileSet, root string, byImport map[string]*parsedP
 						Start:   rs,
 						End:     re,
 						Message: fmt.Sprintf("import cycle not allowed: %s -> %s", p.importPath, tgt.importPath),
+						Related: rels,
 					})
 				} else if color[tgt.importPath] == 0 {
 					dfs(tgt)
@@ -1791,16 +2492,8 @@ func detectCycles(fset *token.FileSet, root string, byImport map[string]*parsedP
 		}
 		color[p.importPath] = 2
 	}
-	var keys []string
-	for k := range byImport {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if color[k] == 0 {
-			dfs(byImport[k])
-		}
-	}
+	dfs(targetPkg)
+	return extImports, hasCycle
 }
 
 func main() {
@@ -1822,7 +2515,6 @@ func main() {
 	pkgsByDir := map[string]*parsedPkg{}
 	byImport := map[string]*parsedPkg{}
 	var diags []Diag
-	extImportsSet := map[string]bool{}
 
 	sortedFiles := append([]string(nil), input.AllGoFiles...)
 	sort.Strings(sortedFiles)
@@ -1879,7 +2571,7 @@ func main() {
 				})
 			}
 		}
-		if f != nil {
+		if f != nil && f.Name != nil {
 			if pkg.pkgName == "" {
 				pkg.pkgName = f.Name.Name
 			} else if f.Name.Name != pkg.pkgName {
@@ -1900,8 +2592,6 @@ func main() {
 				}
 				if ip == "C" {
 					pkg.hasCgo = true
-				} else if ip != "unsafe" {
-					extImportsSet[ip] = true
 				}
 			}
 			pkg.files = append(pkg.files, f)
@@ -1920,18 +2610,13 @@ func main() {
 	out.PackageName = targetPkg.pkgName
 	out.HasCgo = targetPkg.hasCgo
 
+	extImportsSet, hasCycle := analyzeReachableImports(fset, input.Root, targetPkg, byImport, &diags)
 	var extList []string
-	hasExt := false
 	for ip := range extImportsSet {
-		if _, isLocal := byImport[ip]; !isLocal {
-			extList = append(extList, ip)
-			hasExt = true
-		}
+		extList = append(extList, ip)
 	}
 	sort.Strings(extList)
-	out.HasExtDeps = hasExt
-
-	detectCycles(fset, input.Root, byImport, &diags)
+	out.HasExtDeps = len(extList) > 0
 
 	exportMap := map[string]string{}
 	if !targetPkg.hasCgo && !targetPkg.hasSyntax && len(extList) > 0 {
@@ -1958,13 +2643,6 @@ func main() {
 		ptrWidth:  input.PtrWidth,
 	}
 
-	hasCycle := false
-	for _, d := range diags {
-		if d.Kind == "dep_cycle" {
-			hasCycle = true
-			break
-		}
-	}
 	if !hasCycle && !targetPkg.hasCgo && !targetPkg.hasSyntax {
 		_ = li.checkPkg(targetPkg, true)
 	}
@@ -1987,3 +2665,204 @@ func main() {
 	_ = json.NewEncoder(os.Stdout).Encode(out)
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::abi::{
+        GoExportRecord, TargetIntWidths, analyzer_cache_key, ensure_private_tools_dir_under,
+        host_go_directive, synthesize_cgo_bridge, verify_cached_binary,
+    };
+
+    fn make_temp(tag: &str) -> std::path::PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "utiny-go-abi-test-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).expect("create test temp dir");
+        dir
+    }
+
+    #[test]
+    fn synthesize_cgo_bridge_skips_c_and_reserved_and_quotes_import_path() {
+        let widths = TargetIntWidths {
+            pointer_width: 8,
+            c_long_bits: 64,
+        };
+        let exports = vec![
+            GoExportRecord {
+                symbol: "C".to_owned(),
+                go_name: "C".to_owned(),
+                is_cgo: false,
+                params: vec![],
+                ret_go_type: "int64".to_owned(),
+                file: "a.go".to_owned(),
+                start: 0,
+                end: 1,
+            },
+            GoExportRecord {
+                symbol: "utiny_internal".to_owned(),
+                go_name: "utiny_internal".to_owned(),
+                is_cgo: false,
+                params: vec![],
+                ret_go_type: "int64".to_owned(),
+                file: "a.go".to_owned(),
+                start: 0,
+                end: 1,
+            },
+            GoExportRecord {
+                symbol: "Good".to_owned(),
+                go_name: "Good".to_owned(),
+                is_cgo: false,
+                params: vec![],
+                ret_go_type: "int64".to_owned(),
+                file: "a.go".to_owned(),
+                start: 0,
+                end: 1,
+            },
+        ];
+        let src = synthesize_cgo_bridge("example.com/a\"b\\c", &exports, widths);
+        assert!(!src.contains("//export C\n"), "must skip func C():\n{src}");
+        assert!(
+            !src.contains("//export utiny_internal\n"),
+            "must skip reserved utiny_ prefix:\n{src}"
+        );
+        assert!(src.contains("//export Good\n"));
+        assert!(
+            src.contains(r#"import targetpkg "example.com/a\"b\\c""#),
+            "import_path must be Go-quoted:\n{src}"
+        );
+    }
+
+    #[test]
+    fn analyzer_cache_key_is_full_sha256_and_tracks_all_inputs() {
+        let base = analyzer_cache_key(
+            "go version go1.24.3 linux/amd64",
+            "linux",
+            "amd64",
+            "1.24",
+            "src1",
+        );
+        assert_eq!(base.len(), 64);
+        assert!(base.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(
+            base,
+            analyzer_cache_key(
+                "go version go1.24.2 linux/amd64",
+                "linux",
+                "amd64",
+                "1.24",
+                "src1"
+            )
+        );
+        assert_ne!(
+            base,
+            analyzer_cache_key(
+                "go version go1.24.3 linux/amd64",
+                "darwin",
+                "amd64",
+                "1.24",
+                "src1"
+            )
+        );
+        assert_ne!(
+            base,
+            analyzer_cache_key(
+                "go version go1.24.3 linux/amd64",
+                "linux",
+                "arm64",
+                "1.24",
+                "src1"
+            )
+        );
+        assert_ne!(
+            base,
+            analyzer_cache_key(
+                "go version go1.24.3 linux/amd64",
+                "linux",
+                "amd64",
+                "1.22",
+                "src1"
+            )
+        );
+        assert_ne!(
+            base,
+            analyzer_cache_key(
+                "go version go1.24.3 linux/amd64",
+                "linux",
+                "amd64",
+                "1.24",
+                "src2"
+            )
+        );
+    }
+
+    #[test]
+    fn host_go_directive_parses_and_clamps() {
+        assert_eq!(host_go_directive("go version go1.24.3 linux/amd64"), "1.24");
+        assert_eq!(
+            host_go_directive("go version go1.22.1 darwin/arm64"),
+            "1.22"
+        );
+        assert_eq!(host_go_directive("go version go1.20.0 linux/amd64"), "1.22");
+        assert_eq!(host_go_directive("unknown"), "1.24");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_tools_dir_is_0700_and_rejects_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = make_temp("cache");
+        let dir = ensure_private_tools_dir_under(&root, None).expect("create private tools dir");
+        let meta = fs::symlink_metadata(&dir).expect("stat tools dir");
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(meta.permissions().mode() & 0o077, 0);
+
+        let sym_base = make_temp("sym-base");
+        let victim = make_temp("victim");
+        fs::create_dir(sym_base.join("utiny")).expect("create utiny");
+        symlink(&victim, sym_base.join("utiny").join("go-tools")).expect("create symlink");
+        let err = ensure_private_tools_dir_under(&sym_base, None)
+            .expect_err("symlinked go-tools must be rejected");
+        assert!(err.contains("refusing unsafe"), "got: {err}");
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&sym_base);
+        let _ = fs::remove_dir_all(&victim);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_cached_binary_rejects_symlinks_and_tampered_sidecar() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = make_temp("bin-check");
+        let real_bin = root.join("real");
+        let sym_bin = root.join("sym");
+        let sidecar = root.join("real.sha256");
+        fs::write(&real_bin, b"#!/bin/sh\n").expect("write bin");
+        fs::set_permissions(&real_bin, fs::Permissions::from_mode(0o700)).expect("chmod");
+        symlink(&real_bin, &sym_bin).expect("symlink");
+        let err = verify_cached_binary(&sym_bin, &sidecar, None)
+            .expect_err("symlinked binary must be rejected");
+        assert!(err.contains("refusing untrusted"), "got: {err}");
+
+        fs::write(&sidecar, "sha256:deadbeef").expect("write wrong digest");
+        assert!(!verify_cached_binary(&real_bin, &sidecar, None).expect("check"));
+
+        let good_digest = utiny_base::source::digest_bytes(b"#!/bin/sh\n");
+        fs::write(&sidecar, good_digest).expect("write good digest");
+        assert!(verify_cached_binary(&real_bin, &sidecar, None).expect("check"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

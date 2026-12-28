@@ -162,6 +162,22 @@ fn read_span_text(sources: &BTreeMap<String, String>, span: &SourceSpan) -> Opti
     std::str::from_utf8(slice).ok().map(str::to_owned)
 }
 
+fn floor_char_boundary(src: &str, mut idx: usize) -> usize {
+    idx = idx.min(src.len());
+    while idx > 0 && !src.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(src: &str, mut idx: usize) -> usize {
+    idx = idx.min(src.len());
+    while idx < src.len() && !src.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
 fn clamp_span(
     file: String,
     start: usize,
@@ -170,14 +186,12 @@ fn clamp_span(
 ) -> SourceSpan {
     if let Some(src) = sources.get(&file) {
         let len = src.len();
-        let s = start.min(len);
-        let e = end.max(s).min(len);
-        let e = if e == s && s < len {
+        let s = floor_char_boundary(src, start);
+        let mut e = ceil_char_boundary(src, end.max(s));
+        if e == s && s < len {
             let ch_len = src[s..].chars().next().map_or(1, char::len_utf8);
-            (s + ch_len).min(len)
-        } else {
-            e
-        };
+            e = (s + ch_len).min(len);
+        }
         SourceSpan {
             file,
             start: s,
@@ -827,7 +841,8 @@ pub fn ingest_analyzer_diagnostics(
     }
 }
 
-/// Converts `line` (1-based) and `col` (1-based UTF-8 column) into a UTF-8 byte offset.
+/// Converts `line` (1-based) and `col` (1-based UTF-8 byte column, matching Go `token.Position`)
+/// into a UTF-8 byte offset clamped to a char boundary.
 fn line_col_to_byte(src: &str, line: usize, col: usize) -> usize {
     let mut cur_line = 1usize;
     let mut line_start = 0usize;
@@ -849,15 +864,12 @@ fn line_col_to_byte(src: &str, line: usize, col: usize) -> usize {
     if col <= 1 {
         return line_start;
     }
-    let target_col = col - 1;
-    let mut byte_off = line_start;
-    for (char_idx, ch) in src[line_start..line_end].chars().enumerate() {
-        if char_idx == target_col {
-            return byte_off;
-        }
-        byte_off += ch.len_utf8();
+    let raw = line_start + (col - 1).min(line_end - line_start);
+    let mut pos = floor_char_boundary(src, raw);
+    if pos < line_start {
+        pos = line_start;
     }
-    byte_off.min(line_end)
+    pos
 }
 
 fn parse_go_line_diagnostic(
@@ -995,5 +1007,38 @@ pub fn parse_go_vet_json(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::diagnostics::{clamp_span, line_col_to_byte};
+
+    #[test]
+    fn line_col_to_byte_uses_utf8_byte_columns() {
+        let src = "// 中文注释\nvar x = 1\n";
+        // Line 1: "// " (3 bytes) + 4 CJK chars (12 bytes) = 15 bytes; col 16 is newline/end.
+        // Byte col 4 is the start of '中' (byte index 3).
+        assert_eq!(line_col_to_byte(src, 1, 4), 3);
+        // Byte col 7 is the start of '文' (byte index 6).
+        assert_eq!(line_col_to_byte(src, 1, 7), 6);
+        // Mid-character byte col 5 backs up cleanly to char boundary 3.
+        assert_eq!(line_col_to_byte(src, 1, 5), 3);
+        // Line 2 starts right after '\n' at byte 16.
+        assert_eq!(line_col_to_byte(src, 2, 1), 16);
+        assert_eq!(line_col_to_byte(src, 2, 5), 20);
+    }
+
+    #[test]
+    fn clamp_span_handles_mid_utf8_without_panic() {
+        let mut sources = BTreeMap::new();
+        sources.insert("a.go".to_owned(), "// 中文\n".to_owned());
+        // Byte 4 is inside '中' (bytes 3..6).
+        let sp = clamp_span("a.go".to_owned(), 4, 4, &sources);
+        assert!(sources["a.go"].is_char_boundary(sp.start));
+        assert!(sources["a.go"].is_char_boundary(sp.end));
+        assert!(sp.end > sp.start);
     }
 }

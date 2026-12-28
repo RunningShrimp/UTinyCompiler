@@ -936,3 +936,313 @@ fn test_v2_bridge_go_08_pure_compiler_cli_contract() {
     let ex = run_cli(&p.0, &["--explain", "E-GO1-UNUSED-LOCAL"]);
     assert_eq!(ex.status.code(), Some(0));
 }
+
+// TEST-V2-BRIDGE-GO-09: P0-1 flag injection in `go list` must never execute commands
+#[test]
+fn test_v2_bridge_go_09_import_flag_injection_blocked() {
+    let p = TempProject::new("09-p0-flag-inj");
+    let marker = p.path("p0_marker");
+    let src = format!(
+        "package main\n\nimport (\n\t\"-a\"\n\t\"-toolexec=/bin/touch -- {}\"\n\t\"errors\"\n)\n\nfunc main() {{ _ = errors.New(\"x\") }}\n",
+        marker.display()
+    );
+    p.write("main.go", &src);
+    p.write(
+        "project.json",
+        r#"{"language_profile":"go","target":"native","files":["main.go"]}"#,
+    );
+
+    let out = run_cli(&p.0, &["check", "--manifest", "project.json"]);
+    assert!(
+        !marker.exists(),
+        "P0-1: go list flag injection executed arbitrary command and created {}",
+        marker.display()
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "malformed import path must fail utiny check cleanly"
+    );
+}
+
+// TEST-V2-BRIDGE-GO-10: P1-1 poisoned ambient GOOS/GOARCH/GOFLAGS ignored & P1-2 private cache dir
+#[test]
+fn test_v2_bridge_go_10_sanitized_env_and_private_cache() {
+    let p = TempProject::new("10-env-cache");
+    let fake_cache = p.path("xdg_cache");
+    fs::create_dir_all(&fake_cache).expect("create fake xdg cache");
+    p.write("main.go", "package main\nfunc main() {}\n");
+    p.write(
+        "project.json",
+        r#"{"language_profile":"go","target":"native","files":["main.go"]}"#,
+    );
+
+    let out = Command::new(utiny_bin())
+        .current_dir(&p.0)
+        .env("XDG_CACHE_HOME", &fake_cache)
+        .env("GOOS", "darwin")
+        .env("GOARCH", "arm64")
+        .env("GOFLAGS", "-bogus-utiny-flag")
+        .env("GOEXPERIMENT", "bogusexp")
+        .args(["check", "--manifest", "project.json"])
+        .output()
+        .expect("spawn utiny");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "poisoned ambient Go env must be ignored:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let tools_dir = fake_cache.join("utiny").join("go-tools");
+        let meta = fs::symlink_metadata(&tools_dir)
+            .expect("analyzer tools dir must live under XDG_CACHE_HOME/utiny/go-tools");
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(
+            meta.permissions().mode() & 0o077,
+            0,
+            "tools_dir must be private (0700), got mode {:o}",
+            meta.permissions().mode() & 0o777
+        );
+    }
+}
+
+// TEST-V2-BRIDGE-GO-11: P1-4 multi-package pure Go workspace supports --emit staticlib and cdylib
+#[test]
+fn test_v2_bridge_go_11_multipkg_pure_go_staticlib_and_cdylib() {
+    let p = TempProject::new("11-multipkg-lib");
+    p.write("go.mod", "module example.com/multilib\n\ngo 1.24\n");
+    p.write(
+        "lib/lib.go",
+        "package lib\n\nfunc Helper(x int64) int64 { return x * 2 }\n",
+    );
+    p.write(
+        "main.go",
+        "package main\n\nimport \"example.com/multilib/lib\"\n\nfunc main() { _ = lib.Helper(21) }\n",
+    );
+    p.write(
+        "project.json",
+        &format!(
+            r#"{{"schema_version":2,"language_profile":"go","target":"native","target_triple":"{HOST_TRIPLE}","discovery":"go_mod"}}"#
+        ),
+    );
+
+    let static_out = p.path("libmulti.a");
+    let st = run_cli(
+        &p.0,
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--emit",
+            "staticlib",
+            "--out",
+            static_out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        st.status.code(),
+        Some(0),
+        "multi-pkg pure Go staticlib failed:\n{}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+    assert!(static_out.is_file());
+
+    let shared_out = p.path(&format!("libmulti.{}", go_shared_ext()));
+    let sh = run_cli(
+        &p.0,
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--emit",
+            "cdylib",
+            "--out",
+            shared_out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        sh.status.code(),
+        Some(0),
+        "multi-pkg pure Go cdylib failed:\n{}",
+        String::from_utf8_lossy(&sh.stderr)
+    );
+    assert!(shared_out.is_file());
+
+    // Multi-module pure Go workspace with NO main and NO entry_module must fail closed with E-GO1-PACKAGE
+    let p_nomain = TempProject::new("11-multipkg-nomain");
+    p_nomain.write("go.mod", "module example.com/nomain\n\ngo 1.24\n");
+    p_nomain.write("a/a.go", "package a\nfunc Fa() int64 { return 1 }\n");
+    p_nomain.write("b/b.go", "package b\nfunc Fb() int64 { return 2 }\n");
+    p_nomain.write(
+        "project.json",
+        &format!(
+            r#"{{"schema_version":2,"language_profile":"go","target":"native","target_triple":"{HOST_TRIPLE}","discovery":"go_mod"}}"#
+        ),
+    );
+    let nm_out = p_nomain.path("nomain.a");
+    let nm = run_cli(
+        &p_nomain.0,
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--emit",
+            "staticlib",
+            "--out",
+            nm_out.to_str().unwrap(),
+        ],
+    );
+    assert_ne!(nm.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&nm.stderr).contains("E-GO1-PACKAGE"),
+        "expected E-GO1-PACKAGE, got:\n{}",
+        String::from_utf8_lossy(&nm.stderr)
+    );
+    assert!(!nm_out.exists());
+}
+
+// TEST-V2-BRIDGE-GO-12: P2 flow precision, //export requires import "C", and stub non-collision
+#[test]
+fn test_v2_bridge_go_12_flow_precision_and_export_guards() {
+    let flow_ok = check_single_go(
+        "12-flow-precision",
+        concat!(
+            "package main\n",
+            "func guard1(p *int) int {\n\tif p != nil { return *p }\n\treturn 0\n}\n",
+            "func guard2(p *int) int {\n\tif p == nil { return 0 }\n\treturn *p\n}\n",
+            "func initScope() int {\n\tx := 7\n\tp := &x\n\tif p := (*int)(nil); p != nil { return 1 }\n\treturn *p\n}\n",
+            "func varRebind() int {\n\tvar p *int = nil\n\t_ = p\n\t{\n\t\tx := 5\n\t\tvar p = &x\n\t\treturn *p\n\t}\n}\n",
+            "func shadowedClose() {\n\tclose := func(int) {}\n\tclose(1)\n\tch := make(chan int, 1)\n\tch <- 2\n}\n",
+            "func main() { _ = guard1(nil) + guard2(nil) + initScope() + varRebind(); shadowedClose() }\n",
+        ),
+        false,
+    );
+    assert!(
+        flow_ok.ok,
+        "expected zero false positives, got:\n{:#?}",
+        flow_ok.diagnostics
+    );
+
+    let flow_case = check_single_go(
+        "12-flow-case",
+        concat!(
+            "package main\n",
+            "func main() {\n\tch := make(chan int, 1)\n\tswitch 1 {\n\tcase 1:\n\t\tclose(ch)\n\t\tch <- 1\n\t}\n}\n",
+        ),
+        false,
+    );
+    assert!(
+        flow_case
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-CHECK-CHAN-CLOSED-SEND"),
+        "expected E-CHECK-CHAN-CLOSED-SEND inside switch case, got:\n{:#?}",
+        flow_case.diagnostics
+    );
+
+    let flow_shadow_close_var = check_single_go(
+        "12-shadow-close-var",
+        concat!(
+            "package main\n",
+            "func main() {\n\tch := make(chan int, 1)\n\tclose := func(c chan int) { _ = c }\n\tclose(ch)\n\tch <- 1\n}\n",
+        ),
+        false,
+    );
+    assert!(
+        flow_shadow_close_var.ok,
+        "shadowed close(ch) must not emit E-CHECK-CHAN-CLOSED-SEND:\n{:#?}",
+        flow_shadow_close_var.diagnostics
+    );
+
+    let flow_if_nil_branch = check_single_go(
+        "12-if-nil-assign",
+        concat!(
+            "package main\n",
+            "func main() {\n\tvar p *int = nil\n\tif p != nil {\n\t\t_ = *p\n\t}\n\t_ = p\n}\n",
+        ),
+        false,
+    );
+    assert!(
+        flow_if_nil_branch.ok,
+        "if p != nil must narrow p to non-nil:\n{:#?}",
+        flow_if_nil_branch.diagnostics
+    );
+
+    let flow_early_ret = check_single_go(
+        "12-early-ret",
+        concat!(
+            "package main\n",
+            "func f() int {\n\tvar p *int = nil\n\tif p == nil {\n\t\treturn 0\n\t}\n\treturn *p\n}\n",
+            "func main() { _ = f() }\n",
+        ),
+        false,
+    );
+    assert!(
+        flow_early_ret.ok,
+        "if p == nil {{ return }} must narrow p after if:\n{:#?}",
+        flow_early_ret.diagnostics
+    );
+
+    // //export without import "C" must NOT expose FakeNoCgo in ABI dump
+    let p_exp = TempProject::new("12-no-cgo-export");
+    p_exp.write(
+        "src/fake.go",
+        "package main\n\n//export FakeNoCgo\nfunc FakeNoCgo() int64 { return 1 }\n\nfunc main() {}\n",
+    );
+    p_exp.write("src/main.c", "int main(void) { return 0; }\n");
+    p_exp.write(
+        "project.json",
+        &format!(
+            r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"c","target":"native","target_triple":"{HOST_TRIPLE}","entry_module":"app","modules":[{{"id":"app","language_profile":"c","files":["src/main.c"]}},{{"id":"fake","language_profile":"go","files":["src/fake.go"]}}]}}"#
+        ),
+    );
+    let dump = run_cli(&p_exp.0, &["abi", "dump", "--manifest", "project.json"]);
+    assert_eq!(
+        dump.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&dump.stderr)
+    );
+    let dump_json: Value = serde_json::from_slice(&dump.stdout).expect("dump json");
+    let syms = dump_json["symbols"].as_array().expect("symbols");
+    assert!(
+        !syms.iter().any(|s| s["symbol"] == "FakeNoCgo"),
+        "//export without import \"C\" must be ignored, got symbols: {syms:?}"
+    );
+
+    // User-owned _utiny_cgo_stub.go must not be overwritten during pure Go staticlib build
+    let p_stub = TempProject::new("12-stub-non-collision");
+    p_stub.write("main.go", "package main\nfunc main() {}\n");
+    p_stub.write(
+        "_utiny_cgo_stub.go",
+        "package main\n\nfunc UserOwnedStubSentinel() int { return 7 }\n",
+    );
+    p_stub.write(
+        "project.json",
+        r#"{"language_profile":"go","target":"native","files":["main.go","_utiny_cgo_stub.go"]}"#,
+    );
+    let stub_out = p_stub.path("stub.a");
+    let stub_build = run_cli(
+        &p_stub.0,
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--emit",
+            "staticlib",
+            "--out",
+            stub_out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        stub_build.status.code(),
+        Some(0),
+        "stub non-collision staticlib failed:\n{}",
+        String::from_utf8_lossy(&stub_build.stderr)
+    );
+    let user_stub = fs::read_to_string(p_stub.path("_utiny_cgo_stub.go")).expect("read user stub");
+    assert!(user_stub.contains("UserOwnedStubSentinel"));
+}

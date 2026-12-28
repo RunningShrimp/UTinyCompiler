@@ -429,11 +429,18 @@ fn run_go_bridge_test_plan(
         };
     }
 
+    struct CleanupGuard(std::path::PathBuf);
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let tmp_dir = std::env::temp_dir().join(format!(
         "utiny-go-plan-{}-{}",
         std::process::id(),
         PLAN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
+    let _tmp_guard = CleanupGuard(tmp_dir.clone());
     copy_dir_recursive(&input.root, &tmp_dir).expect("stage go plan dir");
 
     let mut harness_input = input.clone();
@@ -587,7 +594,6 @@ fn run_go_bridge_test_plan(
     };
     let build_res = session.build_native_artifact(&harness_input, &exe, &req);
     if let Err(report) = build_res {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
         return TestResp {
             status: Status::Failed,
             snapshot_id: Some(built.snapshot_id.clone()),
@@ -609,21 +615,18 @@ fn run_go_bridge_test_plan(
         if exp_kind == "fault" {
             let expected_code = expected["code"].as_str().expect("fault code");
             if out.status.success() {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
                 panic!(
                     "check `{id}` expected fault {expected_code}, got exit 0 (stdout={stdout:?})"
                 );
             }
             let needles = go_expected_fault_substrings(expected_code);
             if !needles.iter().any(|n| stderr.contains(n)) {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
                 panic!(
                     "check `{id}` fault {expected_code} stderr mismatch: status={} stderr={stderr:?}",
                     out.status
                 );
             }
         } else if !out.status.success() {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
             panic!(
                 "check `{id}` failed unexpectedly: status={} stdout={stdout:?} stderr={stderr:?}",
                 out.status
@@ -631,7 +634,6 @@ fn run_go_bridge_test_plan(
         }
     }
 
-    let _ = std::fs::remove_dir_all(&tmp_dir);
     TestResp {
         status: Status::Ok,
         snapshot_id: Some(built.snapshot_id.clone()),

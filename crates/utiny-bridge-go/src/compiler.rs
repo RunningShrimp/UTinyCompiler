@@ -41,15 +41,37 @@ struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(tag: &str) -> std::io::Result<Self> {
-        let dir = env::temp_dir().join(format!(
-            "utiny-bridge-go-{tag}-{}-{}",
-            std::process::id(),
-            STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        let canon = fs::canonicalize(&dir)?;
-        Ok(Self(canon))
+        Self::create_unique_private_dir(&env::temp_dir(), tag)
+    }
+
+    fn create_unique_private_dir(base: &Path, tag: &str) -> std::io::Result<Self> {
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("utiny-bridge-go-{tag}-{pid}-{nanos:x}-{seq}"));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&dir) {
+                Ok(()) => {
+                    let canon = fs::canonicalize(&dir)?;
+                    return Ok(Self(canon));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique private Go bridge temp directory",
+        ))
     }
 
     fn path(&self) -> &Path {
@@ -63,12 +85,15 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn sanitized_go_command(go_bin: &Path) -> Command {
+pub(crate) fn sanitized_go_command(go_bin: &Path) -> Command {
     let mut cmd = Command::new(go_bin);
     cmd.env_clear()
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
         .env("GOWORK", "off")
+        .env("GOTOOLCHAIN", "local")
+        .env("GOPROXY", "off")
+        .env("CGO_ENABLED", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -80,13 +105,11 @@ fn sanitized_go_command(go_bin: &Path) -> Command {
         "GOMODCACHE",
         "GOPATH",
         "GOROOT",
-        "GOPROXY",
         "GONOSUMDB",
         "GOSUMDB",
         "CC",
         "CXX",
         "AR",
-        "CGO_ENABLED",
     ] {
         if let Some(val) = env::var_os(key).filter(|v| !v.is_empty()) {
             cmd.env(key, val);
@@ -131,6 +154,13 @@ fn probe_go_binary(bin: &Path) -> Result<HostGoInfo, String> {
         .args(["env", "GOOS", "GOARCH"])
         .output()
         .map_err(|e| format!("failed to query `go env`: {e}"))?;
+    if !env_out.status.success() {
+        return Err(format!(
+            "`{} env GOOS GOARCH` exited with status {}",
+            bin.display(),
+            env_out.status
+        ));
+    }
     let env_text = String::from_utf8_lossy(&env_out.stdout);
     let mut lines = env_text.lines().map(str::trim);
     let host_os = lines.next().unwrap_or("").to_owned();
@@ -164,11 +194,27 @@ fn map_target_triple(triple: &str) -> Result<(&'static str, &'static str), Strin
     }
 }
 
-fn go_c_extra_link_libs() -> Vec<String> {
-    ["pthread", "m", "dl", "resolv"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+fn go_c_extra_link_flags(goos: &str) -> (Vec<String>, Vec<String>) {
+    match goos {
+        "linux" => (
+            ["pthread", "m", "dl", "resolv"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            Vec::new(),
+        ),
+        "darwin" => (
+            Vec::new(),
+            ["-framework", "CoreFoundation", "-framework", "Security"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        ),
+        _ => (
+            ["pthread", "m"].into_iter().map(str::to_owned).collect(),
+            Vec::new(),
+        ),
+    }
 }
 
 fn extract_go_mod_module_path(text: &str) -> Option<String> {
@@ -483,7 +529,7 @@ fn run_analyzer(
         "moduleFiles": module_files,
         "ptrWidth": ptr_width,
     });
-    let mut cmd = sanitized_go_command(&env.go_info.bin);
+    let cmd = sanitized_go_command(&env.go_info.bin);
     // Replace executable with analyzer binary while preserving sanitized env.
     let mut acmd = Command::new(analyzer_bin);
     acmd.env_clear()
@@ -498,7 +544,6 @@ fn run_analyzer(
             acmd.env(k, val);
         }
     }
-    let _ = &mut cmd;
     let mut child = acmd
         .spawn()
         .map_err(|e| format!("failed to spawn Go analyzer: {e}"))?;
@@ -684,7 +729,12 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
         sources: &sources,
     };
 
-    let analyzer_bin = match ensure_analyzer_binary(&go_info.bin, &go_info.version) {
+    let analyzer_bin = match ensure_analyzer_binary(
+        &go_info.bin,
+        &go_info.version,
+        &go_info.host_os,
+        &go_info.host_arch,
+    ) {
         Ok(b) => b,
         Err(msg) => {
             return fail_output(
@@ -748,12 +798,14 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
             BridgeBuildKind::StaticLib | BridgeBuildKind::SharedLib
         )
         || ctx.workspace.modules.len() == 1;
+    let skip_cgo_exports = analysis.package_name != "main";
     let abi_surface = analysis.build_abi_surface(
         &ctx.module.module_id,
         &ctx.module.language_profile,
         widths,
         stage.path(),
         include_implicit_exports,
+        skip_cgo_exports,
     );
     let interface_digest = compute_interface_digest(&abi_surface, &source_digest);
 
@@ -791,6 +843,7 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
 
     let mut artifacts = Vec::new();
     let mut extra_link_libs = Vec::new();
+    let mut extra_link_args = Vec::new();
 
     if !bag.has_errors() && ctx.build_kind != BridgeBuildKind::CheckOnly {
         match ctx.build_kind {
@@ -865,6 +918,53 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
             BridgeBuildKind::Executable
             | BridgeBuildKind::StaticLib
             | BridgeBuildKind::SharedLib => {
+                if !ctx.is_mixed && ctx.workspace.modules.len() > 1 {
+                    let valid_entry = determine_entry_module_id(ctx)
+                        .filter(|id| ctx.workspace.modules.iter().any(|m| m.module_id == *id));
+                    match valid_entry {
+                        None => {
+                            if owns_unassigned {
+                                bag.push_boxed(Diagnostic::user_source_with_span(
+                                    "E-GO1-PACKAGE",
+                                    "bind",
+                                    "multi-module pure Go staticlib/cdylib requires a single entry module",
+                                    utiny_base::source::SourceSpan {
+                                        file: ctx.module.files.first().cloned().unwrap_or_default(),
+                                        start: 0,
+                                        end: 0,
+                                    },
+                                    "set `entry_module` in project.json or provide a single `package main` entry module",
+                                ));
+                            }
+                            return BridgeCompileOutput {
+                                module_id: ctx.module.module_id.clone(),
+                                source_digest,
+                                interface_digest,
+                                ssa_modules: Vec::new(),
+                                artifacts,
+                                abi_surface,
+                                extra_link_libs,
+                                extra_link_args,
+                                diagnostics: bag,
+                            };
+                        }
+                        Some(entry_id) if entry_id != ctx.module.module_id => {
+                            return BridgeCompileOutput {
+                                module_id: ctx.module.module_id.clone(),
+                                source_digest,
+                                interface_digest,
+                                ssa_modules: Vec::new(),
+                                artifacts,
+                                abi_surface,
+                                extra_link_libs,
+                                extra_link_args,
+                                diagnostics: bag,
+                            };
+                        }
+                        Some(_) => {}
+                    }
+                }
+
                 let build_pkg_arg = if analysis.package_name == "main" && analysis.has_cgo {
                     pkg_arg.clone()
                 } else if analysis.package_name == "main" {
@@ -873,16 +973,53 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
                     } else {
                         stage.path().join(&pkg_dir)
                     };
-                    if let Err(e) = fs::write(
-                        stub_dir.join("_utiny_cgo_stub.go"),
-                        b"package main\n\nimport \"C\"\n",
-                    ) {
+                    let mut created = false;
+                    let mut last_err: Option<std::io::Error> = None;
+                    for attempt in 0..1024u32 {
+                        let candidate = if attempt == 0 {
+                            "_utiny_cgo_stub.go".to_owned()
+                        } else {
+                            format!("_utiny_cgo_stub_{attempt}.go")
+                        };
+                        let rel_key = if pkg_dir == "." || pkg_dir.is_empty() {
+                            candidate.clone()
+                        } else {
+                            format!("{pkg_dir}/{candidate}")
+                        };
+                        if sources.contains_key(&rel_key) {
+                            continue;
+                        }
+                        let stub_path = stub_dir.join(&candidate);
+                        match fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&stub_path)
+                        {
+                            Ok(mut f) => {
+                                if let Err(e) = f.write_all(b"package main\n\nimport \"C\"\n") {
+                                    last_err = Some(e);
+                                } else {
+                                    created = true;
+                                }
+                                break;
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                            Err(e) => {
+                                last_err = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                    if !created {
+                        let err_msg = last_err.map(|e| e.to_string()).unwrap_or_else(|| {
+                            "no non-colliding stub filename available".to_owned()
+                        });
                         return fail_output(
                             ctx,
                             source_digest,
                             Diagnostic::project_config(
                                 "E-GO-TOOLCHAIN",
-                                format!("failed to write cgo stub: {e}"),
+                                format!("failed to write cgo stub: {err_msg}"),
                                 "check temporary directory permissions",
                             ),
                         );
@@ -962,7 +1099,9 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
                                     name: format!("libutiny_go_{safe_name}.a"),
                                     bytes,
                                 });
-                                extra_link_libs = go_c_extra_link_libs();
+                                let (libs, args) = go_c_extra_link_flags(goos);
+                                extra_link_libs = libs;
+                                extra_link_args = args;
                             }
                         }
                         Err(e) => {
@@ -1003,7 +1142,56 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
         artifacts,
         abi_surface,
         extra_link_libs,
-        extra_link_args: Vec::new(),
+        extra_link_args,
         diagnostics: bag,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compiler::{TempDirGuard, go_c_extra_link_flags};
+
+    #[test]
+    fn temp_dir_guard_creates_private_mode_0700_dir() {
+        let g = TempDirGuard::new("privacy-test").expect("create temp dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::symlink_metadata(g.path()).expect("stat temp dir");
+            assert!(meta.is_dir() && !meta.file_type().is_symlink());
+            assert_eq!(
+                meta.permissions().mode() & 0o077,
+                0,
+                "TempDirGuard must be mode 0700, got {:o}",
+                meta.permissions().mode() & 0o777
+            );
+        }
+        let path = g.path().to_path_buf();
+        drop(g);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn temp_dir_guard_never_deletes_existing_dirs() {
+        let g1 = TempDirGuard::new("unique").expect("first dir");
+        let sentinel = g1.path().join("keep.txt");
+        std::fs::write(&sentinel, b"ok").expect("write sentinel");
+        let g2 = TempDirGuard::new("unique").expect("second dir");
+        assert_ne!(g1.path(), g2.path());
+        assert!(sentinel.is_file());
+    }
+
+    #[test]
+    fn extra_link_flags_are_gated_by_goos() {
+        let (lin_libs, lin_args) = go_c_extra_link_flags("linux");
+        assert_eq!(lin_libs, vec!["pthread", "m", "dl", "resolv"]);
+        assert!(lin_args.is_empty());
+
+        let (mac_libs, mac_args) = go_c_extra_link_flags("darwin");
+        assert!(mac_libs.is_empty());
+        assert_eq!(
+            mac_args,
+            vec!["-framework", "CoreFoundation", "-framework", "Security"]
+        );
     }
 }

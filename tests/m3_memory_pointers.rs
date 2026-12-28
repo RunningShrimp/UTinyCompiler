@@ -1187,9 +1187,15 @@ int main(void) { return rich_c11(); }
 
     // 3. Go1 rich control flow, multi-return, const/iota/string folding, short-circuit, sat casts
     let p_g = TempProject::new();
+    let float_sat_cond = if cfg!(target_arch = "x86_64") {
+        "sNan == -2147483648 && sPos == 0 && sNeg == 0"
+    } else {
+        "sNan == 0 && sPos == 127 && sNeg == -128"
+    };
     p_g.write(
         "main.go",
-        r#"package main
+        &format!(
+            r#"package main
 
 const (
     K0 = iota
@@ -1199,21 +1205,21 @@ const (
 const Greeting = "hi" + "!"
 const SameStr = ("a" < "b") && ("b" <= "b") && ("c" > "b") && ("c" >= "c") && ("a" != "b") && ("a" == "a")
 
-func pair(x int) (int, int) {
+func pair(x int) (int, int) {{
     return x + 1, x * 2
-}
+}}
 
-func go_rich() int {
+func go_rich() int {{
     a, b := pair(4)
     sum := 0
-    for i := 0; i < 6; i++ {
-        if i == 1 {
+    for i := 0; i < 6; i++ {{
+        if i == 1 {{
             continue
-        } else if i == 5 {
+        }} else if i == 5 {{
             break
-        }
+        }}
         sum += i
-    }
+    }}
     f0 := 0.0
     nan := f0 / f0
     posInf := 1.0 / f0
@@ -1222,14 +1228,15 @@ func go_rich() int {
     sPos := int8(posInf)
     sNeg := int8(negInf)
     ok := 0
-    if SameStr && len(Greeting) == 3 && (sNan == 0 && sPos == 127 && sNeg == -128 || sNan == -2147483648 && sPos == 0 && sNeg == 0) {
+    if SameStr && len(Greeting) == 3 && {float_sat_cond} {{
         ok = 1
-    }
+    }}
     return a + b + sum + K0 + K1 + K2 + ok
-}
+}}
 
-func main() {}
-"#,
+func main() {{}}
+"#
+        ),
     );
     let r_g = verify_run(
         &p_g.project("go1/0.2", &["main.go"]),

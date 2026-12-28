@@ -1913,6 +1913,34 @@ impl<'a> Parser<'a> {
 
     fn parse_block_items(&mut self) -> Vec<BlockItem> {
         let mut items = Vec::new();
+        while self.at_kw(Keyword::GnuLabel) {
+            let start = self.cur_span();
+            let _ = self.ts.bump();
+            let mut names = Vec::new();
+            loop {
+                if let Some(CTokenKind::Ident(name)) = self.peek_kind().cloned() {
+                    let _ = self.ts.bump();
+                    names.push(name);
+                } else {
+                    let sp = self.cur_span();
+                    let found = self.describe_cur();
+                    self.error(
+                        "E-C-PARSE-01",
+                        format!("expected label identifier after `__label__`, found `{found}`"),
+                        sp,
+                    );
+                    break;
+                }
+                if self.eat_punct(Punct::Comma).is_none() {
+                    break;
+                }
+            }
+            let _ = self.expect_punct(Punct::Semi, ";");
+            let end = self.prev_span();
+            if !names.is_empty() {
+                items.push(BlockItem::LocalLabels(names, self.merge_span(&start, &end)));
+            }
+        }
         while !self.at_punct(Punct::RBrace) && !self.is_eof() {
             let before = self.ts.pos();
             while self.eat_kw(Keyword::Extension).is_some() {}

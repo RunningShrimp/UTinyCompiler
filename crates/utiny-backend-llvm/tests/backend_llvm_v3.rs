@@ -758,6 +758,7 @@ fn test_v2_dwarf_01_dwarf5_disubprogram_real_lines_and_dilocalvariable() {
                 debug: true,
                 pic: false,
                 sanitizers: vec![],
+                codegen_flags: vec![],
             },
         )
         .expect("compile DWARF5 object");
@@ -4006,4 +4007,376 @@ int main(void) {
         Some(0),
         "SysV64 va_arg runtime test failed"
     );
+}
+
+#[test]
+fn test_v2_3a4_04_inline_asm_imm_const_exprs_and_clang_obj() {
+    let tmp = TempDir::new("asm_imm_3a4_04");
+    let mut b = SsaModuleBuilder::new("asm_imm", X86_64);
+    let sym_a = b.declare_function("sym_a", CallingConv::C, vec![], SsaTypeTable::I32, false);
+    let arr_ty = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I32,
+        len: 4,
+    });
+    let arr_g = b.add_global(GlobalData {
+        name: "arr".to_owned(),
+        ty: arr_ty,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: utiny_ir::ssa::module::GlobalInit::ZeroInit,
+        span: None,
+    });
+    let str_ty = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 6,
+    });
+    let str_g = b.add_global(GlobalData {
+        name: ".str.file".to_owned(),
+        ty: str_ty,
+        linkage: Linkage::Internal,
+        is_const: true,
+        align: 1,
+        section: None,
+        init: utiny_ir::ssa::module::GlobalInit::Bytes(b"imm.c\0".to_vec()),
+        span: None,
+    });
+
+    let mut f = b.begin_function(
+        "imm_ops",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::PTR,
+        false,
+    );
+    let e = f.new_block("entry");
+    f.set_entry(e);
+    let fn_addr = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: utiny_ir::ssa::SymbolRef::Func(sym_a),
+        },
+    );
+    let str_addr = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: utiny_ir::ssa::SymbolRef::Global(str_g),
+        },
+    );
+    let arr_base = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: utiny_ir::ssa::SymbolRef::Global(arr_g),
+        },
+    );
+    let idx2 = f.emit(
+        e,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 2,
+        },
+    );
+    let elem2 = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Gep {
+            base: arr_base,
+            base_ty: SsaTypeTable::I32,
+            indices: vec![utiny_ir::ssa::GepIndex::Elem(idx2)],
+        },
+    );
+    let c42 = f.emit(
+        e,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 42,
+        },
+    );
+    let c16_i32 = f.emit(
+        e,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 16,
+        },
+    );
+    let c16_i64 = f.emit(
+        e,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::ZExt {
+            val: c16_i32,
+            to: SsaTypeTable::I64,
+        },
+    );
+    let p1 = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::InlineAsm(InlineAsmPayload {
+            template: "leaq ${1:c}(%rip), $0".to_owned(),
+            constraints: "=r,i".to_owned(),
+            args: vec![fn_addr],
+            arg_types: vec![SsaTypeTable::PTR],
+            arg_elem_types: vec![None],
+            side_effects: false,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    let _p2 = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::InlineAsm(InlineAsmPayload {
+            template: "leaq ${1:c}(%rip), $0".to_owned(),
+            constraints: "=r,i".to_owned(),
+            args: vec![str_addr],
+            arg_types: vec![SsaTypeTable::PTR],
+            arg_elem_types: vec![None],
+            side_effects: false,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    let _p3 = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::InlineAsm(InlineAsmPayload {
+            template: "leaq ${1:c}(%rip), $0".to_owned(),
+            constraints: "=r,i".to_owned(),
+            args: vec![elem2],
+            arg_types: vec![SsaTypeTable::PTR],
+            arg_elem_types: vec![None],
+            side_effects: false,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    let _v1 = f.emit(
+        e,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::InlineAsm(InlineAsmPayload {
+            template: "movq $1, $0".to_owned(),
+            constraints: "=r,i".to_owned(),
+            args: vec![c42],
+            arg_types: vec![SsaTypeTable::I64],
+            arg_elem_types: vec![None],
+            side_effects: false,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    let _v2 = f.emit(
+        e,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::InlineAsm(InlineAsmPayload {
+            template: "movq $1, $0".to_owned(),
+            constraints: "=r,i".to_owned(),
+            args: vec![c16_i64],
+            arg_types: vec![SsaTypeTable::I64],
+            arg_elem_types: vec![None],
+            side_effects: false,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    f.terminate(e, Term::Ret(Some(p1)));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("verify asm_imm");
+    let emitted = LlvmSsaEmitter
+        .emit(
+            &verified,
+            &EmitOpts {
+                codegen_flags: vec!["-fno-PIE".to_owned()],
+                ..EmitOpts::default()
+            },
+        )
+        .expect("emit asm_imm");
+    let ll = &emitted.llvm_ir;
+    assert!(
+        ll.contains("\"=r,i\"(ptr @sym_a)"),
+        "expected ptr @sym_a:\n{ll}"
+    );
+    assert!(
+        ll.contains("\"=r,i\"(ptr @.str.file)"),
+        "expected ptr @.str.file:\n{ll}"
+    );
+    assert!(
+        ll.contains("\"=r,i\"(ptr getelementptr (i32, ptr @arr, i64 2))"),
+        "expected constant getelementptr:\n{ll}"
+    );
+    assert!(ll.contains("\"=r,i\"(i64 42)"), "expected i64 42:\n{ll}");
+    assert!(ll.contains("\"=r,i\"(i64 16)"), "expected i64 16:\n{ll}");
+    assert_clang_compiles_ll(&tmp, "asm_imm", ll, "x86_64-unknown-linux-gnu", false);
+}
+
+#[test]
+fn test_v2_3a4_06_kernel_codegen_flags_forward_and_objdump() {
+    let tmp = TempDir::new("kflags_3a4_06");
+    let mut b = SsaModuleBuilder::new("kflags", X86_64);
+    let ext_g = b.add_global(GlobalData {
+        name: "ext_g".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: utiny_ir::ssa::module::GlobalInit::Extern,
+        span: None,
+    });
+    let mut f = b.begin_function(
+        "kaddr",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::I64,
+        false,
+    );
+    let e = f.new_block("entry");
+    f.set_entry(e);
+    let g_ptr = f.emit(
+        e,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::ConstAddr {
+            sym: utiny_ir::ssa::SymbolRef::Global(ext_g),
+        },
+    );
+    let g_int = f.emit(
+        e,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::PtrToInt {
+            val: g_ptr,
+            to: SsaTypeTable::I64,
+        },
+    );
+    f.terminate(e, Term::Ret(Some(g_int)));
+    b.finish_function(f);
+
+    let mut rz = b.begin_function(
+        "no_rz",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I64)],
+        SsaTypeTable::I64,
+        false,
+    );
+    let re = rz.new_block("entry");
+    rz.set_entry(re);
+    let rx = rz.param_value(0);
+    let slot = rz.emit(
+        re,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: SsaTypeTable::I64,
+            align: 8,
+            count: None,
+        },
+    );
+    rz.emit(
+        re,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Store {
+            ptr: slot,
+            val: rx,
+            align: 8,
+            volatile: true,
+            atomic: None,
+        },
+    );
+    let lv = rz.emit(
+        re,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::Load {
+            ptr: slot,
+            ty: SsaTypeTable::I64,
+            align: 8,
+            volatile: true,
+            atomic: None,
+        },
+    );
+    rz.terminate(re, Term::Ret(Some(lv)));
+    b.finish_function(rz);
+
+    let kflags = vec![
+        "-mcmodel=kernel".to_owned(),
+        "-mno-red-zone".to_owned(),
+        "-mno-sse".to_owned(),
+        "-mno-mmx".to_owned(),
+        "-mno-sse2".to_owned(),
+        "-mno-80387".to_owned(),
+        "-fno-PIE".to_owned(),
+    ];
+    let verified = verify_ssa(b.finish()).expect("verify kflags");
+    let emitted = LlvmSsaEmitter
+        .emit(
+            &verified,
+            &EmitOpts {
+                pic: false,
+                codegen_flags: kflags.clone(),
+                ..EmitOpts::default()
+            },
+        )
+        .expect("emit kflags IR");
+    let tc = HostToolchain::discover(
+        ToolchainConfig {
+            target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+            ..ToolchainConfig::default()
+        },
+        std::sync::Arc::new(ProcessToolchainPort),
+    )
+    .expect("discover clang");
+    let obj_bytes = tc
+        .compile_ir_to_object(
+            &emitted.llvm_ir,
+            &CompileObjectOpts {
+                opt_level: 2,
+                pic: true, // must be suppressed by -fno-PIE
+                codegen_flags: kflags,
+                ..CompileObjectOpts::default()
+            },
+        )
+        .expect("compile kernel obj");
+    let obj_path = tmp.path("kflags.o");
+    fs::write(&obj_path, &obj_bytes).expect("write kflags.o");
+
+    let relocs = String::from_utf8_lossy(
+        &Command::new("readelf")
+            .args(["-r", obj_path.to_str().unwrap()])
+            .output()
+            .expect("readelf")
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        relocs.contains("R_X86_64_32S"),
+        "expected R_X86_64_32S kernel reloc, got:\n{relocs}"
+    );
+    let dis = String::from_utf8_lossy(
+        &Command::new("objdump")
+            .args(["-d", obj_path.to_str().unwrap()])
+            .output()
+            .expect("objdump")
+            .stdout,
+    )
+    .into_owned();
+    assert!(!dis.contains("xmm"), "unexpected XMM instruction:\n{dis}");
+    assert!(
+        !dis.contains("-%rsp") && !dis.contains("-0x8(%rsp)"),
+        "unexpected red-zone stack offset:\n{dis}"
+    );
+
+    let bad = tc.compile_ir_to_object(
+        &emitted.llvm_ir,
+        &CompileObjectOpts {
+            codegen_flags: vec!["-flto=full".to_owned()],
+            ..CompileObjectOpts::default()
+        },
+    );
+    assert!(bad.is_err(), "disallowed codegen flag must be rejected");
 }

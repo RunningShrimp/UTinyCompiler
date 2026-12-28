@@ -246,6 +246,7 @@ define_diagnostics! {
         ("E-PROJECT-DUPLICATE-FILE", "project_config", "project_input", ALL, "duplicate logical file listed in manifest", "each logical source path may appear at most once in a project manifest"),
         ("E-PROJECT-DUPLICATE-PHYSICAL-FILE", "project_config", "project_input", ALL, "two manifest entries resolve to the same physical file", "manifest entries must not alias the same canonical file via symlinks or relative paths"),
         ("E-PROJECT-EMPTY-MANIFEST", "project_config", "project_input", ALL, "project manifest declares no source files", "a manifest must list at least one source file or module"),
+        ("E-PROJECT-CODEGEN-FLAG", "project_config", "project_input", ALL, "unsupported or disallowed codegen flag", "only allowlisted compiler dialect and codegen flags are permitted in `codegen_flags`"),
         ("E-PROJECT-FILE-REALPATH", "project_config", "project_input", ALL, "failed to canonicalize listed source file path", "every listed source file must have a resolvable canonical path under the project root"),
         ("E-PROJECT-INVALID-PATH", "project_config", "project_input", ALL, "invalid relative path in project manifest", "manifest file paths must be clean relative paths without absolute prefixes or `..` traversal"),
         ("E-PROJECT-MANIFEST", "project_config", "project_input", ALL, "invalid workspace manifest configuration", "workspace manifest fields (`modules`, `include_dirs`, `defines`, `stdlib`) must be well-formed for the profile"),

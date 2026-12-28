@@ -1639,3 +1639,26 @@ target:
     assert_eq!(a5.clobbers, vec!["memory".to_owned()]);
     assert_eq!(a5.goto_labels, vec!["target".to_owned()]);
 }
+
+#[test]
+fn test_v2_3a4_02_gnu_local_label_parse() {
+    let src = r#"
+int f(int x) {
+    return ({
+        __label__ __out;
+        __label__ l1, l2;
+        if (x > 0) goto __out;
+        if (x < 0) goto l1;
+        goto l2;
+    l1:
+        x = 1;
+        goto __out;
+    l2:
+        x = 2;
+    __out:
+        x;
+    });
+}
+"#;
+    let _ = parse_ok(src, CStandard::Gnu11);
+}

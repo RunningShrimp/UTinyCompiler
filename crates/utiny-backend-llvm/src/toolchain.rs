@@ -129,6 +129,7 @@ pub struct CompileObjectOpts {
     pub debug: bool,
     pub pic: bool,
     pub sanitizers: Vec<String>,
+    pub codegen_flags: Vec<String>,
 }
 
 /// Options for linking objects into a shared library or executable.
@@ -259,6 +260,9 @@ impl HostToolchain {
         opts: &CompileObjectOpts,
     ) -> DiagnosticResult<Vec<u8>> {
         let sanitizers = validate_sanitizers(&opts.sanitizers)?;
+        let codegen_flags =
+            utiny_base::workspace_model::validate_codegen_flags(&opts.codegen_flags)?;
+        let no_pic = utiny_base::workspace_model::codegen_flags_disable_pic(&codegen_flags);
         let eff_opt = if self.target.is_wasm() {
             opts.opt_level.max(1)
         } else {
@@ -270,7 +274,7 @@ impl HostToolchain {
         args.push(OsString::from("ir"));
         args.push(OsString::from("-c"));
         args.push(OsString::from(format!("-O{}", eff_opt.min(MAX_OPT_LEVEL))));
-        if opts.pic && !self.target.is_wasm() {
+        if opts.pic && !self.target.is_wasm() && !no_pic {
             args.push(OsString::from("-fPIC"));
         }
         if opts.debug {
@@ -282,6 +286,9 @@ impl HostToolchain {
                 sanitizers.join(",")
             )));
             args.push(OsString::from("-fno-omit-frame-pointer"));
+        }
+        for flag in &codegen_flags {
+            args.push(OsString::from(flag));
         }
         args.push(OsString::from("-o"));
         args.push(OsString::from("-"));
@@ -547,6 +554,7 @@ impl HostToolchain {
                     debug: eff_emit.debug,
                     pic: eff_emit.pic,
                     sanitizers: eff_emit.sanitizers.clone(),
+                    codegen_flags: eff_emit.codegen_flags.clone(),
                 },
             )
             .map_err(single_bag)?;

@@ -50,6 +50,18 @@ pub fn emit_ssa_module(
             return Err(bag);
         }
     };
+    let codegen_flags =
+        match utiny_base::workspace_model::validate_codegen_flags(&opts.codegen_flags) {
+            Ok(f) => f,
+            Err(d) => {
+                bag.push(*d);
+                return Err(bag);
+            }
+        };
+    let code_model_kernel = codegen_flags.iter().any(|f| f == "-mcmodel=kernel");
+    let no_red_zone = codegen_flags.iter().any(|f| f == "-mno-red-zone");
+    let dso_local =
+        code_model_kernel || utiny_base::workspace_model::codegen_flags_disable_pic(&codegen_flags);
 
     let data = module.data();
     let struct_names = build_struct_llvm_names(&data.types);
@@ -60,6 +72,9 @@ pub fn emit_ssa_module(
         target,
         struct_names,
         sanitizers,
+        dso_local,
+        no_red_zone,
+        cur_const_exprs: BTreeMap::new(),
         dwarf,
         intrinsics: BTreeSet::new(),
         va_arg_agg16_helper: false,
@@ -116,16 +131,35 @@ pub fn emit_ssa_module(
     out.push_str(&fn_body);
 
     let mut extra_flags = Vec::new();
+    let emit_pic_flag =
+        opts.pic && !utiny_base::workspace_model::codegen_flags_disable_pic(&codegen_flags);
     if let Some(dwarf) = &mut ctx.dwarf {
-        if opts.pic {
+        if emit_pic_flag {
             let pic_id = dwarf.alloc_id();
             dwarf.insert_node(pic_id, "!{i32 8, !\"PIC Level\", i32 2}".to_owned());
             extra_flags.push(pic_id);
         }
+        if code_model_kernel {
+            let cm_id = dwarf.alloc_id();
+            dwarf.insert_node(cm_id, "!{i32 1, !\"Code Model\", i32 2}".to_owned());
+            extra_flags.push(cm_id);
+        }
         dwarf.emit_metadata_footer(&mut out, &extra_flags);
-    } else if opts.pic {
-        let _ = writeln!(out, "!llvm.module.flags = !{{!0}}");
-        let _ = writeln!(out, "!0 = !{{i32 8, !\"PIC Level\", i32 2}}");
+    } else if emit_pic_flag || code_model_kernel {
+        let mut nodes = Vec::new();
+        let mut refs = Vec::new();
+        if emit_pic_flag {
+            refs.push(format!("!{}", nodes.len()));
+            nodes.push("!{i32 8, !\"PIC Level\", i32 2}");
+        }
+        if code_model_kernel {
+            refs.push(format!("!{}", nodes.len()));
+            nodes.push("!{i32 1, !\"Code Model\", i32 2}");
+        }
+        let _ = writeln!(out, "!llvm.module.flags = !{{{}}}", refs.join(", "));
+        for (i, node) in nodes.iter().enumerate() {
+            let _ = writeln!(out, "!{i} = {node}");
+        }
     }
 
     Ok(EmittedUnit {
@@ -199,6 +233,9 @@ struct ModuleEmitter<'a> {
     target: TargetSpec,
     struct_names: BTreeMap<TypeId, String>,
     sanitizers: Vec<String>,
+    dso_local: bool,
+    no_red_zone: bool,
+    cur_const_exprs: BTreeMap<ValueId, String>,
     dwarf: Option<DwarfEmitter>,
     intrinsics: BTreeSet<String>,
     va_arg_agg16_helper: bool,
@@ -321,13 +358,22 @@ impl<'a> ModuleEmitter<'a> {
         } else {
             self.data.types.align_of(&self.target, g.ty).unwrap_or(1) as u32
         };
+        let dso = if self.dso_local && matches!(g.linkage, Linkage::External | Linkage::ExternDecl)
+        {
+            "dso_local "
+        } else {
+            ""
+        };
         if matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak) {
-            let _ = writeln!(out, "{name} = {link}{kind} {ty}{sec}, align {align_val}");
+            let _ = writeln!(
+                out,
+                "{name} = {link}{dso}{kind} {ty}{sec}, align {align_val}"
+            );
         } else {
             let init = self.format_global_init(g.ty, &g.init)?;
             let _ = writeln!(
                 out,
-                "{name} = {link}{kind} {ty} {init}{sec}, align {align_val}"
+                "{name} = {link}{dso}{kind} {ty} {init}{sec}, align {align_val}"
             );
         }
         Ok(())
@@ -972,6 +1018,9 @@ from_ovf:\n\
                 _ => {}
             }
         }
+        if self.no_red_zone {
+            out.push_str(" noredzone");
+        }
         out
     }
 
@@ -986,10 +1035,15 @@ from_ovf:\n\
         } else {
             ""
         };
+        let dso = if self.dso_local && func.linkage != Linkage::ExternWeak {
+            "dso_local "
+        } else {
+            ""
+        };
         let cc = cc_prefix(func.calling_conv);
         let _ = writeln!(
             out,
-            "declare {link}{cc}{ret} {}({params})",
+            "declare {dso}{link}{cc}{ret} {}({params})",
             llvm_global_name(&func.name)
         );
         let _ = writeln!(out);
@@ -1034,6 +1088,12 @@ from_ovf:\n\
             Linkage::ExternDecl => "external ",
             Linkage::ExternWeak => "extern_weak ",
         };
+        let dso =
+            if self.dso_local && matches!(func.linkage, Linkage::External | Linkage::ExternDecl) {
+                "dso_local "
+            } else {
+                ""
+            };
         let cc = cc_prefix(func.calling_conv);
         let sec = func
             .section
@@ -1057,12 +1117,14 @@ from_ovf:\n\
 
         let _ = writeln!(
             out,
-            "define {link}{cc}{ret} {}({params}){sec}{san}{dbg_attr} {{",
+            "define {link}{dso}{cc}{ret} {}({params}){sec}{san}{dbg_attr} {{",
             llvm_global_name(&func.name)
         );
 
         let cfg = SsaCfg::build(func);
         let mut value_repr: BTreeMap<ValueId, String> = BTreeMap::new();
+        let mut const_ints: BTreeMap<ValueId, (u32, u128)> = BTreeMap::new();
+        self.cur_const_exprs.clear();
         let mut allocas = String::new();
         let mut entry_prologue = String::new();
 
@@ -1070,8 +1132,13 @@ from_ovf:\n\
         for (_, block) in func.blocks.iter() {
             for node in &block.insts {
                 match &node.inst {
-                    Inst::ConstInt { value, .. } => {
-                        value_repr.insert(node.result, format!("{value}"));
+                    Inst::ConstInt { ty, value } => {
+                        let repr = format!("{value}");
+                        value_repr.insert(node.result, repr.clone());
+                        self.cur_const_exprs.insert(node.result, repr);
+                        if let Some(SsaType::Int { bits }) = self.data.types.get(*ty) {
+                            const_ints.insert(node.result, (u32::from(*bits), *value));
+                        }
                     }
                     Inst::ConstFloat { ty, bits } => {
                         value_repr.insert(
@@ -1081,15 +1148,130 @@ from_ovf:\n\
                     }
                     Inst::ConstNull => {
                         value_repr.insert(node.result, "null".to_owned());
+                        self.cur_const_exprs.insert(node.result, "null".to_owned());
                     }
                     Inst::ConstAddr { sym } => {
-                        value_repr.insert(node.result, self.sym_name(*sym));
+                        let repr = self.sym_name(*sym);
+                        value_repr.insert(node.result, repr.clone());
+                        self.cur_const_exprs.insert(node.result, repr);
                     }
                     other if self.call_returns_empty_agg(other, node.result_ty) => {
                         value_repr.insert(node.result, "zeroinitializer".to_owned());
                     }
                     _ => {}
                 }
+            }
+        }
+        // Fold derived constant expressions (GEPs and scalar casts) for inline asm immediates.
+        for _ in 0..8 {
+            let mut changed = false;
+            for &bb in &cfg.rpo {
+                let Some(block) = func.blocks.get(bb.0) else {
+                    continue;
+                };
+                for node in &block.insts {
+                    if self.cur_const_exprs.contains_key(&node.result) {
+                        continue;
+                    }
+                    let folded = match &node.inst {
+                        Inst::BitCast { val, .. } => self.cur_const_exprs.get(val).cloned(),
+                        Inst::ZExt { val, to } => {
+                            if let (Some(&(from_bits, raw)), Some(SsaType::Int { bits: to_bits })) =
+                                (const_ints.get(val), self.data.types.get(*to))
+                            {
+                                let v = mask_bits(raw, from_bits);
+                                const_ints.insert(node.result, (u32::from(*to_bits), v));
+                                Some(format!("{v}"))
+                            } else {
+                                self.cur_const_exprs.get(val).map(|s| {
+                                    format!(
+                                        "zext ({} {s} to {})",
+                                        self.ty_str(self.val_ty_id(func, *val)),
+                                        self.ty_str(*to)
+                                    )
+                                })
+                            }
+                        }
+                        Inst::SExt { val, to } => {
+                            if let (Some(&(from_bits, raw)), Some(SsaType::Int { bits: to_bits })) =
+                                (const_ints.get(val), self.data.types.get(*to))
+                            {
+                                let v = mask_bits(sext_bits(raw, from_bits), u32::from(*to_bits));
+                                const_ints.insert(node.result, (u32::from(*to_bits), v));
+                                Some(format!("{v}"))
+                            } else {
+                                self.cur_const_exprs.get(val).map(|s| {
+                                    format!(
+                                        "sext ({} {s} to {})",
+                                        self.ty_str(self.val_ty_id(func, *val)),
+                                        self.ty_str(*to)
+                                    )
+                                })
+                            }
+                        }
+                        Inst::Trunc { val, to } => {
+                            if let (Some(&(_, raw)), Some(SsaType::Int { bits: to_bits })) =
+                                (const_ints.get(val), self.data.types.get(*to))
+                            {
+                                let v = mask_bits(raw, u32::from(*to_bits));
+                                const_ints.insert(node.result, (u32::from(*to_bits), v));
+                                Some(format!("{v}"))
+                            } else {
+                                self.cur_const_exprs.get(val).map(|s| {
+                                    format!(
+                                        "trunc ({} {s} to {})",
+                                        self.ty_str(self.val_ty_id(func, *val)),
+                                        self.ty_str(*to)
+                                    )
+                                })
+                            }
+                        }
+                        Inst::PtrToInt { val, to } => self
+                            .cur_const_exprs
+                            .get(val)
+                            .map(|s| format!("ptrtoint (ptr {s} to {})", self.ty_str(*to))),
+                        Inst::IntToPtr { val, to } => self.cur_const_exprs.get(val).map(|s| {
+                            format!(
+                                "inttoptr ({} {s} to {})",
+                                self.ty_str(self.val_ty_id(func, *val)),
+                                self.ty_str(*to)
+                            )
+                        }),
+                        Inst::Gep {
+                            base,
+                            base_ty,
+                            indices,
+                        } => self.cur_const_exprs.get(base).and_then(|base_c| {
+                            let bty = self.ty_str(*base_ty);
+                            let mut parts = Vec::with_capacity(indices.len() + 1);
+                            if matches!(indices.first(), Some(GepIndex::Field(_))) {
+                                parts.push("i32 0".to_owned());
+                            }
+                            for idx in indices {
+                                match idx {
+                                    GepIndex::Field(f) => parts.push(format!("i32 {f}")),
+                                    GepIndex::Elem(v) => {
+                                        let vc = self.cur_const_exprs.get(v)?;
+                                        let vty = self.ty_str(self.val_ty_id(func, *v));
+                                        parts.push(format!("{vty} {vc}"));
+                                    }
+                                }
+                            }
+                            Some(format!(
+                                "getelementptr ({bty}, ptr {base_c}, {})",
+                                parts.join(", ")
+                            ))
+                        }),
+                        _ => None,
+                    };
+                    if let Some(expr) = folded {
+                        self.cur_const_exprs.insert(node.result, expr);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
             }
         }
 
@@ -2620,7 +2802,12 @@ from_ovf:\n\
                 } else {
                     String::new()
                 };
-                format!("{}{elem_attr} {}", self.ty_str(*ty), self.val_str(vals, *v))
+                let repr = self
+                    .cur_const_exprs
+                    .get(v)
+                    .cloned()
+                    .unwrap_or_else(|| self.val_str(vals, *v));
+                format!("{}{elem_attr} {repr}", self.ty_str(*ty))
             })
             .collect();
         format!(
@@ -2629,6 +2816,27 @@ from_ovf:\n\
             escape_llvm_str(asm.constraints.as_bytes()),
             args.join(", ")
         )
+    }
+}
+
+fn mask_bits(val: u128, bits: u32) -> u128 {
+    if bits == 0 {
+        0
+    } else if bits >= 128 {
+        val
+    } else {
+        val & ((1u128 << bits) - 1)
+    }
+}
+
+fn sext_bits(val: u128, from_bits: u32) -> u128 {
+    let raw = mask_bits(val, from_bits);
+    if from_bits == 0 || from_bits >= 128 {
+        raw
+    } else if ((raw >> (from_bits - 1)) & 1) != 0 {
+        raw | !((1u128 << from_bits) - 1)
+    } else {
+        raw
     }
 }
 

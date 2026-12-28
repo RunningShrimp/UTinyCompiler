@@ -816,7 +816,20 @@ impl Cache {
         write(&mut buf, mod_snap.language_profile.as_bytes());
         write(&mut buf, target_triple.as_bytes());
         write(&mut buf, sysroot.unwrap_or("").as_bytes());
-        buf.extend_from_slice(&[u8::from(freestanding), u8::from(ws.stdlib)]);
+        buf.extend_from_slice(&[
+            u8::from(freestanding || ws.freestanding),
+            u8::from(ws.stdlib),
+            u8::from(ws.unsigned_char),
+            u8::from(ws.short_wchar),
+        ]);
+        for u in &ws.undefs {
+            write(&mut buf, b"U");
+            write(&mut buf, u.as_bytes());
+        }
+        for f in &ws.codegen_flags {
+            write(&mut buf, b"CG");
+            write(&mut buf, f.as_bytes());
+        }
         write(
             &mut buf,
             ws.language_standard.as_deref().unwrap_or("").as_bytes(),

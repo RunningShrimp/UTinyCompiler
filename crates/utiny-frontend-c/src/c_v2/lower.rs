@@ -255,7 +255,16 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn c_sizeof(&self, c_ty: CTypeId) -> u64 {
-        self.checked.types.sizeof(c_ty).unwrap_or(0)
+        if self.config.standard.is_gnu()
+            && matches!(
+                self.checked.types.get(c_ty).kind,
+                CTypeKind::Void | CTypeKind::Func { .. }
+            )
+        {
+            1
+        } else {
+            self.checked.types.sizeof(c_ty).unwrap_or(0)
+        }
     }
 
     fn c_alignof(&self, c_ty: CTypeId) -> u32 {
@@ -2949,12 +2958,28 @@ impl<'a> ModuleLowerer<'a> {
             }
             ExprKind::SizeofType(tn) => {
                 let ty = self.checked.type_name_type(tn.type_name_id);
-                let sz = self.checked.types.sizeof(ty)?;
+                let sz = if self.config.standard.is_gnu()
+                    && matches!(
+                        self.checked.types.get(ty).kind,
+                        CTypeKind::Void | CTypeKind::Func { .. }
+                    ) {
+                    1
+                } else {
+                    self.checked.types.sizeof(ty)?
+                };
                 Some(ConstVal::UInt(u128::from(sz)))
             }
             ExprKind::SizeofExpr(inner) => {
                 let ty = self.checked.expr_type(inner.expr_id);
-                let sz = self.checked.types.sizeof(ty)?;
+                let sz = if self.config.standard.is_gnu()
+                    && matches!(
+                        self.checked.types.get(ty).kind,
+                        CTypeKind::Void | CTypeKind::Func { .. }
+                    ) {
+                    1
+                } else {
+                    self.checked.types.sizeof(ty)?
+                };
                 Some(ConstVal::UInt(u128::from(sz)))
             }
             ExprKind::AlignofType(tn) => {
@@ -3266,7 +3291,11 @@ impl<'a> ModuleLowerer<'a> {
             locals: BTreeMap::new(),
             labels: BTreeMap::new(),
             label_ids: BTreeMap::new(),
+            label_tag_by_bb: BTreeMap::new(),
             label_scope_depths: BTreeMap::new(),
+            local_label_scopes: Vec::new(),
+            local_label_prescan_scopes: Vec::new(),
+            next_local_label_id: 0,
             addr_taken_labels: Vec::new(),
             cleanup_stack: Vec::new(),
             loop_stack: Vec::new(),
@@ -3377,7 +3406,11 @@ struct FuncLower<'a, 'b> {
     locals: BTreeMap<SymbolId, LocalVar>,
     labels: BTreeMap<String, BlockIdAlias>,
     label_ids: BTreeMap<String, u64>,
+    label_tag_by_bb: BTreeMap<BlockIdAlias, u64>,
     label_scope_depths: BTreeMap<String, usize>,
+    local_label_scopes: Vec<BTreeMap<String, (BlockIdAlias, usize)>>,
+    local_label_prescan_scopes: Vec<BTreeSet<String>>,
+    next_local_label_id: u32,
     addr_taken_labels: Vec<(u64, BlockIdAlias)>,
     cleanup_stack: Vec<CleanupScope>,
     loop_stack: Vec<LoopTargets>,
@@ -3498,15 +3531,33 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     fn prescan_labels_at_depth(&mut self, stmt: &Stmt, depth: usize) {
         match stmt {
             Stmt::Label(name, _, inner, _) => {
-                if !self.labels.contains_key(name) {
-                    let bb = self.fb.new_block(format!("lbl.{name}"));
-                    self.labels.insert(name.clone(), bb);
+                let is_local = self
+                    .local_label_prescan_scopes
+                    .iter()
+                    .any(|s| s.contains(name));
+                if !is_local {
+                    if !self.labels.contains_key(name) {
+                        let bb = self.fb.new_block(format!("lbl.{name}"));
+                        self.labels.insert(name.clone(), bb);
+                    }
+                    self.label_scope_depths.entry(name.clone()).or_insert(depth);
                 }
-                self.label_scope_depths.entry(name.clone()).or_insert(depth);
                 self.prescan_labels_at_depth(inner, depth);
             }
             Stmt::Compound(items, _) => {
                 let d = depth + 1;
+                let mut locals = BTreeSet::new();
+                for item in items {
+                    if let BlockItem::LocalLabels(names, _) = item {
+                        for n in names {
+                            locals.insert(n.clone());
+                        }
+                    }
+                }
+                let pushed = !locals.is_empty();
+                if pushed {
+                    self.local_label_prescan_scopes.push(locals);
+                }
                 for item in items {
                     match item {
                         BlockItem::Stmt(s) => self.prescan_labels_at_depth(s, d),
@@ -3517,8 +3568,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                 }
                             }
                         }
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
+                }
+                if pushed {
+                    self.local_label_prescan_scopes.pop();
                 }
             }
             Stmt::Expr(Some(e), _) => self.prescan_labels_in_expr(e, depth),
@@ -3599,10 +3653,25 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         match &expr.kind {
             ExprKind::StmtExpr(items) => {
                 let d = depth + 1;
+                let mut locals = BTreeSet::new();
+                for item in items {
+                    if let BlockItem::LocalLabels(names, _) = item {
+                        for n in names {
+                            locals.insert(n.clone());
+                        }
+                    }
+                }
+                let pushed = !locals.is_empty();
+                if pushed {
+                    self.local_label_prescan_scopes.push(locals);
+                }
                 for item in items {
                     if let BlockItem::Stmt(s) = item {
                         self.prescan_labels_at_depth(s, d);
                     }
+                }
+                if pushed {
+                    self.local_label_prescan_scopes.pop();
                 }
             }
             ExprKind::Paren(e)
@@ -3643,6 +3712,69 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn push_local_labels(&mut self, items: &[BlockItem]) -> bool {
+        let mut scope = BTreeMap::new();
+        let depth = self.cleanup_stack.len();
+        for item in items {
+            if let BlockItem::LocalLabels(names, _) = item {
+                for name in names {
+                    let id = self.next_local_label_id;
+                    self.next_local_label_id += 1;
+                    let bb = self.fb.new_block(format!("llbl.{name}.{id}"));
+                    scope.insert(name.clone(), (bb, depth));
+                }
+            }
+        }
+        if scope.is_empty() {
+            false
+        } else {
+            self.local_label_scopes.push(scope);
+            true
+        }
+    }
+
+    fn resolve_label_with_depth(&mut self, name: &str) -> (BlockIdAlias, usize) {
+        for scope in self.local_label_scopes.iter().rev() {
+            if let Some(&entry) = scope.get(name) {
+                return entry;
+            }
+        }
+        let bb = self.get_or_create_label(name);
+        let depth = self.label_scope_depths.get(name).copied().unwrap_or(0);
+        (bb, depth)
+    }
+
+    fn lower_stmt_expr_tail(&mut self, stmt: &Stmt) -> Option<RValue> {
+        match stmt {
+            Stmt::Expr(Some(e), _) => Some(self.lower_expr_rvalue(e)),
+            Stmt::Label(name, _, inner, _) => {
+                let (lbl_bb, _) = self.resolve_label_with_depth(name);
+                if !self.terminated {
+                    self.terminate(Term::Br(lbl_bb));
+                }
+                self.switch_to_block(lbl_bb);
+                self.lower_stmt_expr_tail(inner)
+            }
+            Stmt::Default(inner, _) => {
+                let def_bb = self.new_block("switch.default");
+                if !self.terminated {
+                    self.terminate(Term::Br(def_bb));
+                }
+                if let Some(ctx) = self.switch_stack.last_mut() {
+                    if ctx.default_bb.is_none() {
+                        ctx.default_bb = Some(def_bb);
+                    }
+                }
+                self.switch_to_block(def_bb);
+                self.lower_stmt_expr_tail(inner)
+            }
+            other => {
+                self.lower_stmt(other);
+                None
+            }
+        }
+    }
+
     fn get_or_create_label(&mut self, name: &str) -> BlockIdAlias {
         if let Some(&bb) = self.labels.get(name) {
             return bb;
@@ -3653,13 +3785,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     }
 
     fn get_or_create_label_tag(&mut self, name: &str) -> u64 {
-        if let Some(&tag) = self.label_ids.get(name) {
+        let (bb, _) = self.resolve_label_with_depth(name);
+        if let Some(&tag) = self.label_tag_by_bb.get(&bb) {
             return tag;
         }
-        let bb = self.get_or_create_label(name);
         let tag = self.next_label_tag;
         self.next_label_tag += 1;
-        self.label_ids.insert(name.to_owned(), tag);
+        self.label_ids.entry(name.to_owned()).or_insert(tag);
+        self.label_tag_by_bb.insert(bb, tag);
         self.addr_taken_labels.push((tag, bb));
         tag
     }
@@ -3800,7 +3933,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_switch: false,
                     items: Vec::new(),
                 });
+                let pushed_lbls = self.push_local_labels(items);
                 for (idx, item) in items.iter().enumerate() {
+                    if matches!(item, BlockItem::LocalLabels(..)) {
+                        continue;
+                    }
                     if self.terminated {
                         if !items[idx..].iter().any(block_item_has_target_label) {
                             break;
@@ -3815,8 +3952,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     match item {
                         BlockItem::Decl(d) => self.lower_local_decl(d),
                         BlockItem::Stmt(s) => self.lower_stmt(s),
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
+                }
+                if pushed_lbls {
+                    self.local_label_scopes.pop();
                 }
                 if let Some(scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
@@ -4208,7 +4348,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 self.lower_stmt(inner);
             }
             Stmt::Label(name, _, inner, _) => {
-                let lbl_bb = self.get_or_create_label(name);
+                let (lbl_bb, _) = self.resolve_label_with_depth(name);
                 if !self.terminated {
                     self.terminate(Term::Br(lbl_bb));
                 }
@@ -4216,9 +4356,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 self.lower_stmt(inner);
             }
             Stmt::Goto(name, span) => {
-                let target_depth = self.label_scope_depths.get(name).copied().unwrap_or(0);
+                let (target, target_depth) = self.resolve_label_with_depth(name);
                 self.emit_cleanups_down_to(target_depth, Some(span));
-                let target = self.get_or_create_label(name);
                 self.terminate(Term::Br(target));
             }
             Stmt::GotoExpr(expr, span) => {
@@ -5994,6 +6133,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_switch: false,
                     items: Vec::new(),
                 });
+                let pushed_lbls = self.push_local_labels(items);
                 let mut last: Option<RValue> = None;
                 for (i, item) in items.iter().enumerate() {
                     let is_last = i + 1 == items.len();
@@ -6004,17 +6144,17 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                 last = None;
                             }
                         }
-                        BlockItem::Stmt(Stmt::Expr(Some(e), _)) if is_last => {
-                            last = Some(self.lower_expr_rvalue(e));
+                        BlockItem::Stmt(s) if is_last => {
+                            last = self.lower_stmt_expr_tail(s);
                         }
                         BlockItem::Stmt(s) => {
                             self.lower_stmt(s);
-                            if is_last {
-                                last = None;
-                            }
                         }
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
+                }
+                if pushed_lbls {
+                    self.local_label_scopes.pop();
                 }
                 if let Some(scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
@@ -10324,7 +10464,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             let indirect: Vec<BlockIdAlias> = asm
                 .goto_labels
                 .iter()
-                .map(|lbl| self.get_or_create_label(lbl))
+                .map(|lbl| self.resolve_label_with_depth(lbl).0)
                 .collect();
             let normal = self.new_block("asm.normal");
             self.ensure_open_block();
@@ -11228,6 +11368,7 @@ fn apply_local_asm_reg(constraint: &str, reg: Option<&str>) -> String {
     let (prefix, body) = trimmed.split_at(prefix_len);
     if body.is_empty()
         || body.starts_with('{')
+        || body.starts_with("@cc")
         || is_pure_mem_constraint(body)
         || parse_tied_constraint_ref(body).is_some()
         || body.chars().all(|c| {
@@ -11247,7 +11388,7 @@ fn apply_local_asm_reg(constraint: &str, reg: Option<&str>) -> String {
 
 /// Translates GCC x86_64 fixed register constraints to LLVM `{reg}` syntax
 /// while preserving prefix modifiers (`=`, `+`, `&`, `%`, `*`, `#`, `?`, `!`),
-/// `{...}` register specs, and 2-char `Y*`/`W*` x86 constraints.
+/// `{...}` register specs, `=@cc*` flag-output constraints, and 2-char `Y*`/`W*` x86 constraints.
 fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
     if arch != "x86_64" {
         return constraint.to_owned();
@@ -11260,6 +11401,13 @@ fn translate_asm_constraint(constraint: &str, arch: &str) -> String {
             .take_while(|b| matches!(b, b'=' | b'+' | b'&' | b'%' | b'*' | b'#' | b'?' | b'!'))
             .count();
         let (prefix, body) = trimmed.split_at(prefix_len);
+        if let Some(cc_cond) = body.strip_prefix("@cc")
+            && !cc_cond.is_empty()
+            && cc_cond.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            parts.push(format!("{prefix}{{{body}}}"));
+            continue;
+        }
         let mut out = String::with_capacity(trimmed.len() + 8);
         out.push_str(prefix);
         let mut chars = body.chars().peekable();
@@ -11524,7 +11672,7 @@ fn block_item_has_target_label_depth(item: &BlockItem, depth: usize) -> bool {
                 .as_ref()
                 .is_some_and(|i| init_has_target_label_depth(i, next))
         }),
-        BlockItem::StaticAssert(_) => false,
+        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => false,
     }
 }
 

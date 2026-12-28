@@ -330,6 +330,8 @@ struct Sema<'a> {
     fn_has_goto: bool,
     seen_label_in_fn: bool,
     label_goto_edges: BTreeMap<String, Vec<EdgeState>>,
+    local_label_scopes: Vec<BTreeMap<String, String>>,
+    next_local_label_id: u32,
     active_label_edges: Option<Vec<EdgeState>>,
     entering_after_terminated: bool,
     unevaluated_depth: usize,
@@ -499,6 +501,8 @@ impl<'a> Sema<'a> {
             fn_has_goto: false,
             seen_label_in_fn: false,
             label_goto_edges: BTreeMap::new(),
+            local_label_scopes: Vec::new(),
+            next_local_label_id: 0,
             active_label_edges: None,
             entering_after_terminated: false,
             unevaluated_depth: 0,
@@ -2546,6 +2550,210 @@ impl<'a> Sema<'a> {
         }
     }
 
+    fn resolve_label_key(&self, name: &str) -> String {
+        for scope in self.local_label_scopes.iter().rev() {
+            if let Some(key) = scope.get(name) {
+                return key.clone();
+            }
+        }
+        name.to_owned()
+    }
+
+    fn eval_null_ptr_int_const(&mut self, expr: &Expr, depth: usize) -> Option<(ConstVal, TypeId)> {
+        if depth > MAX_SEMA_DEPTH {
+            return None;
+        }
+        let next = depth + 1;
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.eval_null_ptr_int_const(inner, next),
+            ExprKind::Int(lit) => {
+                let ty = self.int_lit_type(lit);
+                Some((self.cast_const_val(ConstVal::UInt(lit.value), ty), ty))
+            }
+            ExprKind::Char(ch) => Some(self.char_lit_val(ch)),
+            ExprKind::Bool(b) => Some((ConstVal::Int(i128::from(*b)), CTypeArena::BOOL)),
+            ExprKind::Ident(name) => {
+                let sym_id = self.sym_scopes.lookup(name).copied()?;
+                let sym = &self.symbols[sym_id.0 as usize];
+                if sym.kind == SymbolKind::EnumConst || self.constexpr_syms.contains(&sym_id) {
+                    let ty = sym.ty;
+                    if !self.types.is_int(ty) {
+                        return None;
+                    }
+                    let raw = sym.const_val?;
+                    Some((self.cast_const_val(ConstVal::Int(raw), ty), ty))
+                } else {
+                    None
+                }
+            }
+            ExprKind::SizeofType(tn) => {
+                let ty = self.type_name_types.get(tn.type_name_id).copied()?;
+                if matches!(self.types.get(ty).kind, CTypeKind::Error) {
+                    return None;
+                }
+                let sz = self.sizeof_for_expr(ty)?;
+                Some((ConstVal::UInt(u128::from(sz)), self.size_t_type()))
+            }
+            ExprKind::SizeofExpr(_)
+            | ExprKind::AlignofExpr(_)
+            | ExprKind::AlignofType(_)
+            | ExprKind::Offsetof(..)
+            | ExprKind::TypesCompatibleP(..) => {
+                let cv = self.const_values.get(&(expr.expr_id as u32)).copied()?;
+                Some((cv, self.size_t_type()))
+            }
+            ExprKind::Cast(tn, inner) => {
+                let raw_t = self.type_name_types.get(tn.type_name_id).copied()?;
+                let ty = self.types.unqual(raw_t);
+                if !self.types.is_int(ty) {
+                    return None;
+                }
+                let (v, _) = self.eval_null_ptr_int_const(inner, next)?;
+                Some((self.cast_const_val(v, ty), ty))
+            }
+            ExprKind::Unary(op, inner) => {
+                let (v, ty) = self.eval_null_ptr_int_const(inner, next)?;
+                if !self.types.is_int(ty) {
+                    return None;
+                }
+                let pty = self.types.int_promote(ty);
+                let cv = self.cast_const_val(v, pty);
+                let res = match op {
+                    UnaryOp::Plus => cv,
+                    UnaryOp::Minus => match cv {
+                        ConstVal::Int(i) => ConstVal::Int(i.wrapping_neg()),
+                        ConstVal::UInt(u) => ConstVal::UInt(u.wrapping_neg()),
+                        ConstVal::Float(_) => return None,
+                    },
+                    UnaryOp::BitNot => match cv {
+                        ConstVal::Int(i) => ConstVal::Int(!i),
+                        ConstVal::UInt(u) => ConstVal::UInt(!u),
+                        ConstVal::Float(_) => return None,
+                    },
+                    UnaryOp::LogNot => {
+                        return Some((
+                            ConstVal::Int(i128::from(!cv.is_nonzero())),
+                            CTypeArena::INT,
+                        ));
+                    }
+                    _ => return None,
+                };
+                Some((self.cast_const_val(res, pty), pty))
+            }
+            ExprKind::Binary(op, lhs, rhs) => {
+                let (lv, lt) = self.eval_null_ptr_int_const(lhs, next)?;
+                if !self.types.is_int(lt) {
+                    return None;
+                }
+                if *op == BinaryOp::LogAnd {
+                    if !lv.is_nonzero() {
+                        return Some((ConstVal::Int(0), CTypeArena::INT));
+                    }
+                    let (rv, rt) = self.eval_null_ptr_int_const(rhs, next)?;
+                    if !self.types.is_int(rt) {
+                        return None;
+                    }
+                    return Some((ConstVal::Int(i128::from(rv.is_nonzero())), CTypeArena::INT));
+                }
+                if *op == BinaryOp::LogOr {
+                    if lv.is_nonzero() {
+                        return Some((ConstVal::Int(1), CTypeArena::INT));
+                    }
+                    let (rv, rt) = self.eval_null_ptr_int_const(rhs, next)?;
+                    if !self.types.is_int(rt) {
+                        return None;
+                    }
+                    return Some((ConstVal::Int(i128::from(rv.is_nonzero())), CTypeArena::INT));
+                }
+                let (rv, rt) = self.eval_null_ptr_int_const(rhs, next)?;
+                if !self.types.is_int(rt) {
+                    return None;
+                }
+                let common = self.types.usual_arith(lt, rt);
+                let l = self.cast_const_val(lv, common).as_i128()?;
+                let r = self.cast_const_val(rv, common).as_i128()?;
+                let val = match op {
+                    BinaryOp::Add => l.wrapping_add(r),
+                    BinaryOp::Sub => l.wrapping_sub(r),
+                    BinaryOp::Mul => l.wrapping_mul(r),
+                    BinaryOp::Div => (r != 0).then(|| l.wrapping_div(r))?,
+                    BinaryOp::Rem => (r != 0).then(|| l.wrapping_rem(r))?,
+                    BinaryOp::BitAnd => l & r,
+                    BinaryOp::BitOr => l | r,
+                    BinaryOp::BitXor => l ^ r,
+                    BinaryOp::Shl => {
+                        let res_ty = self.types.int_promote(lt);
+                        let ll = self.cast_const_val(lv, res_ty).as_u128()?;
+                        let sh = rv.as_u128()?;
+                        let bits = self.types.int_bit_width(res_ty);
+                        let v = if sh >= u128::from(bits) {
+                            0
+                        } else {
+                            ll.wrapping_shl(sh as u32)
+                        };
+                        return Some((self.cast_const_val(ConstVal::UInt(v), res_ty), res_ty));
+                    }
+                    BinaryOp::Shr => {
+                        let res_ty = self.types.int_promote(lt);
+                        let sh = rv.as_u128()?;
+                        let bits = self.types.int_bit_width(res_ty);
+                        let signed = self.types.is_signed_int(res_ty);
+                        let v = if sh >= u128::from(bits) {
+                            if signed && self.cast_const_val(lv, res_ty).as_i128()? < 0 {
+                                ConstVal::Int(-1)
+                            } else {
+                                ConstVal::Int(0)
+                            }
+                        } else if signed {
+                            ConstVal::Int(self.cast_const_val(lv, res_ty).as_i128()? >> (sh as u32))
+                        } else {
+                            ConstVal::UInt(
+                                self.cast_const_val(lv, res_ty).as_u128()? >> (sh as u32),
+                            )
+                        };
+                        return Some((self.cast_const_val(v, res_ty), res_ty));
+                    }
+                    BinaryOp::Eq => {
+                        return Some((ConstVal::Int(i128::from(l == r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Ne => {
+                        return Some((ConstVal::Int(i128::from(l != r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Lt => {
+                        return Some((ConstVal::Int(i128::from(l < r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Le => {
+                        return Some((ConstVal::Int(i128::from(l <= r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Gt => {
+                        return Some((ConstVal::Int(i128::from(l > r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Ge => {
+                        return Some((ConstVal::Int(i128::from(l >= r)), CTypeArena::INT));
+                    }
+                    BinaryOp::LogAnd | BinaryOp::LogOr => return None,
+                };
+                Some((self.cast_const_val(ConstVal::Int(val), common), common))
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let (cv, _) = self.eval_null_ptr_int_const(cond, next)?;
+                if cv.is_nonzero() {
+                    match then_expr {
+                        Some(t) => self.eval_null_ptr_int_const(t, next),
+                        None => Some((cv, CTypeArena::INT)),
+                    }
+                } else {
+                    self.eval_null_ptr_int_const(else_expr, next)
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn is_null_ptr_const(&mut self, expr: &Expr) -> bool {
         if !self.enter_depth(&expr.span) {
             return false;
@@ -2557,10 +2765,19 @@ impl<'a> Sema<'a> {
             ExprKind::Cast(tn, inner) => {
                 let raw_t = self.resolve_type_name(tn);
                 let t = self.types.unqual(raw_t);
-                matches!(self.types.get(t).kind, CTypeKind::Ptr(p) if matches!(self.types.get(p).kind, CTypeKind::Void))
-                    && self.is_null_ptr_const(inner)
+                if matches!(self.types.get(t).kind, CTypeKind::Ptr(p) if matches!(self.types.get(p).kind, CTypeKind::Void))
+                {
+                    self.is_null_ptr_const(inner)
+                } else if self.types.is_int(t) {
+                    self.eval_null_ptr_int_const(expr, 0)
+                        .is_some_and(|(v, _)| v.as_i128() == Some(0))
+                } else {
+                    false
+                }
             }
-            _ => false,
+            _ => self
+                .eval_null_ptr_int_const(expr, 0)
+                .is_some_and(|(v, ty)| self.types.is_int(ty) && v.as_i128() == Some(0)),
         };
         self.leave_depth();
         res
@@ -2737,6 +2954,8 @@ impl<'a> Sema<'a> {
         let prev_has_goto = std::mem::replace(&mut self.fn_has_goto, false);
         let prev_seen_label = std::mem::replace(&mut self.seen_label_in_fn, false);
         let prev_label_goto_edges = std::mem::take(&mut self.label_goto_edges);
+        let prev_local_label_scopes = std::mem::take(&mut self.local_label_scopes);
+        let prev_next_local_label_id = std::mem::replace(&mut self.next_local_label_id, 0);
         let prev_active_label_edges = std::mem::take(&mut self.active_label_edges);
         let prev_entering_term = self.entering_after_terminated;
         let prev_uneval_depth = self.unevaluated_depth;
@@ -3014,11 +3233,7 @@ impl<'a> Sema<'a> {
                 self.types.get(ret_ty).kind,
                 CTypeKind::Void | CTypeKind::Error
             )
-            && if stmt_has_goto(&fdef.body) {
-                self.can_reach_func_exit(&fdef.body)
-            } else {
-                !self.stmt_definitely_exits(&fdef.body)
-            }
+            && self.can_reach_func_exit(&fdef.body)
         {
             let fn_name = self.symbols[sym_id.0 as usize].name.clone();
             let mut diag = Diagnostic::user_source_with_span(
@@ -3058,6 +3273,8 @@ impl<'a> Sema<'a> {
         self.fn_has_goto = prev_has_goto;
         self.seen_label_in_fn = prev_seen_label;
         self.label_goto_edges = prev_label_goto_edges;
+        self.local_label_scopes = prev_local_label_scopes;
+        self.next_local_label_id = prev_next_local_label_id;
         self.active_label_edges = prev_active_label_edges;
         self.entering_after_terminated = prev_entering_term;
         self.unevaluated_depth = prev_uneval_depth;
@@ -3317,9 +3534,26 @@ impl<'a> Sema<'a> {
                     self.sym_scopes.push();
                     self.tag_scopes.push();
                 }
+                let mut local_lbls = BTreeMap::new();
+                for item in items {
+                    if let BlockItem::LocalLabels(names, _) = item {
+                        for n in names {
+                            let id = self.next_local_label_id;
+                            self.next_local_label_id += 1;
+                            local_lbls.insert(n.clone(), format!("__local#{id}#{n}"));
+                        }
+                    }
+                }
+                let pushed_lbls = !local_lbls.is_empty();
+                if pushed_lbls {
+                    self.local_label_scopes.push(local_lbls);
+                }
                 let mut warned_unreachable = false;
                 for item in items {
                     let was_terminated = terminated;
+                    if matches!(item, BlockItem::LocalLabels(..)) {
+                        continue;
+                    }
                     let is_label = matches!(
                         item,
                         BlockItem::Stmt(Stmt::Label(..) | Stmt::Case { .. } | Stmt::Default(..))
@@ -3331,6 +3565,7 @@ impl<'a> Sema<'a> {
                         let span = match item {
                             BlockItem::Decl(d) => d.span.clone(),
                             BlockItem::StaticAssert(sa) => sa.span.clone(),
+                            BlockItem::LocalLabels(_, sp) => sp.clone(),
                             BlockItem::Stmt(s) => Self::stmt_span(s).clone(),
                         };
                         self.emit_warning(
@@ -3344,6 +3579,7 @@ impl<'a> Sema<'a> {
                     match item {
                         BlockItem::Decl(d) => self.check_declaration(d, false),
                         BlockItem::StaticAssert(sa) => self.check_static_assert(sa),
+                        BlockItem::LocalLabels(..) => {}
                         BlockItem::Stmt(s) => {
                             self.entering_after_terminated = is_label && was_terminated;
                             self.check_stmt(s, true);
@@ -3355,6 +3591,9 @@ impl<'a> Sema<'a> {
                             }
                         }
                     }
+                }
+                if pushed_lbls {
+                    self.local_label_scopes.pop();
                 }
                 if open_scope {
                     self.tag_scopes.pop();
@@ -3784,8 +4023,9 @@ impl<'a> Sema<'a> {
             }
             Stmt::Label(name, _, inner, _) => {
                 self.seen_label_in_fn = true;
+                let key = self.resolve_label_key(name);
                 let after_term = self.entering_after_terminated;
-                if let Some(mut edges) = self.label_goto_edges.get(name).cloned() {
+                if let Some(mut edges) = self.label_goto_edges.get(&key).cloned() {
                     if !after_term {
                         edges.push((self.initialized_locals.clone(), BTreeMap::new()));
                     }
@@ -3911,8 +4151,9 @@ impl<'a> Sema<'a> {
                 }
             }
             Stmt::Goto(name, _) => {
+                let key = self.resolve_label_key(name);
                 self.label_goto_edges
-                    .entry(name.clone())
+                    .entry(key)
                     .or_default()
                     .push((self.initialized_locals.clone(), self.const_locals.clone()));
             }
@@ -4094,7 +4335,11 @@ impl<'a> Sema<'a> {
                     .intersection(&self.null_ptr_locals)
                     .copied()
                     .collect();
-                self.merge_cond_types(lt, rt)
+                let then_is_npc = then_expr
+                    .as_deref()
+                    .is_some_and(|t| self.is_null_ptr_const(t));
+                let else_is_npc = self.is_null_ptr_const(else_expr);
+                self.merge_cond_types(lt, rt, then_is_npc, else_is_npc)
             }
             ExprKind::Comma(a, b) => {
                 let _ = self.check_expr_raw(a);
@@ -4265,15 +4510,33 @@ impl<'a> Sema<'a> {
             ExprKind::StmtExpr(items) => {
                 self.sym_scopes.push();
                 self.tag_scopes.push();
+                let mut local_lbls = BTreeMap::new();
+                for item in items {
+                    if let BlockItem::LocalLabels(names, _) = item {
+                        for n in names {
+                            let id = self.next_local_label_id;
+                            self.next_local_label_id += 1;
+                            local_lbls.insert(n.clone(), format!("__local#{id}#{n}"));
+                        }
+                    }
+                }
+                let pushed_lbls = !local_lbls.is_empty();
+                if pushed_lbls {
+                    self.local_label_scopes.push(local_lbls);
+                }
                 let mut last_ty = CTypeArena::VOID;
                 for item in items {
                     match item {
                         BlockItem::Decl(d) => self.check_declaration(d, false),
                         BlockItem::StaticAssert(sa) => self.check_static_assert(sa),
+                        BlockItem::LocalLabels(..) => {}
                         BlockItem::Stmt(s) => {
                             last_ty = self.check_stmt_expr_item(s);
                         }
                     }
+                }
+                if pushed_lbls {
+                    self.local_label_scopes.pop();
                 }
                 self.tag_scopes.pop();
                 self.sym_scopes.pop();
@@ -4657,13 +4920,17 @@ impl<'a> Sema<'a> {
                 match self.types.get(ty).kind {
                     CTypeKind::Ptr(pointee) => {
                         if matches!(self.types.get(pointee).kind, CTypeKind::Void) {
-                            self.diags.push_boxed(type_error(
-                                "E-TYPE-INCOMPLETE",
-                                "dereferencing pointer to incomplete type `void`",
-                                span.clone(),
-                                "cast the `void*` to a pointer to a complete object type before dereferencing",
-                            ));
-                            CTypeArena::ERROR
+                            if self.config.standard.is_gnu() {
+                                pointee
+                            } else {
+                                self.diags.push_boxed(type_error(
+                                    "E-TYPE-INCOMPLETE",
+                                    "dereferencing pointer to incomplete type `void`",
+                                    span.clone(),
+                                    "cast the `void*` to a pointer to a complete object type before dereferencing",
+                                ));
+                                CTypeArena::ERROR
+                            }
                         } else {
                             if self.unevaluated_depth == 0 && self.is_obvious_null_ptr(operand) {
                                 self.diags.push_boxed(type_error(
@@ -4947,7 +5214,13 @@ impl<'a> Sema<'a> {
         self.types.unqual(lt)
     }
 
-    fn merge_cond_types(&mut self, lt: TypeId, rt: TypeId) -> TypeId {
+    fn merge_cond_types(
+        &mut self,
+        lt: TypeId,
+        rt: TypeId,
+        then_is_npc: bool,
+        else_is_npc: bool,
+    ) -> TypeId {
         if matches!(self.types.get(lt).kind, CTypeKind::Error) {
             return rt;
         }
@@ -4955,8 +5228,77 @@ impl<'a> Sema<'a> {
             return lt;
         }
         if self.types.is_arithmetic(lt) && self.types.is_arithmetic(rt) {
-            self.types.usual_arith(lt, rt)
-        } else if self.types.is_ptr(lt) {
+            return self.types.usual_arith(lt, rt);
+        }
+        if then_is_npc && self.types.is_ptr(rt) {
+            if let (CTypeKind::Ptr(lp), CTypeKind::Ptr(rp)) = (
+                self.types.get(lt).kind.clone(),
+                self.types.get(rt).kind.clone(),
+            ) {
+                let lpt = self.types.get(lp).clone();
+                if matches!(lpt.kind, CTypeKind::Void)
+                    && (lpt.is_const || lpt.is_volatile || lpt.is_restrict)
+                {
+                    let rpt = self.types.get(rp).clone();
+                    let q = self.types.qualify(
+                        rp,
+                        rpt.is_const || lpt.is_const,
+                        rpt.is_volatile || lpt.is_volatile,
+                        rpt.is_restrict || lpt.is_restrict,
+                    );
+                    return self.types.ptr_to(q);
+                }
+            }
+            return rt;
+        }
+        if else_is_npc && self.types.is_ptr(lt) {
+            if let (CTypeKind::Ptr(lp), CTypeKind::Ptr(rp)) = (
+                self.types.get(lt).kind.clone(),
+                self.types.get(rt).kind.clone(),
+            ) {
+                let rpt = self.types.get(rp).clone();
+                if matches!(rpt.kind, CTypeKind::Void)
+                    && (rpt.is_const || rpt.is_volatile || rpt.is_restrict)
+                {
+                    let lpt = self.types.get(lp).clone();
+                    let q = self.types.qualify(
+                        lp,
+                        lpt.is_const || rpt.is_const,
+                        lpt.is_volatile || rpt.is_volatile,
+                        lpt.is_restrict || rpt.is_restrict,
+                    );
+                    return self.types.ptr_to(q);
+                }
+            }
+            return lt;
+        }
+        if let (CTypeKind::Ptr(lp), CTypeKind::Ptr(rp)) = (
+            self.types.get(lt).kind.clone(),
+            self.types.get(rt).kind.clone(),
+        ) {
+            let lpt = self.types.get(lp).clone();
+            let rpt = self.types.get(rp).clone();
+            if matches!(lpt.kind, CTypeKind::Void) && !matches!(rpt.kind, CTypeKind::Func { .. }) {
+                let q = self.types.qualify(
+                    lp,
+                    lpt.is_const || rpt.is_const,
+                    lpt.is_volatile || rpt.is_volatile,
+                    lpt.is_restrict || rpt.is_restrict,
+                );
+                return self.types.ptr_to(q);
+            }
+            if matches!(rpt.kind, CTypeKind::Void) && !matches!(lpt.kind, CTypeKind::Func { .. }) {
+                let q = self.types.qualify(
+                    rp,
+                    lpt.is_const || rpt.is_const,
+                    lpt.is_volatile || rpt.is_volatile,
+                    lpt.is_restrict || rpt.is_restrict,
+                );
+                return self.types.ptr_to(q);
+            }
+            return lt;
+        }
+        if self.types.is_ptr(lt) {
             lt
         } else if self.types.is_ptr(rt) {
             rt
@@ -5695,7 +6037,7 @@ impl<'a> Sema<'a> {
                     match item {
                         BlockItem::Stmt(s) => self.collect_assigned_syms_in_stmt(s, out),
                         BlockItem::Decl(d) => self.collect_assigned_syms_in_decl(d, out),
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
                 }
             }
@@ -5857,7 +6199,7 @@ impl<'a> Sema<'a> {
                     match item {
                         BlockItem::Stmt(s) => self.collect_assigned_syms_in_stmt(s, out),
                         BlockItem::Decl(d) => self.collect_assigned_syms_in_decl(d, out),
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
                 }
             }
@@ -6812,7 +7154,7 @@ impl<'a> Sema<'a> {
                                 dead = true;
                             }
                         }
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
                 }
                 shadowed.pop();
@@ -7093,7 +7435,7 @@ impl<'a> Sema<'a> {
                         BlockItem::Stmt(s) => {
                             self.collect_pure_written_syms_in_stmt(s, shadowed, out, next);
                         }
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
                 }
                 shadowed.pop();
@@ -7198,7 +7540,7 @@ impl<'a> Sema<'a> {
                                 dead = true;
                             }
                         }
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
                 }
                 scopes.pop();
@@ -7420,7 +7762,7 @@ impl<'a> Sema<'a> {
                         BlockItem::Stmt(s) => {
                             self.prescan_uninit_stmt(s, scopes, out, has_goto, next);
                         }
-                        BlockItem::StaticAssert(_) => {}
+                        BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
                     }
                 }
                 scopes.pop();
@@ -7434,6 +7776,8 @@ impl<'a> Sema<'a> {
             sema: &'a Sema<'b>,
             adj: Vec<Vec<usize>>,
             labels: BTreeMap<String, usize>,
+            block_scopes: BTreeMap<usize, BTreeMap<String, usize>>,
+            local_scopes: Vec<BTreeMap<String, usize>>,
             all_labels: Vec<usize>,
         }
         impl CfgBuilder<'_, '_> {
@@ -7447,6 +7791,15 @@ impl<'a> Sema<'a> {
                 self.adj[from].push(to);
             }
 
+            fn lookup_label(&self, name: &str) -> Option<usize> {
+                for scope in self.local_scopes.iter().rev() {
+                    if let Some(&id) = scope.get(name) {
+                        return Some(id);
+                    }
+                }
+                self.labels.get(name).copied()
+            }
+
             fn collect_labels(&mut self, stmt: &Stmt, depth: usize) {
                 if depth > MAX_SEMA_DEPTH {
                     return;
@@ -7454,7 +7807,14 @@ impl<'a> Sema<'a> {
                 let next = depth + 1;
                 match stmt {
                     Stmt::Label(name, _, inner, _) => {
-                        if !self.labels.contains_key(name) {
+                        if let Some(id) = self
+                            .local_scopes
+                            .iter()
+                            .rev()
+                            .find_map(|s| s.get(name).copied())
+                        {
+                            let _ = id;
+                        } else if !self.labels.contains_key(name) {
                             let id = self.new_node();
                             self.labels.insert(name.clone(), id);
                             self.all_labels.push(id);
@@ -7462,10 +7822,29 @@ impl<'a> Sema<'a> {
                         self.collect_labels(inner, next);
                     }
                     Stmt::Compound(items, _) => {
+                        let mut scope = BTreeMap::new();
+                        for item in items {
+                            if let BlockItem::LocalLabels(names, _) = item {
+                                for n in names {
+                                    let id = self.new_node();
+                                    self.all_labels.push(id);
+                                    scope.insert(n.clone(), id);
+                                }
+                            }
+                        }
+                        let pushed = !scope.is_empty();
+                        if pushed {
+                            self.block_scopes
+                                .insert(items.as_ptr() as usize, scope.clone());
+                            self.local_scopes.push(scope);
+                        }
                         for item in items {
                             if let BlockItem::Stmt(s) = item {
                                 self.collect_labels(s, next);
                             }
+                        }
+                        if pushed {
+                            self.local_scopes.pop();
                         }
                     }
                     Stmt::If {
@@ -7518,7 +7897,7 @@ impl<'a> Sema<'a> {
                         }
                     }
                     Stmt::Goto(name, _) => {
-                        if let Some(&lid) = self.labels.get(name) {
+                        if let Some(lid) = self.lookup_label(name) {
                             self.edge(entry, lid);
                         }
                     }
@@ -7532,7 +7911,7 @@ impl<'a> Sema<'a> {
                         self.edge(entry, fall);
                         if asm.is_goto {
                             for lbl in &asm.goto_labels {
-                                if let Some(&lid) = self.labels.get(lbl) {
+                                if let Some(lid) = self.lookup_label(lbl) {
                                     self.edge(entry, lid);
                                 }
                             }
@@ -7540,7 +7919,7 @@ impl<'a> Sema<'a> {
                     }
                     Stmt::Label(name, _, inner, _) => {
                         let inner_entry = self.build(inner, fall, brk, cont, sw_cases, next);
-                        if let Some(&lid) = self.labels.get(name) {
+                        if let Some(lid) = self.lookup_label(name) {
                             self.edge(entry, lid);
                             self.edge(lid, inner_entry);
                         } else {
@@ -7567,11 +7946,22 @@ impl<'a> Sema<'a> {
                         self.edge(cnode, inner_entry);
                     }
                     Stmt::Compound(items, _) => {
+                        let pushed = if let Some(scope) =
+                            self.block_scopes.get(&(items.as_ptr() as usize)).cloned()
+                        {
+                            self.local_scopes.push(scope);
+                            true
+                        } else {
+                            false
+                        };
                         let mut cur = fall;
                         for item in items.iter().rev() {
                             if let BlockItem::Stmt(s) = item {
                                 cur = self.build(s, cur, brk, cont, sw_cases, next);
                             }
+                        }
+                        if pushed {
+                            self.local_scopes.pop();
                         }
                         self.edge(entry, cur);
                     }
@@ -7676,6 +8066,8 @@ impl<'a> Sema<'a> {
             sema: self,
             adj: vec![Vec::new()],
             labels: BTreeMap::new(),
+            block_scopes: BTreeMap::new(),
+            local_scopes: Vec::new(),
             all_labels: Vec::new(),
         };
         cfg.collect_labels(body, 0);

@@ -137,6 +137,10 @@ fn wasm_link_cc() -> Option<PathBuf> {
     if ships_wasm_ld(&brew) {
         return Some(brew);
     }
+    let sys_clang = PathBuf::from("/usr/bin/clang");
+    if sys_clang.exists() && ships_wasm_ld(&sys_clang) {
+        return Some(sys_clang);
+    }
     None
 }
 

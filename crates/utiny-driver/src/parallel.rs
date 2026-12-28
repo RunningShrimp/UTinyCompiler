@@ -153,6 +153,10 @@ pub(crate) struct SsaBuildConfig {
     pub(crate) target_triple: String,
     pub(crate) sysroot: Option<String>,
     pub(crate) freestanding: bool,
+    pub(crate) unsigned_char: bool,
+    pub(crate) short_wchar: bool,
+    pub(crate) undefs: Vec<String>,
+    pub(crate) codegen_flags: Vec<String>,
     pub(crate) opt_level: u8,
     pub(crate) debug: bool,
     pub(crate) safety_checks: bool,
@@ -166,6 +170,10 @@ impl Default for SsaBuildConfig {
             target_triple: host_default_triple().to_owned(),
             sysroot: None,
             freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
             opt_level: 0,
             debug: false,
             safety_checks: true,
@@ -698,10 +706,16 @@ pub(crate) struct SalsaSessionState {
 
 fn ssa_effective_toolchain_fp(ws: &WorkspaceSnapshot, ssa_cfg: &SsaBuildConfig) -> String {
     let raw = serde_json::to_vec(&(
-        "utiny.ssa.flags.v2",
+        "utiny.ssa.flags.v3",
         &ssa_cfg.toolchain_fp,
         &ssa_cfg.sysroot,
-        ssa_cfg.freestanding,
+        ssa_cfg.freestanding || ws.freestanding,
+        ssa_cfg.unsigned_char || ws.unsigned_char,
+        ssa_cfg.short_wchar || ws.short_wchar,
+        &ssa_cfg.undefs,
+        &ws.undefs,
+        &ssa_cfg.codegen_flags,
+        &ws.codegen_flags,
         ws.stdlib,
         &ws.language_standard,
     ))
@@ -714,7 +728,13 @@ fn ssa_session_fp(profile: &str, ws: &WorkspaceSnapshot, ssa_cfg: &SsaBuildConfi
         profile,
         &ssa_cfg.target_triple,
         ws.stdlib,
-        ssa_cfg.freestanding,
+        ssa_cfg.freestanding || ws.freestanding,
+        ssa_cfg.unsigned_char || ws.unsigned_char,
+        ssa_cfg.short_wchar || ws.short_wchar,
+        &ssa_cfg.undefs,
+        &ws.undefs,
+        &ssa_cfg.codegen_flags,
+        &ws.codegen_flags,
         &ws.language_standard,
         &ssa_cfg.sysroot,
     ))
@@ -1598,6 +1618,11 @@ fn group_workspace(ws: &WorkspaceSnapshot, modules: &[ModuleSnapshot]) -> Worksp
         entry_module: ws.entry_module.clone(),
         forced_includes: ws.forced_includes.clone(),
         language_standard: ws.language_standard.clone(),
+        freestanding: ws.freestanding,
+        unsigned_char: ws.unsigned_char,
+        short_wchar: ws.short_wchar,
+        undefs: ws.undefs.clone(),
+        codegen_flags: ws.codegen_flags.clone(),
     }
 }
 
@@ -2188,6 +2213,11 @@ mod tests {
                 abi: None,
                 target_triple: None,
                 std: None,
+                freestanding: false,
+                unsigned_char: false,
+                short_wchar: false,
+                undefs: Vec::new(),
+                codegen_flags: Vec::new(),
             }),
         };
         let registry = FrontendRegistry::builtin_copy();
@@ -2338,6 +2368,76 @@ mod tests {
             "freestanding toggle must invalidate Salsa"
         );
         assert_eq!(cache2.reuse.modules.misses, 1);
+
+        // TEST-V2-3A4-06: toggling unsigned_char / short_wchar / codegen_flags invalidates Salsa.
+        let mut cache3 = sess.cache_access(&input);
+        let cfg_uchar = SsaBuildConfig {
+            freestanding: true,
+            unsigned_char: true,
+            ..SsaBuildConfig::default()
+        };
+        let out3 = compile_modular_ssa_v3_parallel(
+            Arc::clone(frontend),
+            &ws,
+            &ws.snapshot,
+            "c11/0.3",
+            &cfg_uchar,
+            &mut cache3,
+            1,
+            DiagnosticLimits::default(),
+        );
+        assert!(!out3.diagnostics.has_errors());
+        assert_eq!(
+            cache3.reuse.modules.hits, 0,
+            "unsigned_char toggle must invalidate Salsa"
+        );
+
+        let mut cache4 = sess.cache_access(&input);
+        let cfg_swchar = SsaBuildConfig {
+            freestanding: true,
+            unsigned_char: true,
+            short_wchar: true,
+            ..SsaBuildConfig::default()
+        };
+        let out4 = compile_modular_ssa_v3_parallel(
+            Arc::clone(frontend),
+            &ws,
+            &ws.snapshot,
+            "c11/0.3",
+            &cfg_swchar,
+            &mut cache4,
+            1,
+            DiagnosticLimits::default(),
+        );
+        assert!(!out4.diagnostics.has_errors());
+        assert_eq!(
+            cache4.reuse.modules.hits, 0,
+            "short_wchar toggle must invalidate Salsa"
+        );
+
+        let mut cache5 = sess.cache_access(&input);
+        let cfg_cg = SsaBuildConfig {
+            freestanding: true,
+            unsigned_char: true,
+            short_wchar: true,
+            codegen_flags: vec!["-mcmodel=kernel".to_owned()],
+            ..SsaBuildConfig::default()
+        };
+        let out5 = compile_modular_ssa_v3_parallel(
+            Arc::clone(frontend),
+            &ws,
+            &ws.snapshot,
+            "c11/0.3",
+            &cfg_cg,
+            &mut cache5,
+            1,
+            DiagnosticLimits::default(),
+        );
+        assert!(!out5.diagnostics.has_errors());
+        assert_eq!(
+            cache5.reuse.modules.hits, 0,
+            "codegen_flags toggle must invalidate Salsa"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

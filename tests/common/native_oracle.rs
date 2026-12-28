@@ -413,6 +413,7 @@ fn run_verified_ssa_native_inner(
         pic: false,
         target_triple: None,
         sanitizers: san_vec.clone(),
+        codegen_flags: Vec::new(),
     };
     let emitted = LlvmSsaEmitter.emit(module, &emit_opts).map_err(|bag| {
         bag.items()
@@ -552,6 +553,7 @@ fn run_verified_ssa_native_inner(
             debug: false,
             pic: false,
             sanitizers: san_vec.clone(),
+            codegen_flags: Vec::new(),
         },
     )?;
 

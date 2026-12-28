@@ -820,6 +820,11 @@ mod rust2024_frontend_depgraph_test {
             entry_module: None,
             forced_includes: Vec::new(),
             language_standard: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }
     }
 

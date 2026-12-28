@@ -61,6 +61,11 @@ fn capture_headers_limited_to_include_closure() {
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     };
 
@@ -118,6 +123,11 @@ fn test_v2_m3d_capture_included_sibling_c_files() {
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     };
 
@@ -174,6 +184,11 @@ fn test_v2_m4_p1_03_capture_blocks_parent_and_absolute_escape() {
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     };
 
@@ -227,6 +242,11 @@ fn test_v2_m4_p1_03_include_dirs_and_forced_includes_reject_escapes() {
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     };
 
@@ -280,6 +300,11 @@ fn test_v2_3a3_01_include_dirs_preserve_search_order() {
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     };
 

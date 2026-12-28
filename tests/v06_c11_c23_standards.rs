@@ -1378,3 +1378,80 @@ int main(void) {
     );
     assert_eq!(ret, 0);
 }
+
+#[test]
+fn test_v2_3a4_02_gnu_local_label_native_exec() {
+    let (ret, _) = run_c_profile(
+        "c11/0.3",
+        r#"
+#define PICK(x) ({ \
+    __label__ __out; \
+    int __r = 0; \
+    if ((x) > 0) { __r = (x) + 10; goto __out; } \
+    __r = 2; \
+__out: \
+    __r; \
+})
+
+int nested(int x) {
+    return ({
+        __label__ done;
+        int acc = PICK(x);
+        if (acc > 10) goto done;
+        acc += ({
+            __label__ done;
+            int inner = 100;
+            if (x == 0) { inner = 7; goto done; }
+            inner = 9;
+        done:
+            inner;
+        });
+    done:
+        acc;
+    });
+}
+
+int main(void) {
+    int a = PICK(5);
+    int b = PICK(0);
+    int c = nested(0);
+    int d = nested(3);
+    if (a != 15) return 1;
+    if (b != 2) return 2;
+    if (c != 9) return 3;
+    if (d != 13) return 4;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}
+
+#[test]
+fn test_v2_3a4_03_inline_asm_cc_flag_outputs_native_exec() {
+    let (ret, _) = run_c_profile(
+        "c11/0.3",
+        r#"
+static int sub_neg_flag(int a, int b) {
+    unsigned char neg = 0;
+    __asm__ __volatile__("subl %2, %1" : "=@ccs"(neg), "+r"(a) : "r"(b) : "cc");
+    return (int)neg;
+}
+static int sub_eq_flag(int a, int b) {
+    unsigned char eq = 0;
+    __asm__ __volatile__("subl %2, %1" : "=@cce"(eq), "+r"(a) : "r"(b) : "cc");
+    return (int)eq;
+}
+int main(void) {
+    if (sub_neg_flag(3, 5) != 1) return 1;
+    if (sub_neg_flag(5, 3) != 0) return 2;
+    if (sub_neg_flag(5, 5) != 0) return 3;
+    if (sub_eq_flag(5, 5) != 1) return 4;
+    if (sub_eq_flag(5, 3) != 0) return 5;
+    if (sub_eq_flag(3, 5) != 0) return 6;
+    return 0;
+}
+"#,
+    );
+    assert_eq!(ret, 0);
+}

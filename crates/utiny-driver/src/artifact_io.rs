@@ -242,6 +242,12 @@ impl Session {
         output: &Path,
         request: &NativeBuildRequest,
     ) -> Result<NativeBuildResult, DiagnosticReport> {
+        let ws_cfg = input.workspace.as_ref();
+        let codegen_flags = match ws_cfg {
+            Some(ws) => utiny_base::workspace_model::validate_codegen_flags(&ws.codegen_flags)
+                .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?,
+            None => Vec::new(),
+        };
         let ssa_cfg = crate::parallel::SsaBuildConfig {
             target_triple: request
                 .target_triple
@@ -251,7 +257,11 @@ impl Session {
                 .sysroot
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
-            freestanding: false,
+            freestanding: ws_cfg.is_some_and(|w| w.freestanding),
+            unsigned_char: ws_cfg.is_some_and(|w| w.unsigned_char),
+            short_wchar: ws_cfg.is_some_and(|w| w.short_wchar),
+            undefs: ws_cfg.map(|w| w.undefs.clone()).unwrap_or_default(),
+            codegen_flags,
             opt_level: request.opt_level,
             debug: request.debug,
             safety_checks: request.safety_checks,
@@ -348,6 +358,7 @@ impl Session {
                         .clone()
                         .or_else(|| Some(module.target_triple().to_owned())),
                     sanitizers: request.sanitizers.clone(),
+                    codegen_flags: ssa_cfg.codegen_flags.clone(),
                 };
                 if llvm_emit == utiny_backend_llvm::EmitKind::LlvmIr {
                     let unit =
@@ -455,6 +466,7 @@ impl Session {
                         .clone()
                         .or_else(|| Some(v3.target_triple().to_owned())),
                     sanitizers: request.sanitizers.clone(),
+                    codegen_flags: ssa_cfg.codegen_flags.clone(),
                 };
                 let v3_unit =
                     utiny_backend_llvm::emit_ssa_module(v3, &emit_opts).map_err(|bag| {
@@ -536,6 +548,7 @@ impl Session {
                                 debug: request.debug,
                                 pic: is_pic,
                                 sanitizers: request.sanitizers.clone(),
+                                codegen_flags: ssa_cfg.codegen_flags.clone(),
                             },
                         )
                         .map_err(|d| DiagnosticReport::from(CommandError::Failed(d)))?;

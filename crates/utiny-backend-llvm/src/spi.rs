@@ -45,6 +45,7 @@ pub struct EmitOpts {
     pub pic: bool,
     pub target_triple: Option<String>,
     pub sanitizers: Vec<String>,
+    pub codegen_flags: Vec<String>,
 }
 
 /// Emitted LLVM IR unit and associated target metadata/warnings.

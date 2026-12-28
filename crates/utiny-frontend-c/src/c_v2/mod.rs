@@ -107,6 +107,7 @@ pub enum Keyword {
     BuiltinOffsetof,
     BuiltinTypesCompatibleP,
     BuiltinChooseExpr,
+    GnuLabel,
 }
 
 impl Keyword {
@@ -198,6 +199,7 @@ impl Keyword {
             "__builtin_offsetof" => Self::BuiltinOffsetof,
             "__builtin_types_compatible_p" => Self::BuiltinTypesCompatibleP,
             "__builtin_choose_expr" => Self::BuiltinChooseExpr,
+            "__label__" => Self::GnuLabel,
             _ => return None,
         };
         Some(kw)
@@ -2361,6 +2363,7 @@ pub enum Stmt {
 pub enum BlockItem {
     Decl(Declaration),
     StaticAssert(StaticAssert),
+    LocalLabels(Vec<String>, SourceSpan),
     Stmt(Stmt),
 }
 

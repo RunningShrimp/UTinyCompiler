@@ -118,6 +118,7 @@ fn native_build_run(
                 pic: false,
                 target_triple: opts.target_triple.clone(),
                 sanitizers: opts.sanitizers.clone(),
+                codegen_flags: Vec::new(),
             };
             let emitted = utiny_backend_llvm::emit_ssa_module(module, &emit_opts)
                 .expect("SSA LLVM IR emission must succeed");
@@ -139,6 +140,7 @@ fn native_build_run(
                         debug: opts.debug,
                         pic: false,
                         sanitizers: opts.sanitizers.clone(),
+                        codegen_flags: Vec::new(),
                     },
                 )
                 .expect("compile SSA LLVM IR to object");

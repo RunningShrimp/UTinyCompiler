@@ -168,7 +168,11 @@ fn build_preproc_config(
     limits: utiny_base::diagnostic::DiagnosticLimits,
 ) -> PreprocConfig {
     let mut cfg = PreprocConfig::new(target, standard);
-    cfg.freestanding = freestanding;
+    let eff_free = freestanding || ws.freestanding;
+    cfg.freestanding = eff_free;
+    cfg.unsigned_char = ws.unsigned_char;
+    cfg.short_wchar = ws.short_wchar;
+    cfg.undefs = ws.undefs.clone();
     cfg.sysroot = sysroot.map(ToOwned::to_owned);
     cfg.limits = limits;
 
@@ -184,7 +188,7 @@ fn build_preproc_config(
     {
         cfg.quote_include_dirs.push(".".to_owned());
     }
-    if !freestanding && ws.stdlib {
+    if !eff_free && ws.stdlib {
         cfg.system_include_dirs = default_sysroot_include_dirs(&target, sysroot);
     }
     cfg.forced_includes = ws.forced_includes.clone();
@@ -231,7 +235,19 @@ fn inlined_cache_key(
     );
     push_field(&mut buf, target_triple.as_bytes());
     push_field(&mut buf, sysroot.unwrap_or("").as_bytes());
-    push_field(&mut buf, &[u8::from(freestanding), u8::from(ws.stdlib)]);
+    push_field(
+        &mut buf,
+        &[
+            u8::from(freestanding || ws.freestanding),
+            u8::from(ws.stdlib),
+            u8::from(ws.unsigned_char),
+            u8::from(ws.short_wchar),
+        ],
+    );
+    for u in &ws.undefs {
+        push_field(&mut buf, b"U");
+        push_field(&mut buf, u.as_bytes());
+    }
     for m in &ws.modules {
         if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0 == LANG_C {
             push_field(&mut buf, b"m");
@@ -270,7 +286,19 @@ fn preproc_cache_key(
     push_field(&mut buf, target_triple.as_bytes());
     push_field(&mut buf, c_standard_tag(standard));
     push_field(&mut buf, sysroot.unwrap_or("").as_bytes());
-    push_field(&mut buf, &[u8::from(freestanding), u8::from(ws.stdlib)]);
+    push_field(
+        &mut buf,
+        &[
+            u8::from(freestanding || ws.freestanding),
+            u8::from(ws.stdlib),
+            u8::from(ws.unsigned_char),
+            u8::from(ws.short_wchar),
+        ],
+    );
+    for u in &ws.undefs {
+        push_field(&mut buf, b"U");
+        push_field(&mut buf, u.as_bytes());
+    }
     push_field(&mut buf, &(limits.max_diagnostics as u64).to_be_bytes());
     push_field(&mut buf, &(limits.max_recovery_steps as u64).to_be_bytes());
     let mut defs = ws.defines.clone();
@@ -814,6 +842,8 @@ impl SsaUnitCompiler for CFrontend {
             }
 
             let mut sema_cfg = CSemaConfig::new(target, standard);
+            sema_cfg.char_unsigned = ctx.workspace.unsigned_char || target.arch == "aarch64";
+            sema_cfg.short_wchar = ctx.workspace.short_wchar;
             sema_cfg.source_text = Some(src.to_owned());
             sema_cfg.pragma_packs = pp.pragma_packs;
             sema_cfg.macro_origins = macro_origins.clone();
@@ -833,7 +863,7 @@ impl SsaUnitCompiler for CFrontend {
                 source_file: Some(fpath.clone()),
                 target,
                 standard,
-                freestanding: ctx.freestanding,
+                freestanding: ctx.freestanding || ctx.workspace.freestanding,
             };
             let mut lower_bag = DiagnosticBag::new(ctx.limits);
             let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut lower_bag);

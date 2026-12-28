@@ -152,6 +152,11 @@ impl ProjectInput {
                     abi: None,
                     target_triple: None,
                     std: Some(std_value),
+                    freestanding: false,
+                    unsigned_char: false,
+                    short_wchar: false,
+                    undefs: Vec::new(),
+                    codegen_flags: Vec::new(),
                 });
             }
         }
@@ -424,6 +429,11 @@ pub(crate) fn capture_workspace_with_registry(
             entry_module: None,
             forced_includes: Vec::new(),
             language_standard: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         });
     };
 
@@ -573,6 +583,23 @@ pub(crate) fn capture_workspace_with_registry(
             hasher.field(dv);
         }
     }
+    if cfg.freestanding {
+        hasher.field("freestanding=1");
+    }
+    if cfg.unsigned_char {
+        hasher.field("unsigned_char=1");
+    }
+    if cfg.short_wchar {
+        hasher.field("short_wchar=1");
+    }
+    for u in &cfg.undefs {
+        hasher.field("-U");
+        hasher.field(u);
+    }
+    for f in &cfg.codegen_flags {
+        hasher.field("cg");
+        hasher.field(f);
+    }
     let id = hasher.finish_prefixed();
 
     let diagnostics = files
@@ -604,6 +631,11 @@ pub(crate) fn capture_workspace_with_registry(
         entry_module: cfg.entry_module.clone(),
         forced_includes: cfg.forced_includes.clone(),
         language_standard: cfg.std.clone(),
+        freestanding: cfg.freestanding,
+        unsigned_char: cfg.unsigned_char,
+        short_wchar: cfg.short_wchar,
+        undefs: cfg.undefs.clone(),
+        codegen_flags: cfg.codegen_flags.clone(),
     })
 }
 
@@ -1242,6 +1274,11 @@ pub(crate) fn discover_cargo_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     })
 }
@@ -1358,6 +1395,11 @@ pub(crate) fn discover_go_mod_root(root: PathBuf) -> DiagnosticResult<ProjectInp
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     })
 }
@@ -1400,6 +1442,16 @@ pub(crate) fn discover_compile_commands(
     let mut all_includes = Vec::new();
     let mut seen_all_includes = BTreeSet::new();
     let mut all_defines = BTreeMap::new();
+    let mut all_undefs = Vec::new();
+    let mut seen_undefs = BTreeSet::new();
+    let mut all_forced_includes = Vec::new();
+    let mut seen_forced_includes = BTreeSet::new();
+    let mut all_codegen_flags = Vec::new();
+    let mut seen_codegen_flags = BTreeSet::new();
+    let mut stdlib = true;
+    let mut freestanding = false;
+    let mut unsigned_char = false;
+    let mut short_wchar = false;
     let mut seen_mods = BTreeSet::new();
     let mut is_cpp = false;
 
@@ -1445,7 +1497,7 @@ pub(crate) fn discover_compile_commands(
         let mut i = 0;
         while i < argv.len() {
             let arg = &argv[i];
-            if arg == "-I" {
+            if arg == "-I" || arg == "-isystem" {
                 if let Some(inc) = argv.get(i + 1) {
                     if let Some(rel) = resolve_include_dir(&canon_root, &base_dir, inc)? {
                         if seen_all_includes.insert(rel.clone()) {
@@ -1465,6 +1517,53 @@ pub(crate) fn discover_compile_commands(
                         mod_includes.push(rel);
                     }
                 }
+            } else if let Some(rest) = arg.strip_prefix("-isystem") {
+                if !rest.is_empty() {
+                    if let Some(rel) = resolve_include_dir(&canon_root, &base_dir, rest)? {
+                        if seen_all_includes.insert(rel.clone()) {
+                            all_includes.push(rel.clone());
+                        }
+                        mod_includes.push(rel);
+                    }
+                }
+            } else if arg == "-include" {
+                if let Some(hdr) = argv.get(i + 1) {
+                    let hpath = PathBuf::from(hdr);
+                    let joined_h = if hpath.is_absolute() {
+                        hpath
+                    } else {
+                        base_dir.join(hpath)
+                    };
+                    if let Ok(rel) = canonical_relative_file(&canon_root, &joined_h) {
+                        if seen_forced_includes.insert(rel.clone()) {
+                            all_forced_includes.push(rel);
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+            } else if let Some(rest) = arg.strip_prefix("-include") {
+                if !rest.is_empty() {
+                    let hpath = PathBuf::from(rest);
+                    let joined_h = if hpath.is_absolute() {
+                        hpath
+                    } else {
+                        base_dir.join(hpath)
+                    };
+                    if let Ok(rel) = canonical_relative_file(&canon_root, &joined_h) {
+                        if seen_forced_includes.insert(rel.clone()) {
+                            all_forced_includes.push(rel);
+                        }
+                    }
+                }
+            } else if arg == "-nostdinc" {
+                stdlib = false;
+            } else if arg == "-ffreestanding" {
+                freestanding = true;
+            } else if arg == "-funsigned-char" {
+                unsigned_char = true;
+            } else if arg == "-fshort-wchar" {
+                short_wchar = true;
             } else if arg == "-D" {
                 if let Some(def) = argv.get(i + 1) {
                     let (k, v) = split_define(def);
@@ -1482,11 +1581,23 @@ pub(crate) fn discover_compile_commands(
             } else if arg == "-U" {
                 if let Some(name) = argv.get(i + 1) {
                     mod_defines.remove(name);
+                    if seen_undefs.insert(name.clone()) {
+                        all_undefs.push(name.clone());
+                    }
                     i += 2;
                     continue;
                 }
             } else if let Some(rest) = arg.strip_prefix("-U") {
-                mod_defines.remove(rest);
+                if !rest.is_empty() {
+                    mod_defines.remove(rest);
+                    if seen_undefs.insert(rest.to_owned()) {
+                        all_undefs.push(rest.to_owned());
+                    }
+                }
+            } else if utiny_base::workspace_model::is_allowlisted_codegen_flag(arg)
+                && seen_codegen_flags.insert(arg.clone())
+            {
+                all_codegen_flags.push(arg.clone());
             }
             i += 1;
         }
@@ -1531,13 +1642,18 @@ pub(crate) fn discover_compile_commands(
             modules,
             include_dirs,
             defines: all_defines,
-            forced_includes: Vec::new(),
-            stdlib: true,
+            forced_includes: all_forced_includes,
+            stdlib,
             entry_module: None,
             schema_version: None,
             abi: None,
             target_triple: None,
             std: None,
+            freestanding,
+            unsigned_char,
+            short_wchar,
+            undefs: all_undefs,
+            codegen_flags: all_codegen_flags,
         }),
     })
 }
@@ -1643,6 +1759,11 @@ pub(crate) fn discover_pyproject_root(root: PathBuf) -> DiagnosticResult<Project
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     })
 }
@@ -1800,6 +1921,11 @@ pub(crate) fn discover_cmake_root(root: PathBuf) -> DiagnosticResult<ProjectInpu
             abi: None,
             target_triple: None,
             std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
         }),
     })
 }
@@ -2357,6 +2483,16 @@ pub(crate) struct RawWorkspaceManifest {
     pub(crate) target_triple: Option<String>,
     #[serde(default)]
     pub(crate) std: Option<String>,
+    #[serde(default)]
+    pub(crate) freestanding: bool,
+    #[serde(default)]
+    pub(crate) unsigned_char: bool,
+    #[serde(default)]
+    pub(crate) short_wchar: bool,
+    #[serde(default)]
+    pub(crate) undefs: Vec<String>,
+    #[serde(default)]
+    pub(crate) codegen_flags: Vec<String>,
 }
 
 pub(crate) fn load_manifest_file(path: &Path) -> DiagnosticResult<ProjectInput> {
@@ -2564,6 +2700,8 @@ fn load_v1(
                     "list source files in 'files' or 'modules'",
                 ));
             }
+            let codegen_flags =
+                utiny_base::workspace_model::validate_codegen_flags(&raw.codegen_flags)?;
             let cfg = WorkspaceConfig {
                 discovery: DiscoveryMode::Explicit,
                 module_path: raw.module_path,
@@ -2577,6 +2715,11 @@ fn load_v1(
                 abi: None,
                 target_triple: None,
                 std: std_override,
+                freestanding: raw.freestanding,
+                unsigned_char: raw.unsigned_char,
+                short_wchar: raw.short_wchar,
+                undefs: raw.undefs,
+                codegen_flags,
             };
             Ok(ProjectInput {
                 root,
@@ -2794,6 +2937,7 @@ pub(crate) fn load_v2(
     if let Some(std_flag) = raw.std.as_deref() {
         validate_language_standard(&entry_profile, std_flag)?;
     }
+    let codegen_flags = utiny_base::workspace_model::validate_codegen_flags(&raw.codegen_flags)?;
     let cfg = WorkspaceConfig {
         discovery: DiscoveryMode::Explicit,
         module_path: raw.module_path,
@@ -2807,6 +2951,11 @@ pub(crate) fn load_v2(
         abi: Some(abi),
         target_triple: workspace_triple,
         std: raw.std,
+        freestanding: raw.freestanding,
+        unsigned_char: raw.unsigned_char,
+        short_wchar: raw.short_wchar,
+        undefs: raw.undefs,
+        codegen_flags,
     };
     Ok(ProjectInput {
         root,
@@ -2911,6 +3060,20 @@ pub(crate) fn load_v2_discovered(
     cfg.abi = Some(abi);
     cfg.target_triple = workspace_triple;
     cfg.std = raw.std;
+    cfg.freestanding |= raw.freestanding;
+    cfg.unsigned_char |= raw.unsigned_char;
+    cfg.short_wchar |= raw.short_wchar;
+    for u in raw.undefs {
+        if !cfg.undefs.contains(&u) {
+            cfg.undefs.push(u);
+        }
+    }
+    let extra_cg = utiny_base::workspace_model::validate_codegen_flags(&raw.codegen_flags)?;
+    for f in extra_cg {
+        if !cfg.codegen_flags.contains(&f) {
+            cfg.codegen_flags.push(f);
+        }
+    }
     Ok(input)
 }
 
@@ -2930,5 +3093,72 @@ mod tests {
             normalize_rel_contained(Path::new("src/sub/../inc/a.h")),
             Some("src/inc/a.h".to_owned())
         );
+    }
+
+    #[test]
+    fn test_v2_3a4_06_compile_commands_kernel_flags_and_allowlist() {
+        let dir = std::env::temp_dir().join(format!("utiny-3a4-06-cc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("inc")).expect("mkdir inc");
+        std::fs::create_dir_all(dir.join("sysinc")).expect("mkdir sysinc");
+        std::fs::write(dir.join("inc/pre.h"), "#define PRE_H 1\n").expect("write pre.h");
+        std::fs::write(dir.join("a.c"), "int x = PRE_H;\n").expect("write a.c");
+        let cc = serde_json::json!([{
+            "directory": dir.to_string_lossy(),
+            "file": "a.c",
+            "arguments": [
+                "clang", "-nostdinc", "-Iinc", "-isystem", "sysinc",
+                "-include", "inc/pre.h", "-DFOO=1", "-UBAR",
+                "-ffreestanding", "-funsigned-char", "-fshort-wchar",
+                "-mcmodel=kernel", "-mno-red-zone", "-mno-sse", "-mno-mmx",
+                "-mno-sse2", "-mno-80387", "-fno-PIE", "-c", "a.c"
+            ]
+        }]);
+        let cc_path = dir.join("compile_commands.json");
+        std::fs::write(&cc_path, cc.to_string()).expect("write cc");
+        let input =
+            crate::workspace::ProjectInput::from_compile_commands(dir.clone(), cc_path.clone())
+                .expect("from_compile_commands ok");
+        let ws = input.workspace.expect("workspace config");
+        assert!(!ws.stdlib, "-nostdinc must set stdlib=false");
+        assert!(ws.freestanding, "-ffreestanding must set freestanding=true");
+        assert!(
+            ws.unsigned_char,
+            "-funsigned-char must set unsigned_char=true"
+        );
+        assert!(ws.short_wchar, "-fshort-wchar must set short_wchar=true");
+        assert_eq!(ws.forced_includes, vec!["inc/pre.h".to_owned()]);
+        assert!(ws.include_dirs.contains(&"sysinc".to_owned()));
+        assert_eq!(ws.undefs, vec!["BAR".to_owned()]);
+        for f in [
+            "-mcmodel=kernel",
+            "-mno-red-zone",
+            "-mno-sse",
+            "-mno-mmx",
+            "-mno-sse2",
+            "-mno-80387",
+            "-fno-PIE",
+        ] {
+            assert!(
+                ws.codegen_flags.iter().any(|x| x == f),
+                "missing codegen flag {f}, got {:?}",
+                ws.codegen_flags
+            );
+        }
+
+        // Manifest rejects non-allowlisted codegen_flags.
+        let bad_manifest = serde_json::json!({
+            "language_profile": "c11-native/0.5",
+            "target": "native",
+            "files": ["a.c"],
+            "codegen_flags": ["-fplugin=evil.so"]
+        });
+        let bad_path = dir.join("bad.json");
+        std::fs::write(&bad_path, bad_manifest.to_string()).expect("write bad.json");
+        assert!(
+            crate::workspace::ProjectInput::from_manifest_file(bad_path).is_err(),
+            "disallowed codegen flag in manifest must fail"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

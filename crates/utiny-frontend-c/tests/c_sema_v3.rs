@@ -2750,3 +2750,187 @@ fn test_v2_3a3_27_definite_vs_maybe_uninit_soundness() {
         );
     }
 }
+
+#[test]
+fn test_v2_3a4_01_is_constexpr_and_gnu_void_sizeof() {
+    let gnu_src = r#"
+#define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
+_Static_assert(__is_constexpr(42) == 1, "const literal");
+_Static_assert(__is_constexpr(1 + 2 * 3) == 1, "const expr");
+_Static_assert(sizeof(void) == 1, "gnu sizeof(void)");
+_Static_assert(sizeof(void(void)) == 1, "gnu sizeof(func)");
+int f(int x) { return __builtin_choose_expr(__is_constexpr(x), 111, 222); }
+int g(void) { return __builtin_choose_expr(__is_constexpr(7), 111, 222); }
+"#;
+    let _ = check_ok(gnu_src, CStandard::Gnu11);
+
+    let c11_sizeof_void = "int a = (int)sizeof(void);";
+    let r_sz = check_src(c11_sizeof_void, CStandard::C11);
+    assert!(
+        error_codes(&r_sz).contains(&"E-C-TYPE")
+            && r_sz
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.message.contains("incomplete type `void`")),
+        "C11 sizeof(void) must emit E-C-TYPE for incomplete type `void`, got: {:?}",
+        r_sz.diagnostics.items()
+    );
+
+    let c11_deref_void = "int a = (int)sizeof(*(void *)0);";
+    let r_df = check_src(c11_deref_void, CStandard::C11);
+    assert!(
+        error_codes(&r_df).contains(&"E-TYPE-INCOMPLETE"),
+        "C11 *(void *)0 must emit E-TYPE-INCOMPLETE, got: {:?}",
+        r_df.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_3a4_02_gnu_local_label_sema() {
+    let src = r#"
+#define PICK(x) ({ \
+    __label__ __out; \
+    int __r = 0; \
+    if ((x) > 0) { __r = 10; goto __out; } \
+    __r = 20; \
+__out: \
+    __r; \
+})
+int sibling_labels(int a, int b) {
+    int x = PICK(a);
+    int y = PICK(b);
+    return x + y;
+}
+int nested_labels(int a) {
+    int v = ({
+        __label__ l1, l2;
+        int acc = 1;
+        if (a) goto l1;
+        goto l2;
+    l1:
+        acc += ({
+            __label__ l1;
+            goto l1;
+        l1:
+            5;
+        });
+        goto l2;
+    l2:
+        acc;
+    });
+    return v;
+}
+"#;
+    let _ = check_ok(src, CStandard::Gnu11);
+}
+
+#[test]
+fn test_v2_3a4_05_switch_default_do_while_return_trailing_semi() {
+    let ok_src = r#"
+int zstd_style(int s, int t) {
+    switch (s) {
+    case 0:
+        return 0;
+    case 1:
+        switch (t) {
+        case 10:
+            break;
+        default:
+            do { return -2; } while (0);;
+        }
+        return 1;
+    default:
+        do { return -1; } while (0);;
+    }
+}
+"#;
+    let _ = check_ok(ok_src, CStandard::Gnu11);
+
+    let bad_default = r#"
+int falling_default(int s) {
+    switch (s) {
+    case 0:
+        return 0;
+    default:
+        do { s += 1; } while (0);;
+    }
+}
+"#;
+    let r1 = check_src(bad_default, CStandard::Gnu11);
+    assert!(
+        error_codes(&r1).contains(&"E-CHECK-MISSING-RETURN"),
+        "falling default must emit E-CHECK-MISSING-RETURN, got: {:?}",
+        r1.diagnostics.items()
+    );
+
+    let bad_case = r#"
+int missing_case_ret(int s) {
+    switch (s) {
+    case 0:
+        break;
+    default:
+        return 1;
+    }
+}
+"#;
+    let r2 = check_src(bad_case, CStandard::Gnu11);
+    assert!(
+        error_codes(&r2).contains(&"E-CHECK-MISSING-RETURN"),
+        "case with break must emit E-CHECK-MISSING-RETURN, got: {:?}",
+        r2.diagnostics.items()
+    );
+}
+
+#[test]
+fn test_v2_3a4_06_unsigned_char_and_short_wchar_sema() {
+    let t = target();
+    let src = r#"
+char c_val = -1;
+_Static_assert((int)(char)0xff == 255, "unsigned char");
+_Static_assert(sizeof(L'a') == 2, "short wchar char");
+_Static_assert(sizeof(L"ab") == 6, "short wchar str");
+"#;
+    let mut pp_cfg = utiny_frontend_c::preproc::PreprocConfig::new(t, CStandard::Gnu11);
+    pp_cfg.unsigned_char = true;
+    pp_cfg.short_wchar = true;
+    let pp = preprocess("k.c", src, &pp_cfg, &MemoryHeaderProvider::default());
+    assert!(
+        !pp.diagnostics.has_errors(),
+        "pp errors: {:?}",
+        pp.diagnostics.items()
+    );
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        t,
+        CStandard::Gnu11,
+    );
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "parse errors: {:?}",
+        parsed.diagnostics.items()
+    );
+    let mut sema_cfg = CSemaConfig::new(t, CStandard::Gnu11);
+    sema_cfg.char_unsigned = true;
+    sema_cfg.short_wchar = true;
+    let checked = check_parsed(&parsed, &sema_cfg);
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "sema errors: {:?}",
+        checked.diagnostics.items()
+    );
+
+    let macro_src = r#"
+#ifndef __CHAR_UNSIGNED__
+#error missing __CHAR_UNSIGNED__
+#endif
+_Static_assert(__SIZEOF_WCHAR_T__ == 2, "__SIZEOF_WCHAR_T__ must be 2");
+"#;
+    let pp2 = preprocess("km.c", macro_src, &pp_cfg, &MemoryHeaderProvider::default());
+    assert!(
+        !pp2.diagnostics.has_errors(),
+        "macro pp errors: {:?}",
+        pp2.diagnostics.items()
+    );
+}

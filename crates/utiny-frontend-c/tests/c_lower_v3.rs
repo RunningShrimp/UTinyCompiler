@@ -3457,3 +3457,151 @@ void check_no_prune(void) {
     }
     assert_eq!(good_calls, 2, "both good() calls must remain unpruned");
 }
+
+#[test]
+fn test_v2_3a4_01_is_constexpr_lower() {
+    let src = r#"
+#define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
+int f(int x) { return __builtin_choose_expr(__is_constexpr(x), 111, 222); }
+int g(void) { return __builtin_choose_expr(__is_constexpr(7), 111, 222); }
+int sz_void(void) { return (int)sizeof(void); }
+int sz_fn(void) { return (int)sizeof(void(void)); }
+"#;
+    let m = lower_src("test-3a4-01", "constexpr.c", src, CStandard::Gnu11);
+    let ret_const = |name: &str| -> Option<u128> {
+        let f = find_func(&m, name);
+        f.blocks.iter().find_map(|(_, b)| match b.term {
+            Term::Ret(Some(mut v)) => {
+                for _ in 0..4 {
+                    let n = b.insts.iter().find(|n| n.result == v)?;
+                    match n.inst {
+                        Inst::ConstInt { value, .. } => return Some(value),
+                        Inst::Trunc { val, .. }
+                        | Inst::ZExt { val, .. }
+                        | Inst::SExt { val, .. } => v = val,
+                        _ => return None,
+                    }
+                }
+                None
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(ret_const("f"), Some(222));
+    assert_eq!(ret_const("g"), Some(111));
+    assert_eq!(ret_const("sz_void"), Some(1));
+    assert_eq!(ret_const("sz_fn"), Some(1));
+}
+
+#[test]
+fn test_v2_3a4_02_gnu_local_label_lower_distinct_blocks() {
+    let src = r#"
+#define PICK(x) ({ __label__ __out; int __r = 1; if (x) { __r = 2; goto __out; } __r = 3; __out: __r; })
+int both(int a, int b) {
+    return PICK(a) + PICK(b);
+}
+"#;
+    let m = lower_src("test-3a4-02", "llbl.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "both");
+    let local_blocks: Vec<_> = f
+        .blocks
+        .iter()
+        .filter(|(_, b)| b.name.starts_with("llbl.__out."))
+        .map(|(id, b)| (id, b.name.clone()))
+        .collect();
+    assert!(
+        local_blocks.len() >= 2,
+        "expected >= 2 distinct llbl.__out.* blocks, got: {local_blocks:?}\n{m}"
+    );
+    assert_ne!(local_blocks[0].0, local_blocks[1].0);
+    assert_ne!(local_blocks[0].1, local_blocks[1].1);
+}
+
+#[test]
+fn test_v2_3a4_03_inline_asm_cc_flag_output_constraints() {
+    let src = r#"
+void cc_all(int a, int b) {
+    unsigned char s, e, ne, z, nz, c, nc, o, ab, bl, gt, lt;
+    __asm__ __volatile__("sub %2, %1" : "=@ccs"(s) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@cce"(e) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccne"(ne) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccz"(z) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccnz"(nz) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccc"(c) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccnc"(nc) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@cco"(o) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@cca"(ab) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccb"(bl) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccg"(gt) : "r"(a), "r"(b) : "cc");
+    __asm__ __volatile__("sub %2, %1" : "=@ccl"(lt) : "r"(a), "r"(b) : "cc");
+    (void)(s + e + ne + z + nz + c + nc + o + ab + bl + gt + lt);
+}
+"#;
+    let m = lower_src("test-3a4-03", "cc.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "cc_all");
+    let cs: Vec<String> = f
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some(p.constraints.clone()),
+            _ => None,
+        })
+        .collect();
+    for suffix in [
+        "s", "e", "ne", "z", "nz", "c", "nc", "o", "a", "b", "g", "l",
+    ] {
+        let want = format!("={{@cc{suffix}}},");
+        assert!(
+            cs.iter().any(|c| c.starts_with(&want)),
+            "expected constraint starting with {want:?}, got {cs:?}"
+        );
+    }
+}
+
+#[test]
+fn test_v2_3a4_04_inline_asm_imm_operands_lower() {
+    let src = r#"
+struct S { int a; long b; };
+extern int sym_a(void);
+int arr[4] = { 1, 2, 3, 4 };
+void *imm_ops(void) {
+    void *p;
+    long v;
+    __asm__("leaq %c1(%%rip), %0" : "=r"(p) : "i"(sym_a));
+    __asm__("leaq %c1(%%rip), %0" : "=r"(p) : "i"(__FILE__));
+    __asm__("leaq %c1(%%rip), %0" : "=r"(p) : "i"(&arr[2]));
+    __asm__("movq %1, %0" : "=r"(v) : "i"(42));
+    __asm__("movq %1, %0" : "=r"(v) : "i"(sizeof(struct S)));
+    (void)v;
+    return p;
+}
+"#;
+    let m = lower_src("test-3a4-04", "imm.c", src, CStandard::Gnu11);
+    let f = find_func(&m, "imm_ops");
+    let asms: Vec<_> = f
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter_map(|n| match &n.inst {
+            Inst::InlineAsm(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asms.len(),
+        5,
+        "expected 5 InlineAsm ops, got {}",
+        asms.len()
+    );
+    // Ensure the sizeof(struct S) and 42 operands are direct ConstInt (not Load from alloca).
+    for idx in [3, 4] {
+        let arg = asms[idx].args[0];
+        let is_const = f.blocks.iter().any(|(_, b)| {
+            b.insts
+                .iter()
+                .any(|n| n.result == arg && matches!(n.inst, Inst::ConstInt { .. }))
+        });
+        assert!(is_const, "asm[{idx}] operand must be direct ConstInt\n{m}");
+    }
+}

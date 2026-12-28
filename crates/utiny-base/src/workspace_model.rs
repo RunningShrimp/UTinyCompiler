@@ -115,10 +115,90 @@ pub struct WorkspaceConfig {
     pub target_triple: Option<String>,
     #[serde(default)]
     pub std: Option<String>,
+    #[serde(default)]
+    pub freestanding: bool,
+    #[serde(default)]
+    pub unsigned_char: bool,
+    #[serde(default)]
+    pub short_wchar: bool,
+    #[serde(default)]
+    pub undefs: Vec<String>,
+    #[serde(default)]
+    pub codegen_flags: Vec<String>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// Returns `true` when `flag` is in the strict allowlist of dialect/codegen flags
+/// permitted for native LLVM object emission.
+pub fn is_allowlisted_codegen_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-mcmodel=kernel"
+            | "-mcmodel=small"
+            | "-mcmodel=medium"
+            | "-mcmodel=large"
+            | "-mno-red-zone"
+            | "-mno-sse"
+            | "-mno-mmx"
+            | "-mno-sse2"
+            | "-mno-3dnow"
+            | "-mno-avx"
+            | "-mno-avx2"
+            | "-mno-80387"
+            | "-mno-fp-ret-in-387"
+            | "-mstack-alignment=8"
+            | "-mstack-alignment=16"
+            | "-mskip-rax-setup"
+            | "-fno-PIE"
+            | "-fno-pie"
+            | "-fno-PIC"
+            | "-fno-pic"
+            | "-fno-asynchronous-unwind-tables"
+            | "-fno-stack-protector"
+            | "-fomit-frame-pointer"
+            | "-fno-omit-frame-pointer"
+            | "-fcf-protection=none"
+            | "-fno-delete-null-pointer-checks"
+            | "-ftrivial-auto-var-init=zero"
+            | "-fno-strict-overflow"
+            | "-fwrapv"
+            | "-falign-functions=16"
+            | "-falign-loops=1"
+            | "-fno-function-sections"
+            | "-fno-data-sections"
+    )
+}
+
+/// Validates and deduplicates `codegen_flags` against [`is_allowlisted_codegen_flag`].
+pub fn validate_codegen_flags(flags: &[String]) -> DiagnosticResult<Vec<String>> {
+    let mut out = Vec::with_capacity(flags.len());
+    for raw in flags {
+        let f = raw.trim();
+        if !is_allowlisted_codegen_flag(f) {
+            return Err(Diagnostic::project_config(
+                "E-PROJECT-CODEGEN-FLAG",
+                format!("unsupported or disallowed codegen flag `{f}`"),
+                "only allowlisted compiler dialect/codegen flags are permitted in `codegen_flags`",
+            ));
+        }
+        if !out.iter().any(|existing: &String| existing == f) {
+            out.push(f.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Returns `true` when `flags` explicitly disable PIC/PIE emission.
+pub fn codegen_flags_disable_pic(flags: &[String]) -> bool {
+    flags.iter().any(|f| {
+        matches!(
+            f.as_str(),
+            "-fno-PIE" | "-fno-pie" | "-fno-PIC" | "-fno-pic"
+        )
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +224,11 @@ pub struct WorkspaceSnapshot {
     pub entry_module: Option<String>,
     pub forced_includes: Vec<String>,
     pub language_standard: Option<String>,
+    pub freestanding: bool,
+    pub unsigned_char: bool,
+    pub short_wchar: bool,
+    pub undefs: Vec<String>,
+    pub codegen_flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

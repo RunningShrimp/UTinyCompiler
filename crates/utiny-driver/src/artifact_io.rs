@@ -256,6 +256,7 @@ impl Session {
             target_triple: request
                 .target_triple
                 .clone()
+                .or_else(|| ws_cfg.and_then(|w| w.target_triple.clone()))
                 .unwrap_or_else(|| crate::parallel::host_default_triple().to_owned()),
             sysroot: request
                 .sysroot
@@ -1260,10 +1261,17 @@ mod tests {
 
         use crate::artifact_io::{NativeBuildRequest, publish_bridge_artifact};
 
-        let dir =
-            std::env::temp_dir().join(format!("utiny-foreign-ir-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("utiny-foreign-ir-test-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
         let mut br = empty_bridge("rs", &[], &[]);
         br.artifacts.push(BridgeArtifact::ForeignLlvmIr {
             module_id: "rs".to_owned(),
@@ -1275,7 +1283,7 @@ mod tests {
         let mut warnings = Vec::new();
 
         // Verbatim publish succeeds for --emit llvm-ir without --lto.
-        let ll_out = dir.join("out.ll");
+        let ll_out = dir.0.join("out.ll");
         let req_ll = NativeBuildRequest {
             emit: EmitKind::LlvmIr,
             lto: false,
@@ -1304,7 +1312,7 @@ mod tests {
             (EmitKind::Object, false, "out.o"),
             (EmitKind::Executable, false, "out.bin"),
         ] {
-            let target = dir.join(name);
+            let target = dir.0.join(name);
             let req = NativeBuildRequest {
                 emit,
                 lto,
@@ -1330,6 +1338,5 @@ mod tests {
             );
             assert!(!target.exists(), "must not publish {name}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

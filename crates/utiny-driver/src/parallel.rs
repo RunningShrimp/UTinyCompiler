@@ -205,6 +205,25 @@ pub(crate) fn host_default_triple() -> &'static str {
     }
 }
 
+pub(crate) fn ssa_build_config_for_input(
+    input: &crate::workspace::ProjectInput,
+    explicit_triple: Option<&str>,
+) -> SsaBuildConfig {
+    let target_triple = explicit_triple
+        .map(str::to_owned)
+        .or_else(|| {
+            input
+                .workspace
+                .as_ref()
+                .and_then(|w| w.target_triple.clone())
+        })
+        .unwrap_or_else(|| host_default_triple().to_owned());
+    SsaBuildConfig {
+        target_triple,
+        ..SsaBuildConfig::default()
+    }
+}
+
 pub(crate) struct SsaModularCompileOutcome {
     pub(crate) modules: Vec<SsaModule<Verified>>,
     pub(crate) diagnostics: DiagnosticBag,

@@ -827,7 +827,7 @@ fn target_int_widths(target_triple: &str) -> TargetIntWidths {
         let ptr_is_32 = spec.pointer_width == 4;
         return TargetIntWidths {
             ptr_is_32,
-            long_is_32: ptr_is_32,
+            long_is_32: ptr_is_32 || target_triple.to_ascii_lowercase().contains("windows"),
         };
     }
     let lower = target_triple.to_ascii_lowercase();

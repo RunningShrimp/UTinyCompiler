@@ -63,11 +63,12 @@ impl Drop for StageDir {
 /// any newly generated `Cargo.lock` on drop so source trees stay untouched.
 struct LockfileGuard {
     key: PathBuf,
+    has_lockfile: bool,
     created_candidates: Vec<PathBuf>,
 }
 
 impl LockfileGuard {
-    fn acquire(ws_root: &Path, candidates: Vec<PathBuf>) -> Self {
+    fn acquire(ws_root: &Path, lock_candidates: &[PathBuf]) -> Self {
         let key = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
         let (lock, cvar) =
             ACTIVE_LOCKFILE_ROOTS.get_or_init(|| (Mutex::new(BTreeSet::new()), Condvar::new()));
@@ -77,11 +78,21 @@ impl LockfileGuard {
         }
         active.insert(key.clone());
         drop(active);
-        let created_candidates = candidates.into_iter().filter(|p| !p.exists()).collect();
+        let has_lockfile = lock_candidates.iter().any(|p| p.exists());
+        let created_candidates = lock_candidates
+            .iter()
+            .filter(|p| !p.exists())
+            .cloned()
+            .collect();
         Self {
             key,
+            has_lockfile,
             created_candidates,
         }
+    }
+
+    fn has_lockfile(&self) -> bool {
+        self.has_lockfile
     }
 }
 
@@ -580,12 +591,8 @@ fn compile_via_cargo(
             lock_candidates.push(member_lock);
         }
     }
-    let has_lockfile = lock_candidates.iter().any(|p| p.is_file());
-    let _lock_guard = if has_lockfile {
-        None
-    } else {
-        Some(LockfileGuard::acquire(ws_root, lock_candidates))
-    };
+    let lock_guard = LockfileGuard::acquire(ws_root, &lock_candidates);
+    let has_lockfile = lock_guard.has_lockfile();
 
     let target_dir = stage.path().join("target");
     let mut cmd = sanitized_command("cargo");
@@ -1177,8 +1184,8 @@ fn clip_text(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use crate::compiler::{
-        collect_cargo_artifact, resolve_edition, sanitize_crate_name, select_crate_root,
-        shared_lib_ext,
+        LockfileGuard, collect_cargo_artifact, resolve_edition, sanitize_crate_name,
+        select_crate_root, shared_lib_ext,
     };
     use crate::diagnostics::CargoArtifactRecord;
     use utiny_frontend_spi::spi::BridgeBuildKind;
@@ -1205,12 +1212,13 @@ mod tests {
 
     #[test]
     fn p1_6_collect_cargo_artifact_rejects_missing_and_ambiguous() {
-        let dir =
-            std::env::temp_dir().join(format!("utiny-bridge-p1-6-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("utiny-bridge-p1-6-test-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
         let make = |name: &str| {
-            let p = dir.join(name);
+            let p = dir.0.join(name);
             std::fs::write(&p, b"bin").unwrap();
             p.to_string_lossy().into_owned()
         };
@@ -1275,10 +1283,83 @@ mod tests {
         ];
         let dup =
             collect_cargo_artifact(BridgeBuildKind::Executable, "my-app", None, 23, &dup_recs);
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(
             dup.is_err(),
             "duplicate matching artifacts must error: {dup:?}"
         );
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn p1_6_lockfile_guard_eliminates_has_lockfile_toctou() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("utiny-bridge-lock-toctou-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let root = dir.0.clone();
+        let lock_path = root.join("Cargo.lock");
+
+        // Case 1: absent lockfile -> guard1 acquires, writes transient Cargo.lock,
+        // thread 2 starts acquire and MUST block until guard1 drops, then see has_lockfile() == false.
+        let guard1 = LockfileGuard::acquire(&root, std::slice::from_ref(&lock_path));
+        assert!(!guard1.has_lockfile());
+        std::fs::write(&lock_path, b"transient").unwrap();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let guard1_dropped = Arc::new(AtomicBool::new(false));
+        let guard1_dropped_t2 = Arc::clone(&guard1_dropped);
+        let root_t2 = root.clone();
+        let lock_t2 = lock_path.clone();
+
+        let t2 = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let guard2 = LockfileGuard::acquire(&root_t2, &[lock_t2]);
+            let saw_after_drop = guard1_dropped_t2.load(Ordering::SeqCst);
+            let saw_has_lockfile = guard2.has_lockfile();
+            drop(guard2);
+            done_tx.send((saw_after_drop, saw_has_lockfile)).unwrap();
+        });
+
+        started_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            done_rx.try_recv().is_err(),
+            "thread 2 must block until guard1 drops"
+        );
+        guard1_dropped.store(true, Ordering::SeqCst);
+        drop(guard1);
+
+        let (saw_after_drop, saw_has_lockfile) =
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        t2.join().unwrap();
+        assert!(saw_after_drop, "thread 2 must acquire after guard1 drops");
+        assert!(
+            !saw_has_lockfile,
+            "thread 2 must observe has_lockfile() == false after guard1 removes transient Cargo.lock"
+        );
+        assert!(
+            !lock_path.exists(),
+            "Cargo.lock must remain absent after thread 2 drops"
+        );
+
+        // Case 2: pre-existing lockfile -> has_lockfile() == true and Drop preserves Cargo.lock.
+        std::fs::write(&lock_path, b"existing-lock").unwrap();
+        let guard_existing = LockfileGuard::acquire(&root, std::slice::from_ref(&lock_path));
+        assert!(guard_existing.has_lockfile());
+        drop(guard_existing);
+        assert_eq!(std::fs::read(&lock_path).unwrap(), b"existing-lock");
     }
 }

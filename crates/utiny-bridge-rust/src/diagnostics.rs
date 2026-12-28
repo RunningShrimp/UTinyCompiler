@@ -443,6 +443,7 @@ fn trim_nsl_trailing(tok: &str) -> &str {
 
 fn is_safe_lib_name(name: &str) -> bool {
     !name.is_empty()
+        && !matches!(name, "." | "..")
         && !name.starts_with('-')
         && name
             .bytes()
@@ -451,6 +452,7 @@ fn is_safe_lib_name(name: &str) -> bool {
 
 fn is_safe_framework_name(name: &str) -> bool {
     !name.is_empty()
+        && !matches!(name, "." | "..")
         && !name.starts_with('-')
         && name
             .bytes()
@@ -857,7 +859,8 @@ pub fn split_native_static_libs(tokens: &[String]) -> (Vec<String>, Vec<String>)
 #[cfg(test)]
 mod tests {
     use crate::diagnostics::{
-        parse_cargo_ndjson, parse_rustc_ndjson, rust_bridge_explain_rules, split_native_static_libs,
+        is_safe_framework_name, is_safe_lib_name, parse_cargo_ndjson, parse_rustc_ndjson,
+        rust_bridge_explain_rules, split_native_static_libs,
     };
     use std::collections::BTreeSet;
     use std::path::Path;
@@ -951,6 +954,12 @@ mod tests {
                 "-lbaz",
             ]
         );
+        assert!(!is_safe_lib_name("."));
+        assert!(!is_safe_lib_name(".."));
+        assert!(!is_safe_framework_name("."));
+        assert!(!is_safe_framework_name(".."));
+        assert!(is_safe_lib_name("stdc++"));
+        assert!(is_safe_framework_name("CoreFoundation"));
     }
 
     #[test]

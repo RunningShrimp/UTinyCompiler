@@ -2001,3 +2001,146 @@ fn test_v2_bridge_spi_06_weak_ssa_definition_overridden_by_strong_bridge_export(
     assert_eq!(parsed["symbols"][0]["params"][0], "\"i32\"");
     assert_eq!(parsed["symbols"][0]["results"][0], "i64");
 }
+
+// TEST-V2-BRIDGE-SPI-07: schema v2 manifest target_triple is forwarded to check, abi_header,
+// abi_manifest, and build_native_artifact (with request.target_triple override).
+#[test]
+fn test_v2_bridge_spi_07_workspace_target_triple_forwarded_to_check_abi_and_build() {
+    use std::sync::Mutex;
+    use utiny_backend::spi::EmitKind;
+    use utiny_compiler::driver::artifact_io::NativeBuildRequest;
+    use utiny_compiler::utiny_frontends::spi::{
+        BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput,
+    };
+
+    let proj = TempProject::new("bridge-spi-07");
+    proj.write("b.br", "// bridge\n");
+    let manifest = proj.write(
+        "wasm.json",
+        r#"{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"bridge-triple/0.1","target":"native","target_triple":"wasm32-unknown-unknown","stdlib":false,"modules":[{"id":"bmod","language_profile":"bridge-triple/0.1","files":["b.br"]}]}"#,
+    );
+
+    let seen_triples = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_cb = Arc::clone(&seen_triples);
+    let mut reg = FrontendRegistry::builtin_copy();
+    reg.register(Arc::new(TestBridgeFrontend {
+        profile: "bridge-triple/0.1",
+        handler: Arc::new(move |ctx| {
+            seen_cb.lock().unwrap().push(ctx.target_triple.to_owned());
+            let is_wasm32 = ctx.target_triple.starts_with("wasm32");
+            let (ty_key, c_ty) = if is_wasm32 {
+                ("i32", "int32_t")
+            } else {
+                ("i64", "int64_t")
+            };
+            let ir_text = format!(
+                "target triple = \"{}\"\ndefine {ty_key} @bridge_word({ty_key} %x) {{\n  ret {ty_key} %x\n}}\n",
+                ctx.target_triple
+            );
+            BridgeCompileOutput {
+                module_id: ctx.module.module_id.clone(),
+                source_digest: "s".to_owned(),
+                interface_digest: "i".to_owned(),
+                ssa_modules: Vec::new(),
+                artifacts: vec![BridgeArtifact::Llvm18Ir {
+                    module_id: "bmod".to_owned(),
+                    ir_text,
+                }],
+                abi_surface: BridgeAbiSurface {
+                    module_id: ctx.module.module_id.clone(),
+                    language_profile: "bridge-triple/0.1".to_owned(),
+                    exports: vec![bridge_func(
+                        "bridge_word",
+                        vec![(ty_key, c_ty)],
+                        Some((ty_key, c_ty)),
+                        true,
+                        false,
+                    )],
+                    imports: Vec::new(),
+                    has_entry_main: false,
+                },
+                extra_link_libs: Vec::new(),
+                extra_link_args: Vec::new(),
+                diagnostics: DiagnosticBag::new(ctx.limits),
+            }
+        }),
+    }))
+    .expect("register bridge-triple");
+    let reg = Arc::new(reg);
+    let input = ProjectInput::from_manifest_file_with_registry(&manifest, &reg)
+        .expect("load wasm manifest");
+
+    // a. Session::new().check(&input) forwards wasm32-unknown-unknown.
+    seen_triples.lock().unwrap().clear();
+    let chk = Session::new().with_registry(reg.clone()).check(&input);
+    assert!(chk.ok, "check failed: {:#?}", chk.diagnostics);
+    assert_eq!(
+        *seen_triples.lock().unwrap(),
+        vec!["wasm32-unknown-unknown".to_owned()],
+        "check must forward workspace target_triple"
+    );
+
+    // b. Session::new().abi_header(&input) contains wasm32-unknown-unknown AND int32_t.
+    seen_triples.lock().unwrap().clear();
+    let hdr = Session::new()
+        .with_registry(reg.clone())
+        .abi_header(&input)
+        .expect("abi_header");
+    assert!(
+        hdr.contains("wasm32-unknown-unknown") && hdr.contains("int32_t"),
+        "expected wasm32-unknown-unknown and int32_t in abi_header:\n{hdr}"
+    );
+
+    // c. Session::new().abi_manifest(&input) contains "i32".
+    seen_triples.lock().unwrap().clear();
+    let abim = Session::new()
+        .with_registry(reg.clone())
+        .abi_manifest(&input)
+        .expect("abi_manifest");
+    assert!(
+        abim.contains("\"i32\""),
+        "expected \"i32\" in abi_manifest:\n{abim}"
+    );
+
+    // d. build_native_artifact forwards workspace target_triple when request.target_triple is None,
+    // and request.target_triple overrides it when Some.
+    seen_triples.lock().unwrap().clear();
+    let ll_wasm = proj.path("out_wasm.ll");
+    Session::new()
+        .with_registry(reg.clone())
+        .build_native_artifact(
+            &input,
+            &ll_wasm,
+            &NativeBuildRequest {
+                target_triple: None,
+                emit: EmitKind::LlvmIr,
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("build wasm32 llvm-ir");
+    assert_eq!(
+        *seen_triples.lock().unwrap(),
+        vec!["wasm32-unknown-unknown".to_owned()],
+        "build_native_artifact with None target_triple must forward workspace target_triple"
+    );
+
+    seen_triples.lock().unwrap().clear();
+    let ll_x86 = proj.path("out_x86.ll");
+    Session::new()
+        .with_registry(reg)
+        .build_native_artifact(
+            &input,
+            &ll_x86,
+            &NativeBuildRequest {
+                target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+                emit: EmitKind::LlvmIr,
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect("build x86_64 override llvm-ir");
+    assert_eq!(
+        *seen_triples.lock().unwrap(),
+        vec!["x86_64-unknown-linux-gnu".to_owned()],
+        "explicit request.target_triple must override workspace target_triple"
+    );
+}

@@ -156,7 +156,7 @@ impl Session {
             self.max_diagnostics,
             DiagnosticLimits::default().max_recovery_steps,
         );
-        let ssa_cfg = parallel::SsaBuildConfig::default();
+        let ssa_cfg = parallel::ssa_build_config_for_input(input, None);
         let outcome = analyze_workspace_bag(
             self.registry(),
             &input.manifest.language_profile,

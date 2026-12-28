@@ -8,7 +8,7 @@ use utiny_ir::v2::{VerifiedModuleIrV2, default_entry_policy, verify_ir_v2_with_p
 use crate::analyze::analyze_workspace_bag;
 use crate::cache::CacheAccess;
 use crate::outcomes::{AnalyzedProgram, CompileFailure, CompiledProgram};
-use crate::parallel::SsaBuildConfig;
+use crate::parallel::{SsaBuildConfig, ssa_build_config_for_input};
 use crate::session::Session;
 
 pub(crate) type CompiledUnitResult = (CompiledProgram, Vec<Diagnostic>, BTreeMap<String, String>);
@@ -18,7 +18,7 @@ pub(crate) fn compile_any_with_session(
     input: &ProjectInput,
     cache: &mut CacheAccess<'_>,
 ) -> Result<CompiledUnitResult, Box<CompileFailure>> {
-    let ssa_cfg = SsaBuildConfig::default();
+    let ssa_cfg = ssa_build_config_for_input(input, None);
     compile_any_with_session_extern(session, input, cache, session.native_extern, &ssa_cfg)
 }
 
@@ -153,7 +153,7 @@ pub(crate) fn analyze_any_with_session_full(
     require_entry: bool,
     cache: &mut CacheAccess<'_>,
 ) -> Result<AnalyzedSessionOutput, Box<CompileFailure>> {
-    let ssa_cfg = SsaBuildConfig::default();
+    let ssa_cfg = ssa_build_config_for_input(input, None);
     analyze_any_with_session_extern_full(
         session,
         input,

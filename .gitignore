@@ -11,3 +11,4 @@ __pycache__/
 /.workbuddy/
 /acceptance/**/target/
 /acceptance/**/build/
+/plugins/*/target/

@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "rustc_codegen_utiny"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+utiny-abi = { path = "../../crates/utiny-abi" }
+utiny-backend-llvm = { path = "../../crates/utiny-backend-llvm" }
+utiny-base = { path = "../../crates/utiny-base" }
+utiny-ir = { path = "../../crates/utiny-ir" }
+
+[package.metadata.rust-analyzer]
+rustc_private = true

@@ -1337,6 +1337,8 @@ pub fn lower_intrinsic<'a, 'tcx>(
         | "copysign"
         | "minnum"
         | "maxnum"
+        | "minimum_number_nsz"
+        | "maximum_number_nsz"
         | "sqrtf32"
         | "sqrtf64"
         | "sinf32"
@@ -1740,6 +1742,189 @@ fn int_layout_info<'tcx>(layout: rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>) -> (u16
     }
 }
 
+pub fn emit_umax<'a, 'tcx>(fx: &mut FnCtx<'a, 'tcx>, lhs: ValueId, rhs: ValueId) -> ValueId {
+    let u_ty = fx.usize_ty();
+    let gt = fx.emit(
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Ugt,
+            lhs,
+            rhs,
+        },
+    );
+    fx.emit(
+        u_ty,
+        Inst::Select {
+            cond: gt,
+            then_val: lhs,
+            else_val: rhs,
+        },
+    )
+}
+
+pub fn emit_umin<'a, 'tcx>(fx: &mut FnCtx<'a, 'tcx>, lhs: ValueId, rhs: ValueId) -> ValueId {
+    let u_ty = fx.usize_ty();
+    let lt = fx.emit(
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Ult,
+            lhs,
+            rhs,
+        },
+    );
+    fx.emit(
+        u_ty,
+        Inst::Select {
+            cond: lt,
+            then_val: lhs,
+            else_val: rhs,
+        },
+    )
+}
+
+pub fn emit_align_up<'a, 'tcx>(fx: &mut FnCtx<'a, 'tcx>, val: ValueId, align: ValueId) -> ValueId {
+    let u_ty = fx.usize_ty();
+    let one = fx.const_int(u_ty, 1);
+    let mask_lo = fx.emit(
+        u_ty,
+        Inst::BinOp {
+            op: BinOp::Sub,
+            lhs: align,
+            rhs: one,
+        },
+    );
+    let added = fx.emit(
+        u_ty,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: val,
+            rhs: mask_lo,
+        },
+    );
+    let all_ones = fx.const_int(u_ty, mask_int(fx.cx.ptr_bits, u128::MAX));
+    let mask = fx.emit(
+        u_ty,
+        Inst::BinOp {
+            op: BinOp::Xor,
+            lhs: mask_lo,
+            rhs: all_ones,
+        },
+    );
+    fx.emit(
+        u_ty,
+        Inst::BinOp {
+            op: BinOp::And,
+            lhs: added,
+            rhs: mask,
+        },
+    )
+}
+
+pub fn compute_unsized_size_and_align<'a, 'tcx>(
+    fx: &mut FnCtx<'a, 'tcx>,
+    ty: Ty<'tcx>,
+    meta: ValueId,
+) -> (ValueId, ValueId) {
+    let u_ty = fx.usize_ty();
+    let layout = fx.layout_of(ty);
+    if !layout.is_unsized() {
+        return (
+            fx.const_int(u_ty, layout.size.bytes() as u128),
+            fx.const_int(u_ty, layout.align.bytes() as u128),
+        );
+    }
+    match ty.kind() {
+        TyKind::Str => (meta, fx.const_int(u_ty, 1)),
+        TyKind::Slice(elem) => {
+            let elem_layout = fx.layout_of(elem);
+            let sz = fx.mul_usize(meta, elem_layout.size.bytes());
+            let al = fx.const_int(u_ty, elem_layout.align.bytes() as u128);
+            (sz, al)
+        }
+        TyKind::Dynamic(..) => {
+            let sz_off = fx.const_int(u_ty, fx.cx.ptr_bytes as u128);
+            let al_off = fx.const_int(u_ty, (2u64 * fx.cx.ptr_bytes) as u128);
+            let sz_p = fx.emit(
+                SsaTypeTable::PTR,
+                Inst::Gep {
+                    base: meta,
+                    base_ty: SsaTypeTable::I8,
+                    indices: vec![GepIndex::Elem(sz_off)],
+                },
+            );
+            let al_p = fx.emit(
+                SsaTypeTable::PTR,
+                Inst::Gep {
+                    base: meta,
+                    base_ty: SsaTypeTable::I8,
+                    indices: vec![GepIndex::Elem(al_off)],
+                },
+            );
+            let sz = fx.load_raw(sz_p, u_ty, fx.cx.ptr_bytes as u32, false, None);
+            let al = fx.load_raw(al_p, u_ty, fx.cx.ptr_bytes as u32, false, None);
+            (sz, al)
+        }
+        TyKind::Adt(def, args) if def.is_struct() => {
+            let count = layout.fields.count();
+            if count == 0 {
+                fx.cx.tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: unsized empty struct `{ty}` in size_of_val/align_of_val"
+                ));
+            }
+            let tail_idx = count - 1;
+            let field = &def.non_enum_variant().fields[rustc_abi::FieldIdx::from_usize(tail_idx)];
+            let tail_ty = fx.cx.tcx.normalize_erasing_regions(
+                TypingEnv::fully_monomorphized(),
+                field.ty(fx.cx.tcx, args),
+            );
+            combine_unsized_tail(fx, layout, tail_idx, tail_ty, def.repr().pack, meta)
+        }
+        TyKind::Tuple(elems) => {
+            let count = elems.len();
+            if count == 0 {
+                fx.cx.tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: unsized empty tuple `{ty}` in size_of_val/align_of_val"
+                ));
+            }
+            let tail_idx = count - 1;
+            combine_unsized_tail(fx, layout, tail_idx, elems[tail_idx], None, meta)
+        }
+        _ => fx.cx.tcx.dcx().fatal(format!(
+            "rustc_codegen_utiny: unsupported unsized size_of_val/align_of_val for `{ty}`"
+        )),
+    }
+}
+
+fn combine_unsized_tail<'a, 'tcx>(
+    fx: &mut FnCtx<'a, 'tcx>,
+    layout: rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>,
+    tail_idx: usize,
+    tail_ty: Ty<'tcx>,
+    pack: Option<rustc_abi::Align>,
+    meta: ValueId,
+) -> (ValueId, ValueId) {
+    let u_ty = fx.usize_ty();
+    let (tail_size, mut tail_align) = compute_unsized_size_and_align(fx, tail_ty, meta);
+    if let Some(p) = pack {
+        let pack_c = fx.const_int(u_ty, p.bytes() as u128);
+        tail_align = emit_umin(fx, tail_align, pack_c);
+    }
+    let prefix_size = fx.const_int(u_ty, layout.fields.offset(tail_idx).bytes() as u128);
+    let prefix_align = fx.const_int(u_ty, layout.align.bytes() as u128);
+    let total_align = emit_umax(fx, prefix_align, tail_align);
+    let tail_off = emit_align_up(fx, prefix_size, tail_align);
+    let raw_end = fx.emit(
+        u_ty,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: tail_off,
+            rhs: tail_size,
+        },
+    );
+    let total_size = emit_align_up(fx, raw_end, total_align);
+    (total_size, total_align)
+}
+
 fn compute_size_or_align_of_val<'a, 'tcx>(
     fx: &mut FnCtx<'a, 'tcx>,
     ty: Ty<'tcx>,
@@ -1756,40 +1941,8 @@ fn compute_size_or_align_of_val<'a, 'tcx>(
         return fx.const_int(fx.usize_ty(), v as u128);
     }
     let (_, meta) = fx.load_fat_ptr(ptr_place);
-    match ty.kind() {
-        rustc_middle::ty::TyKind::Str => {
-            if want_size {
-                meta
-            } else {
-                fx.const_int(fx.usize_ty(), 1)
-            }
-        }
-        rustc_middle::ty::TyKind::Slice(elem) => {
-            let elem_layout = fx.layout_of(elem);
-            if want_size {
-                fx.mul_usize(meta, elem_layout.size.bytes())
-            } else {
-                fx.const_int(fx.usize_ty(), elem_layout.align.bytes() as u128)
-            }
-        }
-        rustc_middle::ty::TyKind::Dynamic(..) => {
-            let slot_idx = if want_size { 1u64 } else { 2u64 };
-            let off = fx.const_int(fx.usize_ty(), (slot_idx * fx.cx.ptr_bytes) as u128);
-            let slot_p = fx.emit(
-                SsaTypeTable::PTR,
-                Inst::Gep {
-                    base: meta,
-                    base_ty: SsaTypeTable::I8,
-                    indices: vec![GepIndex::Elem(off)],
-                },
-            );
-            let u_ty = fx.usize_ty();
-            fx.load_raw(slot_p, u_ty, fx.cx.ptr_bytes as u32, false, None)
-        }
-        _ => fx.cx.tcx.dcx().fatal(format!(
-            "rustc_codegen_utiny: unsupported unsized size_of_val/align_of_val for `{ty}`"
-        )),
-    }
+    let (sz, al) = compute_unsized_size_and_align(fx, ty, meta);
+    if want_size { sz } else { al }
 }
 
 fn lower_bit_intrinsic<'a, 'tcx>(
@@ -2058,10 +2211,10 @@ fn lower_float_intrinsic<'a, 'tcx>(
             let libm_name = match (base, is_f32) {
                 ("round_ties_even" | "round_ties_even_", true) => "rintf".to_owned(),
                 ("round_ties_even" | "round_ties_even_", false) => "rint".to_owned(),
-                ("minnum", true) => "fminf".to_owned(),
-                ("minnum", false) => "fmin".to_owned(),
-                ("maxnum", true) => "fmaxf".to_owned(),
-                ("maxnum", false) => "fmax".to_owned(),
+                ("minnum" | "minimum_number_nsz", true) => "fminf".to_owned(),
+                ("minnum" | "minimum_number_nsz", false) => "fmin".to_owned(),
+                ("maxnum" | "maximum_number_nsz", true) => "fmaxf".to_owned(),
+                ("maxnum" | "maximum_number_nsz", false) => "fmax".to_owned(),
                 ("fabs", true) => "fabsf".to_owned(),
                 ("fabs", false) => "fabs".to_owned(),
                 ("powf" | "pow", true) => "powf".to_owned(),

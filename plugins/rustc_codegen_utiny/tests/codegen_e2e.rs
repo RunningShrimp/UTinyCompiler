@@ -1365,3 +1365,650 @@ fn main() {
         String::from_utf8_lossy(&utiny_run.stdout)
     );
 }
+
+#[test]
+fn test_cg_w4c_01_reborrow_dst_adt_size_align_and_float_intrinsics() {
+    let tmp = TempDir::new("w4c-01-reborrow-dst-float");
+    let src = tmp.write(
+        "w4c_01.rs",
+        r#"#![feature(ptr_metadata)]
+use std::hint::black_box;
+use std::mem::{align_of_val, size_of_val};
+use std::pin::Pin;
+
+struct Packet<T: ?Sized = [u8]> {
+    header: u32,
+    payload: T,
+}
+
+#[repr(C)]
+struct CPacket<T: ?Sized = [u8]> {
+    header: u32,
+    payload: T,
+}
+
+#[repr(C)]
+struct CByteU32<T: ?Sized = [u32]> {
+    tag: u8,
+    elems: T,
+}
+
+struct RustByteU32<T: ?Sized = [u32]> {
+    tag: u8,
+    elems: T,
+}
+
+struct RustReorder<T: ?Sized = [u8]> {
+    a: u8,
+    b: u64,
+    c: u16,
+    tail: T,
+}
+
+#[repr(packed)]
+struct PackedDst {
+    tag: u8,
+    payload: [u8],
+}
+
+#[repr(packed(2))]
+struct Packed2Dst {
+    tag: u8,
+    elems: [u32],
+}
+
+#[repr(C, packed(2))]
+struct CPacked2Dst {
+    tag: u8,
+    elems: [u32],
+}
+
+trait Metric {
+    fn score(&self) -> i64;
+}
+
+struct Align8(u64);
+impl Metric for Align8 {
+    fn score(&self) -> i64 {
+        self.0 as i64
+    }
+}
+
+#[repr(align(16))]
+struct Align16 {
+    lo: u64,
+    hi: u64,
+    extra: u8,
+}
+impl Metric for Align16 {
+    fn score(&self) -> i64 {
+        (self.lo + self.hi + self.extra as u64) as i64
+    }
+}
+
+struct DynWrap<T: ?Sized> {
+    tag: u8,
+    inner: T,
+}
+
+#[repr(C)]
+struct CDynWrap<T: ?Sized> {
+    tag: u8,
+    inner: T,
+}
+
+struct NestedWrap<T: ?Sized> {
+    flag: u8,
+    inner: DynWrap<T>,
+}
+
+#[inline(never)]
+fn reborrow_thin(r: &mut i32) -> i32 {
+    let sub: &mut i32 = &mut *r;
+    *sub += 10;
+    let ro: &i32 = &*sub;
+    let v = *ro;
+    let mut pinned = Pin::new(r);
+    let mut p2 = pinned.as_mut();
+    *p2 += v;
+    *p2
+}
+
+#[inline(never)]
+fn reborrow_fat(s: &mut [u8]) -> usize {
+    let sub: &mut [u8] = &mut *s;
+    sub[0] = sub[0].wrapping_add(1);
+    let ro: &[u8] = &*sub;
+    ro.len() + ro[0] as usize
+}
+
+#[inline(never)]
+fn reborrow_dyn(d: &mut dyn Metric) -> i64 {
+    let d2: &mut dyn Metric = &mut *d;
+    let d3: &dyn Metric = &*d2;
+    d3.score()
+}
+
+#[inline(never)]
+fn inspect_dst_packet(p: &Packet) {
+    println!("pkt: sz={} al={} hdr={} len={}", size_of_val(p), align_of_val(p), p.header, p.payload.len());
+}
+
+#[inline(never)]
+fn inspect_dst_cpacket(p: &CPacket) {
+    println!("cpkt: sz={} al={} hdr={} len={}", size_of_val(p), align_of_val(p), p.header, p.payload.len());
+}
+
+#[inline(never)]
+fn inspect_dst_c_bu32(p: &CByteU32) {
+    println!("cbu32: sz={} al={} tag={} len={}", size_of_val(p), align_of_val(p), p.tag, p.elems.len());
+}
+
+#[inline(never)]
+fn inspect_dst_r_bu32(p: &RustByteU32) {
+    println!("rbu32: sz={} al={} tag={} len={}", size_of_val(p), align_of_val(p), p.tag, p.elems.len());
+}
+
+#[inline(never)]
+fn inspect_dst_reorder(p: &RustReorder) {
+    println!(
+        "reord: sz={} al={} a={} b={} c={} len={}",
+        size_of_val(p),
+        align_of_val(p),
+        p.a,
+        p.b,
+        p.c,
+        p.tail.len()
+    );
+}
+
+#[inline(never)]
+fn inspect_dst_packed(p: &PackedDst) {
+    println!("pkd: sz={} al={} tag={} len={}", size_of_val(p), align_of_val(p), p.tag, p.payload.len());
+}
+
+#[inline(never)]
+fn inspect_dst_packed2(p: &Packed2Dst) {
+    let len = (&raw const p.elems).len();
+    println!("pkd2: sz={} al={} tag={} len={}", size_of_val(p), align_of_val(p), p.tag, len);
+}
+
+#[inline(never)]
+fn inspect_dst_cpacked2(p: &CPacked2Dst) {
+    let len = (&raw const p.elems).len();
+    println!("cpkd2: sz={} al={} tag={} len={}", size_of_val(p), align_of_val(p), p.tag, len);
+}
+
+#[inline(never)]
+fn inspect_dst_tuple(t: &(u16, Packet)) {
+    println!(
+        "tup: sz={} al={} t0={} hdr={} len={}",
+        size_of_val(t),
+        align_of_val(t),
+        t.0,
+        t.1.header,
+        t.1.payload.len()
+    );
+}
+
+#[inline(never)]
+fn inspect_dyn_wrap(label: &str, w: &DynWrap<dyn Metric>) {
+    println!(
+        "dw_{label}: sz={} al={} tag={} score={}",
+        size_of_val(w),
+        align_of_val(w),
+        w.tag,
+        w.inner.score()
+    );
+}
+
+#[inline(never)]
+fn inspect_cdyn_wrap(label: &str, w: &CDynWrap<dyn Metric>) {
+    println!(
+        "cdw_{label}: sz={} al={} tag={} score={}",
+        size_of_val(w),
+        align_of_val(w),
+        w.tag,
+        w.inner.score()
+    );
+}
+
+#[inline(never)]
+fn inspect_nested_wrap(label: &str, w: &NestedWrap<dyn Metric>) {
+    println!(
+        "nw_{label}: sz={} al={} flag={} tag={} score={}",
+        size_of_val(w),
+        align_of_val(w),
+        w.flag,
+        w.inner.tag,
+        w.inner.inner.score()
+    );
+}
+
+#[inline(never)]
+fn inspect_dst_tuple_dyn(label: &str, t: &(u16, DynWrap<dyn Metric>)) {
+    println!(
+        "tdw_{label}: sz={} al={} t0={} tag={} score={}",
+        size_of_val(t),
+        align_of_val(t),
+        t.0,
+        t.1.tag,
+        t.1.inner.score()
+    );
+}
+
+fn check_f32_math(x: f32, y: f32, z: f32) {
+    let x = black_box(x);
+    let y = black_box(y);
+    let z = black_box(z);
+    println!(
+        "f32: sqrt={:08x} fl={:08x} ce={:08x} tr={:08x} rd={:08x} abs={:08x} cs={:08x} fma={:08x} min={:08x} max={:08x} powi={:08x}",
+        x.abs().sqrt().to_bits(),
+        x.floor().to_bits(),
+        x.ceil().to_bits(),
+        x.trunc().to_bits(),
+        x.round().to_bits(),
+        x.abs().to_bits(),
+        x.copysign(y).to_bits(),
+        x.mul_add(y, z).to_bits(),
+        x.min(y).to_bits(),
+        x.max(y).to_bits(),
+        x.powi(-3).to_bits(),
+    );
+}
+
+fn check_f64_math(x: f64, y: f64, z: f64) {
+    let x = black_box(x);
+    let y = black_box(y);
+    let z = black_box(z);
+    println!(
+        "f64: sqrt={:016x} fl={:016x} ce={:016x} tr={:016x} rd={:016x} abs={:016x} cs={:016x} fma={:016x} min={:016x} max={:016x} powi={:016x}",
+        x.abs().sqrt().to_bits(),
+        x.floor().to_bits(),
+        x.ceil().to_bits(),
+        x.trunc().to_bits(),
+        x.round().to_bits(),
+        x.abs().to_bits(),
+        x.copysign(y).to_bits(),
+        x.mul_add(y, z).to_bits(),
+        x.min(y).to_bits(),
+        x.max(y).to_bits(),
+        x.powi(5).to_bits(),
+    );
+}
+
+fn main() {
+    let mut num = black_box(7i32);
+    let mut buf = black_box([10u8, 20, 30]);
+    let mut a8 = black_box(Align8(99));
+    println!(
+        "reborrow: thin={} fat={} dyn={}",
+        reborrow_thin(&mut num),
+        reborrow_fat(&mut buf),
+        reborrow_dyn(&mut a8)
+    );
+
+    let p3: Packet<[u8; 3]> = black_box(Packet { header: 42, payload: [1, 2, 3] });
+    inspect_dst_packet(&p3);
+    let p0: Packet<[u8; 0]> = black_box(Packet { header: 7, payload: [] });
+    inspect_dst_packet(&p0);
+
+    let cp3: CPacket<[u8; 3]> = black_box(CPacket { header: 11, payload: [4, 5, 6] });
+    inspect_dst_cpacket(&cp3);
+
+    let cbu: CByteU32<[u32; 2]> = black_box(CByteU32 { tag: 5, elems: [10, 20] });
+    inspect_dst_c_bu32(&cbu);
+    let rbu: RustByteU32<[u32; 3]> = black_box(RustByteU32 { tag: 6, elems: [1, 2, 3] });
+    inspect_dst_r_bu32(&rbu);
+
+    let rr: RustReorder<[u8; 5]> = black_box(RustReorder {
+        a: 1,
+        b: 200,
+        c: 30,
+        tail: [1, 2, 3, 4, 5],
+    });
+    inspect_dst_reorder(&rr);
+
+    let pkd_buf = black_box([9u8, 7, 8, 9]);
+    let pkd: &PackedDst = unsafe { &*core::ptr::from_raw_parts(pkd_buf.as_ptr(), 3usize) };
+    inspect_dst_packed(pkd);
+    let pkd2_buf = black_box([3u8; 16]);
+    let pkd2: &Packed2Dst = unsafe { &*core::ptr::from_raw_parts(pkd2_buf.as_ptr(), 2usize) };
+    inspect_dst_packed2(pkd2);
+    let cpkd2_buf = black_box([4u8; 16]);
+    let cpkd2: &CPacked2Dst = unsafe { &*core::ptr::from_raw_parts(cpkd2_buf.as_ptr(), 3usize) };
+    inspect_dst_cpacked2(cpkd2);
+
+    #[repr(align(16))]
+    struct AlignedBuf([u8; 64]);
+    let tup_buf = black_box(AlignedBuf([0u8; 64]));
+    let tup: &(u16, Packet) = unsafe { &*core::ptr::from_raw_parts(tup_buf.0.as_ptr(), 2usize) };
+    inspect_dst_tuple(tup);
+
+    let dw8: DynWrap<Align8> = black_box(DynWrap { tag: 1, inner: Align8(77) });
+    let dw16: DynWrap<Align16> = black_box(DynWrap {
+        tag: 2,
+        inner: Align16 { lo: 10, hi: 20, extra: 3 },
+    });
+    inspect_dyn_wrap("a8", &dw8);
+    inspect_dyn_wrap("a16", &dw16);
+
+    let cdw16: CDynWrap<Align16> = black_box(CDynWrap {
+        tag: 4,
+        inner: Align16 { lo: 5, hi: 6, extra: 7 },
+    });
+    inspect_cdyn_wrap("a16", &cdw16);
+
+    let nw16: NestedWrap<Align16> = black_box(NestedWrap {
+        flag: 8,
+        inner: DynWrap {
+            tag: 9,
+            inner: Align16 { lo: 1, hi: 2, extra: 3 },
+        },
+    });
+    inspect_nested_wrap("a16", &nw16);
+
+    let dw16_ref: &DynWrap<dyn Metric> = &dw16;
+    let dw16_meta = core::ptr::metadata(dw16_ref);
+    let tdw_buf = black_box(AlignedBuf([0u8; 64]));
+    let tdw16: &(u16, DynWrap<dyn Metric>) =
+        unsafe { &*core::ptr::from_raw_parts(tdw_buf.0.as_ptr(), dw16_meta) };
+    inspect_dst_tuple_dyn("a16", tdw16);
+
+    check_f32_math(-3.5, 2.25, -0.75);
+    check_f32_math(2.5, -0.0, 1.0);
+    check_f32_math(1.5, f32::NAN, 0.25);
+    check_f64_math(-3.75, 2.5, 1.125);
+    check_f64_math(0.0, -5.0, -0.0);
+    check_f64_math(f64::NAN, 4.0, 2.0);
+}
+"#,
+    );
+
+    let stock_bin = tmp.path("w4c_01_stock");
+    let utiny_bin = tmp.path("w4c_01_utiny");
+
+    let stock_build = run_rustc_stock(&src, &stock_bin, &[]);
+    assert!(
+        stock_build.status.success(),
+        "stock build failed:\n{}",
+        String::from_utf8_lossy(&stock_build.stderr)
+    );
+    let utiny_build = run_rustc_utiny(&src, &utiny_bin, &[], None);
+    assert!(
+        utiny_build.status.success(),
+        "utiny build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&utiny_build.stdout),
+        String::from_utf8_lossy(&utiny_build.stderr)
+    );
+
+    let stock_run = Command::new(&stock_bin).output().expect("run stock");
+    let utiny_run = Command::new(&utiny_bin).output().expect("run utiny");
+    assert_eq!(stock_run.status.code(), Some(0));
+    assert_eq!(utiny_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.stdout,
+        stock_run.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&stock_run.stdout),
+        String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}
+
+#[test]
+fn test_cg_w4c_02_multi_crate_cargo_workspace_differential() {
+    let tmp = TempDir::new("w4c-02-workspace");
+    tmp.write(
+        "Cargo.toml",
+        r#"[workspace]
+resolver = "2"
+members = ["lib_core", "lib_codec", "bin_app"]
+"#,
+    );
+    tmp.write(
+        "lib_core/Cargo.toml",
+        r#"[package]
+name = "lib_core"
+version = "0.1.0"
+edition = "2024"
+"#,
+    );
+    tmp.write(
+        "lib_core/src/lib.rs",
+        r#"use std::mem::{align_of_val, size_of_val};
+
+pub struct Frame<T: ?Sized = [u8]> {
+    pub seq: u32,
+    pub body: T,
+}
+
+pub trait Summary {
+    fn tag(&self) -> &'static str;
+    fn checksum(&self) -> i64;
+}
+
+pub struct DynFrame<T: ?Sized> {
+    pub kind: u8,
+    pub payload: T,
+}
+
+pub fn describe_frame(f: &Frame) -> String {
+    format!(
+        "frame(sz={},al={},seq={},len={})",
+        size_of_val(f),
+        align_of_val(f),
+        f.seq,
+        f.body.len()
+    )
+}
+
+pub fn describe_dyn_frame(df: &DynFrame<dyn Summary>) -> String {
+    format!(
+        "dframe(sz={},al={},kind={},tag={},sum={})",
+        size_of_val(df),
+        align_of_val(df),
+        df.kind,
+        df.payload.tag(),
+        df.payload.checksum()
+    )
+}
+
+pub fn fold_metric<T: Summary + ?Sized, F: Fn(i64) -> i64>(item: &T, f: F) -> i64 {
+    f(item.checksum())
+}
+
+pub fn math_digest(a: f64, b: f64, c: f64) -> u64 {
+    let r = a.mul_add(b, c).abs().sqrt().floor() + b.copysign(a).trunc().max(c.min(a));
+    let p = r.round() + a.ceil() + b.powi(2);
+    p.to_bits()
+}
+"#,
+    );
+    tmp.write(
+        "lib_codec/Cargo.toml",
+        r#"[package]
+name = "lib_codec"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lib_core = { path = "../lib_core" }
+"#,
+    );
+    tmp.write(
+        "lib_codec/src/lib.rs",
+        r#"use std::collections::BTreeMap;
+use lib_core::{DynFrame, Frame, Summary, describe_dyn_frame, describe_frame, fold_metric, math_digest};
+
+#[repr(align(16))]
+pub struct BlockRecord {
+    pub id: u64,
+    pub weight: u64,
+    pub flags: u8,
+}
+
+impl Summary for BlockRecord {
+    fn tag(&self) -> &'static str {
+        "blk"
+    }
+
+    fn checksum(&self) -> i64 {
+        (self.id * 31 + self.weight * 7 + self.flags as u64) as i64
+    }
+}
+
+pub fn encode_batch(items: &[(String, BlockRecord)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut table: BTreeMap<String, i64> = BTreeMap::new();
+    for (k, rec) in items {
+        let score = fold_metric(rec, |v| v + 3);
+        table.insert(k.clone(), score);
+    }
+    for (k, v) in &table {
+        out.push(format!("{k}:{v}"));
+    }
+    let f: Frame<[u8; 5]> = Frame {
+        seq: 101,
+        body: [1, 2, 3, 4, 5],
+    };
+    out.push(describe_frame(&f));
+    let df: DynFrame<BlockRecord> = DynFrame {
+        kind: 9,
+        payload: BlockRecord {
+            id: 7,
+            weight: 11,
+            flags: 3,
+        },
+    };
+    out.push(describe_dyn_frame(&df));
+    let digest = math_digest(-2.25, 3.5, 9.75);
+    out.push(format!("digest={digest:016x}"));
+    out
+}
+
+pub fn call_dyn_generic(s: &dyn Summary) -> i64 {
+    fold_metric(s, |x| x * 2)
+}
+"#,
+    );
+    tmp.write(
+        "bin_app/Cargo.toml",
+        r#"[package]
+name = "bin_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lib_core = { path = "../lib_core" }
+lib_codec = { path = "../lib_codec" }
+"#,
+    );
+    tmp.write(
+        "bin_app/src/main.rs",
+        r#"use std::hint::black_box;
+use lib_codec::{BlockRecord, call_dyn_generic, encode_batch};
+use lib_core::Summary;
+
+fn main() {
+    let items = vec![
+        (
+            String::from("gamma"),
+            BlockRecord { id: 3, weight: 4, flags: 1 },
+        ),
+        (
+            String::from("alpha"),
+            BlockRecord { id: 1, weight: 9, flags: 2 },
+        ),
+        (
+            String::from("beta"),
+            BlockRecord { id: 5, weight: 2, flags: 0 },
+        ),
+    ];
+    for line in encode_batch(black_box(&items)) {
+        println!("{line}");
+    }
+    let s: &dyn Summary = &items[0].1;
+    println!("dyn_generic={}", call_dyn_generic(black_box(s)));
+}
+"#,
+    );
+
+    let ws_root = &tmp.0;
+    let stock_target = tmp.path("target_stock");
+    let utiny_target = tmp.path("target_utiny");
+    let ir_dir = tmp.path("utiny_ir");
+    fs::create_dir_all(&ir_dir).expect("create ir dir");
+    let so = plugin_so_path();
+
+    let stock_build = Command::new("cargo")
+        .current_dir(ws_root)
+        .args(["+nightly-2026-12-28", "build", "--target-dir"])
+        .arg(&stock_target)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_INCREMENTAL", "0")
+        .env(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "-Cpanic=abort",
+        )
+        .output()
+        .expect("spawn stock cargo build");
+    assert!(
+        stock_build.status.success(),
+        "stock cargo build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_build.stdout),
+        String::from_utf8_lossy(&stock_build.stderr)
+    );
+
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+    let utiny_build = Command::new("cargo")
+        .current_dir(ws_root)
+        .args(["+nightly-2026-12-28", "build", "--target-dir"])
+        .arg(&utiny_target)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_INCREMENTAL", "0")
+        .env(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            utiny_rustflags,
+        )
+        .env("UTINY_CG_DUMP_IR_DIR", &ir_dir)
+        .output()
+        .expect("spawn utiny cargo build");
+    assert!(
+        utiny_build.status.success(),
+        "utiny cargo build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&utiny_build.stdout),
+        String::from_utf8_lossy(&utiny_build.stderr)
+    );
+    let dumped_ll: Vec<String> = fs::read_dir(&ir_dir)
+        .expect("read ir dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".ll"))
+        .collect();
+    for krate in ["lib_core", "lib_codec", "bin_app"] {
+        assert!(
+            dumped_ll.iter().any(|n| n.contains(krate)),
+            "expected rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+        );
+    }
+
+    let stock_bin = stock_target.join("debug/bin_app");
+    let utiny_bin = utiny_target.join("debug/bin_app");
+    let stock_run = Command::new(&stock_bin)
+        .output()
+        .expect("run stock bin_app");
+    let utiny_run = Command::new(&utiny_bin)
+        .output()
+        .expect("run utiny bin_app");
+    assert_eq!(stock_run.status.code(), Some(0));
+    assert_eq!(utiny_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.stdout,
+        stock_run.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&stock_run.stdout),
+        String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}

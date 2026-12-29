@@ -1067,7 +1067,35 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 PlaceElem::Field(field_idx, field_ty) => {
                     let off = cur.layout.fields.offset(field_idx.as_usize()).bytes();
                     let f_layout = self.layout_of(field_ty);
-                    let ptr = self.gep_bytes(cur.ptr, off);
+                    let ptr = if off > 0
+                        && cur.layout.is_unsized()
+                        && f_layout.is_unsized()
+                        && let Some(meta) = cur.meta
+                    {
+                        let (_, mut tail_align) = crate::intrinsics::compute_unsized_size_and_align(
+                            self,
+                            f_layout.ty,
+                            meta,
+                        );
+                        if let TyKind::Adt(def, _) = cur.layout.ty.kind()
+                            && let Some(pack) = def.repr().pack
+                        {
+                            let pack_c = self.const_int(self.usize_ty(), pack.bytes() as u128);
+                            tail_align = crate::intrinsics::emit_umin(self, tail_align, pack_c);
+                        }
+                        let off_c = self.const_int(self.usize_ty(), off as u128);
+                        let dyn_off = crate::intrinsics::emit_align_up(self, off_c, tail_align);
+                        self.emit(
+                            SsaTypeTable::PTR,
+                            Inst::Gep {
+                                base: cur.ptr,
+                                base_ty: SsaTypeTable::I8,
+                                indices: vec![GepIndex::Elem(dyn_off)],
+                            },
+                        )
+                    } else {
+                        self.gep_bytes(cur.ptr, off)
+                    };
                     let meta = if f_layout.is_unsized() {
                         cur.meta
                     } else {
@@ -1672,7 +1700,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
 
                 self.cur_bb = done_bb;
             }
-            Rvalue::Ref(_, _, place) | Rvalue::RawPtr(_, place) => {
+            Rvalue::Ref(_, _, place) | Rvalue::RawPtr(_, place) | Rvalue::Reborrow(_, _, place) => {
                 let target = self.lower_place(place);
                 if target.layout.is_unsized() {
                     let meta = target.meta.unwrap_or_else(|| {
@@ -1778,12 +1806,6 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             Rvalue::WrapUnsafeBinder(op, _ty) => {
                 let src = self.eval_operand_to_place(op);
                 self.copy_place(dest, src);
-            }
-            Rvalue::Reborrow(_, _, _) => {
-                self.cx.tcx.dcx().fatal(format!(
-                    "rustc_codegen_utiny: unsupported Rvalue::Reborrow in `{}`",
-                    self.instance
-                ));
             }
         }
     }

@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE5 · UTinyCompiler Wave 5 主计划规格（`5A → 5D → 5E → 5B → 5C`）
 
-- **状态**：已批准（2026-12-29，工作分支：`feat/v2-wave5`）
+- **状态**：已批准；Wave 5 五轨（`5A / 5D / 5E / 5B / 5C` + P2 收尾）均已完成（已 fast-forward 合入 `main` @ `492254c`），2026-12-29
 - **基线提交**：`main` @ `8e741d99e7effa981055ba637736b98d4aa9c13e`（短 SHA：`8e741d9`）
 - **上游规格**：[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)
 - **执行原则**：宪法 **C11「每一行代码都是负担」**（subtraction-first）、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准的第三方依赖变更（R5）。
@@ -138,9 +138,9 @@ Wave 4（`4A / 4D / 4B / 4C`）已合入 `main @ 8e741d9`，现行实测基线�
 
 > **R6 口径说明**：`Linux v6.6.70` 24-TU（`w=1`/`w=4`）达成 `2.12x`/`2.17x`（达标 `>= 2x–5x`），但逐 TU 绝对吞吐仍为 `0.46–1.77 TU/s`（剩余大头为单 TU 独立进程重跑 `preproc/expand` `~1.14s`、`parse_tu + convert` `~0.79s` 与 `drop` `~0.45s`，区别于 `musl` 单 manifest 共享缓存的 `75.67–161.18 TU/s`）；`musl` 逐 TU 因探测缓存省去 `500` 次 `clang` 子进程探测获 `1.55x–1.60x` 加速，全仓 `v2-native-corpus.sh cjson lz4 xxhash expat` 为 `4/4 PASS`。`simplify_cfg.rs` 在 `kernel/sysctl.c` `-O2` 仅耗 `12.81 ms`（`< 0.3%`），本次未列入 Top-3 修改。
 
-## 8. Track 5C 实测结果与 Wave 5 全轨收口记录（2026-12-29，分支 `feat/v2-wave5`）
+## 8. Track 5C 实测结果与 Wave 5 全轨收口记录（2026-12-29，已合入 `main @ 492254c`）
 
-五轨（`5A → 5D → 5E → 5B → 5C`）全部在 `feat/v2-wave5`（基线 `main @ 8e741d9`）完成并通过门禁，**待用户审阅合并 `main`**。
+五轨（`5A → 5D → 5E → 5B → 5C`）及 P2 收尾（`492254c`）全部完成并通过门禁，已从 `feat/v2-wave5`（基线 `main @ 8e741d9`）fast-forward 合入 `main @ 492254c`。
 
 - **5C.1 交叉工具链安装（零 `Cargo.lock` 变更）**：`qemu-user-static 1:8.2.2+ds-0ubuntu1.20`、`gcc-aarch64-linux-gnu 4:13.2.0-7ubuntu1`、`libc6-arm64-cross 2.39-0ubuntu8cross1`。
 - **5C.2 两处真实 `aarch64` 缺陷修复（先红后绿，`TEST-V2-W5-AARCH64-01`）**：
@@ -148,8 +148,8 @@ Wave 4（`4A / 4D / 4B / 4C`）已合入 `main @ 8e741d9`，现行实测基线�
   2. **AAPCS64 Linux `va_arg` 降级**（`crates/utiny-backend-llvm/src/emit.rs`，`3,947 <= 4,000` LOC）：原通用 `va_arg ptr %ap, T` 在 `ext_calls_utiny` 读错参数（RED：`/tmp/utiny-w5c-red-bug2.log`，`va_gp=1407976346773488` vs `1300`、`va_fp=65.00` vs `539.00`、`va_mix=8390221.05` vs `157.25`）；修复后新增仅面向 `CcId::Aapcs64 && target.is_linux()` 的私有 IR 辅助函数 `@__utiny_va_arg_aapcs64_{gp,fp,hfa}`（`aarch64-apple-darwin` 保持原路径），对齐 `clang-18` 的 32 字节 `struct __va_list`（`__int128` 16B 对齐、`HFA N=1..4` 连续 VR 槽与部分溢出回退、非 HFA Direct 聚合体按未调整自然对齐走 GP/栈、Indirect 大聚合体经 GP 指针解引用）。
   - **QEMU 双向差分**：`tests/v2_w5_track5c_aarch64.rs` 覆盖 `Vec2`/`Pair`/`FUnion`/`D2`/`Big` `sret`/`vla2d`/`vla_loop`/`va_gp`（>8 + `va_copy` + helper）/`va_fp`（>8）/`va_mix`/`va_edge`（`__int128` 寄存器与栈对齐、`Pack1`/`S12`/`G16`/`PackAttr`、GP/VR 部分溢出边界）/`pack1`/`packa`/`bits`，`-O0` 与 `-O2` 下 `utiny+gcc` 与 `utiny+clang-18` 在 `qemu-aarch64-static -L /usr/aarch64-linux-gnu` 上与纯 `aarch64-linux-gnu-gcc -O2` 字节完全一致（`BYTE_IDENTICAL`，`aarch64` 运行期 `UNKNOWN` 已消除）。
   - **诚实限制**：直接 `utiny build --emit exe --linker aarch64-linux-gnu-gcc --sysroot /usr/aarch64-linux-gnu` 因 `ld --sysroot=/usr/aarch64-linux-gnu` 对 Debian 链接脚本内绝对路径 `/usr/aarch64-linux-gnu/lib/libm.so.6` 双重加前缀而报 `E-NATIVE-LINKER-FAILED`；交叉 `.o` + 外部 `aarch64-linux-gnu-gcc` 链接路径全通。
-- **5C.3 `rustc_codegen_utiny` 外部 Cargo crate 与真 CLI C11+Rust LLVM-18 Cross-LTO**（`/tmp/utiny-w5c-plugin.log`：**`17 passed; 0 failed; 0 ignored`**）：
+- **5C.3 `rustc_codegen_utiny` 外部 Cargo crate 与真 CLI C11+Rust LLVM-18 Cross-LTO**（`/tmp/utiny-w5-p2-plugin.log`：**`17 passed; 0 failed; 0 ignored`**）：
   - `TEST-V2-W5-RUSTCG-01`：仓外路径依赖 `/tmp/utiny-corpus/rust/anyhow`（`1.0.105`）与 `serde/serde_core`（`1.0.230`），练习 `anyhow!`/`bail!`/`.with_context`/`.chain`/`.downcast_ref`/`Display`/`Debug` 与 `serde_core::Serialize`/`Serializer`（`BTreeMap`/`Record`/`Option`/`bool`/`&[i32]`/`f64`）；`UTINY_CG_DUMP_IR_DIR` 确认输出 `anyhow`/`serde_core`/`w5c_ext_app` `.ll`；与 stock `rustc +nightly-2026-12-28 -Cpanic=abort` **`BYTE_IDENTICAL`**（`0` 插件源码与 `Cargo.toml` 改动）。
   - `TEST-V2-W5-RUSTCG-02`：使用真实 `utiny` CLI `--emit llvm-ir -O2` 生成的 C11 `.ll` 与 `rustc_codegen_utiny` Rust `.ll` 双向互调（`main -> rust_compute -> c_offset`），经 `llvm-link-18` + `opt-18 -passes='default<O2>'` 后 `@main` 内已内联消除 `@rust_compute` 与 `@c_offset` 调用并常量折叠为 `43`，生成可执行文件运行输出 `cross_lto=43\n`（`rc=0`）。
-- **Wave 5 全仓终态指标（2026-12-29）**：`132` suites / `999` passed / `0` failed / `0` ignored；`llvm-cov` **`85.81%`** LH/LF（`59,177/68,961`）、**`86.53%`** DA（`58,819/67,979`，`/tmp/utiny-w5c-lcov.info`；诚实说明 `DA >= 86%`，`LH/LF` 距 `AC-W5-06` 目标 `86%` 差 `0.19` 个百分点，远高于 `80%` 门禁）；`SRC_FILES=120 <= 150`；`crates/*/src = 93,658 LOC`；最大单文件 `emit.rs = 3,947 <= 4,000`；`use super::*; = 0`；`*_fn.rs = 0`；`Cargo.toml`/`Cargo.lock`/`inst.rs`（`33/35`）/`plugins/rustc_codegen_utiny/Cargo.toml` 相对 `main` 零修改。
+- **Wave 5 全仓终态指标（2026-12-29，已合入 `main @ 492254c`）**：`132` suites / `1,006` passed / `0` failed / `0` ignored（`/tmp/utiny-w5-p2-tests.log`）；`rustc_codegen_utiny` **`17/17`** PASS（`/tmp/utiny-w5-p2-plugin.log`）；`llvm-cov` **`86.18%`** LH/LF（`59,604/69,161`，已满足 `AC-W5-06 >= 86%` 并在 `80%` 门禁之上）、**`86.89%`** DA（`59,236/68,176`，`/tmp/utiny-w5-p2-lcov.info`）；`SRC_FILES=120 <= 150`；`crates/*/src = 93,968 LOC`；最大单文件 `emit.rs = 3,947 <= 4,000`；`use super::*; = 0`；`*_fn.rs = 0`；`Cargo.toml`/`Cargo.lock`/`inst.rs`（`33/35`）/`plugins/rustc_codegen_utiny/Cargo.toml` 相对 `8e741d9` 零修改。
 

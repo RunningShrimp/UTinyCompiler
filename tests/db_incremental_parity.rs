@@ -811,3 +811,225 @@ fn test_v2_w4_db_bridge_02_parallel_jobs_parity() {
         assert!(status.success(), "{label}: mixed exe exited {status}");
     }
 }
+
+/// TEST-V2-W4-DB-BRIDGE-03: changing `ws.entry_module`, `ws.module_path`, or
+/// `ws.discovery` must invalidate `bridge_v1` cache entries (`misses >= 1`).
+#[test]
+fn test_v2_w4_db_bridge_03_workspace_meta_invalidation() {
+    let triple = bridge_host_triple();
+    let exe_req = bridge_req(utiny_backend_llvm::EmitKind::Executable, 0);
+
+    // 1. `ws.entry_module` switch across two `package main` Go modules.
+    let go_entry_proj = TempDir::new("w4-bridge-03-entry");
+    let go_entry_cache = TempDir::new("w4-bridge-03-entry-cache");
+    let go_entry_out = TempDir::new("w4-bridge-03-entry-out");
+    go_entry_proj.write("go.mod", "module example.com/two-mains\n\ngo 1.24\n");
+    go_entry_proj.write(
+        "cmd/a/main.go",
+        "package main\nimport \"os\"\nfunc main() { os.Exit(11) }\n",
+    );
+    go_entry_proj.write(
+        "cmd/b/main.go",
+        "package main\nimport \"os\"\nfunc main() { os.Exit(22) }\n",
+    );
+    let write_go_entry_manifest = |entry: &str| {
+        go_entry_proj.write(
+            "project.json",
+            &format!(
+                r#"{{"schema_version":2,"language_profile":"go1/0.3","target":"native","target_triple":"{triple}","entry_module":"{entry}","modules":[{{"id":"app_a","language_profile":"go1/0.3","files":["cmd/a/main.go"]}},{{"id":"app_b","language_profile":"go1/0.3","files":["cmd/b/main.go"]}}]}}"#
+            ),
+        );
+    };
+    write_go_entry_manifest("app_a");
+    let entry_manifest = go_entry_proj.0.join("project.json");
+    let inp_a = ProjectInput::from_manifest_file(&entry_manifest).expect("load app_a");
+    let exe_a = go_entry_out.0.join("app_a");
+    let cold_a = Session::with_cache_dir(go_entry_cache.0.clone())
+        .build_native_artifact(&inp_a, &exe_a, &exe_req)
+        .expect("cold go app_a build");
+    assert_eq!(cold_a.reuse.modules.hits, 0);
+    assert!(cold_a.reuse.modules.misses >= 1);
+    let warm_a = Session::with_cache_dir(go_entry_cache.0.clone())
+        .build_native_artifact(&inp_a, &go_entry_out.0.join("app_a_warm"), &exe_req)
+        .expect("warm go app_a build");
+    assert_eq!(warm_a.reuse.modules.misses, 0);
+    assert!(warm_a.reuse.modules.hits >= 1);
+    assert_eq!(
+        std::process::Command::new(&exe_a)
+            .status()
+            .expect("run app_a")
+            .code(),
+        Some(11)
+    );
+
+    write_go_entry_manifest("app_b");
+    let inp_b = ProjectInput::from_manifest_file(&entry_manifest).expect("load app_b");
+    let exe_b = go_entry_out.0.join("app_b");
+    let inc_b = Session::with_cache_dir(go_entry_cache.0.clone())
+        .build_native_artifact(&inp_b, &exe_b, &exe_req)
+        .expect("inc go app_b build");
+    assert!(
+        inc_b.reuse.modules.misses >= 1,
+        "changing ws.entry_module must invalidate bridge_v1 cache, got {:?}",
+        inc_b.reuse.modules
+    );
+    assert_eq!(
+        std::process::Command::new(&exe_b)
+            .status()
+            .expect("run app_b")
+            .code(),
+        Some(22),
+        "rebuilt executable must reflect new entry_module app_b"
+    );
+
+    // 2. `ws.module_path` change on a Go workspace without go.mod.
+    let go_mp_proj = TempDir::new("w4-bridge-03-modpath");
+    let go_mp_cache = TempDir::new("w4-bridge-03-modpath-cache");
+    let go_mp_out = TempDir::new("w4-bridge-03-modpath-out");
+    go_mp_proj.write("main.go", "package main\nfunc main() {}\n");
+    let write_go_mp_manifest = |mp: &str| {
+        go_mp_proj.write(
+            "project.json",
+            &format!(
+                r#"{{"schema_version":2,"language_profile":"go1/0.3","target":"native","target_triple":"{triple}","module_path":"{mp}","files":["main.go"]}}"#
+            ),
+        );
+    };
+    write_go_mp_manifest("example.com/alpha");
+    let mp_manifest = go_mp_proj.0.join("project.json");
+    let inp_mp1 = ProjectInput::from_manifest_file(&mp_manifest).expect("load mp1");
+    let cold_mp = Session::with_cache_dir(go_mp_cache.0.clone())
+        .build_native_artifact(&inp_mp1, &go_mp_out.0.join("mp1"), &exe_req)
+        .expect("cold mp1");
+    assert!(cold_mp.reuse.modules.misses >= 1);
+    let warm_mp = Session::with_cache_dir(go_mp_cache.0.clone())
+        .build_native_artifact(&inp_mp1, &go_mp_out.0.join("mp1_warm"), &exe_req)
+        .expect("warm mp1");
+    assert_eq!(warm_mp.reuse.modules.misses, 0);
+    assert!(warm_mp.reuse.modules.hits >= 1);
+
+    write_go_mp_manifest("example.com/beta");
+    let inp_mp2 = ProjectInput::from_manifest_file(&mp_manifest).expect("load mp2");
+    let inc_mp = Session::with_cache_dir(go_mp_cache.0.clone())
+        .build_native_artifact(&inp_mp2, &go_mp_out.0.join("mp2"), &exe_req)
+        .expect("inc mp2");
+    assert!(
+        inc_mp.reuse.modules.misses >= 1,
+        "changing ws.module_path must invalidate bridge_v1 cache, got {:?}",
+        inc_mp.reuse.modules
+    );
+
+    // 3. `ws.discovery` change on a workspace with identical files.
+    let disc_proj = TempDir::new("w4-bridge-03-disc");
+    let disc_cache = TempDir::new("w4-bridge-03-disc-cache");
+    let disc_out = TempDir::new("w4-bridge-03-disc-out");
+    disc_proj.write("main.cpp", "int main() { return 0; }\n");
+    write_cpp_bridge_manifest(&disc_proj, None);
+    let disc_manifest = disc_proj.0.join("project.json");
+    let inp_disc1 = ProjectInput::from_manifest_file(&disc_manifest).expect("load disc1");
+    let obj_req = bridge_req(utiny_backend_llvm::EmitKind::Object, 0);
+    let cold_disc = Session::with_cache_dir(disc_cache.0.clone())
+        .build_native_artifact(&inp_disc1, &disc_out.0.join("d1.o"), &obj_req)
+        .expect("cold disc1");
+    assert!(cold_disc.reuse.modules.misses >= 1);
+    let warm_disc = Session::with_cache_dir(disc_cache.0.clone())
+        .build_native_artifact(&inp_disc1, &disc_out.0.join("d1_warm.o"), &obj_req)
+        .expect("warm disc1");
+    assert_eq!(warm_disc.reuse.modules.misses, 0);
+    assert!(warm_disc.reuse.modules.hits >= 1);
+
+    let mut inp_disc2 = inp_disc1.clone();
+    inp_disc2
+        .workspace
+        .as_mut()
+        .expect("workspace config")
+        .discovery = utiny_base::workspace_model::DiscoveryMode::CompileCommands;
+    let inc_disc = Session::with_cache_dir(disc_cache.0.clone())
+        .build_native_artifact(&inp_disc2, &disc_out.0.join("d2.o"), &obj_req)
+        .expect("inc disc2");
+    assert!(
+        inc_disc.reuse.modules.misses >= 1,
+        "changing ws.discovery must invalidate bridge_v1 cache, got {:?}",
+        inc_disc.reuse.modules
+    );
+}
+
+/// TEST-V2-W4-DB-BRIDGE-04: modifying `build.rs` in a Cargo `rust2024/0.1`
+/// workspace must invalidate the `bridge_v1` cache and match `--full --jobs 1`.
+#[test]
+fn test_v2_w4_db_bridge_04_build_rs_invalidation() {
+    let proj = TempDir::new("w4-bridge-04-buildrs");
+    let cache = TempDir::new("w4-bridge-04-cache");
+    let out_dir = TempDir::new("w4-bridge-04-out");
+    proj.write(
+        "Cargo.toml",
+        "[package]\nname = \"utiny_buildrs_demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    proj.write(
+        "build.rs",
+        "fn main() {\n    println!(\"cargo:rustc-check-cfg=cfg(alt_val)\");\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n",
+    );
+    proj.write(
+        "src/main.rs",
+        "fn main() {\n    let code = if cfg!(alt_val) { 29 } else { 13 };\n    std::process::exit(code);\n}\n",
+    );
+    let exe_req = bridge_req(utiny_backend_llvm::EmitKind::Executable, 0);
+
+    let inp1 = ProjectInput::from_cargo_root(proj.0.clone()).expect("load cargo project 1");
+    let exe1 = out_dir.0.join("demo1");
+    let cold = Session::with_cache_dir(cache.0.clone())
+        .build_native_artifact(&inp1, &exe1, &exe_req)
+        .expect("cold rust build");
+    assert_eq!(cold.reuse.modules.hits, 0);
+    assert!(cold.reuse.modules.misses >= 1);
+    assert_eq!(
+        std::process::Command::new(&exe1)
+            .status()
+            .expect("run demo1")
+            .code(),
+        Some(13)
+    );
+
+    let warm = Session::with_cache_dir(cache.0.clone())
+        .build_native_artifact(&inp1, &out_dir.0.join("demo1_warm"), &exe_req)
+        .expect("warm rust build");
+    assert_eq!(warm.reuse.modules.misses, 0);
+    assert!(warm.reuse.modules.hits >= 1);
+
+    // Edit build.rs to emit `cargo:rustc-cfg=alt_val`.
+    proj.write(
+        "build.rs",
+        "fn main() {\n    println!(\"cargo:rustc-check-cfg=cfg(alt_val)\");\n    println!(\"cargo:rustc-cfg=alt_val\");\n    println!(\"cargo:rerun-if-changed=build.rs\");\n}\n",
+    );
+    let inp2 = ProjectInput::from_cargo_root(proj.0.clone()).expect("load cargo project 2");
+    let exe_inc = out_dir.0.join("demo2_inc");
+    let exe_full = out_dir.0.join("demo2_full");
+    let inc = Session::with_cache_dir(cache.0.clone())
+        .build_native_artifact(&inp2, &exe_inc, &exe_req)
+        .expect("inc rust build after build.rs edit");
+    assert!(
+        inc.reuse.modules.misses >= 1,
+        "modifying build.rs must invalidate bridge_v1 cache, got {:?}",
+        inc.reuse.modules
+    );
+    let full = Session::new()
+        .with_cache_mode(CacheMode::Full)
+        .with_jobs(1)
+        .build_native_artifact(&inp2, &exe_full, &exe_req)
+        .expect("full rust build after build.rs edit");
+    assert_eq!(
+        std::process::Command::new(&exe_inc)
+            .status()
+            .expect("run demo2_inc")
+            .code(),
+        Some(29)
+    );
+    assert_eq!(
+        std::process::Command::new(&exe_full)
+            .status()
+            .expect("run demo2_full")
+            .code(),
+        Some(29)
+    );
+    assert_eq!(inc.warnings, full.warnings);
+}

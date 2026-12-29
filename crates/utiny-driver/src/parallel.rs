@@ -1387,6 +1387,7 @@ const BRIDGE_CACHE_NAMESPACE: &str = "bridge_v1";
 const BRIDGE_MANIFEST_FILES: &[&str] = &[
     "Cargo.toml",
     "Cargo.lock",
+    "build.rs",
     "go.mod",
     "go.sum",
     "pyproject.toml",
@@ -1572,6 +1573,33 @@ fn hash_bridge_cfg_and_deps(
             push_hash_field(buf, tag);
             push_hash_field(buf, item.as_bytes());
         }
+    }
+    use utiny_base::workspace_model::DiscoveryMode;
+    let discovery_tag: &[u8] = match ws.discovery {
+        DiscoveryMode::Explicit => b"explicit",
+        DiscoveryMode::GoMod => b"go_mod",
+        DiscoveryMode::CompileCommands => b"compile_commands",
+        DiscoveryMode::PyProject => b"py_project",
+        DiscoveryMode::CMake => b"c_make",
+        DiscoveryMode::CargoToml => b"cargo_toml",
+    };
+    push_hash_field(buf, b"DSC");
+    push_hash_field(buf, discovery_tag);
+    push_hash_field(buf, b"MP");
+    match ws.module_path.as_deref() {
+        Some(mp) => {
+            buf.push(1);
+            push_hash_field(buf, mp.as_bytes());
+        }
+        None => buf.push(0),
+    }
+    push_hash_field(buf, b"EM");
+    match ws.entry_module.as_deref() {
+        Some(em) => {
+            buf.push(1);
+            push_hash_field(buf, em.as_bytes());
+        }
+        None => buf.push(0),
     }
     push_hash_field(
         buf,

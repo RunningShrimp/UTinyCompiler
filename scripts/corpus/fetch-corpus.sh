@@ -131,14 +131,70 @@ canonical_path() {
   printf '%s\n' "$cur"
 }
 
+validate_ref() {
+  local name="$1"
+  local ref="$2"
+  local env_var
+  env_var="$(corpus_ref_env_var "$name")"
+  case "$ref" in
+    ""|-*)
+      echo "ERROR: invalid ref '$ref' for $name ($env_var): must be non-empty and must not start with '-'" >&2
+      exit 1
+      ;;
+  esac
+}
+
 check_outside_repo() {
+  if [[ -z "$CORPUS_DIR" ]]; then
+    echo "ERROR: UTINY_CORPUS_DIR must not be empty" >&2
+    exit 1
+  fi
   local resolved
   resolved="$(canonical_path "$CORPUS_DIR")"
+  if [[ -z "$resolved" || "$resolved" == "/" ]]; then
+    echo "ERROR: UTINY_CORPUS_DIR ($resolved) must not be empty or '/'" >&2
+    exit 1
+  fi
+  if [[ -n "${HOME:-}" ]]; then
+    local resolved_home
+    resolved_home="$(canonical_path "$HOME")"
+    if [[ "$resolved" == "$resolved_home" ]]; then
+      echo "ERROR: UTINY_CORPUS_DIR ($resolved) must not be \$HOME" >&2
+      exit 1
+    fi
+  fi
   if [[ "$resolved" == "$REPO_ROOT" || "$resolved" == "$REPO_ROOT/"* ]]; then
     echo "ERROR: UTINY_CORPUS_DIR ($resolved) must be outside repository root ($REPO_ROOT)" >&2
     exit 1
   fi
   CORPUS_DIR="$resolved"
+}
+
+check_dst_safe() {
+  local name="$1"
+  local dst="$2"
+  if [[ -z "$name" || "$name" == "." || "$name" == ".." || "$name" == */* ]]; then
+    echo "ERROR: unsafe corpus target name '$name'" >&2
+    exit 1
+  fi
+  if [[ -z "$CORPUS_DIR" || "$CORPUS_DIR" == "/" || "$dst" == "/" || "$dst" == "$CORPUS_DIR" || "$dst" == "$REPO_ROOT" ]]; then
+    echo "ERROR: unsafe destination path '$dst'" >&2
+    exit 1
+  fi
+  if [[ -n "${HOME:-}" ]]; then
+    local resolved_home
+    resolved_home="$(canonical_path "$HOME")"
+    if [[ "$dst" == "$resolved_home" ]]; then
+      echo "ERROR: destination path '$dst' must not be \$HOME" >&2
+      exit 1
+    fi
+  fi
+  local resolved_dst
+  resolved_dst="$(canonical_path "$dst")"
+  if [[ -z "$resolved_dst" || "$resolved_dst" == "/" || "$resolved_dst" == "$REPO_ROOT" || "$resolved_dst" == "$REPO_ROOT/"* || "$resolved_dst" != "$CORPUS_DIR/"* ]]; then
+    echo "ERROR: destination path '$resolved_dst' must be strictly under '$CORPUS_DIR'" >&2
+    exit 1
+  fi
 }
 
 list_targets() {
@@ -166,6 +222,9 @@ fetch_one() {
   local ref="$3"
   local dst="$CORPUS_DIR/$name"
 
+  validate_ref "$name" "$ref"
+  check_dst_safe "$name" "$dst"
+
   if [[ -d "$dst/.git" ]]; then
     local head_sha
     head_sha="$(git -C "$dst" rev-parse HEAD 2>/dev/null || true)"
@@ -183,12 +242,12 @@ fetch_one() {
     fi
   fi
 
-  rm -rf "$dst"
-  git init -q "$dst"
-  git -C "$dst" remote add origin "$url"
+  rm -rf -- "$dst"
+  git init -q -- "$dst"
+  git -C "$dst" remote add -- origin "$url"
 
   if is_full_sha "$ref"; then
-    git -C "$dst" fetch --depth 1 origin "$ref"
+    git -C "$dst" fetch --depth 1 -- origin "$ref"
     git -C "$dst" checkout --detach FETCH_HEAD -q
     local got
     got="$(git -C "$dst" rev-parse HEAD)"
@@ -198,8 +257,8 @@ fetch_one() {
     fi
     printf '[fetch-corpus] [OK pinned] %s @ %s\n' "$name" "$got"
   else
-    if ! git -C "$dst" fetch --depth 1 origin "refs/tags/${ref}:refs/tags/${ref}" 2>/dev/null; then
-      git -C "$dst" fetch --depth 1 origin "$ref"
+    if ! git -C "$dst" fetch --depth 1 -- origin "refs/tags/${ref}:refs/tags/${ref}" 2>/dev/null; then
+      git -C "$dst" fetch --depth 1 -- origin "$ref"
     fi
     git -C "$dst" checkout --detach FETCH_HEAD -q
     local got
@@ -259,11 +318,15 @@ main() {
     fi
   done
 
-  # Fail fast if any requested target lacks a configured ref.
+  # Fail fast if any requested target lacks a configured ref or starts with '-'.
   local -a missing=()
   for name in "${targets[@]}"; do
-    if [[ -z "$(corpus_ref "$name")" ]]; then
+    local ref
+    ref="$(corpus_ref "$name")"
+    if [[ -z "$ref" ]]; then
       missing+=("$name ($(corpus_ref_env_var "$name"))")
+    else
+      validate_ref "$name" "$ref"
     fi
   done
   if [[ ${#missing[@]} -gt 0 ]]; then

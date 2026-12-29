@@ -5,6 +5,7 @@ pub mod builder;
 pub mod inst;
 pub mod linker;
 pub mod module;
+pub mod passes;
 pub mod text;
 pub mod types;
 pub mod verify;
@@ -21,6 +22,9 @@ pub use linker::link_ssa_modules;
 pub use module::{
     DebugSubprogram, GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModule, SsaModuleData,
     SsaParam, SymbolAlias, SymbolVisibility, Unverified, ValueDef, ValueKind, Verified,
+};
+pub use passes::{
+    ConstPropPass, DcePass, PassManager, PassStats, SimplifyCfgPass, SsaPass, optimize_ssa,
 };
 pub use text::dump_ssa_module;
 pub use types::{FloatKind, MAX_SSA_TYPE_DEPTH, SsaType, SsaTypeTable};

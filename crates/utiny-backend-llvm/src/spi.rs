@@ -86,7 +86,12 @@ impl NativeEmitter for LlvmSsaEmitter {
         module: &SsaModule<Verified>,
         opts: &EmitOpts,
     ) -> Result<EmittedUnit, DiagnosticBag> {
-        emit_ssa_module(module, opts)
+        if opts.opt_level >= 1 {
+            let optimized = utiny_ir::ssa::optimize_ssa(module.clone(), opts.opt_level)?;
+            emit_ssa_module(&optimized, opts)
+        } else {
+            emit_ssa_module(module, opts)
+        }
     }
 }
 

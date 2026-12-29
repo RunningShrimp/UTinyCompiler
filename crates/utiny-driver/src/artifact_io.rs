@@ -10,6 +10,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use utiny_backend_llvm::NativeEmitter;
 use utiny_base::diagnostic::{Diagnostic, DiagnosticResult};
 use utiny_base::source::digest_bytes;
 use utiny_base::workspace_model::Manifest;
@@ -344,15 +345,14 @@ impl Session {
                     codegen_flags: ssa_cfg.codegen_flags.clone(),
                 };
                 if llvm_emit == utiny_backend_llvm::EmitKind::LlvmIr {
-                    let unit =
-                        utiny_backend_llvm::emit_ssa_module(module, &emit_opts).map_err(|bag| {
-                            DiagnosticReport {
-                                exit_code: 1,
-                                diagnostics: bag.items().to_vec(),
-                                sources: sources.clone(),
-                                suppressed_cascade_count: 0,
-                                truncated_total: None,
-                            }
+                    let unit = utiny_backend_llvm::LlvmSsaEmitter
+                        .emit(module, &emit_opts)
+                        .map_err(|bag| DiagnosticReport {
+                            exit_code: 1,
+                            diagnostics: bag.items().to_vec(),
+                            sources: sources.clone(),
+                            suppressed_cascade_count: 0,
+                            truncated_total: None,
                         })?;
                     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
                         fs::create_dir_all(parent).map_err(|e| {
@@ -657,7 +657,8 @@ fn publish_bridge_artifact(
             }
             let mut verbatim = Vec::new();
             if let Some(m) = ssa {
-                let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+                let unit = utiny_backend_llvm::LlvmSsaEmitter
+                    .emit(m, &emit_opts)
                     .map_err(|bag| bag_report(bag, sources))?;
                 warnings.extend(unit.warnings);
                 verbatim.push(unit.llvm_ir);
@@ -680,7 +681,8 @@ fn publish_bridge_artifact(
         }
         let mut ir_modules = Vec::new();
         if let Some(m) = ssa {
-            let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+            let unit = utiny_backend_llvm::LlvmSsaEmitter
+                .emit(m, &emit_opts)
                 .map_err(|bag| bag_report(bag, sources))?;
             warnings.extend(unit.warnings);
             ir_modules.push(unit.llvm_ir);
@@ -762,7 +764,8 @@ fn publish_bridge_artifact(
     if request.lto && all_ir && (ssa.is_some() || !artifacts.is_empty()) {
         let mut ir_modules = Vec::new();
         if let Some(m) = ssa {
-            let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+            let unit = utiny_backend_llvm::LlvmSsaEmitter
+                .emit(m, &emit_opts)
                 .map_err(|bag| bag_report(bag, sources))?;
             warnings.extend(unit.warnings);
             ir_modules.push(unit.llvm_ir);
@@ -840,7 +843,8 @@ fn publish_bridge_artifact(
     };
     let mut inputs: Vec<LinkInput> = Vec::new();
     if let Some(m) = ssa {
-        let unit = utiny_backend_llvm::emit_ssa_module(m, &emit_opts)
+        let unit = utiny_backend_llvm::LlvmSsaEmitter
+            .emit(m, &emit_opts)
             .map_err(|bag| bag_report(bag, sources))?;
         warnings.extend(unit.warnings);
         let bytes = tc

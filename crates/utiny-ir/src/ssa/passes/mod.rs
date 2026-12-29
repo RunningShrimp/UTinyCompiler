@@ -1,0 +1,256 @@
+//! Typestate-enforced SSA middle-end optimization pass framework.
+
+pub mod const_prop;
+pub mod dce;
+pub mod simplify_cfg;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use utiny_base::diagnostic_bag::DiagnosticBag;
+
+use crate::ssa::arena::{Arena, BlockId, ValueId};
+use crate::ssa::inst::Term;
+use crate::ssa::module::{
+    SsaBlock, SsaFunction, SsaModule, SsaModuleData, ValueDef, ValueKind, Verified,
+};
+use crate::ssa::verify::verify_ssa;
+use crate::ssa::visitor::{
+    IrRewriter, rewrite_block, rewrite_inline_asm, rewrite_inst, rewrite_term,
+};
+
+pub use const_prop::ConstPropPass;
+pub use dce::DcePass;
+pub use simplify_cfg::SimplifyCfgPass;
+
+/// Single module-level transformation over mutable `SsaModuleData`.
+pub trait SsaPass: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn run_on_module(&self, data: &mut SsaModuleData) -> bool;
+}
+
+/// Summary metrics produced by a [`PassManager::run`] execution.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassStats {
+    pub rounds: usize,
+    pub changed_passes: usize,
+    pub total_runs: usize,
+}
+
+/// Fixed-point SSA pass manager gated by `SsaModule<Verified>` input and output.
+pub struct PassManager {
+    passes: Vec<Box<dyn SsaPass>>,
+    max_rounds: usize,
+}
+
+impl Default for PassManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PassManager {
+    pub fn new() -> Self {
+        Self {
+            passes: Vec::new(),
+            max_rounds: 4,
+        }
+    }
+
+    pub fn with_max_rounds(mut self, n: usize) -> Self {
+        self.max_rounds = n;
+        self
+    }
+
+    pub fn add_pass(&mut self, pass: impl SsaPass + 'static) {
+        self.passes.push(Box::new(pass));
+    }
+
+    pub fn for_opt_level(opt_level: u8) -> Self {
+        let mut pm = Self::new();
+        if opt_level >= 1 {
+            pm.add_pass(ConstPropPass);
+            pm.add_pass(DcePass);
+            pm.add_pass(SimplifyCfgPass);
+        }
+        pm
+    }
+
+    pub fn run(
+        &self,
+        module: SsaModule<Verified>,
+    ) -> Result<(SsaModule<Verified>, PassStats), DiagnosticBag> {
+        if self.passes.is_empty() || self.max_rounds == 0 {
+            return Ok((module, PassStats::default()));
+        }
+        let mut data = module.into_unverified().into_data();
+        let mut stats = PassStats::default();
+        while stats.rounds < self.max_rounds {
+            stats.rounds += 1;
+            let mut round_changed = false;
+            for pass in &self.passes {
+                stats.total_runs += 1;
+                if pass.run_on_module(&mut data) {
+                    stats.changed_passes += 1;
+                    round_changed = true;
+                }
+            }
+            if !round_changed {
+                break;
+            }
+        }
+        let verified = verify_ssa(SsaModule::from_data(data))?;
+        Ok((verified, stats))
+    }
+}
+
+/// Runs the default SSA middle-end pipeline for `opt_level` and re-verifies the output.
+pub fn optimize_ssa(
+    module: SsaModule<Verified>,
+    opt_level: u8,
+) -> Result<SsaModule<Verified>, DiagnosticBag> {
+    PassManager::for_opt_level(opt_level)
+        .run(module)
+        .map(|(m, _)| m)
+}
+
+fn resolve_replacement(val: ValueId, replacements: &BTreeMap<ValueId, ValueId>) -> ValueId {
+    let mut cur = val;
+    let mut visited = Vec::new();
+    let max_steps = replacements.len();
+    for _ in 0..max_steps {
+        let Some(&next) = replacements.get(&cur) else {
+            return cur;
+        };
+        if next == cur {
+            return cur;
+        }
+        if visited.contains(&next) {
+            return val;
+        }
+        visited.push(cur);
+        cur = next;
+    }
+    if replacements.contains_key(&cur) {
+        val
+    } else {
+        cur
+    }
+}
+
+struct UseOnlyRewriter<'a> {
+    replacements: &'a BTreeMap<ValueId, ValueId>,
+    changed: bool,
+}
+
+impl IrRewriter for UseOnlyRewriter<'_> {
+    fn rewrite_value(&mut self, val: ValueId) -> ValueId {
+        let next = resolve_replacement(val, self.replacements);
+        if next != val {
+            self.changed = true;
+        }
+        next
+    }
+}
+
+/// Rewrites operand uses across `func` without altering `param.value`, `node.result`,
+/// or `Term::CallBr.result`.
+pub(super) fn rewrite_uses_in_function(
+    func: &mut SsaFunction,
+    replacements: &BTreeMap<ValueId, ValueId>,
+) -> bool {
+    if replacements.is_empty() {
+        return false;
+    }
+    let mut rewriter = UseOnlyRewriter {
+        replacements,
+        changed: false,
+    };
+    for (_, block) in func.blocks.iter_mut() {
+        for node in &mut block.insts {
+            rewrite_inst(&mut rewriter, &mut node.inst);
+        }
+        match &mut block.term {
+            Term::CallBr { asm, .. } => rewrite_inline_asm(&mut rewriter, asm),
+            other => rewrite_term(&mut rewriter, other),
+        }
+    }
+    rewriter.changed
+}
+
+struct CompactionRewriter<'a> {
+    value_map: &'a BTreeMap<ValueId, ValueId>,
+    block_map: &'a BTreeMap<BlockId, BlockId>,
+}
+
+impl IrRewriter for CompactionRewriter<'_> {
+    fn rewrite_value(&mut self, val: ValueId) -> ValueId {
+        self.value_map.get(&val).copied().unwrap_or(val)
+    }
+
+    fn rewrite_block_ref(&mut self, block: BlockId) -> BlockId {
+        self.block_map.get(&block).copied().unwrap_or(block)
+    }
+}
+
+/// Compacts surviving blocks to dense `BlockId(0..M)` and rebuilds a dense `Arena<ValueDef>`,
+/// remapping every definition and reference consistently.
+pub(super) fn compact_function(func: &mut SsaFunction, kept_blocks: Option<&BTreeSet<BlockId>>) {
+    if func.is_declaration {
+        return;
+    }
+    let mut block_map = BTreeMap::new();
+    let mut new_blocks: Arena<SsaBlock> = Arena::new();
+    for (raw_bb, block) in func.blocks.iter() {
+        let old_id = BlockId(raw_bb);
+        if kept_blocks.is_some_and(|kept| !kept.contains(&old_id)) {
+            continue;
+        }
+        let new_id = BlockId(new_blocks.alloc(block.clone()));
+        block_map.insert(old_id, new_id);
+    }
+    func.entry = func.entry.and_then(|e| block_map.get(&e).copied());
+
+    let mut value_map = BTreeMap::new();
+    let mut new_values: Arena<ValueDef> = Arena::new();
+    for (idx, param) in func.params.iter().enumerate() {
+        let new_v = ValueId(new_values.alloc(ValueDef {
+            ty: param.ty,
+            kind: ValueKind::Param { index: idx as u32 },
+        }));
+        value_map.insert(param.value, new_v);
+    }
+    for (raw_bb, block) in new_blocks.iter() {
+        let new_bb = BlockId(raw_bb);
+        for (idx, node) in block.insts.iter().enumerate() {
+            let new_v = ValueId(new_values.alloc(ValueDef {
+                ty: node.result_ty,
+                kind: ValueKind::Inst {
+                    block: new_bb,
+                    index: idx as u32,
+                },
+            }));
+            value_map.insert(node.result, new_v);
+        }
+        if let Term::CallBr { ret_ty, result, .. } = &block.term {
+            let new_v = ValueId(new_values.alloc(ValueDef {
+                ty: *ret_ty,
+                kind: ValueKind::CallBrResult { block: new_bb },
+            }));
+            value_map.insert(*result, new_v);
+        }
+    }
+
+    func.blocks = new_blocks;
+    func.values = new_values;
+
+    let mut rewriter = CompactionRewriter {
+        value_map: &value_map,
+        block_map: &block_map,
+    };
+    for param in &mut func.params {
+        param.value = rewriter.rewrite_value(param.value);
+    }
+    for (_, block) in func.blocks.iter_mut() {
+        rewrite_block(&mut rewriter, block);
+    }
+}

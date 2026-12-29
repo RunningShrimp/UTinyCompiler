@@ -2283,6 +2283,11 @@ impl<'a> Sema<'a> {
         let prev_break_stack = std::mem::take(&mut self.break_stack);
         let prev_const_locals = std::mem::take(&mut self.const_locals);
         let prev_addr_taken = std::mem::take(&mut self.addr_taken_locals);
+        let prev_initialized_locals = std::mem::take(&mut self.initialized_locals);
+        let prev_read_locals = std::mem::take(&mut self.read_locals);
+        let prev_written_locals = std::mem::take(&mut self.written_locals);
+        let prev_null_ptr_locals = std::mem::take(&mut self.null_ptr_locals);
+        let prev_poisoned_locals = std::mem::take(&mut self.poisoned_locals);
         let prev_pure_written_decls = std::mem::take(&mut self.fn_pure_written_decls);
         let prev_pure_written_syms = std::mem::take(&mut self.fn_pure_written_or_addr_taken);
         let prev_has_goto = std::mem::replace(&mut self.fn_has_goto, false);
@@ -2604,6 +2609,11 @@ impl<'a> Sema<'a> {
         self.break_stack = prev_break_stack;
         self.const_locals = prev_const_locals;
         self.addr_taken_locals = prev_addr_taken;
+        self.initialized_locals = prev_initialized_locals;
+        self.read_locals = prev_read_locals;
+        self.written_locals = prev_written_locals;
+        self.null_ptr_locals = prev_null_ptr_locals;
+        self.poisoned_locals = prev_poisoned_locals;
         self.fn_pure_written_decls = prev_pure_written_decls;
         self.fn_pure_written_or_addr_taken = prev_pure_written_syms;
         self.fn_has_goto = prev_has_goto;

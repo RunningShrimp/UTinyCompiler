@@ -7,7 +7,8 @@
 //! `__COUNTER__`, ...), `_Pragma("...")`, and full `expansion_from` provenance
 //! stamped onto both macro body tokens and substituted normal argument tokens.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use utiny_base::diagnostic_bag::DiagnosticBag;
@@ -36,10 +37,10 @@ pub struct MacroDef {
     pub is_builtin: bool,
 }
 
-/// Deterministic ordered table of active macro definitions.
+/// Internal lookup-only table of active macro definitions (never iterated).
 #[derive(Debug, Clone, Default)]
 pub struct MacroTable {
-    defs: BTreeMap<String, MacroDef>,
+    defs: HashMap<String, MacroDef>,
 }
 
 impl MacroTable {
@@ -219,6 +220,7 @@ impl<'a> ExpandState<'a> {
         preserve_defined: bool,
     ) {
         let mut steps = 0usize;
+        let macros: &'a MacroTable = self.macros;
         while let Some(tok) = pending.pop() {
             if tok.placemarker {
                 continue;
@@ -260,9 +262,9 @@ impl<'a> ExpandState<'a> {
                     out.push(dyn_tok);
                     continue;
                 }
-                if let Some(def) = self.macros.get(&tok.text).cloned() {
+                if let Some(def) = macros.get(&tok.text) {
                     if let Some((expanded, consumed)) =
-                        self.try_expand_macro(&def, &tok, pending, pragma_base + out.len())
+                        self.try_expand_macro(def, &tok, pending, pragma_base + out.len())
                     {
                         steps += 1;
                         if steps > MAX_EXPAND_STEPS {
@@ -587,23 +589,24 @@ impl<'a> ExpandState<'a> {
 
         // C23 `__VA_OPT__(...)` only runs for variadic function-like macros and checks
         // emptiness on the expanded `__VA_ARGS__` (ISO C23 §6.10.3.1).
-        let body_tokens = if is_variadic && def.body.iter().any(|t| t.is_ident("__VA_OPT__")) {
-            let va_opt_non_empty = if has_va {
-                let raw = va_args.unwrap_or(&[]).to_vec();
-                let mut exp = Vec::with_capacity(raw.len());
-                let mut p = raw;
-                p.reverse();
-                self.expand_pending(&mut p, &mut exp, pragma_base, false);
-                let non_empty = exp.iter().any(|t| !t.placemarker);
-                expanded_va = Some(exp);
-                non_empty
+        let body_tokens: Cow<'_, [PpToken]> =
+            if is_variadic && def.body.iter().any(|t| t.is_ident("__VA_OPT__")) {
+                let va_opt_non_empty = if has_va {
+                    let raw = va_args.unwrap_or(&[]).to_vec();
+                    let mut exp = Vec::with_capacity(raw.len());
+                    let mut p = raw;
+                    p.reverse();
+                    self.expand_pending(&mut p, &mut exp, pragma_base, false);
+                    let non_empty = exp.iter().any(|t| !t.placemarker);
+                    expanded_va = Some(exp);
+                    non_empty
+                } else {
+                    false
+                };
+                Cow::Owned(expand_va_opt(&def.body, va_opt_non_empty, call_loc))
             } else {
-                false
+                Cow::Borrowed(def.body.as_slice())
             };
-            expand_va_opt(&def.body, va_opt_non_empty, call_loc)
-        } else {
-            def.body.clone()
-        };
 
         let mut out: Vec<PpToken> = Vec::with_capacity(body_tokens.len());
         let mut i = 0usize;
@@ -763,10 +766,17 @@ impl<'a> ExpandState<'a> {
                 continue;
             }
 
-            let mut c = tok.clone();
-            let def_loc = c.loc.clone();
-            c.loc = call_loc.clone();
-            set_expansion_from(&mut c.loc, &def_loc);
+            let mut loc = call_loc.clone();
+            set_expansion_from(&mut loc, &tok.loc);
+            let mut c = PpToken {
+                kind: tok.kind,
+                text: tok.text.clone(),
+                loc,
+                leading_space: tok.leading_space,
+                at_bol: tok.at_bol,
+                hide_set: tok.hide_set.clone(),
+                placemarker: tok.placemarker,
+            };
             c.union_hide(hide);
             out.push(c);
             i += 1;

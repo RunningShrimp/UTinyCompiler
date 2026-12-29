@@ -29,8 +29,7 @@ use utiny_frontend_spi::spi::{
 use utiny_ir::ssa::{Linkage, SsaModule, Verified, link_ssa_modules};
 
 use crate::c_v2::{
-    CLowerConfig, CSemaConfig, attach_macro_origins, check_parsed, extract_macro_origins,
-    lower_checked_unit, parse_translation_unit_with_pragmas,
+    CLowerConfig, CSemaConfig, attach_macro_origins_from_tokens, check_parsed, lower_checked_unit,
 };
 use crate::preproc::{
     CStandard, CachedHeaderProvider, FsHeaderProvider, HeaderProvider, LexedHeader, PreprocConfig,
@@ -833,13 +832,14 @@ impl SsaUnitCompiler for CFrontend {
                 continue;
             }
 
-            let mut parsed = parse_translation_unit_with_pragmas(
-                &pp.tokens,
-                &pp.pragma_visibilities,
-                target,
-                standard,
-            );
-            let macro_origins = extract_macro_origins(&pp.tokens);
+            let mut parsed =
+                crate::c_v2::parser::parse_translation_unit_with_pragmas_deferred_origins(
+                    &pp.tokens,
+                    &pp.pragma_visibilities,
+                    target,
+                    standard,
+                );
+            attach_macro_origins_from_tokens(&mut parsed.diagnostics, &pp.tokens);
             let parse_has_errors = parsed.diagnostics.has_errors();
             bag.merge(std::mem::take(&mut parsed.diagnostics));
             if parse_has_errors {
@@ -851,8 +851,8 @@ impl SsaUnitCompiler for CFrontend {
             sema_cfg.short_wchar = ctx.workspace.short_wchar;
             sema_cfg.source_text = Some(src.to_owned());
             sema_cfg.pragma_packs = pp.pragma_packs;
-            sema_cfg.macro_origins = macro_origins.clone();
             let mut checked = check_parsed(&parsed, &sema_cfg);
+            attach_macro_origins_from_tokens(&mut checked.diagnostics, &pp.tokens);
             let sema_has_errors = checked.diagnostics.has_errors();
             bag.merge(std::mem::take(&mut checked.diagnostics));
             if sema_has_errors {
@@ -873,7 +873,7 @@ impl SsaUnitCompiler for CFrontend {
             };
             let mut lower_bag = DiagnosticBag::new(ctx.limits);
             let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut lower_bag);
-            attach_macro_origins(&mut lower_bag, &macro_origins);
+            attach_macro_origins_from_tokens(&mut lower_bag, &pp.tokens);
             let lower_has_errors = lower_bag.has_errors();
             bag.merge(lower_bag);
             if !lower_has_errors {

@@ -430,13 +430,38 @@ pub struct MacroOriginEntry {
 /// Deduplicates by `(file, line)` when `location` is present, falling back to
 /// `(start, end)` when `location` is `None`.
 pub fn attach_macro_origins(bag: &mut DiagnosticBag, origins: &[MacroOriginEntry]) {
-    if origins.is_empty() {
+    if bag.items().is_empty() || origins.is_empty() {
+        return;
+    }
+    let mut by_file: BTreeMap<String, Vec<(usize, &MacroOriginEntry)>> = BTreeMap::new();
+    for diag in bag.items() {
+        if let Some(primary) = diag.primary.as_deref() {
+            if !by_file.contains_key(primary.file.as_str()) {
+                by_file.insert(primary.file.clone(), Vec::new());
+            }
+        }
+    }
+    if by_file.is_empty() {
+        return;
+    }
+    for (idx, entry) in origins.iter().enumerate() {
+        if let Some(bucket) = by_file.get_mut(entry.call_file.as_str()) {
+            bucket.push((idx, entry));
+        }
+    }
+    if by_file.values().all(Vec::is_empty) {
         return;
     }
     bag.map_diagnostics(|diag| {
         let Some(primary) = diag.primary.as_deref() else {
             return;
         };
+        let Some(candidates) = by_file.get(primary.file.as_str()) else {
+            return;
+        };
+        if candidates.is_empty() {
+            return;
+        }
         let mut seen: BTreeSet<(&str, bool, usize, usize)> = BTreeSet::new();
         for existing in diag.related.iter() {
             if existing.kind.as_deref() != Some("macro_definition") {
@@ -448,12 +473,8 @@ pub fn attach_macro_origins(bag: &mut DiagnosticBag, origins: &[MacroOriginEntry
             };
             let _ = seen.insert(key);
         }
-        // Build new related spans in a temporary buffer to keep borrow rules simple.
         let mut to_add = Vec::new();
-        for entry in origins {
-            if primary.file != entry.call_file {
-                continue;
-            }
+        for &(_, entry) in candidates {
             if !spans_overlap(primary.start, primary.end, entry.call_start, entry.call_end) {
                 continue;
             }
@@ -494,6 +515,87 @@ pub fn attach_macro_origins(bag: &mut DiagnosticBag, origins: &[MacroOriginEntry
         }
         diag.related.extend(to_add);
     });
+}
+
+/// Attaches macro-definition provenance to diagnostics directly from `pp_tokens`
+/// without eagerly materializing origins for unaffected tokens or files.
+pub(crate) fn attach_macro_origins_from_tokens(bag: &mut DiagnosticBag, pp_tokens: &[PpToken]) {
+    if bag.items().is_empty() || pp_tokens.is_empty() {
+        return;
+    }
+    let mut active_spans: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    for diag in bag.items() {
+        if let Some(primary) = diag.primary.as_deref() {
+            active_spans
+                .entry(primary.file.as_str())
+                .or_default()
+                .push((primary.start, primary.end));
+        }
+    }
+    if active_spans.is_empty() {
+        return;
+    }
+    for spans in active_spans.values_mut() {
+        spans.sort_unstable();
+        spans.dedup();
+    }
+    let mut filtered = Vec::new();
+    let mut seen = BTreeSet::new();
+    for tok in pp_tokens {
+        if tok.loc.expansion_from.is_none() {
+            continue;
+        }
+        let Some(spans) = active_spans.get(tok.loc.file.as_ref()) else {
+            continue;
+        };
+        let t_start = tok.loc.byte_start;
+        let t_end = tok.loc.byte_end;
+        let overlaps_any = spans
+            .iter()
+            .any(|&(ds, de)| spans_overlap(ds, de, t_start, t_end));
+        if !overlaps_any {
+            continue;
+        }
+        let mut cur = tok.loc.expansion_from.as_deref();
+        let mut depth = 0usize;
+        while let Some(origin) = cur {
+            let key = (
+                tok.loc.file.as_ref(),
+                t_start,
+                t_end,
+                origin.file.as_ref(),
+                origin.line,
+                origin.byte_start,
+                origin.byte_end,
+            );
+            if seen.insert(key) {
+                let macro_name = tok
+                    .hide_set
+                    .iter()
+                    .rev()
+                    .nth(depth)
+                    .or_else(|| tok.hide_set.last())
+                    .map(|s| s.as_ref().to_owned())
+                    .unwrap_or_default();
+                filtered.push(MacroOriginEntry {
+                    call_file: tok.loc.file.as_ref().to_owned(),
+                    call_start: t_start,
+                    call_end: t_end,
+                    def_file: origin.file.as_ref().to_owned(),
+                    def_start: origin.byte_start,
+                    def_end: origin.byte_end,
+                    def_line: (origin.line > 0).then_some(origin.line),
+                    def_col: (origin.col > 0).then_some(origin.col),
+                    macro_name,
+                });
+            }
+            depth += 1;
+            cur = origin.expansion_from.as_deref();
+        }
+    }
+    if !filtered.is_empty() {
+        attach_macro_origins(bag, &filtered);
+    }
 }
 
 fn spans_overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> bool {
@@ -2589,12 +2691,17 @@ pub fn parse_and_check(
 ) -> CheckedUnit {
     let pp_cfg = PreprocConfig::new(target, standard);
     let pp = preprocess(file, source, &pp_cfg, &MemoryHeaderProvider::default());
-    let parsed =
-        parse_translation_unit_with_pragmas(&pp.tokens, &pp.pragma_visibilities, target, standard);
+    let mut parsed = parser::parse_translation_unit_with_pragmas_deferred_origins(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        target,
+        standard,
+    );
+    attach_macro_origins_from_tokens(&mut parsed.diagnostics, &pp.tokens);
     let mut cfg = CSemaConfig::new(target, standard);
     cfg.pragma_packs = pp.pragma_packs;
-    cfg.macro_origins = extract_macro_origins(&pp.tokens);
     let mut checked = check_parsed(&parsed, &cfg);
+    attach_macro_origins_from_tokens(&mut checked.diagnostics, &pp.tokens);
     let mut merged = pp.diagnostics;
     merged.merge(parsed.diagnostics);
     merged.merge(checked.diagnostics);

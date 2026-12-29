@@ -1067,3 +1067,93 @@ NO_OPT
     );
     assert_eq!(texts(&outu.tokens), vec!["NO_OPT"]);
 }
+
+#[test]
+fn test_v2_w5_perf_02_arc_provenance_cow_body_and_hashmap_macro_determinism() {
+    use std::sync::Arc;
+    use utiny_frontend_c::preproc::{PpLocation, set_expansion_from};
+
+    // 1. Arc<PpLocation> copy-on-write mutation must not alias sibling chains.
+    let base = PpLocation {
+        file: Arc::from("a.c"),
+        line: 1,
+        col: 1,
+        byte_start: 0,
+        byte_end: 1,
+        expansion_from: None,
+    };
+    let origin1 = PpLocation {
+        file: Arc::from("h1.h"),
+        line: 10,
+        col: 1,
+        byte_start: 10,
+        byte_end: 11,
+        expansion_from: None,
+    };
+    let origin2 = PpLocation {
+        file: Arc::from("h2.h"),
+        line: 20,
+        col: 1,
+        byte_start: 20,
+        byte_end: 21,
+        expansion_from: None,
+    };
+    let origin3 = PpLocation {
+        file: Arc::from("h3.h"),
+        line: 30,
+        col: 1,
+        byte_start: 30,
+        byte_end: 31,
+        expansion_from: None,
+    };
+    let mut loc_a = base.clone();
+    set_expansion_from(&mut loc_a, &origin1);
+    let mut loc_b = loc_a.clone();
+    set_expansion_from(&mut loc_a, &origin2);
+    set_expansion_from(&mut loc_b, &origin3);
+    assert_eq!(
+        loc_a
+            .expansion_from
+            .as_deref()
+            .and_then(|n| n.expansion_from.as_deref())
+            .map(|n| n.line),
+        Some(20)
+    );
+    assert_eq!(
+        loc_b
+            .expansion_from
+            .as_deref()
+            .and_then(|n| n.expansion_from.as_deref())
+            .map(|n| n.line),
+        Some(30),
+        "sibling Arc<PpLocation> chain must remain isolated under Arc::make_mut"
+    );
+
+    // 2. HashMap MacroTable + Cow body borrow stay strictly deterministic across repeated runs
+    //    (object macros, function macros, variadic __VA_OPT__, and repeated rescans).
+    let src = r#"
+#define A 1
+#define B(x) (x + A)
+#define V(fmt, ...) fmt __VA_OPT__(, __VA_ARGS__)
+int r1 = B(B(2));
+int r2 = V(10);
+int r3 = V(10, 20, 30);
+"#;
+    let c23 = cfg("x86_64-unknown-linux-gnu", CStandard::C23);
+    let first = pp_mem(src, &[], &c23);
+    let second = pp_mem(src, &[], &c23);
+    assert!(!first.diagnostics.has_errors());
+    assert_eq!(texts(&first.tokens), texts(&second.tokens));
+    assert_eq!(
+        first
+            .tokens
+            .iter()
+            .map(|t| (t.loc.file.clone(), t.loc.line, t.loc.byte_start))
+            .collect::<Vec<_>>(),
+        second
+            .tokens
+            .iter()
+            .map(|t| (t.loc.file.clone(), t.loc.line, t.loc.byte_start))
+            .collect::<Vec<_>>()
+    );
+}

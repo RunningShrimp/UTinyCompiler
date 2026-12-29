@@ -98,3 +98,42 @@ Wave 4（`4A / 4D / 4B / 4C`）已合入 `main @ 8e741d9`，现行实测基线�
 5. **覆盖率**：`cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w5*-lcov.info --fail-under-lines 80`（产物写 `/tmp`，仓内零残留）。
 6. **自检**：`bash scripts/self-check.sh`
 7. **独立只读终审**：达成 `0 P0 / 0 P1` 后方可进入下一 Track 或合入 `main`。
+
+## 7. Track 5B 实测结果与基准记录（2026-12-29，基线 `4e81086`）
+
+- **原始日志**：`/tmp/utiny-w5b-bench.log`、`/tmp/utiny-w5b-linux.log`。
+- **工具与缓存（5B.1，`TEST-V2-W5-PERF-01`）**：在 `ToolchainPort` 增加默认 `supports_probe_cache() -> false`，仅 `ProcessToolchainPort` 返回 `true`（确保 mock/fake port 始终调用 `port.run()`）；`HostToolchain::discover` 接入 L1（`OnceLock<Mutex<BTreeMap<...>>>`）+ L2（`probes.json`，`0o700` 目录、`0o600` 原子 `rename` 写盘，零新增依赖 JSON 编解码，坏盘自动恢复），键为 `(canonical_path, size, mtime_secs, mtime_nanos, dev, ino)`，`UTINY_NO_TOOLCHAIN_CACHE=1` 完整旁路。
+- **Top-3 算法级热路径优化（5B.3，`TEST-V2-W5-PERF-02`）**：
+  1. **延迟/按文件索引的宏来源挂载**（`c_v2/mod.rs`、`c_v2/parser.rs`、`adapters.rs`）：消除无诊断时的 `extract_macro_origins` 全量扫描、重复提取及 `Vec<MacroOriginEntry>` 克隆，改为 `attach_macro_origins_from_tokens` 仅针对存在诊断的文件/span 按需挂载，并为公开 `attach_macro_origins` 增加按文件分桶索引（保持原顺序与去重语义）。
+  2. **修复 `Sema::check_func_def` 函数间局部集合 `O(F²)` 泄漏**（`c_v2/sema/decls.rs`）：进入/退出 `check_func_def` 时 `std::mem::take` 并恢复 `initialized_locals`/`read_locals`/`written_locals`/`null_ptr_locals`/`poisoned_locals`，消除后续函数在 `if`/循环/死分支上克隆累计上万个跨函数 `SymbolId` 的开销。
+  3. **预处理宏表与 Provenance 链去克隆**（`preproc/macro_expand.rs`、`preproc/lexer.rs`）：仅内部查找的 `MacroTable` 改用 `HashMap`（零迭代、IR/诊断严格确定），借用 `MacroDef` 与 `Cow::Borrowed(&def.body)` 消除双重宏体克隆，并将 `PpLocation::expansion_from` 从 `Box` 改为 `Arc`（`Arc::make_mut` 按需写时复制）。
+
+### 7.1 三大代表性 Linux TU 分阶段剖析（`--emit obj -O2`，ms）
+
+| TU | 阶段 | BEFORE (`4e81086`) | AFTER (5B) | 加速比 |
+|---|---:|---:|---:|---:|
+| `kernel/sysctl.c` | `preproc` | `2,203.66` | `1,700.70` | `1.30x` |
+| `kernel/sysctl.c` | `parse` (`extract` 含重复提取) | `3,057.71` | `1,030.34` | `2.97x` |
+| `kernel/sysctl.c` | `sema` (`fn` `2,005.73 -> 181.89`, `attach` `2,203.47 -> 78.00`) | `4,486.82` | `423.68` | `10.59x` |
+| `kernel/sysctl.c` | `lower` / `ssa_passes` / `llvm_emit` / `clang_obj` | `144.48 / 37.90 / 16.26 / 316.92` | `134.43 / 36.99 / 15.57 / 331.55` | — |
+| `kernel/sysctl.c` | `toolchain_discover` | `45.44` | `0.81` | `56.10x` |
+| `kernel/sysctl.c` | **总墙钟** (`527,139 B` IR / `31,512 B` `.o`) | **`11,563.19`** | **`4,709.48`** | **`2.46x`** |
+| `mm/mprotect.c` | `preproc` / `parse` / `sema` | `1,279.00 / 3,011.02 / 3,264.76` | `982.50 / 627.41 / 249.42` | `1.30x / 4.80x / 13.09x` |
+| `mm/mprotect.c` | **总墙钟** (`467,752 B` IR / `9,096 B` `.o`) | **`8,934.79`** | **`3,047.98`** | **`2.93x`** |
+| `init/calibrate.c` | `preproc` / `parse` / `sema` | `443.60 / 590.04 / 412.22` | `372.89 / 204.32 / 79.20` | `1.19x / 2.89x / 5.20x` |
+| `init/calibrate.c` | **总墙钟** (`78,187 B` IR / `6,512 B` `.o`) | **`1,938.98`** | **`1,046.85`** | **`1.85x`** |
+
+### 7.2 回归吞吐基准（BEFORE 启用 `UTINY_NO_TOOLCHAIN_CACHE=1`，AFTER 默认缓存）
+
+| 基准 | 配置 | BEFORE (`4e81086`) | AFTER (5B) | 加速比 | 产物一致性 |
+|---|---|---|---|---:|---|
+| `Linux v6.6.70` 24-TU 逐 TU | `obj -O2 w=1` | `111.327s` (`0.22 TU/s`) | `52.394s` (`0.46 TU/s`) | **`2.12x`** | `24/24 PASS`, `ELF64 REL x86-64`, `183,248 B` 完全一致 |
+| `Linux v6.6.70` 24-TU 逐 TU | `obj -O2 w=4` | `29.460s` (`0.81 TU/s`) | `13.555s` (`1.77 TU/s`) | **`2.17x`** | `24/24 PASS`, `183,248 B` 完全一致 |
+| `musl v1.2.5` 逐 TU (`N=250`, `.utiny-w4b2-bench.json`) | `obj -O0 w=1` | `34.444s` (`7.26 TU/s`) | `22.257s` (`11.23 TU/s`) | **`1.55x`** | `250/250 PASS`, `483,752 B` 完全一致 |
+| `musl v1.2.5` 逐 TU (`N=250`, `.utiny-w4b2-bench.json`) | `obj -O0 w=4` | `8.786s` (`28.45 TU/s`) | `5.495s` (`45.49 TU/s`) | **`1.60x`** | `250/250 PASS`, `483,752 B` 完全一致 |
+| `musl v1.2.5` 单 manifest (`.utiny-w4b2-bench.json`, 链接阶段因 `__stdin_FILE` `E-SSA-GLOBAL` `rc=1`) | `obj -O0 j=1/j=4` | `4.445s / 1.347s` | `2.924s / 1.106s` | `1.52x / 1.22x` | 同集合前端全过 |
+| `musl v1.2.5` 单 manifest (`.utiny-w4b2-bench.json`, 同上 `rc=1`) | `obj -O2 j=1/j=4` | `5.148s / 2.731s` | `3.825s / 2.119s` | `1.35x / 1.29x` | 同集合前端全过 |
+| `musl v1.2.5` 单 manifest (非 `stdio` 头 `x86_64` clean-merge `N=250`, `rc=0`) | `obj -O0 j=1/j=4` | 未重跑（区别于 `w4b2` `477,776 B` 集合） | `3.304s` (`75.67 TU/s`) / `1.551s` (`161.18 TU/s`) | — | `rc=0`, `270,336 B` |
+| `musl v1.2.5` 单 manifest (非 `stdio` 头 `x86_64` clean-merge `N=250`, `rc=0`) | `obj -O2 j=1/j=4` | 未重跑（区别于 `w4b2` `352,624 B` 集合） | `6.279s` (`39.82 TU/s`) / `4.470s` (`55.93 TU/s`) | — | `rc=0`, `160,208 B` |
+
+> **R6 口径说明**：`Linux v6.6.70` 24-TU（`w=1`/`w=4`）达成 `2.12x`/`2.17x`（达标 `>= 2x–5x`），但逐 TU 绝对吞吐仍为 `0.46–1.77 TU/s`（剩余大头为单 TU 独立进程重跑 `preproc/expand` `~1.14s`、`parse_tu + convert` `~0.79s` 与 `drop` `~0.45s`，区别于 `musl` 单 manifest 共享缓存的 `75.67–161.18 TU/s`）；`musl` 逐 TU 因探测缓存省去 `500` 次 `clang` 子进程探测获 `1.55x–1.60x` 加速，全仓 `v2-native-corpus.sh cjson lz4 xxhash expat` 为 `4/4 PASS`。`simplify_cfg.rs` 在 `kernel/sysctl.c` `-O2` 仅耗 `12.81 ms`（`< 0.3%`），本次未列入 Top-3 修改。

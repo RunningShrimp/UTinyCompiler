@@ -3369,3 +3369,106 @@ int f(int c) {
         );
     }
 }
+
+#[test]
+fn test_v2_w5_perf_02_sema_local_state_isolated_and_lazy_macro_origins() {
+    // 1. Sequential functions sharing identical local names keep independent
+    //    initialized/read/written/null/poisoned local sets (zero cross-fn leak).
+    let src = r#"
+int f1(void) {
+    int x = 1;
+    int w = 2;
+    w = 3;
+    return x;
+}
+int f2(void) {
+    int x;
+    int w = 4;
+    return x + w;
+}
+int f3(void) {
+    int *p = 0;
+    return *p;
+}
+"#;
+    let checked = utiny_frontend_c::c_v2::parse_and_check(
+        "perf02.c",
+        src,
+        utiny_frontend_kit::TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap(),
+        CStandard::Gnu11,
+    );
+    let codes: Vec<&str> = checked
+        .diagnostics
+        .items()
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
+    assert!(
+        codes.contains(&"E-CHECK-UNINIT-READ"),
+        "f2 uninit read of `x` must still fire after f1 initialized its own `x`: {codes:?}"
+    );
+    assert!(
+        codes.contains(&"W-WRITE-ONLY-LOCAL"),
+        "f1 write-only `w` must still fire independently of f2 reading its own `w`: {codes:?}"
+    );
+    assert!(
+        codes.contains(&"W-NULL-DEREF") || codes.contains(&"E-CHECK-NULL-DEREF"),
+        "f3 null deref warning/error must still fire: {:?}",
+        checked.diagnostics.items()
+    );
+
+    // 2. Lazy token-based macro origin attachment matches eager extraction on
+    //    diagnostics raised inside macro expansions (with dedup and macro_name).
+    let macro_src = r#"
+#define INNER(v) ((v) + missing_sym)
+#define OUTER(v) INNER(v)
+int caller(int a) {
+    return OUTER(a);
+}
+"#;
+    let target = utiny_frontend_kit::TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let lazy_checked =
+        utiny_frontend_c::c_v2::parse_and_check("lazy.c", macro_src, target, CStandard::Gnu11);
+    let eager_diags = {
+        let pp_cfg = utiny_frontend_c::preproc::PreprocConfig::new(target, CStandard::Gnu11);
+        let pp = utiny_frontend_c::preproc::preprocess(
+            "lazy.c",
+            macro_src,
+            &pp_cfg,
+            &utiny_frontend_c::preproc::MemoryHeaderProvider::default(),
+        );
+        let parsed = utiny_frontend_c::c_v2::parse_translation_unit_with_pragmas(
+            &pp.tokens,
+            &pp.pragma_visibilities,
+            target,
+            CStandard::Gnu11,
+        );
+        let mut cfg = CSemaConfig::new(target, CStandard::Gnu11);
+        cfg.pragma_packs = pp.pragma_packs;
+        cfg.macro_origins = extract_macro_origins(&pp.tokens);
+        check_parsed(&parsed, &cfg).diagnostics
+    };
+    let lazy_macro_spans: Vec<_> = lazy_checked
+        .diagnostics
+        .items()
+        .iter()
+        .flat_map(|d| d.related.iter())
+        .filter(|r| r.kind.as_deref() == Some("macro_definition"))
+        .map(|r| (r.file.clone(), r.start, r.end, r.label.clone()))
+        .collect();
+    let eager_macro_spans: Vec<_> = eager_diags
+        .items()
+        .iter()
+        .flat_map(|d| d.related.iter())
+        .filter(|r| r.kind.as_deref() == Some("macro_definition"))
+        .map(|r| (r.file.clone(), r.start, r.end, r.label.clone()))
+        .collect();
+    assert!(
+        !lazy_macro_spans.is_empty(),
+        "lazy attach_macro_origins_from_tokens must attach macro_definition spans"
+    );
+    assert_eq!(
+        lazy_macro_spans, eager_macro_spans,
+        "lazy macro origin spans must match eager extraction identically"
+    );
+}

@@ -32,7 +32,7 @@ pub struct PpLocation {
     pub col: usize,
     pub byte_start: usize,
     pub byte_end: usize,
-    pub expansion_from: Option<Box<PpLocation>>,
+    pub expansion_from: Option<Arc<PpLocation>>,
 }
 
 impl PpLocation {
@@ -54,18 +54,19 @@ pub fn set_expansion_from(loc: &mut PpLocation, origin: &PpLocation) {
         if depth >= MAX_PROVENANCE_DEPTH {
             let mut capped = origin.clone();
             capped.expansion_from = None;
-            loc.expansion_from = Some(Box::new(capped));
+            loc.expansion_from = Some(Arc::new(capped));
             return;
         }
         cur = next.expansion_from.as_deref();
     }
     if loc.expansion_from.is_none() {
-        loc.expansion_from = Some(Box::new(origin.clone()));
+        loc.expansion_from = Some(Arc::new(origin.clone()));
     } else {
         // Keep the innermost origin link while attaching the enclosing callsite.
         let mut outer = origin.clone();
         outer.expansion_from = None;
-        let mut tail = loc.expansion_from.as_deref_mut();
+        let outer_arc = Arc::new(outer);
+        let mut tail = loc.expansion_from.as_mut().map(Arc::make_mut);
         let mut walked = 0usize;
         while let Some(node) = tail {
             walked += 1;
@@ -73,10 +74,10 @@ pub fn set_expansion_from(loc: &mut PpLocation, origin: &PpLocation) {
                 return;
             }
             if node.expansion_from.is_none() {
-                node.expansion_from = Some(Box::new(outer));
+                node.expansion_from = Some(outer_arc);
                 return;
             }
-            tail = node.expansion_from.as_deref_mut();
+            tail = node.expansion_from.as_mut().map(Arc::make_mut);
         }
     }
 }

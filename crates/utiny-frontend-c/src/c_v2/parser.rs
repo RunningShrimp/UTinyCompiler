@@ -19,7 +19,7 @@ use crate::c_v2::{
     GenericAssoc, InitDeclarator, InitItem, Initializer, Keyword, MacroOriginEntry, OffsetofStep,
     ParamDecl, ParamList, ParsedUnit, Punct, RecordDef, RecordItem, RecordKind, StaticAssert, Stmt,
     StorageClass, StringLit, TranslationUnit, TypeName, TypeQualifiers, TypeSpec, TypeofArg,
-    UnaryOp, attach_macro_origins, convert_pp_tokens, extract_macro_origins,
+    UnaryOp, attach_macro_origins, convert_pp_tokens,
 };
 use crate::preproc::{CStandard, PpToken, PragmaVisibilityEvent};
 
@@ -33,14 +33,31 @@ pub fn parse_translation_unit_with_pragmas(
     target: TargetSpec,
     standard: CStandard,
 ) -> ParsedUnit {
+    let mut unit = parse_translation_unit_with_pragmas_deferred_origins(
+        pp_tokens,
+        pragma_visibilities,
+        target,
+        standard,
+    );
+    crate::c_v2::attach_macro_origins_from_tokens(&mut unit.diagnostics, pp_tokens);
+    unit
+}
+
+/// Parses preprocessed tokens without extracting macro origins; callers attach
+/// origins lazily from `pp_tokens` only when diagnostics are emitted.
+pub(crate) fn parse_translation_unit_with_pragmas_deferred_origins(
+    pp_tokens: &[PpToken],
+    pragma_visibilities: &[PragmaVisibilityEvent],
+    target: TargetSpec,
+    standard: CStandard,
+) -> ParsedUnit {
     let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
     let (tokens, pp_indices) = convert_pp_tokens(pp_tokens, standard, &mut diags);
-    let origins = extract_macro_origins(pp_tokens);
     let mut unit = parse_c_tokens_internal(
         &tokens,
         &pp_indices,
         pragma_visibilities,
-        &origins,
+        &[],
         target,
         standard,
     );

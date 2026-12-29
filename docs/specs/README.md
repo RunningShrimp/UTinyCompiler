@@ -7,6 +7,7 @@
 
 | Spec | 需求 | 定位与状态 | 范围 |
 |---|---|---|---|
+| [SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md) | V2-WAVE5 | **已批准（2026-12-29）** | Wave 5 主计划（`5A → 5D → 5E → 5B → 5C`）：C11 UBSan/桥接防线加固、`expr.rs` 拆分与覆盖率深挖、`utiny-ir` SSA Pass 框架、工具链缓存与前端性能优化、AArch64 真机仿真与 `rustc_codegen_utiny` Cross-LTO |
 | [SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md) | V2-WAVE4 | **已批准（2026-12-28）** | Wave 4 主计划（`4A → 4D → 4B → 4C`）：覆盖率闭环与 `utiny-db` 桥接统一、`utiny-bridge-kit` 与热点 C11 减法、复杂聚合体 ABI/2D VLA/吞吐测速、多语言 Cross-LTO 与 `ABI-CC-10` 运行时防线 |
 | [SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md) | V2-REBUILD | **已批准（2026-12-26，G0-v2）** | Wave 0–3 激进重构与路线 A 6 大标杆攻坚（治理复位、VM 全线退场、DDD 狭腰重建、单一正交 SSA IR v3、`utiny-backend-llvm`、`libuv`/`TinyCore`/`Linux kernel`/`rustc`/Go/`FastAPI`） |
 | [SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md) | P3-ABI | **活规格 draft.27（M0 已批准 2026-12-09）** | `utiny.abi.v1` 跨语言 ABI：类型布局、调用约定（SysV AMD64 / AAPCS64 / Wasm32）、符号可见性、链接期签名/布局校验与混编工程（在 v2.0 Wave 2 下沉为独立 `utiny-abi` crate） |

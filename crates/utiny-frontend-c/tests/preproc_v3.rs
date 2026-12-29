@@ -1656,3 +1656,18 @@ int v2 = SH_A;
         depth_out.diagnostics.items()
     );
 }
+
+#[test]
+fn test_v2_w6_arm64_02_no_false_arm_neon_predefined_macro() {
+    let c = cfg("aarch64-unknown-linux-gnu", CStandard::Gnu11);
+    let src = r#"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+HAS_NEON
+#else
+NO_NEON
+#endif
+"#;
+    let out = pp_mem(src, &[], &c);
+    assert!(!out.diagnostics.has_errors());
+    assert_eq!(texts(&out.tokens), vec!["NO_NEON"]);
+}

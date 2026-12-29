@@ -32,8 +32,9 @@ use crate::c_v2::{
     CLowerConfig, CSemaConfig, attach_macro_origins_from_tokens, check_parsed, lower_checked_unit,
 };
 use crate::preproc::{
-    CStandard, CachedHeaderProvider, FsHeaderProvider, HeaderProvider, LexedHeader, PreprocConfig,
-    default_sysroot_include_dirs, lex_header_once, normalize_path, preprocess,
+    CStandard, CachedHeaderProvider, FsHeaderProvider, HeaderProvider, LexedHeader, PpTokenKind,
+    PreprocConfig, PreprocOutput, default_sysroot_include_dirs, lex_header_once, normalize_path,
+    preprocess,
 };
 
 pub struct CFrontend;
@@ -962,6 +963,8 @@ impl CFrontend {
         );
 
         let mut discovery = UnitInlinedDiscovery::default();
+        let mut local_pps: BTreeMap<String, PreprocOutput> = BTreeMap::new();
+        let mut candidate_deps: Vec<(String, String, String)> = Vec::new();
         for fpath in &module.files {
             if !fpath.ends_with(".c") {
                 continue;
@@ -982,33 +985,109 @@ impl CFrontend {
                 let norm_inc = normalize_path(inc);
                 if norm_inc != norm_self {
                     if let Some(logical_target) = sibling_norm_to_logical.get(&norm_inc) {
-                        discovery
-                            .includer_to_siblings
-                            .entry(fpath.clone())
-                            .or_default()
-                            .insert(logical_target.clone());
+                        candidate_deps.push((fpath.clone(), norm_inc, logical_target.clone()));
                     }
                 }
             }
-            if let Some(shared) = shared {
-                let pp_key = preproc_cache_key(
-                    ws,
-                    module,
-                    fpath,
-                    target.triple,
-                    standard,
-                    sysroot,
-                    freestanding,
-                    opt_level,
-                    limits,
-                );
-                if let Ok(mut pp_cache) = shared.preproc_cache.lock() {
-                    pp_cache.insert(pp_key, (fpath.clone(), pp));
+            local_pps.insert(fpath.clone(), pp);
+        }
+
+        let mut extra_pps: BTreeMap<String, PreprocOutput> = BTreeMap::new();
+        for (includer, norm_target, logical_target) in candidate_deps {
+            let Some(includer_pp) = local_pps.get(&includer) else {
+                continue;
+            };
+            let target_pp = if let Some(hit) = local_pps.get(&logical_target) {
+                hit
+            } else {
+                if !extra_pps.contains_key(&logical_target) {
+                    let Some(target_src) = ws
+                        .snapshot
+                        .files
+                        .iter()
+                        .find(|f| f.logical_path == logical_target)
+                        .and_then(|f| std::str::from_utf8(&f.bytes).ok())
+                    else {
+                        continue;
+                    };
+                    let pp = preprocess(&logical_target, target_src, &pp_cfg, &provider);
+                    extra_pps.insert(logical_target.clone(), pp);
+                }
+                match extra_pps.get(&logical_target) {
+                    Some(pp) => pp,
+                    None => continue,
+                }
+            };
+            if is_sibling_fully_inlined(includer_pp, &norm_target, target_pp) {
+                discovery
+                    .includer_to_siblings
+                    .entry(includer)
+                    .or_default()
+                    .insert(logical_target);
+            }
+        }
+
+        if let Some(shared) = shared {
+            if let Ok(mut pp_cache) = shared.preproc_cache.lock() {
+                for (fpath, pp) in local_pps {
+                    let pp_key = preproc_cache_key(
+                        ws,
+                        module,
+                        &fpath,
+                        target.triple,
+                        standard,
+                        sysroot,
+                        freestanding,
+                        opt_level,
+                        limits,
+                    );
+                    pp_cache.insert(pp_key, (fpath, pp));
                 }
             }
         }
         discovery
     }
+}
+
+fn tokens_from_file<'a>(pp: &'a PreprocOutput, norm_target: &str) -> Vec<(PpTokenKind, &'a str)> {
+    let mut out = Vec::new();
+    let mut last_raw: Option<&str> = None;
+    let mut last_match = false;
+    for tok in &pp.tokens {
+        let raw = tok.loc.file.as_ref();
+        let matched = if last_raw == Some(raw) {
+            last_match
+        } else {
+            let m = normalize_path(raw) == norm_target;
+            last_raw = Some(raw);
+            last_match = m;
+            m
+        };
+        if matched {
+            out.push((tok.kind, tok.text.as_ref()));
+        }
+    }
+    out
+}
+
+/// Returns `true` only when `includer_pp` reproduces the full standalone preprocessed
+/// token stream and include set of `target_pp` (or when `target_pp` fails standalone).
+/// Partial `#include "impl.c"` patterns (e.g. `lz4hc.c` with `LZ4_COMMONDEFS_ONLY`)
+/// must NOT skip compiling `impl.c`.
+fn is_sibling_fully_inlined(
+    includer_pp: &PreprocOutput,
+    norm_target: &str,
+    target_pp: &PreprocOutput,
+) -> bool {
+    if target_pp.diagnostics.has_errors() {
+        return true;
+    }
+    for inc in &target_pp.included_files {
+        if !includer_pp.included_files.contains(inc) {
+            return false;
+        }
+    }
+    tokens_from_file(includer_pp, norm_target) == tokens_from_file(target_pp, norm_target)
 }
 
 impl DiagnosticCatalog for CFrontend {

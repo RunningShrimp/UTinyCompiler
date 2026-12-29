@@ -1662,3 +1662,31 @@ int f(int x) {
 "#;
     let _ = parse_ok(src, CStandard::Gnu11);
 }
+
+#[test]
+fn test_v2_w6_arm64_02_aarch64_math_vector_builtin_typedefs() {
+    let src = r#"
+typedef __Float32x4_t __f32x4_t;
+typedef __Float64x2_t __f64x2_t;
+typedef __SVFloat32_t __sv_f32_t;
+typedef __SVFloat64_t __sv_f64_t;
+typedef __SVBool_t __sv_bool_t;
+__attribute__((__aarch64_vector_pcs__)) __f32x4_t _ZGVnN4v_sinf(__f32x4_t);
+__sv_f64_t _ZGVsMxv_cos(__sv_f64_t, __sv_bool_t);
+int main(void) { return 0; }
+"#;
+    let aarch64 = target("aarch64-unknown-linux-gnu");
+    let parsed = parse_c_source("math_vec.c", src, aarch64, CStandard::Gnu11);
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "aarch64 math-vector builtin typedefs failed to parse: {:?}",
+        parsed.diagnostics.items()
+    );
+    let sema_cfg = utiny_frontend_c::c_v2::CSemaConfig::new(aarch64, CStandard::Gnu11);
+    let checked = utiny_frontend_c::c_v2::check_parsed(&parsed, &sema_cfg);
+    assert!(
+        !checked.diagnostics.has_errors(),
+        "aarch64 math-vector builtin typedefs failed sema: {:?}",
+        checked.diagnostics.items()
+    );
+}

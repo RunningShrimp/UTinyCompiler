@@ -701,3 +701,49 @@ fn test_v2_m4_p1_02_editing_inlined_c_body_invalidates_includer_only() {
         );
     }
 }
+
+#[test]
+fn test_v2_w6_arm64_02_partial_c_include_keeps_target_compiled() {
+    // Mirrors `lz4hc.c` doing `#define LZ4_COMMONDEFS_ONLY; #include "lz4.c"`.
+    // Only the static helper section is pulled in; `base_public_api` must still
+    // be compiled from `base.c`.
+    let p = TempProject::new("w6b-partial-c-inc");
+    p.write(
+        "base.c",
+        r#"
+static int base_helper(int x) { return x + 10; }
+#ifndef COMMON_ONLY
+int base_public_api(int x) { return base_helper(x) + 2; }
+#endif
+"#,
+    );
+    p.write(
+        "ext.c",
+        r#"
+#define COMMON_ONLY
+#include "base.c"
+int ext_api(int x) { return base_helper(x) * 2; }
+"#,
+    );
+    p.write(
+        "driver.c",
+        r#"
+int base_public_api(int x);
+int ext_api(int x);
+int main(void) { return base_public_api(5) + ext_api(5); }
+"#,
+    );
+    p.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","files":["base.c","ext.c","driver.c"],"stdlib":false}"#,
+    );
+    let inp = ProjectInput::from_manifest_file(p.0.join("project.json")).expect("load");
+    let resp = build_resp(&Session::new(), &inp);
+    assert_eq!(
+        resp.status,
+        Status::Ok,
+        "partial #include of base.c must not skip compiling base.c: {:#?}",
+        resp
+    );
+    assert_eq!(resp.result["language_result"]["value"], 47);
+}

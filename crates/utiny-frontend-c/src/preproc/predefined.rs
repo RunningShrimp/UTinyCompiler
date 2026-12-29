@@ -37,7 +37,6 @@ fn def_target_arch(table: &mut MacroTable, target: TargetSpec) {
             def_obj(table, "__ARM_ARCH", "8");
             def_obj(table, "__ARM_ARCH_ISA_A64", "1");
             def_obj(table, "__ARM_PCS_AAPCS64", "1");
-            def_obj(table, "__ARM_NEON", "1");
             def_obj(table, "__ARM_FP", "14");
             def_obj(table, "__ATOMIC_BOOL_LOCK_FREE", "2");
             def_obj(table, "__ATOMIC_CHAR_LOCK_FREE", "2");

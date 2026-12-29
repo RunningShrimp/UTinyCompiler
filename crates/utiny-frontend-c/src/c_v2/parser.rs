@@ -155,6 +155,17 @@ impl<'a> Parser<'a> {
             typedef_scopes.define("__int128_t", true);
             typedef_scopes.define("__uint128_t", true);
         }
+        if target.arch == "aarch64" {
+            for name in [
+                "__Float32x4_t",
+                "__Float64x2_t",
+                "__SVFloat32_t",
+                "__SVFloat64_t",
+                "__SVBool_t",
+            ] {
+                typedef_scopes.define(name, true);
+            }
+        }
         Self {
             ts: TokenStream::new(tokens),
             pp_indices,

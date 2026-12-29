@@ -676,18 +676,16 @@ int main(void) {
         direct_exe.to_str().expect("utf8"),
     ]);
     let direct_build = run_cmd(direct_cmd, "utiny direct aarch64 exe");
-    if direct_build.status.success() {
-        check_elf64_aarch64(&direct_exe);
-        let mut q = Command::new("qemu-aarch64-static");
-        q.args(["-L", AARCH64_SYSROOT]).arg(&direct_exe);
-        let q_out = run_cmd(q, "qemu direct aarch64 exe");
-        assert_eq!(q_out.status.code(), Some(0));
-        assert_eq!(String::from_utf8_lossy(&q_out.stdout), "direct=8.0,12.0\n");
-        eprintln!("NOTE: direct utiny --emit exe --linker aarch64-linux-gnu-gcc PASS");
-    } else {
-        eprintln!(
-            "NOTE: direct utiny --emit exe --linker aarch64-linux-gnu-gcc unsupported/failed: {}",
-            String::from_utf8_lossy(&direct_build.stderr)
-        );
-    }
+    assert!(
+        direct_build.status.success(),
+        "direct utiny --emit exe --linker aarch64-linux-gnu-gcc failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&direct_build.stdout),
+        String::from_utf8_lossy(&direct_build.stderr)
+    );
+    check_elf64_aarch64(&direct_exe);
+    let mut q = Command::new("qemu-aarch64-static");
+    q.args(["-L", AARCH64_SYSROOT]).arg(&direct_exe);
+    let q_out = run_cmd(q, "qemu direct aarch64 exe");
+    assert_eq!(q_out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&q_out.stdout), "direct=8.0,12.0\n");
 }

@@ -311,7 +311,7 @@ impl HostToolchain {
             opts.opt_level
         };
         let mut args = Vec::new();
-        self.push_target_and_sysroot(&mut args, self.cc_is_clang);
+        self.push_target_and_sysroot(&mut args, self.cc_is_clang, false);
         args.push(OsString::from("-x"));
         args.push(OsString::from("ir"));
         args.push(OsString::from("-c"));
@@ -543,7 +543,7 @@ impl HostToolchain {
         let (_staged, obj_paths, arch_paths) = StageDir::stage_inputs(inputs)?;
         let tmp_guard = TempFileGuard::new(temp_sibling_path(out_path));
         let mut args = Vec::new();
-        self.push_target_and_sysroot(&mut args, self.linker_is_clang);
+        self.push_target_and_sysroot(&mut args, self.linker_is_clang, true);
         args.push(OsString::from("-shared"));
         let file_name = out_path
             .file_name()
@@ -638,7 +638,7 @@ impl HostToolchain {
         let (_staged, obj_paths, arch_paths) = StageDir::stage_inputs(inputs)?;
         let tmp_guard = TempFileGuard::new(temp_sibling_path(out_path));
         let mut args = Vec::new();
-        self.push_target_and_sysroot(&mut args, self.linker_is_clang);
+        self.push_target_and_sysroot(&mut args, self.linker_is_clang, true);
         if self.target.is_wasm() {
             args.push(OsString::from("-nostdlib"));
             args.push(OsString::from("-Wl,--no-entry"));
@@ -797,13 +797,17 @@ impl HostToolchain {
         Ok(unit)
     }
 
-    fn push_target_and_sysroot(&self, args: &mut Vec<OsString>, is_clang: bool) {
+    fn push_target_and_sysroot(&self, args: &mut Vec<OsString>, is_clang: bool, for_link: bool) {
         if is_clang {
             args.push(OsString::from("-target"));
             args.push(OsString::from(self.target.triple));
         }
         if let Some(sysroot) = &self.sysroot {
-            args.push(OsString::from(format!("--sysroot={}", sysroot.display())));
+            let omit_sysroot =
+                for_link && !is_clang && sysroot_has_self_prefixed_ld_script(sysroot);
+            if !omit_sysroot {
+                args.push(OsString::from(format!("--sysroot={}", sysroot.display())));
+            }
         }
     }
 
@@ -862,6 +866,63 @@ impl HostToolchain {
         args.push(OsString::from("-o"));
         args.push(tmp_out.as_os_str().to_os_string());
     }
+}
+
+/// Detects Debian/Ubuntu-style cross sysroots whose GNU `ld` scripts (`libm.so` / `libc.so`)
+/// already embed the sysroot prefix verbatim (e.g. `/usr/aarch64-linux-gnu/lib/libm.so.6`).
+/// Passing `--sysroot=<dir>` to a GNU cross-GCC linker in that layout double-prefixes paths.
+fn sysroot_has_self_prefixed_ld_script(sysroot: &Path) -> bool {
+    if sysroot.parent().is_none() {
+        return false;
+    }
+    let raw = sysroot.to_string_lossy();
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut prefixes = Vec::with_capacity(2);
+    prefixes.push(format!("{trimmed}/"));
+    if let Ok(canon) = std::fs::canonicalize(sysroot) {
+        if canon.parent().is_some() {
+            let c_raw = canon.to_string_lossy();
+            let c_trimmed = c_raw.trim_end_matches('/');
+            if !c_trimmed.is_empty() {
+                let c_pfx = format!("{c_trimmed}/");
+                if !prefixes.contains(&c_pfx) {
+                    prefixes.push(c_pfx);
+                }
+            }
+        }
+    }
+    for rel in [
+        "lib/libm.so",
+        "lib/libc.so",
+        "usr/lib/libm.so",
+        "usr/lib/libc.so",
+    ] {
+        let cand = sysroot.join(rel);
+        let Ok(meta) = std::fs::metadata(&cand) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 4096 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&cand) else {
+            continue;
+        };
+        if bytes.starts_with(b"\x7fELF") {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        if (text.contains("GROUP") || text.contains("INPUT"))
+            && prefixes.iter().any(|pfx| text.contains(pfx.as_str()))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 struct TempFileGuard {
@@ -2668,5 +2729,271 @@ mod tests {
             roundtrip_capped.len(),
             crate::toolchain::MAX_PROBE_CACHE_ENTRIES
         );
+    }
+
+    #[test]
+    fn test_v2_w6_arm64_01_gnu_cross_sysroot_ld_script_guard() {
+        use std::ffi::OsString;
+        use std::path::Path;
+
+        struct CapturePort {
+            cmds: Arc<Mutex<Vec<Vec<OsString>>>>,
+            emit_obj: bool,
+        }
+        impl ToolchainPort for CapturePort {
+            fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput> {
+                self.cmds.lock().unwrap().push(cmd.args.clone());
+                if !self.emit_obj {
+                    if let Some(pos) = cmd.args.iter().position(|a| a == "-o") {
+                        if let Some(out_path) = cmd.args.get(pos + 1) {
+                            let _ = std::fs::write(out_path, b"\x7fELF");
+                        }
+                    }
+                }
+                Ok(ToolchainOutput {
+                    exit_code: 0,
+                    stdout: if self.emit_obj {
+                        b"\x7fELFobj".to_vec()
+                    } else {
+                        Vec::new()
+                    },
+                    stderr: Vec::new(),
+                })
+            }
+        }
+
+        let has_sysroot_arg = |args: &[OsString]| {
+            args.iter()
+                .any(|a| a.to_string_lossy().starts_with("--sysroot="))
+        };
+        let get_sysroot_arg = |args: &[OsString]| {
+            args.iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .find(|a| a.starts_with("--sysroot="))
+        };
+
+        let target = TargetSpec::from_triple("aarch64-unknown-linux-gnu").unwrap();
+        let tmp = TestTempDir::new("utiny-w6b-sysroot-guard");
+
+        // 1. Debian-style cross sysroot whose lib/libm.so references <sysroot>/lib/libm.so.6.
+        let debian_sr = tmp.join("debian-aarch64");
+        std::fs::create_dir_all(debian_sr.join("lib")).unwrap();
+        std::fs::write(
+            debian_sr.join("lib/libm.so"),
+            format!(
+                "/* GNU ld script */\nOUTPUT_FORMAT(elf64-littleaarch64)\nGROUP ( {}/lib/libm.so.6  AS_NEEDED ( {}/lib/libmvec.so.1 ) )\n",
+                debian_sr.display(),
+                debian_sr.display()
+            ),
+        )
+        .unwrap();
+
+        let gnu_cmds = Arc::new(Mutex::new(Vec::new()));
+        let gnu_link_tc = HostToolchain::new(
+            PathBuf::from("/fake/clang"),
+            PathBuf::from("/fake/aarch64-linux-gnu-gcc"),
+            true,
+            false,
+            "clang version 18".to_owned(),
+            target,
+            Some(debian_sr.clone()),
+            Arc::new(CapturePort {
+                cmds: gnu_cmds.clone(),
+                emit_obj: false,
+            }),
+        );
+        gnu_link_tc
+            .link_executable(
+                &[],
+                &tmp.join("out_exe"),
+                &crate::toolchain::LinkOpts::default(),
+            )
+            .expect("mock link_executable");
+        gnu_link_tc
+            .link_shared(
+                &[],
+                &tmp.join("libout.so"),
+                &crate::toolchain::LinkOpts::default(),
+            )
+            .expect("mock link_shared");
+        {
+            let recorded = gnu_cmds.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert!(
+                !has_sysroot_arg(&recorded[0]),
+                "GNU link_executable must omit --sysroot for self-prefixed ld script: {:?}",
+                recorded[0]
+            );
+            assert!(
+                !has_sysroot_arg(&recorded[1]),
+                "GNU link_shared must omit --sysroot for self-prefixed ld script: {:?}",
+                recorded[1]
+            );
+        }
+
+        // compile_ir_to_object with clang must KEEP --sysroot=...
+        let cc_cmds = Arc::new(Mutex::new(Vec::new()));
+        let cc_tc = HostToolchain::new(
+            PathBuf::from("/fake/clang"),
+            PathBuf::from("/fake/aarch64-linux-gnu-gcc"),
+            true,
+            false,
+            "clang version 18".to_owned(),
+            target,
+            Some(debian_sr.clone()),
+            Arc::new(CapturePort {
+                cmds: cc_cmds.clone(),
+                emit_obj: true,
+            }),
+        );
+        cc_tc
+            .compile_ir_to_object("", &crate::toolchain::CompileObjectOpts::default())
+            .expect("mock compile_ir_to_object");
+        {
+            let recorded = cc_cmds.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(
+                get_sysroot_arg(&recorded[0]).as_deref(),
+                Some(format!("--sysroot={}", debian_sr.display()).as_str()),
+                "clang compile_ir_to_object must keep --sysroot"
+            );
+        }
+
+        // 2. Real chroot sysroot whose lib/libm.so uses `/lib/libm.so.6` must KEEP --sysroot=...
+        let chroot_sr = tmp.join("real-chroot");
+        std::fs::create_dir_all(chroot_sr.join("lib")).unwrap();
+        std::fs::write(
+            chroot_sr.join("lib/libm.so"),
+            "/* GNU ld script */\nGROUP ( /lib/libm.so.6 /usr/lib/libmvec.so.1 )\n",
+        )
+        .unwrap();
+        let chroot_cmds = Arc::new(Mutex::new(Vec::new()));
+        let chroot_tc = HostToolchain::new(
+            PathBuf::from("/fake/clang"),
+            PathBuf::from("/fake/aarch64-linux-gnu-gcc"),
+            true,
+            false,
+            "clang version 18".to_owned(),
+            target,
+            Some(chroot_sr.clone()),
+            Arc::new(CapturePort {
+                cmds: chroot_cmds.clone(),
+                emit_obj: false,
+            }),
+        );
+        chroot_tc
+            .link_executable(
+                &[],
+                &tmp.join("chroot_exe"),
+                &crate::toolchain::LinkOpts::default(),
+            )
+            .expect("mock chroot link");
+        {
+            let recorded = chroot_cmds.lock().unwrap();
+            assert_eq!(
+                get_sysroot_arg(&recorded[0]).as_deref(),
+                Some(format!("--sysroot={}", chroot_sr.display()).as_str()),
+                "real chroot must keep --sysroot"
+            );
+        }
+
+        // 3. ELF binary lib/libm.so must KEEP --sysroot=...
+        let elf_sr = tmp.join("elf-sysroot");
+        std::fs::create_dir_all(elf_sr.join("lib")).unwrap();
+        let mut fake_elf = b"\x7fELFGROUP ".to_vec();
+        fake_elf.extend_from_slice(elf_sr.to_string_lossy().as_bytes());
+        fake_elf.extend_from_slice(b"/lib/libm.so.6");
+        std::fs::write(elf_sr.join("lib/libm.so"), fake_elf).unwrap();
+        let elf_cmds = Arc::new(Mutex::new(Vec::new()));
+        let elf_tc = HostToolchain::new(
+            PathBuf::from("/fake/clang"),
+            PathBuf::from("/fake/aarch64-linux-gnu-gcc"),
+            true,
+            false,
+            "clang version 18".to_owned(),
+            target,
+            Some(elf_sr.clone()),
+            Arc::new(CapturePort {
+                cmds: elf_cmds.clone(),
+                emit_obj: false,
+            }),
+        );
+        elf_tc
+            .link_executable(
+                &[],
+                &tmp.join("elf_exe"),
+                &crate::toolchain::LinkOpts::default(),
+            )
+            .expect("mock elf link");
+        {
+            let recorded = elf_cmds.lock().unwrap();
+            assert_eq!(
+                get_sysroot_arg(&recorded[0]).as_deref(),
+                Some(format!("--sysroot={}", elf_sr.display()).as_str()),
+                "ELF binary libm.so must keep --sysroot"
+            );
+        }
+
+        // 4. Root `/` must KEEP --sysroot=/
+        let root_cmds = Arc::new(Mutex::new(Vec::new()));
+        let root_tc = HostToolchain::new(
+            PathBuf::from("/fake/clang"),
+            PathBuf::from("/fake/aarch64-linux-gnu-gcc"),
+            true,
+            false,
+            "clang version 18".to_owned(),
+            target,
+            Some(Path::new("/").to_path_buf()),
+            Arc::new(CapturePort {
+                cmds: root_cmds.clone(),
+                emit_obj: false,
+            }),
+        );
+        root_tc
+            .link_executable(
+                &[],
+                &tmp.join("root_exe"),
+                &crate::toolchain::LinkOpts::default(),
+            )
+            .expect("mock root link");
+        {
+            let recorded = root_cmds.lock().unwrap();
+            assert_eq!(
+                get_sysroot_arg(&recorded[0]).as_deref(),
+                Some("--sysroot=/"),
+                "root sysroot must keep --sysroot=/"
+            );
+        }
+
+        // 5. Clang linker + Debian-style prefix must KEEP --sysroot=...
+        let clang_cmds = Arc::new(Mutex::new(Vec::new()));
+        let clang_tc = HostToolchain::new(
+            PathBuf::from("/fake/clang"),
+            PathBuf::from("/fake/clang"),
+            true,
+            true,
+            "clang version 18".to_owned(),
+            target,
+            Some(debian_sr.clone()),
+            Arc::new(CapturePort {
+                cmds: clang_cmds.clone(),
+                emit_obj: false,
+            }),
+        );
+        clang_tc
+            .link_executable(
+                &[],
+                &tmp.join("clang_exe"),
+                &crate::toolchain::LinkOpts::default(),
+            )
+            .expect("mock clang link");
+        {
+            let recorded = clang_cmds.lock().unwrap();
+            assert_eq!(
+                get_sysroot_arg(&recorded[0]).as_deref(),
+                Some(format!("--sysroot={}", debian_sr.display()).as_str()),
+                "clang linker must keep --sysroot"
+            );
+        }
     }
 }

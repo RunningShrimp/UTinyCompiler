@@ -175,3 +175,57 @@ Wave 5（`5A / 5D / 5E / 5B / 5C`）已合入 `main @ b4fcc06`，现行实测基
 - **覆盖率**：`/tmp/utiny-w6a-lcov.info`（`target/llvm-cov-target` 已清理，仓内零残留）→ **`LH/LF = 60,790/70,429 (86.31%)`**、**`DA = 60,413/69,435 (87.01%)`**（相对 6C `86.18%` / `86.89%` 上升）。
 - **自检**：`bash scripts/self-check.sh` → **`4/4 PASS`**（`/tmp/utiny-w6a-selfcheck.log`）。
 - **硬约束棘轮**：`Cargo.toml`/`Cargo.lock`/`crates/utiny-ir/src/ssa/inst.rs`/`plugins/rustc_codegen_utiny/Cargo.toml` 相对 `main` 零修改；`rustup default` 维持 `stable 1.100.0`。
+
+## 9. Track 6B 实测记录（2026-12-29）
+
+### 9.1 修复内容（`AC-W6-05` 达成）
+
+1. **Debian/Ubuntu GNU cross-GCC 双重 `--sysroot` 链接脚本冲突**（`crates/utiny-backend-llvm/src/toolchain.rs`）：
+   - 新增私有辅助函数 `sysroot_has_self_prefixed_ld_script(sysroot: &Path) -> bool`：守卫根目录 `/` 与空字符串，构建 1–2 个规范化前缀（原始路径 + 非根 `canonicalize` 路径），仅检查 `lib/libm.so`、`lib/libc.so`、`usr/lib/libm.so`、`usr/lib/libc.so` 中 `0 < len <= 4096` 的非 ELF UTF-8 链接脚本，当其含 `GROUP`/`INPUT` 且已嵌入 sysroot 前缀时返回 `true`。
+   - `HostToolchain::push_target_and_sysroot(&self, args: &mut Vec<OsString>, is_clang: bool, for_link: bool)`：`compile_ir_to_object` 传 `for_link = false`（保持 `--sysroot=...`），`link_shared_inputs` / `link_executable_inputs` 传 `for_link = true`，仅在 `for_link && !is_clang && sysroot_has_self_prefixed_ld_script(sysroot)` 时省略 `--sysroot=...`。
+2. **仓外 ARM64 C 语料实跑暴露的 3 个 C11/ARM64 前端真缺陷**（零 `inst.rs` / 依赖变更）：
+   - `crates/utiny-frontend-c/src/preproc/predefined.rs`：移除尚未实现的 `#define __ARM_NEON 1`，避免 `xxhash.h:3429` 在 `-DXXH_VECTOR=0` 下仍强制包含 `arm_neon.h`（触发 `__builtin_neon_*` / `float16x4_t` 解析失败）。
+   - `crates/utiny-frontend-c/src/c_v2/parser.rs` & `crates/utiny-frontend-c/src/c_v2/sema/mod.rs`：在 `target.arch == "aarch64"` 下预置 glibc 2.39+ `bits/math-vector.h` 在 `__GNUC__ >= 10` 分支直接引用的 5 个内置向量 typedef（`__Float32x4_t`、`__Float64x2_t`、`__SVFloat32_t`、`__SVFloat64_t`、`__SVBool_t`），解除 `<math.h>`（含 `cJSON.c` 与直接 `--emit exe`）解析阻断。
+   - `crates/utiny-frontend-c/src/adapters.rs`：新增 `tokens_from_file` 与 `is_sibling_fully_inlined`，仅当包含方复现被包含 `.c` 的完整预处理 token 流与 `included_files`（或被包含 `.c` 独立预处理报错）时才将其跳过，修复 `lz4hc.c`（`#define LZ4_COMMONDEFS_ONLY; #include "lz4.c"`）导致 `lib/lz4.c` 被误跳过、`LZ4_compressBound` 缺失的链接错误。
+
+| 文件 | `llvm-cov` LH/LF | `llvm-cov` DA |
+|---|---:|---:|
+| `crates/utiny-backend-llvm/src/toolchain.rs` | `1,948/2,269`（`85.85%`） | `1,934/2,223`（`87.00%`） |
+| `crates/utiny-frontend-c/src/adapters.rs` | `1,193/1,268`（`94.09%`） | `1,177/1,249`（`94.24%`） |
+| `crates/utiny-frontend-c/src/preproc/predefined.rs` | `450/453`（`99.34%`） | `450/453`（`99.34%`） |
+| `crates/utiny-frontend-c/src/c_v2/parser.rs` | `2,126/2,355`（`90.28%`） | `2,112/2,339`（`90.29%`） |
+| `crates/utiny-frontend-c/src/c_v2/sema/mod.rs` | `405/436`（`92.89%`） | `404/434`（`93.09%`） |
+
+### 9.2 严格 TDD 红绿态证据
+
+- **红态（修复前）**：
+  - `utiny-backend-llvm::toolchain::tests::test_v2_w6_arm64_01_gnu_cross_sysroot_ld_script_guard`：`UNIT_RC=101`（Debian 前缀仍发出 `--sysroot=...`）。
+  - `tests/v2_w5_track5c_aarch64.rs`（升级为硬断言后）：`W5C_RC=101`（`ld: cannot find /usr/aarch64-linux-gnu/lib/libm.so.6 inside /usr/aarch64-linux-gnu`）。
+  - `tests/v2_w6_track6b_arm64.rs`：`W6B_RC=101`（直接 `--emit exe` 与 `cJSON` 均在 `bits/math-vector.h` 报 `E-C-PARSE-01`）；独立探针复现 `lz4` 报 `undefined reference to 'LZ4_compressBound'`、`xxHash` 报 `arm_neon.h` `E-C-PARSE-01`。
+  - 3 条前端专项回归测试：`preproc_v3`（`PREPROC_RED_RC=101`：`["HAS_NEON"] != ["NO_NEON"]`）、`c_parser_v3`（`PARSE_RED_RC=101`：7 条 `E-C-PARSE-01`）、`v03_m6_real_idioms`（`INLINED_RED_RC=101`：`undefined reference to 'base_public_api'`）。
+- **绿态（修复后，零 `SKIP`）**：
+  - `utiny-backend-llvm --lib test_v2_w6_arm64_01_gnu_cross_sysroot_ld_script_guard`：**`1/1 PASS`**；`--test backend_llvm_v3`：**`27/27 PASS`**（`--sysroot=/sdk/darwin` 与真实 chroot/ELF/root/clang 均保留 `--sysroot`）。
+  - `preproc_v3::test_v2_w6_arm64_02_no_false_arm_neon_predefined_macro`：**`1/1 PASS`**。
+  - `c_parser_v3::test_v2_w6_arm64_02_aarch64_math_vector_builtin_typedefs`：**`1/1 PASS`**。
+  - `v03_m6_real_idioms`：**`8/8 PASS`**（含 `test_v2_w6_arm64_02_partial_c_include_keeps_target_compiled` 与既有全量 `#include` 回归）。
+  - `v2_w5_track5c_aarch64`：**`1/1 PASS`**（硬断言直出 `--emit exe --linker aarch64-linux-gnu-gcc --sysroot /usr/aarch64-linux-gnu`）。
+
+### 9.3 直接交叉构建与仓外 C 语料 ARM64 `qemu-aarch64-static` 差分（`tests/v2_w6_track6b_arm64.rs`）
+
+全部使用 `utiny build --target native --target-triple aarch64-unknown-linux-gnu --linker aarch64-linux-gnu-gcc --sysroot /usr/aarch64-linux-gnu --opt-level 2` 直出 `ELF64 EM_AARCH64`（对照 `aarch64-linux-gnu-gcc -std=gnu11 -O2 ... -lm`），并在 `qemu-aarch64-static -L /usr/aarch64-linux-gnu` 下实跑（debug `utiny` 计时，零 `SKIP`）：
+
+| 用例 | 模式 | 产物与结果 | 输出字节 / 内容 | `utiny` 耗时 | `gcc` 耗时 |
+|---|---|---|---|---:|---:|
+| `TEST-V2-W6-ARM64-01` (`<stdio.h>`/`<math.h>`/`HFA`/`varargs`) | `--emit exe` | **`BYTE_IDENTICAL`**（`rc=0`） | `hfa=5.00,-7.75 math=5.0000000000 va=67.50\n` | `0.607s` | `0.107s` |
+| `TEST-V2-W6-ARM64-01` (`libw6b.so` + GCC caller) | `--emit cdylib` | **`PASS`**（`rc=0`） | `cdylib=5.000000,1.357008\n` | `0.388s` | — |
+| `cJSON`（原版 `cJSON.c` + `cJSON.h` + `test.c`） | `--emit exe` | **`BYTE_IDENTICAL`**（`rc=0`） | `873 B`（含 `1.0 / zero`） | `2.775s` | `1.111s` |
+| `lz4`（`lib/lz4.c` + `lib/lz4hc.c` + 确定性驱动） | `--emit exe` | **`BYTE_IDENTICAL`**（`rc=0`） | `402 B`（empty/rep/struct/64KB + FNV-1a） | `4.037s` | `8.449s` |
+| `xxHash`（`xxhash.c` + `XXH_VECTOR=0` + 确定性驱动） | `--emit exe` | **`BYTE_IDENTICAL`**（`rc=0`） | `726 B`（XXH32/64/XXH3_64/128/streaming） | `2.458s` | `6.028s` |
+
+### 9.4 出口门禁与硬约束棘轮
+
+- **格式与 Lint**：`cargo fmt --all -- --check` 通过；`CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` 通过（`/tmp/utiny-w6b-clippy.log`）。
+- **全量测试**：`134` suites / **`1,020` passed** / `0` failed / `0` ignored（`/tmp/utiny-w6b-tests.log`；零 `SKIP TEST-V2-W6-ARM64`）。
+- **覆盖率**：`/tmp/utiny-w6b-lcov.info`（`target/llvm-cov-target` 已清理，仓内零残留）→ **`LH/LF = 61,290/70,768 (86.61%)`**、**`DA = 60,908/69,772 (87.30%)`**。
+- **自检**：`bash scripts/self-check.sh` → **`4/4 PASS`**。
+- **棘轮**：`SRC_FILES = 125`（`<= 150`）；最大单文件 `crates/utiny-frontend-c/src/c_v2/parser.rs = 3,178` LOC（`<= 3,200`）；`crates/*/src = 96,157` LOC；`Cargo.toml`/`Cargo.lock`/`crates/utiny-ir/src/ssa/inst.rs`/`plugins/rustc_codegen_utiny/Cargo.toml` 相对 `main` 零修改；`use super::*; = 0`（生产代码）；`*_fn.rs = 0`；仓内零 `*.profraw`/`lcov.info`/`*.o`；`rustup default` = `stable-x86_64-unknown-linux-gnu`（`rustc 1.100.0`）。

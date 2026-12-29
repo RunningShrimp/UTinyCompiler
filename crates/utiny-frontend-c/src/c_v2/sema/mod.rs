@@ -421,46 +421,57 @@ impl<'a> Sema<'a> {
             },
         });
         sym_scopes.define("__builtin_va_list", va_id);
+        let mut builtin_typedefs = Vec::new();
         if config.target.pointer_width == 8 {
-            for (name, ty) in [
+            builtin_typedefs.extend([
                 ("__int128_t", CTypeArena::INT128),
                 ("__uint128_t", CTypeArena::UINT128),
-            ] {
-                let id = SymbolId(symbols.len() as u32);
-                symbols.push(SymbolInfo {
-                    id,
-                    name: name.to_owned(),
-                    kind: SymbolKind::Typedef,
-                    ty,
-                    storage: SymbolStorage::Typedef,
-                    is_file_scope: true,
-                    is_defined: true,
-                    is_tentative: false,
-                    is_inline: false,
-                    is_gnu_inline: false,
-                    is_noreturn: false,
-                    is_thread_local: false,
-                    is_weak: false,
-                    is_used: false,
-                    is_unused: true,
-                    is_constructor: false,
-                    is_destructor: false,
-                    visibility: Visibility::Default,
-                    section: None,
-                    alias_target: None,
-                    cleanup_fn: None,
-                    asm_label: None,
-                    min_align: 0,
-                    const_val: None,
-                    referenced: true,
-                    span: SourceSpan {
-                        file: "<builtin>".to_owned(),
-                        start: 0,
-                        end: 0,
-                    },
-                });
-                sym_scopes.define(name, id);
-            }
+            ]);
+        }
+        if config.target.arch == "aarch64" {
+            builtin_typedefs.extend([
+                ("__Float32x4_t", CTypeArena::INT128),
+                ("__Float64x2_t", CTypeArena::INT128),
+                ("__SVFloat32_t", CTypeArena::INT128),
+                ("__SVFloat64_t", CTypeArena::INT128),
+                ("__SVBool_t", CTypeArena::INT128),
+            ]);
+        }
+        for (name, ty) in builtin_typedefs {
+            let id = SymbolId(symbols.len() as u32);
+            symbols.push(SymbolInfo {
+                id,
+                name: name.to_owned(),
+                kind: SymbolKind::Typedef,
+                ty,
+                storage: SymbolStorage::Typedef,
+                is_file_scope: true,
+                is_defined: true,
+                is_tentative: false,
+                is_inline: false,
+                is_gnu_inline: false,
+                is_noreturn: false,
+                is_thread_local: false,
+                is_weak: false,
+                is_used: false,
+                is_unused: true,
+                is_constructor: false,
+                is_destructor: false,
+                visibility: Visibility::Default,
+                section: None,
+                alias_target: None,
+                cleanup_fn: None,
+                asm_label: None,
+                min_align: 0,
+                const_val: None,
+                referenced: true,
+                span: SourceSpan {
+                    file: "<builtin>".to_owned(),
+                    start: 0,
+                    end: 0,
+                },
+            });
+            sym_scopes.define(name, id);
         }
         // Ensure `types` stays untouched until needed.
         let _ = &mut types;

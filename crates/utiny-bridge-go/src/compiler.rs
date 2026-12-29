@@ -177,7 +177,15 @@ fn go_version_directive(std_opt: Option<&str>) -> &'static str {
     }
 }
 
+fn is_internal_go_dir(dir: &str) -> bool {
+    dir == "internal"
+        || dir.starts_with("internal/")
+        || dir.ends_with("/internal")
+        || dir.contains("/internal/")
+}
+
 fn pkg_dir_for_files(files: &[String]) -> String {
+    let mut dirs: Vec<String> = Vec::new();
     for f in files {
         if f.ends_with(".go") {
             let parent = Path::new(f)
@@ -185,14 +193,38 @@ fn pkg_dir_for_files(files: &[String]) -> String {
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
             let clean = parent.trim_matches('/');
-            return if clean.is_empty() || clean == "." {
+            let dir = if clean.is_empty() || clean == "." {
                 ".".to_owned()
             } else {
                 clean.to_owned()
             };
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
         }
     }
-    ".".to_owned()
+    if dirs.is_empty() {
+        return ".".to_owned();
+    }
+    dirs.sort();
+    let non_internal: Vec<&String> = dirs.iter().filter(|d| !is_internal_go_dir(d)).collect();
+    let candidates: Vec<&String> = if non_internal.is_empty() {
+        dirs.iter().collect()
+    } else {
+        non_internal
+    };
+    candidates
+        .into_iter()
+        .min_by_key(|d| {
+            let depth = if d.as_str() == "." {
+                0
+            } else {
+                d.split('/').count()
+            };
+            (depth, d.as_str())
+        })
+        .cloned()
+        .unwrap_or_else(|| ".".to_owned())
 }
 
 fn go_pkg_arg(pkg_dir: &str) -> String {
@@ -1077,7 +1109,7 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
 
 #[cfg(test)]
 mod tests {
-    use crate::compiler::go_c_extra_link_flags;
+    use crate::compiler::{go_c_extra_link_flags, pkg_dir_for_files};
 
     #[test]
     fn extra_link_flags_are_gated_by_goos() {
@@ -1090,6 +1122,44 @@ mod tests {
         assert_eq!(
             mac_args,
             vec!["-framework", "CoreFoundation", "-framework", "Security"]
+        );
+    }
+
+    #[test]
+    fn test_v2_w6_go_pkg_dir_prefers_non_internal_package() {
+        // capture.rs sorts module files lexicographically, so `internal/...` sorts before `pkg/...`.
+        assert_eq!(
+            pkg_dir_for_files(&[
+                "internal/inspector/inspector.go".to_owned(),
+                "internal/model/model.go".to_owned(),
+                "pkg/facade.go".to_owned(),
+            ]),
+            "pkg"
+        );
+        assert_eq!(
+            pkg_dir_for_files(&["internal/model/model.go".to_owned(), "facade.go".to_owned(),]),
+            "."
+        );
+        assert_eq!(
+            pkg_dir_for_files(&[
+                "api/facade.go".to_owned(),
+                "internal/inspector/inspector.go".to_owned(),
+                "internal/model/model.go".to_owned(),
+            ]),
+            "api"
+        );
+        assert_eq!(
+            pkg_dir_for_files(&["internal/model/model.go".to_owned()]),
+            "internal/model"
+        );
+        assert_eq!(
+            pkg_dir_for_files(&[
+                "internal/model/model.go".to_owned(),
+                "internal/sub/helper.go".to_owned(),
+                "pkg/api/deep/impl.go".to_owned(),
+                "pkg/api/facade.go".to_owned(),
+            ]),
+            "pkg/api"
         );
     }
 }

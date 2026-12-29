@@ -20,7 +20,7 @@
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
 | **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–3（Track 3A 8/8 C 语料 + Track 3B 方案 Alpha 3B.0–3B.5 + P2）全部合入 main（`460947f`）** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`main`（Wave 0–3 `460947f`、Wave 4 `01a9e35` 与 Wave 5 五轨 `5A/5D/5E/5B/5C` + P2 收尾已全部 fast-forward 合入 `main @ 492254c`）。Wave 5 成果：5A（C11 UBSan `libubsan` ABI、Python `int(float)` 守卫、Go `--lto` fail-closed、C++ `parse_define_header` 引号转义、Linux SHA 锁定）、5D（拆分 `lower/expr.rs`，`SRC_FILES=120≤150`、最大单文件 `emit.rs=3,947≤4,000`、`crates/*/src=93,968 LOC`、零 `use super::*;`、零 `*_fn.rs`）、5E（`utiny-ir` Typestate `PassManager`：`ConstProp`/`DCE`/`SimplifyCFG`，`inst.rs=33/35`）、5B（`HostToolchain::discover` L1/L2 探测缓存 + 前端 Top-3 算法优化：`Linux v6.6.70` 24-TU 逐 TU **`2.12x–2.17x`**、`0.46–1.77 TU/s`，`musl` 逐 TU `11.23–45.49 TU/s`、clean-merge 单 manifest `75.67–161.18 TU/s`）、5C（交叉 sysroot 头与 AAPCS64 `va_arg` 修复、`qemu-aarch64-static` 双向差分 `BYTE_IDENTICAL`、`rustc_codegen_utiny` **`17/17`** 含仓外 `anyhow`+`serde_core` 与真 CLI C11+Rust Cross-LTO）：`132` suites / `1,006` passed / `0` failed / `0` ignored、`llvm-cov` **`86.18%`**（LH/LF `59,604/69,161`，DA **`86.89%`** `59,236/68,176`，`/tmp/utiny-w5-p2-lcov.info`）。
+现行分支：`feat/v2-wave6`（基于 `main @ b4fcc06`，Wave 6 四轨 `6C/6A/6B/6D` 已全部完成，待用户签核合入 `main`）。Wave 5 基线（`main @ 492254c`/`b4fcc06`）：`132` suites / `1,006` passed、`llvm-cov` `86.18%`/`86.89%`。Wave 6 实测：6C（拆分 `emit/{mod,abi,inst,fmt}.rs`，`PpStrInterner`+CoW `hide_set`，`Linux v6.6.70` 24-TU 空闲 `1.25x`/`1.22x`、`AC-W6-02` 部分达成）、6A（`SroaPass`+Cytron `Mem2RegPass`+`O(N)` `SimplifyCfgPass`，`inst.rs=33/35`、`Linux` 24-TU `-O2` `24/24`）、6B（修复 `toolchain.rs` Debian `libm.so` 双重 `--sysroot` 冲突与 3 个 ARM64 前端缺陷，直出 `--emit exe` 及 `cJSON`/`lz4`/`xxHash` 在 `qemu-aarch64-static` 下 `BYTE_IDENTICAL`）、6D（`rustc_codegen_utiny` `18/18` 含仓外 `serde 1.0.230`+`serde_derive`+`anyhow 1.0.105` `debug`/`--release` `BYTE_IDENTICAL` 与 `alloca 27,329→26,610`；`utiny-bridge-go` 多包 `go/parser`+`go/types` 工具 `BYTE_IDENTICAL` 与 C11 混编 ABI，修复 `pkg_dir_for_files` 排序缺陷）：`SRC_FILES=125≤150`、最大单文件 `parser.rs=3,178≤3,200`、`crates/*/src=96,499 LOC`、零 `use super::*;`、零 `*_fn.rs`、`135` suites / **`1,024` passed** / `0` failed / `0` ignored、`llvm-cov` **`86.65%`**（LH/LF `61,553/71,039`，DA **`87.33%`** `61,169/70,042`，`/tmp/utiny-w6d-lcov.info`）。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 
@@ -47,16 +47,15 @@
 
 ## 三、现行生效规格索引
 
-完整定义与已废弃规格清单见 [docs/specs/README.md](../specs/README.md)：
-
 | Spec | 状态 | 范围 |
 |---|---|---|
 | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) | **已批准（2026-12-26，G0-v2）** | Wave 0–3 激进重构与路线 A 6 大标杆攻坚规格 |
 | [SPEC-V2-WAVE4](../specs/SPEC-V2-WAVE4.md) | **已批准（2026-12-28；4A/4D/4B/4C 已合入 main）** | Wave 4（`4A → 4D → 4B → 4C`）质量闭环、C11 减法、ABI/VLA 与桥接进阶 |
 | [SPEC-V2-WAVE5](../specs/SPEC-V2-WAVE5.md) | **已批准（2026-12-29；5A/5D/5E/5B/5C 已合入 main）** | Wave 5 语义防线、最后单体拆分、SSA Pass、性能、`aarch64` QEMU 与外部 Rust Cross-LTO |
+| [SPEC-V2-WAVE6](../specs/SPEC-V2-WAVE6.md) | **已批准（2026-12-29；6C/6A/6B/6D 已完成，待合入 main）** | Wave 6 `emit/` 拆分、预处理提速、SROA/Mem2Reg/CFG、`aarch64` 直出、`serde_derive` 与 Go 多包 |
 | [SPEC-ABI-001](../specs/SPEC-ABI-001-utiny-abi-v1.md) | **活规格 draft.27（M0 已批准 2026-12-09）** | `utiny.abi.v1` 跨语言 ABI：布局、调用约定、符号可见性、链接期校验与混编工程 |
 
-历史 v0.1–v0.7 与 VM 时代规格（`SPEC-IR-001`..`SPEC-NATIVE-001`）已于 2026-12-26 标为 `DEPRECATED (v2.0)`，详见 [docs/specs/README.md](../specs/README.md)；更早 Harness/Loop 废弃规格见 `docs/specs/deprecated/`。
+完整索引与已废弃 v0.1–v0.7/VM 时代规格（`SPEC-IR-001`..`SPEC-NATIVE-001`，2026-12-26 标 `DEPRECATED (v2.0)`）见 [docs/specs/README.md](../specs/README.md)；更早废弃规格见 `docs/specs/deprecated/`。
 
 ## 四、活跃约束
 
@@ -74,6 +73,6 @@
   - `musl v1.2.5`：`f702a0b` 全量 `1,315/1,315` C TUs + 30 asm（`10/10` 子系统 `BYTE_IDENTICAL`）；3B.5 抽检 `malloc.c`/`vfprintf.c` `rc=0` ELF64 `.o`。
   - `BusyBox 1_36_1`：`f702a0b` 全量 `568/568` C TUs + 5 asm（`29/29` applets `BYTE_IDENTICAL`）；3B.5 抽检 `ls.c`/`messages.c` `rc=0` ELF64 `.o`。
   - `Linux v6.6.70`（`tinyconfig`）：`f702a0b` 全量 `579/579` + `9/9` `-fPIE`、`objtool 578/578`（`failed=0`）、`bzImage_utiny` QEMU `UTINY_LINUX_BOOT_OK`；4B.2 复跑 `24/24` `-O2` ELF64 `.o`（逐 TU `0.19–0.76 TU/s`，区别于 `musl` 单 manifest `50.92`/`125.23 TU/s`）。
-- **Wave 3B 四语言薄桥接 + Wave 4C / 5A / 5C**：Rust（`anyhow`+`serde`+`mixed-c-rust`；nightly `rustc_codegen_utiny` 5C **`17/17`** PASS，含仓外 `anyhow 1.0.105`+`serde_core 1.0.230` 差分与真 CLI C11+Rust LLVM-18 双向 Cross-LTO，`rustc 1.100.0` 内嵌 LLVM 23.1.5 故 5 语言整体 `--lto` 诚实拒绝 `E-NATIVE-TOOLCHAIN-FAILED`）；Python（`FastAPI` 6/6；`math.*`/`pow` 与 `int(float)` 守卫）；C++（`fmt`/`nlohmann/json`、`ABI-CC-10` terminate guard、引号转义对齐）；Go（`c-archive`、`--lto` fail-closed）；C11（`libubsan` `__ubsan_handle_*` 已实装；`aarch64-unknown-linux-gnu` 交叉 sysroot 与 AAPCS64 `va_arg` 已修复并经 `qemu-aarch64-static -L /usr/aarch64-linux-gnu` 双向差分 `BYTE_IDENTICAL`）；`fetch-corpus.sh` 已锁定 `linux` `v6.6.70` SHA `1acb10106df3062d221af9b3124de4d968ee34d2`。
-- **待办与 UNKNOWN**：Wave 5（`5A/5D/5E/5B/5C` + P2 收尾）已 fast-forward 合入 `main @ 492254c`；`cranelift-codegen`/`cranelift-object` 暂不引入（见 [SPEC-V2-WAVE4](../specs/SPEC-V2-WAVE4.md) §7）；`cargo-llvm-cov 0.9.2` **`86.18%`**（LH/LF `59,604/69,161`，已达 `AC-W5-06 >= 86%`；DA **`86.89%`** `59,236/68,176`，`/tmp/utiny-w5-p2-lcov.info`）；`132` suites / `1,006` passed / `0` failed / `0` ignored；直接 `utiny --emit exe --linker aarch64-linux-gnu-gcc --sysroot` 因 Debian `libm.so` 绝对路径双重前缀报 `E-NATIVE-LINKER-FAILED`（交叉 `.o` 路径全通）；GitHub Actions runner 受账户账单锁定阻塞（`run 52406177021`）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
+- **Wave 3B 四语言薄桥接 + Wave 4C / 5A / 5C / 6B / 6D**：Rust（`anyhow`+`serde`+`mixed-c-rust`；nightly `rustc_codegen_utiny` 6D **`18/18`** PASS，含仓外 `serde 1.0.230`/`serde_derive`+`anyhow 1.0.105` `debug`/`--release` `BYTE_IDENTICAL` 与真 CLI C11+Rust LLVM-18 双向 Cross-LTO，`rustc 1.100.0` 内嵌 LLVM 23.1.5 故 5 语言整体 `--lto` 诚实拒绝 `E-NATIVE-TOOLCHAIN-FAILED`）；Python（`FastAPI` 6/6；`math.*`/`pow` 与 `int(float)` 守卫）；C++（`fmt`/`nlohmann/json`、`ABI-CC-10` terminate guard、引号转义对齐）；Go（`c-archive`、`--lto` fail-closed；6D 多包 `go/parser`+`go/types` 工具 `BYTE_IDENTICAL` 与 C11 混编 ABI，修复 `pkg_dir_for_files`）；C11（`libubsan` 已实装；6B 修复 `toolchain.rs` Debian `libm.so` 双重 `--sysroot` 冲突与 3 个 ARM64 前端缺陷，直出 `--emit exe` 及 `cJSON`/`lz4`/`xxHash` 在 `qemu-aarch64-static -L /usr/aarch64-linux-gnu` 下 **`BYTE_IDENTICAL`**）；`fetch-corpus.sh` 已锁定 `linux` `v6.6.70` SHA `1acb10106df3062d221af9b3124de4d968ee34d2`。
+- **待办与 UNKNOWN**：Wave 6（`6C/6A/6B/6D`）已在 `feat/v2-wave6` 收口，待用户签核合入 `main`（`AC-W6-02` 如实部分达成：`1.25x`/`1.22x` vs `1.4x–2x`）；`cranelift-codegen`/`cranelift-object` 暂不引入（见 [SPEC-V2-WAVE4](../specs/SPEC-V2-WAVE4.md) §7）；`cargo-llvm-cov 0.9.2` **`86.65%`**（LH/LF `61,553/71,039`，DA **`87.33%`** `61,169/70,042`，`/tmp/utiny-w6d-lcov.info`）；`135` suites / `1,024` passed / `0` failed / `0` ignored；GitHub Actions runner 受账户账单锁定阻塞（`run 52406177021`）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
 - 任何未实际运行的命令、测试与发布证据一律保持 `UNKNOWN` 或待验证表述，不得写成通过。

@@ -233,3 +233,44 @@ Wave 5（`5A / 5D / 5E / 5B / 5C`）已合入 `main @ b4fcc06`，现行实测基
 - **覆盖率**：`/tmp/utiny-w6b-fix-lcov.info`（`target/llvm-cov-target` 已清理，仓内零残留）→ **`LH/LF = 61,496/70,982 (86.64%)`**、**`DA = 61,114/69,986 (87.32%)`**。
 - **自检**：`bash scripts/self-check.sh` → **`4/4 PASS`**。
 - **棘轮**：`SRC_FILES = 125`（`<= 150`）；最大单文件 `crates/utiny-frontend-c/src/c_v2/parser.rs = 3,178` LOC（`<= 3,200`）；`crates/*/src = 96,429` LOC；`Cargo.toml`/`Cargo.lock`/`crates/utiny-ir/src/ssa/inst.rs`/`plugins/rustc_codegen_utiny/Cargo.toml` 相对 `main` 零修改；`use super::*; = 0`（生产代码）；`*_fn.rs = 0`；`0` git-tracked stray `*.profraw`/`lcov.info`/`*.o`（`.utiny/cache/` 已 gitignore）；`rustup default` = `stable-x86_64-unknown-linux-gnu`（`rustc 1.100.0`）。
+
+## 10. Track 6D 实测记录（2026-12-29）
+
+### 10.1 Rust `rustc_codegen_utiny` 重型基准（`TEST-V2-W6-RUSTCG-01`，`AC-W6-06` 达成）
+
+- 在 `plugins/rustc_codegen_utiny/tests/codegen_e2e.rs` 新增 `test_v2_w6_rustcg_01_external_serde_derive_and_anyhow_debug_release`，只读引用仓外 `/tmp/utiny-corpus/rust/serde/serde`（`1.0.230`，`features = ["std", "derive"]`，含真实 `serde_derive` proc-macro 与 `serde_core 1.0.230`）和 `/tmp/utiny-corpus/rust/anyhow`（`1.0.105`），通过 `cargo +nightly-2026-12-28 build --offline` 复用 `/opt/cargo/registry/` 缓存的 `proc-macro2 1.0.113`、`quote 1.0.47`、`syn 3.0.12`、`unicode-ident 1.0.27` 锁定解析，未修改 `/tmp/utiny-corpus/` 与任何 `Cargo.toml`/`Cargo.lock`。
+- 测试程序覆盖：`#[derive(Serialize, Deserialize, Debug, PartialEq)]`（`#[serde(rename = ...)]`、`#[serde(default)]`、`#[serde(skip_serializing_if = "Option::is_none")]`、嵌套结构体、`Option<T>`、`Vec<T>`、`BTreeMap<String, T>`、有符号/无符号整数、`f32`/`f64`、布尔、转义字符串、externally tagged 枚举四类变体、internally tagged `#[serde(tag = "kind")]` 枚举）、自包含 JSON `Serializer` + `Deserializer` 双向 round-trip（断言反序列化值 `==` 原值且部分缺省 JSON 正确触发 `default` 与 `skip_serializing_if`），以及 `anyhow::{Context, Result, anyhow, bail, ensure}` 错误链、`.context`/`.with_context`/`.downcast_ref::<CustomErr>()`、`Display` 与 `Debug`。
+- **双模式构建与 IR Dump**：在 `--target x86_64-unknown-linux-gnu -Cpanic=abort` 下同时完成 `debug` 与 `--release`（`OptLevel::Aggressive` → `opt_level = 3`，实跑 Track 6A `[SimplifyCfg, Sroa, Mem2Reg, ConstProp, Dce]` + `verify_ssa()`）；`UTINY_CG_DUMP_IR_DIR` 在两种模式下均产出 `10` 个 `.ll` 文件（含 `anyhow.`、`serde_core.`、`serde.`、`w6d_ext_app.`），`alloca` 总数由 `27,329`（`debug`）降至 `26,610`（`--release`，`-719`）。
+- **四路输出差分**：`stock_debug`、`utiny_debug`、`stock_release`、`utiny_release` 四个可执行文件均 `rc=0`、非空且 **`BYTE_IDENTICAL`**（`747 B`）。
+- **TDD 红绿态与缺陷结论**：初版测试 `RUSTCG_RED_RC=101`（测试代码漏导 `serde::Serialize` derive 宏），修正后二次运行 `RUSTCG_RED2_RC=101`（四路二进制均成功编译并导出 `.ll`，仅断言子串误写 `"serde-"` 而实际 CGU 文件名为 `serde.<hash>-cgu.0.ll`）；修正为 `"serde."` 后绿态 **`RUSTCG_GREEN_RC=0`**（`47.46s`），未发现新的 `rustc_codegen_utiny` / `utiny-ir` 缺陷阻断。
+
+### 10.2 Go 多包 `go/parser` + `go/types` 工具与 C11 混编 ABI（`TEST-V2-W6-GO-01/02`，`AC-W6-07` 达成）
+
+- 新增 `tests/v2_w6_track6d_go.rs`（零 `SKIP`）：
+  - `test_v2_w6_go_01_multipkg_go_parser_types_tool_parity`：`discovery: "go_mod"`（`module example.com/utinygoanalyzer`，`go 1.24`），包含 `internal/model`、`internal/inspector`（`go/token`、`go/parser`、`go/ast`、`go/types`、`strings`，解析并类型检查泛型/结构体/方法/接口/常量与故意 ill-typed 样本）、`main.go`（`encoding/json`）。验证 `utiny graph --jobs 1 == --jobs 4`（含 `internal/model`、`internal/inspector`、`go_pkg:go/parser`、`go_pkg:go/types`），`utiny check --full --jobs 1 == --jobs 4`（`rc=0`），`utiny build` 与 `go build -trimpath -buildvcs=false` 输出 JSON **`BYTE_IDENTICAL`**（`rc=0`）。
+  - `test_v2_w6_go_02_multipkg_go_parser_types_mixed_c11_abi`：`schema_version: 2`、`abi: "utiny.abi.v1"`、`c_app`（`src/main.c`）+ `go_analyzer`（`api/facade.go` + `internal/model/model.go` + `internal/inspector/inspector.go`）。验证 `utiny abi dump` / `utiny abi header` 确定性输出、导出 `AnalyzeValidSample`/`AnalyzeTypeErrors` 且不泄漏 `Inspect`/`ValidSamples`/`IllTypedSamples`/`SortReport`；`check --full --jobs 1 == --jobs 4`（`rc=0`）；`utiny build --target native --emit exe --opt-level 2` 实跑 `rc=0` 且输出与独立 `go run` oracle 完全一致。
+- **发现并修复真实排序缺陷**（`crates/utiny-bridge-go/src/compiler.rs`）：`capture.rs:181` 会对 `module.files` 做字典序排序，原 `pkg_dir_for_files` 直接取首个 `.go` 文件目录，当公共门面目录字典序晚于 `internal/`（如 `pkg/facade.go`）时会误选内部包。新增私有辅助函数 `is_internal_go_dir` 并更新 `pkg_dir_for_files` 优先选出最浅非 `internal` 目录（单目录或纯 `internal` 模块保持原样），配套单测 `compiler::tests::test_v2_w6_go_pkg_dir_prefers_non_internal_package`。
+- **TDD 红绿态**：`PKGDIR_RED_RC=101`（`left: "internal/inspector" right: "pkg"`）；`GO_RED_RC=101`（`go_02` 首跑即过，`go_01` 因 Go `nil` 切片编码为 JSON `null` 触发 `.as_array().unwrap()` panic，初始化空切片后修复）。修复后 `utiny-bridge-go --lib` **`7/7 PASS`**、`v2_w6_track6d_go` **`2/2 PASS`**（`GO_GREEN_RC=0`；消除 13 条 clippy `needless_borrow`/`len_zero` 后复跑 `2/2 PASS`，`21.32s`，`/tmp/utiny-w6d-go.log`）。
+- **文档注释顺手修正**：`tests/v2_w6_track6a.rs:4` 已如实改写为 5/6 标量 alloca 被提升、`%Point` 因 C11 字节偏移 GEP 保留。
+
+### 10.3 出口门禁与硬约束棘轮
+
+- **格式与 Lint**：`cargo fmt --all -- --check` 通过；`CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` 通过（`/tmp/utiny-w6d-clippy.log`，`CLIPPY_REAL_OK=1`）。
+- **全量测试**：`135` suites / **`1,024` passed** / `0` failed / `0` ignored（`/tmp/utiny-w6d-tests.log` 与 `/tmp/utiny-w6d-cov.log` 一致；`v2_w6_track6d_go` 复跑 `2/2 PASS`，零 `SKIP`）。
+- **Nightly 插件**：`plugins/rustc_codegen_utiny`（`+nightly-2026-12-28`）**`18/18 PASS`**（`0` failed、`0` ignored、`47.94s`，`/tmp/utiny-w6d-plugin.log`，含 `TEST-V2-W6-RUSTCG-01` 无 `SKIP`）。
+- **覆盖率**：`/tmp/utiny-w6d-lcov.info`（`target/llvm-cov-target` 已清理，仓内零残留）→ **`LH/LF = 61,553/71,039 (86.65%)`**、**`DA = 61,169/70,042 (87.33%)`**（其中 `crates/utiny-bridge-go/src/compiler.rs`：`702/935` `75.08%` LH/LF、`698/918` `76.03%` DA）。
+- **仓外 C 语料（release `utiny`）**：`scripts/acceptance/v2-native-corpus.sh cjson lz4 xxhash expat` → **`passed=4 failed=0`**（`/tmp/utiny-w6d-corpus.log`）。
+- **自检**：`bash scripts/self-check.sh` → **`4/4 PASS`**（`/tmp/utiny-w6d-selfcheck.log`）。
+- **棘轮**：`SRC_FILES = 125`（`<= 150`）；最大单文件 `crates/utiny-frontend-c/src/c_v2/parser.rs = 3,178` LOC（`<= 3,200`）；`crates/*/src = 96,499` LOC；`crates/utiny-ir/src/ssa/inst.rs = 33/35`；`Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs` 相对 `main` 零修改；`use super::*; = 0`（生产代码）；`*_fn.rs = 0`；`rustup default` = `stable-x86_64-unknown-linux-gnu`（`rustc 1.100.0`）。
+
+## 11. Wave 6 验收准则总表（`AC-W6-01..07`）
+
+| ID | 归属 | 状态 | 实测结论 |
+|---|---|---|---|
+| `AC-W6-01` | 6C | **达成** | `emit.rs` 拆分为 `emit/{mod,abi,inst,fmt}.rs`，最大单文件 `parser.rs = 3,178 <= 3,200`，`SRC_FILES = 125 <= 150`，`use super::*; = 0`，`*_fn.rs = 0`。 |
+| `AC-W6-02` | 6C | **部分达成（如实记录）** | `Linux v6.6.70` 24-TU 空闲实测 **`1.25x`（`w=1`）/ `1.22x`（`w=4`）**（`52.394s → 41.946s` / `13.555s → 11.078s`），产物 `183,248 B` 一致；未达 `>= 1.4x–2x` 预期目标。 |
+| `AC-W6-03` | 6A | **达成** | `SroaPass` 字段级标量替换、零值 `Memset` 与整结构体 `Store`/`ExtractValue` 拆解均通过 `verify_ssa()` 与 `TEST-V2-W6-SROA-*`；C11 E2E 5/6 标量 alloca 提升、`%Point` 因字节偏移 GEP 保留。 |
+| `AC-W6-04` | 6A | **达成** | Cytron et al. IDF `Mem2RegPass` 与 `O(N)` 批量线性链合并 `SimplifyCfgPass` 接入 `[SimplifyCfg, Sroa, Mem2Reg, ConstProp, Dce]`，`inst.rs` 维持 `33/35`，`Linux v6.6.70` 24-TU `-O2` `24/24 PASS`。 |
+| `AC-W6-05` | 6B | **达成** | 修复 `toolchain.rs` Debian `libm.so` 双重 `--sysroot` 冲突与 3 个 ARM64 前端缺陷；直接 `--emit exe`、`cJSON`/`lz4`/`xxHash` 在 `qemu-aarch64-static` 下与 `aarch64-linux-gnu-gcc` **`BYTE_IDENTICAL`**。 |
+| `AC-W6-06` | 6D | **达成** | `rustc_codegen_utiny` 编译运行仓外 `serde 1.0.230`（`serde_derive`）+ `anyhow 1.0.105` `debug`/`--release`（`alloca` `27,329 → 26,610`），四路输出 **`BYTE_IDENTICAL`**（`747 B`）。 |
+| `AC-W6-07` | 6D | **达成** | `utiny-bridge-go` 完成多包 `go/parser`+`go/types` 工具（vs `go build` **`BYTE_IDENTICAL`**）与 C11 混编 ABI（vs `go run` 一致，零内部符号泄漏），修复 `pkg_dir_for_files` 排序缺陷；`Cargo.lock` 维持 `71/71` 零变更。 |

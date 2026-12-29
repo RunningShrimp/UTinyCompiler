@@ -1,9 +1,10 @@
 //! Wave 6 Track 6A end-to-end C11 `-O0` vs `-O2` SROA/Mem2Reg & safety test.
 //!
 //! Covers:
-//! - `TEST-V2-W6-OPT-E2E-01`: Local scalars, `struct Point`, and loop accumulators promoted
-//!   at `-O2` (dead branch eliminated, fewer `alloca`s than `-O0`), byte-identical native
-//!   outputs at `-O0` and `-O2`, plus UBSan + type-punning + `volatile` safety at `-O2`.
+//! - `TEST-V2-W6-OPT-E2E-01`: 5/6 local scalar allocas (including loop accumulators) promoted
+//!   at `-O2` while `%Point` stays due to C11 byte-offset GEP (dead branch eliminated, fewer
+//!   `alloca`s than `-O0`), byte-identical native outputs at `-O0` and `-O2`, plus UBSan +
+//!   type-punning + `volatile` safety at `-O2`.
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;

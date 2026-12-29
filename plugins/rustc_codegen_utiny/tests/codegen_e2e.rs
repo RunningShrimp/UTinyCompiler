@@ -2659,3 +2659,977 @@ pub extern "C" fn rust_compute(x: i32, y: i32) -> i32 {
     assert_eq!(run.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "cross_lto=43\n");
 }
+
+#[test]
+fn test_v2_w6_rustcg_01_external_serde_derive_and_anyhow_debug_release() {
+    let corpus_dir = std::env::var_os("UTINY_CORPUS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/utiny-corpus"));
+    let serde_dir = corpus_dir.join("rust/serde/serde");
+    let anyhow_dir = corpus_dir.join("rust/anyhow");
+    if !serde_dir.join("Cargo.toml").is_file() || !anyhow_dir.join("Cargo.toml").is_file() {
+        eprintln!(
+            "SKIP TEST-V2-W6-RUSTCG-01: missing external corpus crates under {}",
+            corpus_dir.display()
+        );
+        return;
+    }
+
+    let tmp = TempDir::new("w6d-serde-anyhow");
+    let cargo_toml = format!(
+        r#"[workspace]
+
+[package]
+name = "w6d_ext_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = {{ path = "{}" }}
+serde = {{ path = "{}", features = ["std", "derive"] }}
+"#,
+        anyhow_dir.display(),
+        serde_dir.display()
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r##"use anyhow::{Context, Result, anyhow, bail, ensure};
+use core::fmt;
+use serde::de::{
+    self, DeserializeOwned, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess,
+    Visitor,
+};
+use serde::ser::{self, SerializeMap, SerializeSeq, Serializer};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+struct CustomErr {
+    code: i32,
+    tag: &'static str,
+}
+
+impl fmt::Display for CustomErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "custom({}:{})", self.tag, self.code)
+    }
+}
+
+impl std::error::Error for CustomErr {}
+
+fn run_anyhow_flow(v: i32) -> Result<i32> {
+    ensure!(v != 99, "forbidden value 99");
+    if v == 0 {
+        bail!("zero not allowed");
+    }
+    if v < 0 {
+        return Err(anyhow!(CustomErr { code: v, tag: "neg" }))
+            .context("inner validation failed")
+            .with_context(|| format!("outer_input={v}"));
+    }
+    Ok(v * 3 + 1)
+}
+
+#[derive(Debug)]
+struct JsonErr(String);
+
+impl fmt::Display for JsonErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for JsonErr {}
+impl ser::Error for JsonErr {
+    fn custom<T: fmt::Display>(msg: T) -> Self {
+        JsonErr(msg.to_string())
+    }
+}
+impl de::Error for JsonErr {
+    fn custom<T: fmt::Display>(msg: T) -> Self {
+        JsonErr(msg.to_string())
+    }
+}
+
+type JRes<T> = core::result::Result<T, JsonErr>;
+
+struct JsonSer {
+    out: String,
+}
+
+impl JsonSer {
+    fn push_escaped(&mut self, s: &str) {
+        self.out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => self.out.push_str("\\\""),
+                '\\' => self.out.push_str("\\\\"),
+                '\n' => self.out.push_str("\\n"),
+                '\r' => self.out.push_str("\\r"),
+                '\t' => self.out.push_str("\\t"),
+                c => self.out.push(c),
+            }
+        }
+        self.out.push('"');
+    }
+}
+
+impl<'a> Serializer for &'a mut JsonSer {
+    type Ok = ();
+    type Error = JsonErr;
+    type SerializeSeq = SeqSer<'a>;
+    type SerializeTuple = SeqSer<'a>;
+    type SerializeTupleStruct = SeqSer<'a>;
+    type SerializeTupleVariant = TupleVarSer<'a>;
+    type SerializeMap = MapSer<'a>;
+    type SerializeStruct = MapSer<'a>;
+    type SerializeStructVariant = StructVarSer<'a>;
+
+    fn serialize_bool(self, v: bool) -> JRes<()> {
+        self.out.push_str(if v { "true" } else { "false" });
+        Ok(())
+    }
+    fn serialize_i8(self, v: i8) -> JRes<()> { self.serialize_i64(v as i64) }
+    fn serialize_i16(self, v: i16) -> JRes<()> { self.serialize_i64(v as i64) }
+    fn serialize_i32(self, v: i32) -> JRes<()> { self.serialize_i64(v as i64) }
+    fn serialize_i64(self, v: i64) -> JRes<()> {
+        self.out.push_str(&v.to_string());
+        Ok(())
+    }
+    fn serialize_u8(self, v: u8) -> JRes<()> { self.serialize_u64(v as u64) }
+    fn serialize_u16(self, v: u16) -> JRes<()> { self.serialize_u64(v as u64) }
+    fn serialize_u32(self, v: u32) -> JRes<()> { self.serialize_u64(v as u64) }
+    fn serialize_u64(self, v: u64) -> JRes<()> {
+        self.out.push_str(&v.to_string());
+        Ok(())
+    }
+    fn serialize_f32(self, v: f32) -> JRes<()> {
+        self.out.push_str(&format!("{v}"));
+        Ok(())
+    }
+    fn serialize_f64(self, v: f64) -> JRes<()> {
+        self.out.push_str(&format!("{v}"));
+        Ok(())
+    }
+    fn serialize_char(self, v: char) -> JRes<()> {
+        let mut buf = [0u8; 4];
+        self.serialize_str(v.encode_utf8(&mut buf))
+    }
+    fn serialize_str(self, v: &str) -> JRes<()> {
+        self.push_escaped(v);
+        Ok(())
+    }
+    fn serialize_bytes(self, v: &[u8]) -> JRes<()> {
+        let mut seq = self.serialize_seq(Some(v.len()))?;
+        for b in v {
+            seq.serialize_element(b)?;
+        }
+        seq.end()
+    }
+    fn serialize_none(self) -> JRes<()> {
+        self.out.push_str("null");
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> JRes<()> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> JRes<()> {
+        self.out.push_str("null");
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _n: &'static str) -> JRes<()> {
+        self.serialize_unit()
+    }
+    fn serialize_unit_variant(self, _n: &'static str, _i: u32, variant: &'static str) -> JRes<()> {
+        self.serialize_str(variant)
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _n: &'static str, v: &T) -> JRes<()> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _n: &'static str,
+        _i: u32,
+        variant: &'static str,
+        v: &T,
+    ) -> JRes<()> {
+        self.out.push('{');
+        self.push_escaped(variant);
+        self.out.push(':');
+        v.serialize(&mut *self)?;
+        self.out.push('}');
+        Ok(())
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> JRes<SeqSer<'a>> {
+        self.out.push('[');
+        Ok(SeqSer { s: self, first: true })
+    }
+    fn serialize_tuple(self, len: usize) -> JRes<SeqSer<'a>> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_struct(self, _n: &'static str, len: usize) -> JRes<SeqSer<'a>> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _n: &'static str,
+        _i: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> JRes<TupleVarSer<'a>> {
+        self.out.push('{');
+        self.push_escaped(variant);
+        self.out.push_str(":[");
+        Ok(TupleVarSer { s: self, first: true })
+    }
+    fn serialize_map(self, _len: Option<usize>) -> JRes<MapSer<'a>> {
+        self.out.push('{');
+        Ok(MapSer { s: self, first: true })
+    }
+    fn serialize_struct(self, _n: &'static str, len: usize) -> JRes<MapSer<'a>> {
+        self.serialize_map(Some(len))
+    }
+    fn serialize_struct_variant(
+        self,
+        _n: &'static str,
+        _i: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> JRes<StructVarSer<'a>> {
+        self.out.push('{');
+        self.push_escaped(variant);
+        self.out.push_str(":{");
+        Ok(StructVarSer { s: self, first: true })
+    }
+}
+
+struct SeqSer<'a> {
+    s: &'a mut JsonSer,
+    first: bool,
+}
+impl<'a> SerializeSeq for SeqSer<'a> {
+    type Ok = ();
+    type Error = JsonErr;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> JRes<()> {
+        if !self.first { self.s.out.push(','); }
+        self.first = false;
+        v.serialize(&mut *self.s)
+    }
+    fn end(self) -> JRes<()> { self.s.out.push(']'); Ok(()) }
+}
+impl<'a> ser::SerializeTuple for SeqSer<'a> {
+    type Ok = ();
+    type Error = JsonErr;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> JRes<()> {
+        SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> JRes<()> { SerializeSeq::end(self) }
+}
+impl<'a> ser::SerializeTupleStruct for SeqSer<'a> {
+    type Ok = ();
+    type Error = JsonErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> JRes<()> {
+        SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> JRes<()> { SerializeSeq::end(self) }
+}
+
+struct TupleVarSer<'a> {
+    s: &'a mut JsonSer,
+    first: bool,
+}
+impl<'a> ser::SerializeTupleVariant for TupleVarSer<'a> {
+    type Ok = ();
+    type Error = JsonErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> JRes<()> {
+        if !self.first { self.s.out.push(','); }
+        self.first = false;
+        v.serialize(&mut *self.s)
+    }
+    fn end(self) -> JRes<()> { self.s.out.push_str("]}"); Ok(()) }
+}
+
+struct MapSer<'a> {
+    s: &'a mut JsonSer,
+    first: bool,
+}
+impl<'a> SerializeMap for MapSer<'a> {
+    type Ok = ();
+    type Error = JsonErr;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, k: &T) -> JRes<()> {
+        if !self.first { self.s.out.push(','); }
+        self.first = false;
+        k.serialize(&mut *self.s)
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> JRes<()> {
+        self.s.out.push(':');
+        v.serialize(&mut *self.s)
+    }
+    fn end(self) -> JRes<()> { self.s.out.push('}'); Ok(()) }
+}
+impl<'a> ser::SerializeStruct for MapSer<'a> {
+    type Ok = ();
+    type Error = JsonErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> JRes<()> {
+        SerializeMap::serialize_key(self, k)?;
+        SerializeMap::serialize_value(self, v)
+    }
+    fn end(self) -> JRes<()> { SerializeMap::end(self) }
+}
+
+struct StructVarSer<'a> {
+    s: &'a mut JsonSer,
+    first: bool,
+}
+impl<'a> ser::SerializeStructVariant for StructVarSer<'a> {
+    type Ok = ();
+    type Error = JsonErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> JRes<()> {
+        if !self.first { self.s.out.push(','); }
+        self.first = false;
+        self.s.push_escaped(k);
+        self.s.out.push(':');
+        v.serialize(&mut *self.s)
+    }
+    fn end(self) -> JRes<()> { self.s.out.push_str("}}"); Ok(()) }
+}
+
+struct JsonDe<'de> {
+    input: &'de str,
+}
+
+impl<'de> JsonDe<'de> {
+    fn new(input: &'de str) -> Self {
+        Self { input }
+    }
+    fn skip_ws(&mut self) {
+        self.input = self.input.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    }
+    fn peek(&mut self) -> Option<char> {
+        self.skip_ws();
+        self.input.chars().next()
+    }
+    fn expect_char(&mut self, ch: char) -> JRes<()> {
+        self.skip_ws();
+        if let Some(rest) = self.input.strip_prefix(ch) {
+            self.input = rest;
+            Ok(())
+        } else {
+            Err(JsonErr(format!("expected '{ch}' near `{}`", &self.input[..self.input.len().min(16)])))
+        }
+    }
+    fn parse_string(&mut self) -> JRes<String> {
+        self.expect_char('"')?;
+        let mut out = String::new();
+        let mut chars = self.input.char_indices();
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                '"' => {
+                    self.input = &self.input[idx + 1..];
+                    return Ok(out);
+                }
+                '\\' => {
+                    let (_, esc) = chars.next().ok_or_else(|| JsonErr("unterminated escape".into()))?;
+                    match esc {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        other => return Err(JsonErr(format!("bad escape \\{other}"))),
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        Err(JsonErr("unterminated string".into()))
+    }
+    fn parse_number_str(&mut self) -> JRes<&'de str> {
+        self.skip_ws();
+        let bytes = self.input.as_bytes();
+        let mut end = 0;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_digit()
+                || matches!(bytes[end], b'-' | b'+' | b'.' | b'e' | b'E'))
+        {
+            end += 1;
+        }
+        if end == 0 {
+            return Err(JsonErr("expected number".into()));
+        }
+        let s = &self.input[..end];
+        self.input = &self.input[end..];
+        Ok(s)
+    }
+    fn parse_bool(&mut self) -> JRes<bool> {
+        self.skip_ws();
+        if let Some(rest) = self.input.strip_prefix("true") {
+            self.input = rest;
+            Ok(true)
+        } else if let Some(rest) = self.input.strip_prefix("false") {
+            self.input = rest;
+            Ok(false)
+        } else {
+            Err(JsonErr("expected bool".into()))
+        }
+    }
+    fn parse_null(&mut self) -> JRes<()> {
+        self.skip_ws();
+        if let Some(rest) = self.input.strip_prefix("null") {
+            self.input = rest;
+            Ok(())
+        } else {
+            Err(JsonErr("expected null".into()))
+        }
+    }
+}
+
+impl<'de, 'a> de::Deserializer<'de> for &'a mut JsonDe<'de> {
+    type Error = JsonErr;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        match self.peek() {
+            Some('n') => self.deserialize_unit(visitor),
+            Some('t') | Some('f') => self.deserialize_bool(visitor),
+            Some('"') => self.deserialize_string(visitor),
+            Some('[') => self.deserialize_seq(visitor),
+            Some('{') => self.deserialize_map(visitor),
+            Some(c) if c == '-' || c.is_ascii_digit() => {
+                let num = self.parse_number_str()?;
+                if num.contains(['.', 'e', 'E']) {
+                    let v: f64 = num.parse().map_err(|_| JsonErr(format!("bad f64 `{num}`")))?;
+                    visitor.visit_f64(v)
+                } else if num.starts_with('-') {
+                    let v: i64 = num.parse().map_err(|_| JsonErr(format!("bad i64 `{num}`")))?;
+                    visitor.visit_i64(v)
+                } else {
+                    let v: u64 = num.parse().map_err(|_| JsonErr(format!("bad u64 `{num}`")))?;
+                    visitor.visit_u64(v)
+                }
+            }
+            other => Err(JsonErr(format!("unexpected token {other:?}"))),
+        }
+    }
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        visitor.visit_bool(self.parse_bool()?)
+    }
+    fn deserialize_i8<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_i8(s.parse().map_err(|_| JsonErr(format!("bad i8 `{s}`")))?)
+    }
+    fn deserialize_i16<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_i16(s.parse().map_err(|_| JsonErr(format!("bad i16 `{s}`")))?)
+    }
+    fn deserialize_i32<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_i32(s.parse().map_err(|_| JsonErr(format!("bad i32 `{s}`")))?)
+    }
+    fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_i64(s.parse().map_err(|_| JsonErr(format!("bad i64 `{s}`")))?)
+    }
+    fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_u8(s.parse().map_err(|_| JsonErr(format!("bad u8 `{s}`")))?)
+    }
+    fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_u16(s.parse().map_err(|_| JsonErr(format!("bad u16 `{s}`")))?)
+    }
+    fn deserialize_u32<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_u32(s.parse().map_err(|_| JsonErr(format!("bad u32 `{s}`")))?)
+    }
+    fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_u64(s.parse().map_err(|_| JsonErr(format!("bad u64 `{s}`")))?)
+    }
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_f32(s.parse().map_err(|_| JsonErr(format!("bad f32 `{s}`")))?)
+    }
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_number_str()?;
+        visitor.visit_f64(s.parse().map_err(|_| JsonErr(format!("bad f64 `{s}`")))?)
+    }
+    fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        let s = self.parse_string()?;
+        let mut chars = s.chars();
+        let ch = chars.next().ok_or_else(|| JsonErr("empty char".into()))?;
+        if chars.next().is_some() {
+            return Err(JsonErr("multi-char string".into()));
+        }
+        visitor.visit_char(ch)
+    }
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        visitor.visit_string(self.parse_string()?)
+    }
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        visitor.visit_string(self.parse_string()?)
+    }
+    fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        self.deserialize_seq(visitor)
+    }
+    fn deserialize_byte_buf<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        self.deserialize_seq(visitor)
+    }
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        if self.peek() == Some('n') {
+            self.parse_null()?;
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
+        }
+    }
+    fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        self.parse_null()?;
+        visitor.visit_unit()
+    }
+    fn deserialize_unit_struct<V: Visitor<'de>>(self, _n: &'static str, visitor: V) -> JRes<V::Value> {
+        self.deserialize_unit(visitor)
+    }
+    fn deserialize_newtype_struct<V: Visitor<'de>>(self, _n: &'static str, visitor: V) -> JRes<V::Value> {
+        visitor.visit_newtype_struct(self)
+    }
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        self.expect_char('[')?;
+        let val = visitor.visit_seq(CommaSeq { de: self, first: true })?;
+        self.expect_char(']')?;
+        Ok(val)
+    }
+    fn deserialize_tuple<V: Visitor<'de>>(self, _len: usize, visitor: V) -> JRes<V::Value> {
+        self.deserialize_seq(visitor)
+    }
+    fn deserialize_tuple_struct<V: Visitor<'de>>(
+        self,
+        _n: &'static str,
+        _len: usize,
+        visitor: V,
+    ) -> JRes<V::Value> {
+        self.deserialize_seq(visitor)
+    }
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        self.expect_char('{')?;
+        let val = visitor.visit_map(CommaMap { de: self, first: true })?;
+        self.expect_char('}')?;
+        Ok(val)
+    }
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _n: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> JRes<V::Value> {
+        self.deserialize_map(visitor)
+    }
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _n: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> JRes<V::Value> {
+        match self.peek() {
+            Some('"') => visitor.visit_enum(UnitEnum { de: self }),
+            Some('{') => {
+                self.expect_char('{')?;
+                let val = visitor.visit_enum(ObjEnum { de: self })?;
+                self.expect_char('}')?;
+                Ok(val)
+            }
+            other => Err(JsonErr(format!("expected enum, got {other:?}"))),
+        }
+    }
+    fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        self.deserialize_string(visitor)
+    }
+    fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> JRes<V::Value> {
+        struct SkipVisitor;
+        impl<'de> Visitor<'de> for SkipVisitor {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_bool<E>(self, _: bool) -> core::result::Result<(), E> { Ok(()) }
+            fn visit_i64<E>(self, _: i64) -> core::result::Result<(), E> { Ok(()) }
+            fn visit_u64<E>(self, _: u64) -> core::result::Result<(), E> { Ok(()) }
+            fn visit_f64<E>(self, _: f64) -> core::result::Result<(), E> { Ok(()) }
+            fn visit_str<E>(self, _: &str) -> core::result::Result<(), E> { Ok(()) }
+            fn visit_string<E>(self, _: String) -> core::result::Result<(), E> { Ok(()) }
+            fn visit_unit<E>(self) -> core::result::Result<(), E> { Ok(()) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> core::result::Result<(), A::Error> {
+                while let Some(()) = seq.next_element()? {}
+                Ok(())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> core::result::Result<(), A::Error> {
+                while let Some(((), ())) = map.next_entry()? {}
+                Ok(())
+            }
+        }
+        self.deserialize_any(SkipVisitor)?;
+        visitor.visit_unit()
+    }
+}
+
+struct CommaSeq<'a, 'de> {
+    de: &'a mut JsonDe<'de>,
+    first: bool,
+}
+impl<'de, 'a> SeqAccess<'de> for CommaSeq<'a, 'de> {
+    type Error = JsonErr;
+    fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> JRes<Option<T::Value>> {
+        if self.de.peek() == Some(']') {
+            return Ok(None);
+        }
+        if !self.first {
+            self.de.expect_char(',')?;
+        }
+        self.first = false;
+        seed.deserialize(&mut *self.de).map(Some)
+    }
+}
+
+struct CommaMap<'a, 'de> {
+    de: &'a mut JsonDe<'de>,
+    first: bool,
+}
+impl<'de, 'a> MapAccess<'de> for CommaMap<'a, 'de> {
+    type Error = JsonErr;
+    fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> JRes<Option<K::Value>> {
+        if self.de.peek() == Some('}') {
+            return Ok(None);
+        }
+        if !self.first {
+            self.de.expect_char(',')?;
+        }
+        self.first = false;
+        seed.deserialize(&mut *self.de).map(Some)
+    }
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> JRes<V::Value> {
+        self.de.expect_char(':')?;
+        seed.deserialize(&mut *self.de)
+    }
+}
+
+struct UnitEnum<'a, 'de> {
+    de: &'a mut JsonDe<'de>,
+}
+impl<'de, 'a> EnumAccess<'de> for UnitEnum<'a, 'de> {
+    type Error = JsonErr;
+    type Variant = UnitOnly;
+    fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> JRes<(V::Value, Self::Variant)> {
+        let v = seed.deserialize(self.de)?;
+        Ok((v, UnitOnly))
+    }
+}
+struct UnitOnly;
+impl<'de> VariantAccess<'de> for UnitOnly {
+    type Error = JsonErr;
+    fn unit_variant(self) -> JRes<()> { Ok(()) }
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _: T) -> JRes<T::Value> {
+        Err(JsonErr("expected unit variant".into()))
+    }
+    fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> JRes<V::Value> {
+        Err(JsonErr("expected unit variant".into()))
+    }
+    fn struct_variant<V: Visitor<'de>>(self, _: &'static [&'static str], _: V) -> JRes<V::Value> {
+        Err(JsonErr("expected unit variant".into()))
+    }
+}
+
+struct ObjEnum<'a, 'de> {
+    de: &'a mut JsonDe<'de>,
+}
+impl<'de, 'a> EnumAccess<'de> for ObjEnum<'a, 'de> {
+    type Error = JsonErr;
+    type Variant = Self;
+    fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> JRes<(V::Value, Self::Variant)> {
+        let v = seed.deserialize(&mut *self.de)?;
+        self.de.expect_char(':')?;
+        Ok((v, self))
+    }
+}
+impl<'de, 'a> VariantAccess<'de> for ObjEnum<'a, 'de> {
+    type Error = JsonErr;
+    fn unit_variant(self) -> JRes<()> {
+        Err(JsonErr("expected non-unit variant".into()))
+    }
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> JRes<T::Value> {
+        seed.deserialize(self.de)
+    }
+    fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> JRes<V::Value> {
+        de::Deserializer::deserialize_seq(self.de, visitor)
+    }
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> JRes<V::Value> {
+        de::Deserializer::deserialize_map(self.de, visitor)
+    }
+}
+
+fn to_json<T: Serialize>(value: &T) -> JRes<String> {
+    let mut s = JsonSer { out: String::new() };
+    value.serialize(&mut s)?;
+    Ok(s.out)
+}
+
+fn from_json<T: DeserializeOwned>(raw: &str) -> JRes<T> {
+    let mut d = JsonDe::new(raw);
+    let val = T::deserialize(&mut d)?;
+    d.skip_ws();
+    if !d.input.is_empty() {
+        return Err(JsonErr(format!("trailing bytes: `{}`", d.input)));
+    }
+    Ok(val)
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Meta {
+    #[serde(rename = "display_name")]
+    name: String,
+    active: bool,
+    ratio_f32: f32,
+    ratio_f64: f64,
+    #[serde(default)]
+    revision: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+enum Event {
+    Ping,
+    Code(i32),
+    Pair(u8, i64),
+    Detail { label: String, count: u64 },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "kind")]
+enum Action {
+    Noop,
+    Scale { factor: i32, bias: i64 },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Envelope {
+    #[serde(rename = "id_i8")]
+    small_neg: i8,
+    big_u64: u64,
+    meta: Meta,
+    tags: Vec<String>,
+    events: Vec<Event>,
+    action: Action,
+    scores: BTreeMap<String, i32>,
+    #[serde(default)]
+    fallback: bool,
+}
+
+fn main() {
+    println!("anyhow_ok={}", run_anyhow_flow(7).unwrap());
+    println!("anyhow_bail={}", run_anyhow_flow(0).unwrap_err());
+    println!("anyhow_ensure={}", run_anyhow_flow(99).unwrap_err());
+    let err = run_anyhow_flow(-13).unwrap_err();
+    let chain = err
+        .chain()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join(" -> ");
+    let downcast = err
+        .downcast_ref::<CustomErr>()
+        .map(|c| format!("{}:{}", c.tag, c.code));
+    println!("anyhow_disp={err}");
+    println!("anyhow_dbg={err:?}");
+    println!("anyhow_chain={chain}");
+    println!("anyhow_downcast={downcast:?}");
+
+    let mut scores = BTreeMap::new();
+    scores.insert("alpha".to_owned(), 10);
+    scores.insert("beta".to_owned(), -25);
+    scores.insert("gamma".to_owned(), 42);
+
+    let env = Envelope {
+        small_neg: -7,
+        big_u64: 9_007_199_254_740_993,
+        meta: Meta {
+            name: "wave6\n\"serde\"".to_owned(),
+            active: true,
+            ratio_f32: 1.5,
+            ratio_f64: 3.25,
+            revision: 6,
+            note: None,
+        },
+        tags: vec!["rust".to_owned(), "ssa".to_owned(), "derive".to_owned()],
+        events: vec![
+            Event::Ping,
+            Event::Code(-404),
+            Event::Pair(250, -123_456_789),
+            Event::Detail {
+                label: "ok".to_owned(),
+                count: 77,
+            },
+        ],
+        action: Action::Scale {
+            factor: 4,
+            bias: -11,
+        },
+        scores,
+        fallback: true,
+    };
+
+    let json = to_json(&env).expect("serialize envelope");
+    assert!(json.contains("\"display_name\""), "rename missing: {json}");
+    assert!(!json.contains("\"note\""), "skip_serializing_if failed: {json}");
+    println!("json={json}");
+
+    let roundtrip: Envelope = from_json(&json).expect("deserialize envelope");
+    assert_eq!(roundtrip, env, "roundtrip mismatch");
+    println!("roundtrip_eq=true");
+
+    let partial = r#"{"display_name":"def","active":false,"ratio_f32":0.5,"ratio_f64":2.5,"note":"present"}"#;
+    let m: Meta = from_json(partial).expect("deserialize partial meta");
+    assert_eq!(m.revision, 0);
+    assert_eq!(m.note.as_deref(), Some("present"));
+    println!("partial_meta={} rev={} note={:?}", m.name, m.revision, m.note);
+}
+"##,
+    );
+
+    let ws_root = &tmp.0;
+    let ir_debug_dir = tmp.path("utiny_ir_debug");
+    let ir_release_dir = tmp.path("utiny_ir_release");
+    fs::create_dir_all(&ir_debug_dir).expect("create debug ir dir");
+    fs::create_dir_all(&ir_release_dir).expect("create release ir dir");
+    let so = plugin_so_path();
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+
+    let run_cargo = |label: &str, target_dir: &Path, release: bool, rustflags: &str, ir_dir: Option<&Path>| {
+        let mut cmd = Command::new("cargo");
+        cmd.current_dir(ws_root).args([NIGHTLY_TOOLCHAIN, "build", "--offline"]);
+        if release {
+            cmd.arg("--release");
+        }
+        cmd.args(["--target", HOST_TRIPLE, "--target-dir"])
+            .arg(target_dir)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("CARGO_INCREMENTAL", "0")
+            .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", rustflags);
+        if let Some(dir) = ir_dir {
+            cmd.env("UTINY_CG_DUMP_IR_DIR", dir);
+        }
+        let out = cmd.output().expect("spawn cargo build");
+        assert!(
+            out.status.success(),
+            "{label} cargo build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let stock_dbg_dir = tmp.path("target_stock_debug");
+    let utiny_dbg_dir = tmp.path("target_utiny_debug");
+    let stock_rel_dir = tmp.path("target_stock_release");
+    let utiny_rel_dir = tmp.path("target_utiny_release");
+
+    run_cargo("stock_debug", &stock_dbg_dir, false, "-Cpanic=abort", None);
+    run_cargo(
+        "utiny_debug",
+        &utiny_dbg_dir,
+        false,
+        &utiny_rustflags,
+        Some(&ir_debug_dir),
+    );
+    run_cargo("stock_release", &stock_rel_dir, true, "-Cpanic=abort", None);
+    run_cargo(
+        "utiny_release",
+        &utiny_rel_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_release_dir),
+    );
+
+    let count_allocas = |dir: &Path| -> usize {
+        fs::read_dir(dir)
+            .expect("read ir dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ll"))
+            .map(|p| {
+                fs::read_to_string(p)
+                    .expect("read ll")
+                    .lines()
+                    .filter(|l| l.contains(" = alloca "))
+                    .count()
+            })
+            .sum()
+    };
+
+    for (mode, ir_dir) in [("debug", &ir_debug_dir), ("release", &ir_release_dir)] {
+        let dumped_ll: Vec<String> = fs::read_dir(ir_dir)
+            .expect("read ir dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".ll"))
+            .collect();
+        for krate in ["anyhow.", "serde_core.", "serde.", "w6d_ext_app."] {
+            assert!(
+                dumped_ll.iter().any(|n| n.starts_with(krate)),
+                "expected {mode} rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+            );
+        }
+        println!(
+            "dumped_{mode}_ll_count={} total_allocas={}",
+            dumped_ll.len(),
+            count_allocas(ir_dir)
+        );
+    }
+
+    let stock_dbg_bin = stock_dbg_dir.join(HOST_TRIPLE).join("debug/w6d_ext_app");
+    let utiny_dbg_bin = utiny_dbg_dir.join(HOST_TRIPLE).join("debug/w6d_ext_app");
+    let stock_rel_bin = stock_rel_dir.join(HOST_TRIPLE).join("release/w6d_ext_app");
+    let utiny_rel_bin = utiny_rel_dir.join(HOST_TRIPLE).join("release/w6d_ext_app");
+
+    let run_bin = |label: &str, bin: &Path| -> Vec<u8> {
+        let out = run_with_timeout(bin, 15).expect("run binary");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{label} failed: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{label} produced empty stdout");
+        out.stdout
+    };
+
+    let s_dbg = run_bin("stock_debug", &stock_dbg_bin);
+    let u_dbg = run_bin("utiny_debug", &utiny_dbg_bin);
+    let s_rel = run_bin("stock_release", &stock_rel_bin);
+    let u_rel = run_bin("utiny_release", &utiny_rel_bin);
+
+    assert_eq!(
+        u_dbg,
+        s_dbg,
+        "debug BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_dbg),
+        String::from_utf8_lossy(&u_dbg)
+    );
+    assert_eq!(
+        u_rel,
+        s_rel,
+        "release BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_rel),
+        String::from_utf8_lossy(&u_rel)
+    );
+    assert_eq!(
+        u_dbg,
+        u_rel,
+        "debug vs release BYTE_IDENTICAL mismatch!\ndebug:\n{}\nrelease:\n{}",
+        String::from_utf8_lossy(&u_dbg),
+        String::from_utf8_lossy(&u_rel)
+    );
+    println!("w6d_rustcg_stdout_bytes={}", u_rel.len());
+}

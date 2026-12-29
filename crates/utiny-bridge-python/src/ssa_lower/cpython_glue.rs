@@ -289,7 +289,7 @@ fn emit_py_exc_dispatch(
     let exc_ovf = lowerer.ensure_exc_global(data, "PyExc_OverflowError");
     let msg_zdiv = lowerer.intern_cstr(data, "division or modulo by zero");
     let msg_val = lowerer.intern_cstr(data, "invalid argument value");
-    let msg_ovf = lowerer.intern_cstr(data, "integer division or modulo overflow");
+    let msg_ovf = lowerer.intern_cstr(data, "numeric overflow");
     let set_str = lowerer.ensure_py_err_set_string(data);
 
     let r_zdiv = fb.new_block("raise_zdiv");

@@ -1587,14 +1587,14 @@ for fn in (nat.math_floor_only, nat.math_ceil_only):
         try:
             fn(bad)
             raise AssertionError(f"{fn}({bad}) must raise OverflowError")
-        except OverflowError:
-            pass
+        except OverflowError as exc:
+            assert "division" not in str(exc) and "numeric overflow" in str(exc), str(exc)
 
 try:
     nat.math_floor_const_oob()
     raise AssertionError("math.floor(1e20) must raise OverflowError")
-except OverflowError:
-    pass
+except OverflowError as exc:
+    assert "division" not in str(exc) and "numeric overflow" in str(exc), str(exc)
 
 assert nat.math_floor_int(-7) == ref.math_floor_int(-7) == -14
 assert math.isclose(nat.math_sqrt_checked(0.0), 0.0)

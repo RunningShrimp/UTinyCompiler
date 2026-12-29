@@ -11,6 +11,7 @@ use utiny_backend_llvm::{
 use utiny_ir::ssa::{CallingConv, Inst, Linkage, SsaModuleBuilder, SsaTypeTable, Term, verify_ssa};
 
 const HOST_TRIPLE: &str = "x86_64-unknown-linux-gnu";
+const NIGHTLY_TOOLCHAIN: &str = "+nightly-2026-12-28";
 
 struct TempDir(PathBuf);
 
@@ -64,7 +65,7 @@ fn plugin_so_path() -> PathBuf {
 
 fn run_rustc_stock(src: &Path, out: &Path, extra_args: &[&str]) -> Output {
     Command::new("rustc")
-        .args(["+nightly-2026-12-28", "--edition=2024", "-C", "panic=abort"])
+        .args([NIGHTLY_TOOLCHAIN, "--edition=2024", "-C", "panic=abort"])
         .args(extra_args)
         .arg(src)
         .arg("-o")
@@ -81,7 +82,7 @@ fn run_rustc_utiny(
 ) -> Output {
     let so = plugin_so_path();
     let mut cmd = Command::new("rustc");
-    cmd.args(["+nightly-2026-12-28", "--edition=2024", "-C", "panic=abort"])
+    cmd.args([NIGHTLY_TOOLCHAIN, "--edition=2024", "-C", "panic=abort"])
         .arg(format!("-Zcodegen-backend={}", so.display()))
         .args(extra_args)
         .arg(src)
@@ -635,14 +636,14 @@ fn run_with_timeout(bin: &Path, timeout_secs: u64) -> Result<Output, String> {
 fn run_rustc_utiny_raw(src: &Path, out: &Path, args: &[&str]) -> Output {
     let so = plugin_so_path();
     Command::new("rustc")
-        .args(["+nightly", "--edition=2024"])
+        .args([NIGHTLY_TOOLCHAIN, "--edition=2024"])
         .arg(format!("-Zcodegen-backend={}", so.display()))
         .args(args)
         .arg(src)
         .arg("-o")
         .arg(out)
         .output()
-        .expect("spawn rustc +nightly with utiny backend")
+        .expect("spawn rustc +nightly-2026-12-28 with utiny backend")
 }
 
 #[test]
@@ -1999,7 +2000,7 @@ fn main() {
 
     let stock_build = Command::new("cargo")
         .current_dir(ws_root)
-        .args(["+nightly-2026-12-28", "build", "--target-dir"])
+        .args([NIGHTLY_TOOLCHAIN, "build", "--target-dir"])
         .arg(&stock_target)
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
@@ -2020,7 +2021,7 @@ fn main() {
     let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
     let utiny_build = Command::new("cargo")
         .current_dir(ws_root)
-        .args(["+nightly-2026-12-28", "build", "--target-dir"])
+        .args([NIGHTLY_TOOLCHAIN, "build", "--target-dir"])
         .arg(&utiny_target)
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")

@@ -2938,3 +2938,62 @@ fn test_v2_3a4_28_linker_cross_namespace_visibility_merge() {
         "Direction B: strong Default func foo must inherit Hidden from weak hidden alias @foo"
     );
 }
+
+#[test]
+fn test_v2_w4b2_natural_struct_matches() {
+    let target = TargetSpec::from_triple("x86_64-unknown-linux-gnu").expect("x86_64 target");
+    let mut table = SsaTypeTable::new();
+    let fields = vec![SsaTypeTable::I8, SsaTypeTable::I64, SsaTypeTable::I32];
+    let nat_id = table.intern(SsaType::Struct {
+        name: None,
+        fields: fields.clone(),
+        packed: false,
+    });
+    let nat_size = table.size_of(&target, nat_id).expect("nat size");
+    let nat_offs: Vec<u64> = (0..fields.len())
+        .map(|i| table.field_offset(&target, nat_id, i).expect("nat off"))
+        .collect();
+    assert!(table.natural_struct_matches(&target, &fields, false, &nat_offs, nat_size));
+    assert!(!table.natural_struct_matches(&target, &fields, false, &nat_offs, nat_size + 1));
+    assert!(!table.natural_struct_matches(&target, &fields, false, &[0, 4, 12], nat_size));
+    assert!(!table.natural_struct_matches(&target, &fields, false, &[0, 8], nat_size));
+
+    let pk_id = table.intern(SsaType::Struct {
+        name: None,
+        fields: fields.clone(),
+        packed: true,
+    });
+    let pk_size = table.size_of(&target, pk_id).expect("pk size");
+    let pk_offs: Vec<u64> = (0..fields.len())
+        .map(|i| table.field_offset(&target, pk_id, i).expect("pk off"))
+        .collect();
+    assert!(table.natural_struct_matches(&target, &fields, true, &pk_offs, pk_size));
+    assert!(!table.natural_struct_matches(&target, &fields, true, &nat_offs, nat_size));
+
+    // Nested struct + array parity.
+    let arr_id = table.intern(SsaType::Array {
+        elem: SsaTypeTable::I16,
+        len: 3,
+    });
+    let nested_fields = vec![nat_id, arr_id, SsaTypeTable::PTR];
+    let nested_id = table.intern(SsaType::Struct {
+        name: None,
+        fields: nested_fields.clone(),
+        packed: false,
+    });
+    let nested_size = table.size_of(&target, nested_id).expect("nested size");
+    let nested_offs: Vec<u64> = (0..nested_fields.len())
+        .map(|i| {
+            table
+                .field_offset(&target, nested_id, i)
+                .expect("nested off")
+        })
+        .collect();
+    assert!(table.natural_struct_matches(
+        &target,
+        &nested_fields,
+        false,
+        &nested_offs,
+        nested_size
+    ));
+}

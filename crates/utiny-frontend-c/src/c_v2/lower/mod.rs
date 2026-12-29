@@ -878,22 +878,14 @@ impl<'a> ModuleLowerer<'a> {
             }
             ssa_fields.push(ft);
         }
-        let probe = SsaType::Struct {
-            name: None,
-            fields: ssa_fields,
+        let expected_offsets: Vec<u64> = fields.iter().map(|f| f.byte_offset).collect();
+        self.type_cache.natural_struct_matches(
+            &self.config.target,
+            &ssa_fields,
             packed,
-        };
-        let mut tmp = self.type_cache.clone();
-        let tid = tmp.intern(probe);
-        if tmp.size_of(&self.config.target, tid) != Some(c_size) {
-            return false;
-        }
-        for (idx, f) in fields.iter().enumerate() {
-            if tmp.field_offset(&self.config.target, tid, idx) != Some(f.byte_offset) {
-                return false;
-            }
-        }
-        true
+            &expected_offsets,
+            c_size,
+        )
     }
 
     fn lower_func_sig(&mut self, func_ty: CTypeId) -> (Vec<SsaTypeId>, SsaTypeId, bool) {

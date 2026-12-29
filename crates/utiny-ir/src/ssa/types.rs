@@ -334,6 +334,43 @@ impl SsaTypeTable {
         None
     }
 
+    /// Checks whether a natural `Struct` with `field_tys` and `packed` matches
+    /// every byte offset in `expected_offsets` and total `expected_size` in a
+    /// single O(F) pass without cloning or mutating the type table.
+    pub fn natural_struct_matches(
+        &self,
+        target: &TargetSpec,
+        field_tys: &[TypeId],
+        packed: bool,
+        expected_offsets: &[u64],
+        expected_size: u64,
+    ) -> bool {
+        if field_tys.len() != expected_offsets.len() {
+            return false;
+        }
+        let mut memo = BTreeMap::new();
+        let mut cur = 0_u64;
+        let mut max_align = 1_u64;
+        for (&field_ty, &expected_off) in field_tys.iter().zip(expected_offsets.iter()) {
+            let Some((f_size, f_align)) = self.layout_at(target, field_ty, 1, &mut memo) else {
+                return false;
+            };
+            let eff_align = if packed { 1 } else { f_align };
+            let Some(aligned) = align_up(cur, eff_align) else {
+                return false;
+            };
+            if aligned != expected_off {
+                return false;
+            }
+            let Some(next) = aligned.checked_add(f_size) else {
+                return false;
+            };
+            cur = next;
+            max_align = max_align.max(eff_align);
+        }
+        align_up(cur, max_align) == Some(expected_size)
+    }
+
     fn layout_at(
         &self,
         target: &TargetSpec,

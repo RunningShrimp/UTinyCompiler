@@ -13,7 +13,6 @@ use utiny_base::workspace_model::{
 };
 use utiny_frontends::registry::FrontendRegistry;
 
-use super::discovery::walk_headers_by_ext;
 use super::manifest::validate_language_standard;
 use super::{
     ProjectInput, canonicalize_project_root, validate_profile_target_pair_with_registry,
@@ -32,8 +31,6 @@ pub(crate) fn capture_workspace_headers(
     cfg: &WorkspaceConfig,
     header_exts: &[String],
 ) -> DiagnosticResult<Vec<CapturedFile>> {
-    let mut universe = BTreeSet::new();
-    walk_headers_by_ext(canon_root, canon_root, header_exts, &mut universe)?;
     let mut seeds = Vec::new();
     for f in files {
         seeds.push((
@@ -41,16 +38,17 @@ pub(crate) fn capture_workspace_headers(
             String::from_utf8_lossy(&f.bytes).into_owned(),
         ));
     }
-    universe.extend(seeds.iter().map(|(n, _)| n.clone()));
     let dirs = workspace_include_dirs(cfg);
+    let mut candidate_cache = BTreeMap::new();
     extend_seeds_with_forced_includes(
         canon_root,
-        &universe,
         &mut seeds,
         &cfg.forced_includes,
         &dirs,
+        &mut candidate_cache,
     );
-    let mut captured = include_closure(canon_root, &universe, &seeds, header_exts, &dirs)?;
+    let mut captured =
+        include_closure(canon_root, &seeds, header_exts, &dirs, &mut candidate_cache)?;
     captured.extend(include_dir_surface(canon_root, &dirs, header_exts));
     let mut headers = Vec::new();
     let mut seen_physical = BTreeSet::new();
@@ -554,61 +552,18 @@ fn scan_include_operands(text: &str) -> Vec<(String, bool)> {
     out
 }
 
-/// Mirror of `Preprocessor::resolve_header` (quoted form tries the including
-/// file's directory first, then the include dirs in order; angled form only the
-/// include dirs; a dir of "." or "" resolves against the root). Step 3 of the
-/// original (bare and `<virtual>` stdlib keys) resolves only keys the C frontend
-/// injects from virtual headers, never workspace files, so it is absent here.
-fn resolve_operand(
-    universe: &BTreeSet<String>,
-    dirs: &[String],
-    current: &str,
-    target: &str,
-    is_angle: bool,
-) -> Option<String> {
-    if !is_angle {
-        if let Some(parent) = Path::new(current).parent() {
-            if let Some(p) = normalize_rel_contained(&parent.join(target)) {
-                if universe.contains(&p) {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    for dir in dirs {
-        let joined = if dir == "." || dir.is_empty() {
-            Path::new(target).to_path_buf()
-        } else {
-            let Some(norm_dir) = normalize_rel_contained(Path::new(dir)) else {
-                continue;
-            };
-            Path::new(&norm_dir).join(target)
-        };
-        if let Some(norm) = normalize_rel_contained(&joined) {
-            if universe.contains(&norm) {
-                return Some(norm);
-            }
-        }
-    }
-    None
-}
-
-fn resolve_operand_on_disk(
+/// Checks a single workspace-relative path against disk with symlink rejection,
+/// root containment verification, and per-capture memoization.
+fn check_disk_candidate(
     canon_root: &Path,
-    universe: &BTreeSet<String>,
-    dirs: &[String],
-    current: &str,
-    target: &str,
-    is_angle: bool,
+    rel: PathBuf,
+    candidate_cache: &mut BTreeMap<String, Option<String>>,
 ) -> Option<String> {
-    if let Some(hit) = resolve_operand(universe, dirs, current, target, is_angle) {
-        return Some(hit);
+    let norm = normalize_rel_contained(&rel)?;
+    if let Some(cached) = candidate_cache.get(&norm) {
+        return cached.clone();
     }
-    if target.starts_with('/') {
-        return None;
-    }
-    let check_candidate = |rel: PathBuf| -> Option<String> {
-        let norm = normalize_rel_contained(&rel)?;
+    let res = (|| {
         let full = canon_root.join(&norm);
         let meta = fs::symlink_metadata(&full).ok()?;
         if meta.file_type().is_symlink() || !meta.is_file() {
@@ -618,11 +573,33 @@ fn resolve_operand_on_disk(
         if !phys.starts_with(canon_root) {
             return None;
         }
-        Some(norm)
-    };
+        Some(norm.clone())
+    })();
+    candidate_cache.insert(norm, res.clone());
+    res
+}
+
+/// Mirror of `Preprocessor::resolve_header` (quoted form tries the including
+/// file's directory first, then the include dirs in order; angled form only the
+/// include dirs; a dir of "." or "" resolves against the root). Step 3 of the
+/// original (bare and `<virtual>` stdlib keys) resolves only keys the C frontend
+/// injects from virtual headers, never workspace files, so it is absent here.
+fn resolve_operand_on_disk(
+    canon_root: &Path,
+    dirs: &[String],
+    current: &str,
+    target: &str,
+    is_angle: bool,
+    candidate_cache: &mut BTreeMap<String, Option<String>>,
+) -> Option<String> {
+    if target.starts_with('/') {
+        return None;
+    }
     if !is_angle {
         if let Some(parent) = Path::new(current).parent() {
-            if let Some(hit) = check_candidate(parent.join(target)) {
+            if let Some(hit) =
+                check_disk_candidate(canon_root, parent.join(target), candidate_cache)
+            {
                 return Some(hit);
             }
         }
@@ -636,30 +613,31 @@ fn resolve_operand_on_disk(
             };
             Path::new(&norm_dir).join(target)
         };
-        if let Some(hit) = check_candidate(joined) {
+        if let Some(hit) = check_disk_candidate(canon_root, joined, candidate_cache) {
             return Some(hit);
         }
     }
     None
 }
 
-/// Lexical include closure of `seeds` over `universe` (workspace-relative
-/// header paths plus the seed files themselves). Sound because the C/C++
-/// preprocessor never macro-expands an include operand (such forms are
-/// rejected outright), so the reachable set is exactly this fixed point.
-/// Unresolvable operands are skipped: they map to frontend
+/// Lexical include closure of `seeds` via memoized on-disk candidate checks.
+/// Sound because the C/C++ preprocessor never macro-expands an include operand
+/// (such forms are rejected outright), so the reachable set is exactly this
+/// fixed point. Unresolvable operands are skipped: they map to frontend
 /// E-PP-INCLUDE-NOT-FOUND diagnostics and cannot affect passing builds.
 pub(crate) fn include_closure(
     canon_root: &Path,
-    universe: &BTreeSet<String>,
     seeds: &[(String, String)],
     header_exts: &[String],
     dirs: &[String],
+    candidate_cache: &mut BTreeMap<String, Option<String>>,
 ) -> DiagnosticResult<BTreeSet<String>> {
     let mut closure: BTreeSet<String> = BTreeSet::new();
     // Seeds that are themselves headers (forced includes) are captured too:
     // the frontend must find them even when nothing includes them.
-    for (name, _) in seeds {
+    let mut seed_map: BTreeMap<&str, &str> = BTreeMap::new();
+    for (name, text) in seeds {
+        seed_map.insert(name.as_str(), text.as_str());
         let Some(dot) = name.rfind('.') else {
             continue;
         };
@@ -675,15 +653,20 @@ pub(crate) fn include_closure(
     let mut queue: Vec<(String, String)> = seeds.to_vec();
     while let Some((logical, text)) = queue.pop() {
         for (target, is_angle) in scan_include_operands(&text) {
-            let Some(next) =
-                resolve_operand_on_disk(canon_root, universe, dirs, &logical, &target, is_angle)
-            else {
+            let Some(next) = resolve_operand_on_disk(
+                canon_root,
+                dirs,
+                &logical,
+                &target,
+                is_angle,
+                candidate_cache,
+            ) else {
                 continue;
             };
             if !closure.contains(&next) && queued.insert(next.clone()) {
                 closure.insert(next.clone());
-                if let Some((_, seed_text)) = seeds.iter().find(|(n, _)| n == &next) {
-                    queue.push((next, seed_text.clone()));
+                if let Some(&seed_text) = seed_map.get(next.as_str()) {
+                    queue.push((next, seed_text.to_owned()));
                     continue;
                 }
                 let bytes = fs::read(canon_root.join(&next)).map_err(|error| {
@@ -705,20 +688,19 @@ pub(crate) fn include_closure(
 /// dirs, and seed the closure with its own include tree.
 pub(crate) fn extend_seeds_with_forced_includes(
     canon_root: &Path,
-    universe: &BTreeSet<String>,
     seeds: &mut Vec<(String, String)>,
     forced: &[String],
     dirs: &[String],
+    candidate_cache: &mut BTreeMap<String, Option<String>>,
 ) {
+    let mut seed_names: BTreeSet<String> = seeds.iter().map(|(n, _)| n.clone()).collect();
     for inc in forced {
         let trimmed = inc.trim();
         let Some(rel) = normalize_rel_contained(Path::new(trimmed)) else {
             continue;
         };
-        let mut resolved = None;
-        if universe.contains(&rel) {
-            resolved = Some(rel);
-        } else {
+        let mut resolved = check_disk_candidate(canon_root, PathBuf::from(&rel), candidate_cache);
+        if resolved.is_none() {
             for dir in dirs {
                 let joined = if dir == "." || dir.is_empty() {
                     Path::new(&rel).to_path_buf()
@@ -728,20 +710,18 @@ pub(crate) fn extend_seeds_with_forced_includes(
                     };
                     Path::new(&norm_dir).join(&rel)
                 };
-                if let Some(norm) = normalize_rel_contained(&joined) {
-                    if universe.contains(&norm) {
-                        resolved = Some(norm);
-                        break;
-                    }
+                if let Some(hit) = check_disk_candidate(canon_root, joined, candidate_cache) {
+                    resolved = Some(hit);
+                    break;
                 }
             }
         }
         let Some(rel) = resolved else {
             continue;
         };
-        if seeds.iter().any(|(n, _)| *n == rel) {
+        if !seed_names.insert(rel.clone()) {
             continue;
-        };
+        }
         if let Ok(bytes) = std::fs::read(canon_root.join(&rel)) {
             seeds.push((rel, String::from_utf8_lossy(&bytes).into_owned()));
         }
@@ -798,4 +778,77 @@ pub(crate) fn read_stable_file(path: &Path, logical_path: &str) -> DiagnosticRes
         }
     }
     unreachable!("bounded stable file capture must return within two attempts")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use utiny_base::source::{CapturedFile, digest_bytes};
+    use utiny_base::workspace_model::{DiscoveryMode, WorkspaceConfig};
+
+    use crate::workspace::capture::capture_workspace_headers;
+
+    #[test]
+    fn test_v2_w4b2_capture_headers_skips_unrelated_dirs() {
+        let root =
+            std::env::temp_dir().join(format!("utiny-w4b2-capture-skip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("include")).expect("create include dir");
+        fs::create_dir_all(root.join("unrelated")).expect("create unrelated dir");
+        fs::write(root.join("include/used.h"), b"int helper(void);\n").expect("write used.h");
+        fs::write(
+            root.join("main.c"),
+            b"#include \"used.h\"\nint main(void){return 0;}\n",
+        )
+        .expect("write main.c");
+        fs::write(root.join("unrelated/secret.h"), b"int nope;\n").expect("write secret.h");
+        fs::set_permissions(root.join("unrelated"), fs::Permissions::from_mode(0o000))
+            .expect("chmod 000 unrelated");
+
+        let main_bytes = fs::read(root.join("main.c")).expect("read main.c");
+        let files = vec![CapturedFile {
+            logical_path: "main.c".to_owned(),
+            digest: digest_bytes(&main_bytes),
+            bytes: main_bytes,
+        }];
+        let cfg = WorkspaceConfig {
+            discovery: DiscoveryMode::Explicit,
+            module_path: None,
+            modules: Vec::new(),
+            include_dirs: vec!["include".to_owned()],
+            defines: BTreeMap::new(),
+            forced_includes: Vec::new(),
+            stdlib: false,
+            entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
+            std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
+        };
+        let canon_root = root.canonicalize().expect("canon root");
+        let res = capture_workspace_headers(&canon_root, &files, &cfg, &[".h".to_owned()]);
+
+        let _ = fs::set_permissions(root.join("unrelated"), fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&root);
+
+        let headers = res.expect("capture_workspace_headers must not walk unrelated dirs");
+        assert!(
+            headers.iter().any(|h| h.logical_path == "include/used.h"),
+            "expected include/used.h in captured headers"
+        );
+        assert!(
+            headers
+                .iter()
+                .all(|h| !h.logical_path.starts_with("unrelated/")),
+            "unrelated headers must not be captured"
+        );
+    }
 }

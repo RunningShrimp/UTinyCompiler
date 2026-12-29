@@ -109,3 +109,64 @@ Wave 0–3（Track 3A C 语料 + Track 3B 方案 Alpha 四语言薄桥接 + `plu
 4. **覆盖率**：`CARGO_INCREMENTAL=0 cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w4-lcov.info --fail-under-lines 80`（产物写 `/tmp`，仓内零残留）。
 5. **自检**：`bash scripts/self-check.sh`。
 6. **独立只读终审**：达成 `0 P0 / 0 P1` 后方可进入下一 Track 或合入 `main`。
+
+## 7. Track 4B 实测吞吐与 Cranelift `-O0` 评估数据（2026-12-29）
+
+- **测试环境**：`nproc=4`（`Intel(R) Xeon(R) CPU @ 2.30GHz`）、`rustc 1.100.0 (0ef1bc386 2026-11-09)`、`Ubuntu clang version 18.1.3 (1ubuntu1)`、`utiny` release（基线 `919436931038bf058cb98b806396dd3604b9589b`）、本机无 `qemu-aarch64`（`aarch64-unknown-linux-gnu` 运行期诚实标 `UNKNOWN`，ELF64 `.o` 与 AAPCS64 HFA 校验由 `test_v2_w4_aarch64_01_aapcs64_hfa_and_elf64_object` 覆盖）。原始日志：`/tmp/utiny-w4b2-bench.log`、`/tmp/utiny-w4b2-linux.log`、`/tmp/utiny-w4b2-corpus.log`。
+- **本轮已落地热路径优化（零第三方依赖变更、零 `inst.rs` 变更、产物字节完全一致）**：
+  1. `crates/utiny-driver/src/workspace/capture.rs` & `discovery.rs`：移除每次构建递归扫描整棵源码树的 `walk_headers_by_ext`（Linux `init/calibrate.c` 总 syscall `128,078 → 13,092`，`statx` `93,278 → 2,859`，`getdents64` `10,959 → 28`，内核 syscall 耗时 `2.967s → 0.279s`，无 strace 墙钟 `2.534s → 1.793s`）。
+  2. `crates/utiny-frontend-c/src/adapters.rs`：为 `WorkspaceHeaderProvider` 接入共享 `memory_lexed_cache`，并修复 `opt_level > 0` 下 `inlined_cache`/`preproc_cache` 硬编码 `opt_level=0` 导致的 $O(N^2)$ 重复预处理（`musl_multi -O2` 从 `TIMEOUT >90s` 降至 `5.566s`）。
+  3. `crates/utiny-ir/src/ssa/types.rs` & `crates/utiny-frontend-c/src/c_v2/lower/mod.rs`：新增单遍 $O(F)$ `SsaTypeTable::natural_struct_matches`，消除 `can_lower_natural_struct` 中整张 `type_cache.clone()` 与 $O(F^2)$ `field_offset` 循环。
+
+### 7.1 `musl v1.2.5` 单 manifest 多 TU（`N=250` clean-merge `src/` TUs，共享头文件缓存、单次 `clang-18`）
+
+| 配置 | 优化前墙钟 / TU/s | 优化后墙钟 / TU/s | 加速比 | 产物大小 |
+|---|---:|---:|---:|---:|
+| `llvm-ir -O0 --jobs 1` | `6.003s` / `41.65` | `4.488s` / `55.71` | `1.34x` | `2,313,630 B` |
+| `llvm-ir -O0 --jobs 4` | `2.339s` / `106.88` | `1.680s` / `148.82` | `1.39x` | `2,313,630 B` |
+| `obj -O0 --jobs 1` | `6.574s` / `38.03` | `4.910s` / `50.92` | `1.34x` | `477,776 B` |
+| `obj -O0 --jobs 4` | `2.819s` / `88.68` | `1.996s` / `125.23` | `1.41x` | `477,776 B` |
+| `obj -O2 --jobs 1` | `TIMEOUT >90.127s` | `8.104s` / `30.85` | `>11.1x` | `352,624 B` |
+| `obj -O2 --jobs 4` | `TIMEOUT >90.170s` | `5.566s` / `44.91` | `>16.2x` | `352,624 B` |
+
+直接 `clang-18 -x ir` 编译同一份 `2,313,630 B` 合并 `.ll`：`-O0` `0.481s → 0.475s`（占优化后 `obj -O0 j=1` 约 `9.7%`、`j=4` 约 `23.8%`），`-O2` `2.771s → 2.717s`。**单进程多 TU 模式下已达到 `AC-V2-10`（`>= 50 TU/s`）**：`obj -O0` `--jobs 1` 达 `50.92 TU/s`，`--jobs 4` 达 `125.23 TU/s`。
+
+### 7.2 `musl v1.2.5` 逐 TU 独立进程（`N=250`，均匀抽样自 `1,315` `src/` TUs，全部 `250/250 PASS`）
+
+| 配置 | 优化前墙钟 / TU/s | 优化后墙钟 / TU/s | 加速比 | 产物总字节 |
+|---|---:|---:|---:|---:|
+| `llvm-ir -O0 w=1` | `19.702s` / `12.69` | `11.157s` / `22.41` | `1.77x` | `2,795,379 B` |
+| `llvm-ir -O0 w=4` | `6.417s` / `38.96` | `3.030s` / `82.50` | `2.12x` | `2,795,379 B` |
+| `obj -O0 w=1` | `42.979s` / `5.82` | `35.783s` / `6.99` | `1.20x` | `483,752 B` |
+| `obj -O0 w=4` | `14.121s` / `17.70` | `8.742s` / `28.60` | `1.62x` | `483,752 B` |
+| `obj -O2 w=1` | `45.946s` / `5.44` | `39.208s` / `6.38` | `1.17x` | `375,752 B` |
+| `obj -O2 w=4` | `15.377s` / `16.26` | `9.878s` / `25.31` | `1.56x` | `375,752 B` |
+
+优化后 `-O0` 耗时拆解（直接 `clang-18 -x ir -O0`：`w=1` `14.620s` / `17.10 TU/s`，`w=4` `3.559s` / `70.25 TU/s`；`-O2`：`w=1` `17.024s`、`w=4` `4.331s`）：
+- `w=1`：`emit_ll = 11.157s (31.2%)` | `clang_O0 = 14.620s (40.9%)` | `diff = +10.005s (28.0%)` | `obj_O0 = 35.783s`
+- `w=4`：`emit_ll = 3.030s (34.7%)` | `clang_O0 = 3.559s (40.7%)` | `diff = +2.153s (24.6%)` | `obj_O0 = 8.742s`
+
+（注：独立测得宿主 `clang --version` 平均 `45.6ms/次`，故冷进程逐 TU 模式下 `clang-18` 启动与版本探测合计占 `obj -O0` 总墙钟 `65.3%–68.8%`；前端本身在 `w=4` 下已达 `82.50 TU/s`。）
+
+### 7.3 `Linux v6.6.70` `tinyconfig` 逐 TU（`N=24`，覆盖 `init/kernel/mm/lib/fs/arch/x86` 各 4 个 TU）
+
+| 配置 | 优化前墙钟 / TU/s（通过） | 优化后墙钟 / TU/s（通过） | 加速比 |
+|---|---:|---:|---:|
+| `llvm-ir -O0 w=1` | `118.808s` / `0.18`（`21/24`） | `96.854s` / `0.22`（`21/24`） | `1.23x` |
+| `llvm-ir -O0 w=4` | `31.397s` / `0.67`（`21/24`） | `27.523s` / `0.76`（`21/24`） | `1.14x` |
+| `obj -O0 w=1` | `119.057s` / `0.16`（`19/24`） | `98.421s` / `0.19`（`19/24`） | `1.21x` |
+| `obj -O0 w=4` | `33.741s` / `0.56`（`19/24`） | `27.293s` / `0.70`（`19/24`） | `1.24x` |
+| `obj -O2 w=1` | `131.035s` / `0.18`（`24/24`） | `110.101s` / `0.22`（`24/24`） | `1.19x` |
+| `obj -O2 w=4` | `35.338s` / `0.68`（`24/24`） | `31.701s` / `0.76`（`24/24`） | `1.12x` |
+
+（`-O0` 下 `kernel/sysctl.c` 等 3 TU 因未定义 `__OPTIMIZE__` 在 `include/linux/hugetlb.h:331` 触发 `E-CHECK-MISSING-RETURN`，2 TU 在无 `-O2` 折叠时触发内联汇编宽操作数错误；`-O2` 下 **`24/24 PASS`**。）直接 `clang-18 -x ir -O0`（`N=21` 份 `.ll`）：`w=1` `1.700s`（占 `obj -O0` `1.7%`）、`w=4` `0.499s`（`1.8%`）；`-O2` `21/21`：`w=1` `2.466s`、`w=4` `0.710s`。
+- **子系统 ELF64 校验与 Wave 3A 回归**：优化后 release `utiny --emit obj -O2` 复跑 `24/24`（`wall=33.26s`），`readelf -h` 全数确认 `ELF64 REL x86-64`、`llvm-nm` 符号正常；`bash scripts/acceptance/v2-native-corpus.sh cjson lz4 xxhash expat` **`4/4 PASS`**。
+
+### 7.4 Cranelift `-O0` 决策结论（严格基于实测数据）
+
+- **结论：暂不引入 `cranelift-codegen` / `cranelift-object`（维持 R5 默认暂缓）。**
+- **依据**：
+  1. 在单进程多 TU 模式下（`musl N=250`），`obj -O0` 已达 **`50.92 TU/s`（`j=1`）/ `125.23 TU/s`（`j=4`）**，`clang-18 -O0` 仅占 `9.7%–23.8%`（`0.475s`），未构成瓶颈。
+  2. 在大型内核 TU 上（`Linux v6.6.70`），`clang-18 -O0` 仅占 `1.7%–1.8%`，`98%+` 耗时仍在前端解析/降级。
+  3. 仅在冷启动逐 TU 独立进程 `musl` 构建下，`clang-18` 启动（`40.9%`）与 `HostToolchain::discover` 的 `clang --version` 探测（`28.0%`，`45.6ms/次`）占 `65.3%–68.8%`；对此优先应消除逐 TU 进程启动与重复版本探测（如批处理/常驻模式或工具链指纹缓存），再考虑引入 Cranelift 带来的编译体积、维护面（C11）及跨架构 ABI 对齐成本。
+

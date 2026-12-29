@@ -956,57 +956,6 @@ pub(crate) fn go_build_tags_compatible(bytes: &[u8]) -> bool {
     true
 }
 
-pub(crate) fn walk_headers_by_ext(
-    canon_root: &Path,
-    dir: &Path,
-    header_exts: &[String],
-    out: &mut BTreeSet<String>,
-) -> DiagnosticResult<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .map_err(|error| {
-            Diagnostic::project_config(
-                "E-PROJECT-DISCOVERY",
-                format!("cannot read directory {}: {error}", dir.display()),
-                "ensure workspace directories are readable",
-            )
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| {
-            Diagnostic::project_config(
-                "E-PROJECT-DISCOVERY",
-                format!("directory iteration failed: {error}"),
-                "ensure workspace directories are readable",
-            )
-        })?;
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            if should_skip_dir_name(&name) {
-                continue;
-            }
-            walk_headers_by_ext(canon_root, &path, header_exts, out)?;
-        } else if meta.is_file() && header_exts.iter().any(|ext| name.ends_with(ext.as_str())) {
-            let rel = path
-                .strip_prefix(canon_root)
-                .expect("under root")
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            out.insert(rel);
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn split_define(raw: &str) -> (String, String) {
     if let Some((k, v)) = raw.split_once('=') {
         (k.to_owned(), v.to_owned())

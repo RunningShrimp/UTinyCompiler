@@ -98,8 +98,11 @@ fn resolve_target_spec(triple: &str) -> Result<TargetSpec, DiagnosticBag> {
     Err(bag)
 }
 
+type LexedHeaderMap = std::sync::RwLock<BTreeMap<String, Arc<LexedHeader>>>;
+
 struct WorkspaceHeaderProvider<'a> {
     memory: Arc<BTreeMap<String, String>>,
+    memory_lexed: &'a LexedHeaderMap,
     fs_cache: &'a CachedHeaderProvider<FsHeaderProvider>,
 }
 
@@ -115,7 +118,16 @@ impl HeaderProvider for WorkspaceHeaderProvider<'_> {
     fn read_lexed_header(&self, path: &str) -> Option<Arc<LexedHeader>> {
         let norm = normalize_path(path);
         if let Some(content) = self.memory.get(&norm) {
-            return Some(lex_header_once(&norm, content));
+            if let Ok(guard) = self.memory_lexed.read() {
+                if let Some(hit) = guard.get(&norm) {
+                    return Some(Arc::clone(hit));
+                }
+            }
+            let lexed = lex_header_once(&norm, content);
+            if let Ok(mut guard) = self.memory_lexed.write() {
+                guard.insert(norm, Arc::clone(&lexed));
+            }
+            return Some(lexed);
         }
         self.fs_cache.read_lexed_header(&norm)
     }
@@ -153,6 +165,30 @@ fn get_memory_headers(
     if let Some(s) = shared {
         if let Ok(mut guard) = s.memory_headers_cache.lock() {
             guard.insert(ws.snapshot.id.clone(), Arc::clone(&map));
+        }
+    }
+    map
+}
+
+fn get_memory_lexed_cache(
+    ws: &WorkspaceSnapshot,
+    shared: Option<&CSharedState>,
+) -> Arc<LexedHeaderMap> {
+    if let Some(s) = shared {
+        if let Ok(guard) = s.memory_lexed_cache.lock() {
+            if let Some(hit) = guard.get(&ws.snapshot.id) {
+                return Arc::clone(hit);
+            }
+        }
+    }
+    let map = Arc::new(std::sync::RwLock::new(BTreeMap::new()));
+    if let Some(s) = shared {
+        if let Ok(mut guard) = s.memory_lexed_cache.lock() {
+            return Arc::clone(
+                guard
+                    .entry(ws.snapshot.id.clone())
+                    .or_insert_with(|| Arc::clone(&map)),
+            );
         }
     }
     map
@@ -221,6 +257,8 @@ struct CSharedState {
     preproc_cache: std::sync::Mutex<BTreeMap<String, (String, crate::preproc::PreprocOutput)>>,
     inlined_cache: std::sync::Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     memory_headers_cache: std::sync::Mutex<BTreeMap<String, Arc<BTreeMap<String, String>>>>,
+    memory_lexed_cache: std::sync::Mutex<BTreeMap<String, Arc<LexedHeaderMap>>>,
+    discovery_lock: std::sync::Mutex<()>,
 }
 
 fn inlined_cache_key(
@@ -413,8 +451,10 @@ impl WorkspaceDiscoverer for CFrontend {
 
         let target = resolve_target_spec(host_default_triple())?;
         let fs_cache = CachedHeaderProvider::new(FsHeaderProvider);
+        let memory_lexed = std::sync::RwLock::new(BTreeMap::new());
         let provider = WorkspaceHeaderProvider {
             memory: Arc::new(workspace_memory_headers(ws)),
+            memory_lexed: &memory_lexed,
             fs_cache: &fs_cache,
         };
 
@@ -588,85 +628,16 @@ impl SsaUnitCompiler for CFrontend {
         limits: utiny_base::diagnostic::DiagnosticLimits,
         shared_state: Option<&(dyn Any + Send + Sync)>,
     ) -> UnitInlinedDiscovery {
-        let Ok(target) = resolve_target_spec(target_triple) else {
-            return UnitInlinedDiscovery::default();
-        };
-        let sibling_norm_to_logical = collect_c_siblings(ws);
-        if sibling_norm_to_logical.len() <= 1 {
-            return UnitInlinedDiscovery::default();
-        }
-        let shared = shared_state.and_then(|s| s.downcast_ref::<CSharedState>());
-        let local_cache;
-        let fs_cache = match shared {
-            Some(s) => &s.fs_cache,
-            None => {
-                local_cache = CachedHeaderProvider::new(FsHeaderProvider);
-                &local_cache
-            }
-        };
-        let provider = WorkspaceHeaderProvider {
-            memory: get_memory_headers(ws, shared),
-            fs_cache,
-        };
-        let standard = resolve_c_standard(ws, Some(module));
-        let pp_cfg = build_preproc_config(
+        self.discover_unit_inlined_deps_with_opt(
             ws,
             module,
-            target,
-            standard,
+            target_triple,
             sysroot,
             freestanding,
             0,
             limits,
-        );
-
-        let mut discovery = UnitInlinedDiscovery::default();
-        for fpath in &module.files {
-            if !fpath.ends_with(".c") {
-                continue;
-            }
-            let Some(src) = ws
-                .snapshot
-                .files
-                .iter()
-                .find(|f| f.logical_path == *fpath)
-                .and_then(|f| std::str::from_utf8(&f.bytes).ok())
-            else {
-                continue;
-            };
-            let pp = preprocess(fpath, src, &pp_cfg, &provider);
-            let norm_self = normalize_path(fpath);
-            for inc in &pp.included_files {
-                discovery.included_files.insert(inc.clone());
-                let norm_inc = normalize_path(inc);
-                if norm_inc != norm_self {
-                    if let Some(logical_target) = sibling_norm_to_logical.get(&norm_inc) {
-                        discovery
-                            .includer_to_siblings
-                            .entry(fpath.clone())
-                            .or_default()
-                            .insert(logical_target.clone());
-                    }
-                }
-            }
-            if let Some(shared) = shared {
-                let pp_key = preproc_cache_key(
-                    ws,
-                    module,
-                    fpath,
-                    target.triple,
-                    standard,
-                    sysroot,
-                    freestanding,
-                    0,
-                    limits,
-                );
-                if let Ok(mut pp_cache) = shared.preproc_cache.lock() {
-                    pp_cache.insert(pp_key, (fpath.clone(), pp));
-                }
-            }
-        }
-        discovery
+            shared_state,
+        )
     }
 
     fn seed_inlined_sources(
@@ -730,39 +701,51 @@ impl SsaUnitCompiler for CFrontend {
         let inlined_units: Arc<BTreeSet<String>> = match cached_inlined {
             Some(hit) => hit,
             None => {
-                let mut set = BTreeSet::new();
-                if collect_c_siblings(ctx.workspace).len() > 1 {
-                    for m in &ctx.workspace.modules {
-                        if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile).0
-                            != LANG_C
-                        {
-                            continue;
-                        }
-                        let disc = self.discover_unit_inlined_deps(
-                            ctx.workspace,
-                            m,
-                            target.triple,
-                            ctx.sysroot,
-                            ctx.freestanding,
-                            ctx.limits,
-                            ctx.shared_state,
-                        );
-                        for targets in disc.includer_to_siblings.into_values() {
-                            set.extend(targets);
+                let _disc_guard = shared.and_then(|s| s.discovery_lock.lock().ok());
+                let recheck = shared.and_then(|s| {
+                    s.inlined_cache
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.get(&inlined_key).cloned())
+                });
+                if let Some(hit) = recheck {
+                    hit
+                } else {
+                    let mut set = BTreeSet::new();
+                    if collect_c_siblings(ctx.workspace).len() > 1 {
+                        for m in &ctx.workspace.modules {
+                            if utiny_frontend_spi::profiles::canonical_profile(&m.language_profile)
+                                .0
+                                != LANG_C
+                            {
+                                continue;
+                            }
+                            let disc = self.discover_unit_inlined_deps_with_opt(
+                                ctx.workspace,
+                                m,
+                                target.triple,
+                                ctx.sysroot,
+                                ctx.freestanding,
+                                ctx.opt_level,
+                                ctx.limits,
+                                ctx.shared_state,
+                            );
+                            for targets in disc.includer_to_siblings.into_values() {
+                                set.extend(targets);
+                            }
                         }
                     }
+                    let arc_set = Arc::new(set);
+                    if let Some(s) = shared {
+                        if let Ok(mut guard) = s.inlined_cache.lock() {
+                            guard.insert(inlined_key, Arc::clone(&arc_set));
+                        }
+                        if let Ok(mut pp_cache) = s.preproc_cache.lock() {
+                            pp_cache.retain(|_, (fpath, _)| !arc_set.contains(fpath));
+                        }
+                    }
+                    arc_set
                 }
-                if shared.is_some() {
-                    self.seed_inlined_sources(
-                        ctx.workspace,
-                        target.triple,
-                        ctx.sysroot,
-                        ctx.freestanding,
-                        &set,
-                        ctx.shared_state,
-                    );
-                }
-                Arc::new(set)
             }
         };
 
@@ -774,8 +757,10 @@ impl SsaUnitCompiler for CFrontend {
                 &local_cache
             }
         };
+        let memory_lexed = get_memory_lexed_cache(ctx.workspace, shared);
         let provider = WorkspaceHeaderProvider {
             memory: get_memory_headers(ctx.workspace, shared),
+            memory_lexed: &memory_lexed,
             fs_cache,
         };
         let pp_cfg = build_preproc_config(
@@ -925,6 +910,103 @@ impl SsaUnitCompiler for CFrontend {
             module: linked,
             diagnostics: bag,
         }
+    }
+}
+
+impl CFrontend {
+    #[allow(clippy::too_many_arguments)]
+    fn discover_unit_inlined_deps_with_opt(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        target_triple: &str,
+        sysroot: Option<&str>,
+        freestanding: bool,
+        opt_level: u8,
+        limits: utiny_base::diagnostic::DiagnosticLimits,
+        shared_state: Option<&(dyn Any + Send + Sync)>,
+    ) -> UnitInlinedDiscovery {
+        let Ok(target) = resolve_target_spec(target_triple) else {
+            return UnitInlinedDiscovery::default();
+        };
+        let sibling_norm_to_logical = collect_c_siblings(ws);
+        if sibling_norm_to_logical.len() <= 1 {
+            return UnitInlinedDiscovery::default();
+        }
+        let shared = shared_state.and_then(|s| s.downcast_ref::<CSharedState>());
+        let local_cache;
+        let fs_cache = match shared {
+            Some(s) => &s.fs_cache,
+            None => {
+                local_cache = CachedHeaderProvider::new(FsHeaderProvider);
+                &local_cache
+            }
+        };
+        let memory_lexed = get_memory_lexed_cache(ws, shared);
+        let provider = WorkspaceHeaderProvider {
+            memory: get_memory_headers(ws, shared),
+            memory_lexed: &memory_lexed,
+            fs_cache,
+        };
+        let standard = resolve_c_standard(ws, Some(module));
+        let pp_cfg = build_preproc_config(
+            ws,
+            module,
+            target,
+            standard,
+            sysroot,
+            freestanding,
+            opt_level,
+            limits,
+        );
+
+        let mut discovery = UnitInlinedDiscovery::default();
+        for fpath in &module.files {
+            if !fpath.ends_with(".c") {
+                continue;
+            }
+            let Some(src) = ws
+                .snapshot
+                .files
+                .iter()
+                .find(|f| f.logical_path == *fpath)
+                .and_then(|f| std::str::from_utf8(&f.bytes).ok())
+            else {
+                continue;
+            };
+            let pp = preprocess(fpath, src, &pp_cfg, &provider);
+            let norm_self = normalize_path(fpath);
+            for inc in &pp.included_files {
+                discovery.included_files.insert(inc.clone());
+                let norm_inc = normalize_path(inc);
+                if norm_inc != norm_self {
+                    if let Some(logical_target) = sibling_norm_to_logical.get(&norm_inc) {
+                        discovery
+                            .includer_to_siblings
+                            .entry(fpath.clone())
+                            .or_default()
+                            .insert(logical_target.clone());
+                    }
+                }
+            }
+            if let Some(shared) = shared {
+                let pp_key = preproc_cache_key(
+                    ws,
+                    module,
+                    fpath,
+                    target.triple,
+                    standard,
+                    sysroot,
+                    freestanding,
+                    opt_level,
+                    limits,
+                );
+                if let Ok(mut pp_cache) = shared.preproc_cache.lock() {
+                    pp_cache.insert(pp_key, (fpath.clone(), pp));
+                }
+            }
+        }
+        discovery
     }
 }
 
@@ -1196,6 +1278,8 @@ impl LanguageFrontend for CFrontend {
             preproc_cache: std::sync::Mutex::new(BTreeMap::new()),
             inlined_cache: std::sync::Mutex::new(BTreeMap::new()),
             memory_headers_cache: std::sync::Mutex::new(BTreeMap::new()),
+            memory_lexed_cache: std::sync::Mutex::new(BTreeMap::new()),
+            discovery_lock: std::sync::Mutex::new(()),
         }))
     }
 }
@@ -1229,4 +1313,130 @@ fn build_c_semicolon_suggestion(
         Applicability::MachineApplicable,
         "insert missing `;`",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, RwLock};
+
+    use utiny_base::diagnostic::DiagnosticLimits;
+    use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
+    use utiny_base::workspace_model::{DiscoveryMode, ModuleSnapshot, WorkspaceSnapshot};
+    use utiny_frontend_spi::spi::{LanguageFrontend, SsaUnitCompileContext, SsaUnitCompiler};
+
+    use crate::adapters::{CFrontend, CSharedState, WorkspaceHeaderProvider, inlined_cache_key};
+    use crate::preproc::{CachedHeaderProvider, FsHeaderProvider, HeaderProvider};
+
+    #[test]
+    fn test_v2_w4b2_memory_header_lexed_once() {
+        let mut mem = BTreeMap::new();
+        mem.insert(
+            "include/hot.h".to_owned(),
+            "int hot_fn(int x);\n".to_owned(),
+        );
+        let lexed_cache = RwLock::new(BTreeMap::new());
+        let fs_cache = CachedHeaderProvider::new(FsHeaderProvider);
+        let provider = WorkspaceHeaderProvider {
+            memory: Arc::new(mem),
+            memory_lexed: &lexed_cache,
+            fs_cache: &fs_cache,
+        };
+        let first = provider
+            .read_lexed_header("include/hot.h")
+            .expect("first lex");
+        let second = provider
+            .read_lexed_header("include/hot.h")
+            .expect("second lex");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "memory header must be lexed once and served from cache"
+        );
+    }
+
+    #[test]
+    fn test_v2_w4b2_opt2_inlined_cache_populated() {
+        let a_bytes = b"int fa(void) { return 1; }\n".to_vec();
+        let b_bytes = b"int fb(void) { return 2; }\n".to_vec();
+        let files = vec![
+            CapturedFile {
+                logical_path: "a.c".to_owned(),
+                digest: digest_bytes(&a_bytes),
+                bytes: a_bytes,
+            },
+            CapturedFile {
+                logical_path: "b.c".to_owned(),
+                digest: digest_bytes(&b_bytes),
+                bytes: b_bytes,
+            },
+        ];
+        let modules = vec![
+            ModuleSnapshot {
+                module_id: "a.c".to_owned(),
+                language_profile: "c11-native/0.5".to_owned(),
+                dir: Some(".".to_owned()),
+                files: vec!["a.c".to_owned()],
+                include_dirs: Vec::new(),
+                defines: BTreeMap::new(),
+            },
+            ModuleSnapshot {
+                module_id: "b.c".to_owned(),
+                language_profile: "c11-native/0.5".to_owned(),
+                dir: Some(".".to_owned()),
+                files: vec!["b.c".to_owned()],
+                include_dirs: Vec::new(),
+                defines: BTreeMap::new(),
+            },
+        ];
+        let ws = WorkspaceSnapshot {
+            snapshot: Snapshot {
+                id: "snap-w4b2-opt2".to_owned(),
+                files,
+                diagnostics: Vec::new(),
+            },
+            discovery: DiscoveryMode::Explicit,
+            module_path: None,
+            modules: modules.clone(),
+            headers: Vec::new(),
+            include_dirs: Vec::new(),
+            defines: BTreeMap::new(),
+            stdlib: false,
+            entry_module: None,
+            forced_includes: Vec::new(),
+            language_standard: Some("gnu11".to_owned()),
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
+            root_dir: None,
+        };
+        let fe = CFrontend;
+        let shared = fe.create_shared_state().expect("shared state");
+        let ctx = SsaUnitCompileContext {
+            workspace: &ws,
+            module: &modules[0],
+            target_triple: "x86_64-unknown-linux-gnu",
+            sysroot: None,
+            freestanding: false,
+            opt_level: 2,
+            snapshot_id: "snap-w4b2-opt2",
+            dep_interfaces: &BTreeMap::new(),
+            shared_state: Some(shared.as_ref()),
+            limits: DiagnosticLimits::default(),
+        };
+        let out = fe.compile_ssa_unit(&ctx);
+        assert!(
+            !out.diagnostics.has_errors(),
+            "unexpected errors: {:?}",
+            out.diagnostics.items()
+        );
+        let c_shared = shared.downcast_ref::<CSharedState>().expect("CSharedState");
+        let key_opt2 = inlined_cache_key(&ws, "x86_64-unknown-linux-gnu", None, false, 2);
+        let cache = c_shared.inlined_cache.lock().expect("lock inlined_cache");
+        assert!(
+            cache.contains_key(&key_opt2),
+            "opt_level=2 compilation must populate inlined_cache under the opt_level=2 key"
+        );
+    }
 }

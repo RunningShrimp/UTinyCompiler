@@ -103,6 +103,13 @@ struct LocalVar {
 }
 
 #[derive(Debug, Clone)]
+pub(super) enum TypedefVlaInfo {
+    NonVla,
+    ArrayDims(Vec<ValueId>),
+    PointeeDims(Vec<ValueId>),
+}
+
+#[derive(Debug, Clone)]
 struct CleanupScope {
     is_loop: bool,
     is_switch: bool,
@@ -110,8 +117,23 @@ struct CleanupScope {
     items: Vec<(ValueId, String)>,
     /// Per-VLA entry-block `ptr` slots holding `@llvm.stacksave.p0()`, restored in LIFO order.
     vla_save_slots: Vec<ValueId>,
-    /// Runtime dimensions evaluated at `typedef` declaration sites in this scope.
-    typedef_vla_dims: BTreeMap<String, Vec<ValueId>>,
+    /// Pre-scanned direct runtime-VLA declaration symbol -> index in `vla_save_slots`.
+    vla_slot_by_sym: BTreeMap<SymbolId, usize>,
+    /// Runtime dimensions evaluated at `typedef` declaration sites in this scope (with `NonVla` tombstones).
+    typedef_vla_dims: BTreeMap<String, TypedefVlaInfo>,
+}
+
+impl CleanupScope {
+    pub(super) fn new(is_loop: bool, is_switch: bool) -> Self {
+        Self {
+            is_loop,
+            is_switch,
+            items: Vec::new(),
+            vla_save_slots: Vec::new(),
+            vla_slot_by_sym: BTreeMap::new(),
+            typedef_vla_dims: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -298,7 +320,8 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
-    fn type_has_runtime_array_dim(&self, mut c_ty: CTypeId) -> bool {
+    /// True only when an array type itself (without crossing a pointer) has a runtime VLA bound.
+    fn array_has_runtime_dim(&self, mut c_ty: CTypeId) -> bool {
         loop {
             match self.checked.types.get(c_ty).kind {
                 CTypeKind::Array { elem, len } => {
@@ -307,7 +330,24 @@ impl<'a> ModuleLowerer<'a> {
                     }
                     c_ty = elem;
                 }
+                _ => return false,
+            }
+        }
+    }
+
+    /// True when a pointer (or array of pointers) points to a runtime VLA array type.
+    fn ptr_pointee_has_runtime_dim(&self, mut c_ty: CTypeId) -> bool {
+        let mut crossed_ptr = false;
+        loop {
+            match self.checked.types.get(c_ty).kind {
+                CTypeKind::Array { elem, len } => {
+                    if crossed_ptr && len.is_none() {
+                        return true;
+                    }
+                    c_ty = elem;
+                }
                 CTypeKind::Ptr(p) => {
+                    crossed_ptr = true;
                     c_ty = p;
                 }
                 _ => return false,
@@ -1789,6 +1829,8 @@ impl<'a> ModuleLowerer<'a> {
             decayed_va_list_params: BTreeSet::new(),
             sym_vla_dims: BTreeMap::new(),
             val_vla_dims: BTreeMap::new(),
+            sym_vla_pointee_dims: BTreeMap::new(),
+            val_vla_pointee_dims: BTreeMap::new(),
             next_bb_id: 0,
             next_label_tag: 1,
         };
@@ -1858,20 +1900,18 @@ impl<'a> ModuleLowerer<'a> {
                     is_atomic: fl.ml.checked.types.get(sym.ty).is_atomic,
                 },
             );
-            if let Some(CTypeKind::Ptr(pointee)) =
-                Some(fl.ml.checked.types.get(param_c_ty).kind.clone())
+            if matches!(fl.ml.checked.types.get(param_c_ty).kind, CTypeKind::Ptr(_))
+                && fl.ml.ptr_pointee_has_runtime_dim(param_c_ty)
             {
-                if fl.ml.type_has_runtime_array_dim(pointee) {
-                    if let Some(derived) = fn_params_ast
-                        .and_then(|ps| ps.get(i))
-                        .and_then(|p| p.declarator.as_ref())
-                        .map(|d| d.derived.as_slice())
-                    {
-                        let dims = fl.lower_vla_pointee_dims(derived, pointee, true, &sym.span);
-                        if !dims.is_empty() {
-                            fl.sym_vla_dims.insert(sid, dims.clone());
-                            fl.val_vla_dims.insert(slot, dims);
-                        }
+                if let Some(derived) = fn_params_ast
+                    .and_then(|ps| ps.get(i))
+                    .and_then(|p| p.declarator.as_ref())
+                    .map(|d| d.derived.as_slice())
+                {
+                    let (dims, _) = fl.lower_vla_pointee_dims(derived, param_c_ty, true, &sym.span);
+                    if !dims.is_empty() {
+                        fl.sym_vla_pointee_dims.insert(sid, dims.clone());
+                        fl.val_vla_pointee_dims.insert(slot, dims);
                     }
                 }
             }
@@ -1927,6 +1967,8 @@ struct FuncLower<'a, 'b> {
     decayed_va_list_params: BTreeSet<SymbolId>,
     sym_vla_dims: BTreeMap<SymbolId, Vec<ValueId>>,
     val_vla_dims: BTreeMap<ValueId, Vec<ValueId>>,
+    sym_vla_pointee_dims: BTreeMap<SymbolId, Vec<ValueId>>,
+    val_vla_pointee_dims: BTreeMap<ValueId, Vec<ValueId>>,
     next_bb_id: u32,
     next_label_tag: u64,
 }
@@ -2060,7 +2102,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         derived: &[crate::c_v2::DerivedDecl],
         mut cur_c_ty: CTypeId,
         span: &SourceSpan,
-    ) -> Vec<ValueId> {
+    ) -> (Vec<ValueId>, CTypeId) {
         let mut dims = Vec::new();
         for step in derived {
             let crate::c_v2::DerivedDecl::Array(arr) = step else {
@@ -2093,51 +2135,106 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             };
             dims.push(dim_v);
         }
-        dims
+        (dims, cur_c_ty)
     }
 
     pub(super) fn lower_vla_pointee_dims(
         &mut self,
         derived: &[crate::c_v2::DerivedDecl],
-        mut pointee_c_ty: CTypeId,
+        mut ty_with_ptr: CTypeId,
         is_param: bool,
         span: &SourceSpan,
-    ) -> Vec<ValueId> {
-        while let CTypeKind::Ptr(p) = self.ml.checked.types.get(pointee_c_ty).kind {
-            pointee_c_ty = p;
+    ) -> (Vec<ValueId>, CTypeId) {
+        // Skip outer Array layers (e.g. `int (*a[3])[n]`), then skip Ptr layers to reach the pointee Array.
+        while let CTypeKind::Array { elem, .. } = self.ml.checked.types.get(ty_with_ptr).kind {
+            ty_with_ptr = elem;
+        }
+        while let CTypeKind::Ptr(p) = self.ml.checked.types.get(ty_with_ptr).kind {
+            ty_with_ptr = p;
         }
         let start = if is_param {
             match derived.first() {
-                Some(crate::c_v2::DerivedDecl::Array(_)) => 1,
+                Some(crate::c_v2::DerivedDecl::Array(_)) => derived[1..]
+                    .iter()
+                    .position(|s| !matches!(s, crate::c_v2::DerivedDecl::Pointer(..)))
+                    .map(|off| 1 + off)
+                    .unwrap_or(derived.len()),
                 Some(crate::c_v2::DerivedDecl::Pointer(..)) => derived
                     .iter()
-                    .position(|s| matches!(s, crate::c_v2::DerivedDecl::Array(_)))
+                    .position(|s| !matches!(s, crate::c_v2::DerivedDecl::Pointer(..)))
                     .unwrap_or(derived.len()),
                 _ => derived.len(),
             }
         } else {
-            derived
+            let after_outer_arrays = derived
                 .iter()
-                .position(|s| matches!(s, crate::c_v2::DerivedDecl::Array(_)))
-                .unwrap_or(derived.len())
+                .position(|s| !matches!(s, crate::c_v2::DerivedDecl::Array(_)))
+                .unwrap_or(derived.len());
+            if matches!(
+                derived.get(after_outer_arrays),
+                Some(crate::c_v2::DerivedDecl::Pointer(..))
+            ) {
+                derived[after_outer_arrays..]
+                    .iter()
+                    .position(|s| !matches!(s, crate::c_v2::DerivedDecl::Pointer(..)))
+                    .map(|off| after_outer_arrays + off)
+                    .unwrap_or(derived.len())
+            } else {
+                // No `Pointer` step in `derived` (e.g. `RowPtr a[3]` / `RowPtr b[m]`):
+                // pointee dims come exclusively from the typedef in `specs`.
+                derived.len()
+            }
         };
-        self.lower_vla_array_dims(&derived[start..], pointee_c_ty, span)
+        self.lower_vla_array_dims(&derived[start..], ty_with_ptr, span)
     }
 
-    pub(super) fn lookup_typedef_vla_dims(
+    pub(super) fn lookup_typedef_vla_info(
         &self,
         specs: &crate::c_v2::DeclSpecs,
-    ) -> Option<Vec<ValueId>> {
+    ) -> Option<TypedefVlaInfo> {
         for ts in &specs.type_specs {
             if let crate::c_v2::TypeSpec::TypedefName(name) = ts {
                 for scope in self.cleanup_stack.iter().rev() {
-                    if let Some(dims) = scope.typedef_vla_dims.get(name) {
-                        return Some(dims.clone());
+                    if let Some(info) = scope.typedef_vla_dims.get(name) {
+                        return Some(info.clone());
                     }
                 }
             }
         }
         None
+    }
+
+    pub(super) fn lookup_typedef_array_vla_dims(
+        &self,
+        specs: &crate::c_v2::DeclSpecs,
+    ) -> Option<Vec<ValueId>> {
+        match self.lookup_typedef_vla_info(specs) {
+            Some(TypedefVlaInfo::ArrayDims(dims)) => Some(dims),
+            _ => None,
+        }
+    }
+
+    pub(super) fn lookup_typedef_pointee_vla_dims(
+        &self,
+        specs: &crate::c_v2::DeclSpecs,
+    ) -> Option<Vec<ValueId>> {
+        match self.lookup_typedef_vla_info(specs) {
+            Some(TypedefVlaInfo::ArrayDims(dims) | TypedefVlaInfo::PointeeDims(dims)) => Some(dims),
+            _ => None,
+        }
+    }
+
+    fn append_const_array_dims(
+        &mut self,
+        dims: &mut Vec<ValueId>,
+        mut rem_ty: CTypeId,
+        span: &SourceSpan,
+    ) {
+        while let CTypeKind::Array { elem, len: Some(c) } = self.ml.checked.types.get(rem_ty).kind {
+            let dim_v = self.emit_const_int(SsaTypeTable::I64, u128::from(c), Some(span));
+            dims.push(dim_v);
+            rem_ty = elem;
+        }
     }
 
     pub(super) fn resolve_vla_decl_dims(
@@ -2147,9 +2244,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         cur_c_ty: CTypeId,
         span: &SourceSpan,
     ) -> Vec<ValueId> {
-        let mut dims = self.lower_vla_array_dims(derived, cur_c_ty, span);
-        if let Some(td_dims) = self.lookup_typedef_vla_dims(specs) {
+        let (mut dims, rem_ty) = self.lower_vla_array_dims(derived, cur_c_ty, span);
+        if let Some(td_dims) = self.lookup_typedef_array_vla_dims(specs) {
             dims.extend(td_dims);
+        } else {
+            self.append_const_array_dims(&mut dims, rem_ty, span);
         }
         dims
     }
@@ -2158,13 +2257,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         specs: &crate::c_v2::DeclSpecs,
         derived: &[crate::c_v2::DerivedDecl],
-        pointee_c_ty: CTypeId,
+        ty_with_ptr: CTypeId,
         is_param: bool,
         span: &SourceSpan,
     ) -> Vec<ValueId> {
-        let mut dims = self.lower_vla_pointee_dims(derived, pointee_c_ty, is_param, span);
-        if let Some(td_dims) = self.lookup_typedef_vla_dims(specs) {
+        let (mut dims, rem_ty) = self.lower_vla_pointee_dims(derived, ty_with_ptr, is_param, span);
+        if let Some(td_dims) = self.lookup_typedef_pointee_vla_dims(specs) {
             dims.extend(td_dims);
+        } else {
+            self.append_const_array_dims(&mut dims, rem_ty, span);
         }
         dims
     }

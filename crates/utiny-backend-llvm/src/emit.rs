@@ -146,6 +146,8 @@ pub fn emit_ssa_module(
         va_arg_fp_gp_helper: false,
         va_arg_gp_helper: false,
         va_arg_fp_helper: false,
+        va_arg_gp_off_helper: false,
+        va_arg_fp_off_helper: false,
         scratch_seq: 0,
     };
 
@@ -331,6 +333,8 @@ struct ModuleEmitter<'a> {
     va_arg_fp_gp_helper: bool,
     va_arg_gp_helper: bool,
     va_arg_fp_helper: bool,
+    va_arg_gp_off_helper: bool,
+    va_arg_fp_off_helper: bool,
     scratch_seq: u32,
 }
 
@@ -913,6 +917,83 @@ from_ovf:\n\
   %ovf_next = getelementptr i8, ptr %ovf_src, i64 %step\n\
   store ptr %ovf_next, ptr %ovf_p, align 8\n\
   ret ptr %ovf_src\n\
+}\n\n",
+            );
+        }
+        if self.va_arg_gp_off_helper {
+            out.push_str(
+                "define private void @__utiny_va_arg_x86_64_gp_off(ptr %ap, ptr %out, i64 %sz, i64 %align, i64 %dst_off) {\n\
+entry:\n\
+  %gp_off = load i32, ptr %ap, align 4\n\
+  %in_reg = icmp ule i32 %gp_off, 40\n\
+  br i1 %in_reg, label %from_reg, label %from_ovf\n\
+from_reg:\n\
+  %rsa_p = getelementptr i8, ptr %ap, i64 16\n\
+  %rsa = load ptr, ptr %rsa_p, align 8\n\
+  %gp_ext = zext i32 %gp_off to i64\n\
+  %reg_src = getelementptr i8, ptr %rsa, i64 %gp_ext\n\
+  %gp_next = add i32 %gp_off, 8\n\
+  store i32 %gp_next, ptr %ap, align 4\n\
+  %dst_p = getelementptr i8, ptr %out, i64 %dst_off\n\
+  %rem = sub i64 %sz, %dst_off\n\
+  %over = icmp ugt i64 %rem, 8\n\
+  %copy_sz = select i1 %over, i64 8, i64 %rem\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %dst_p, ptr align 1 %reg_src, i64 %copy_sz, i1 false)\n\
+  ret void\n\
+from_ovf:\n\
+  %ovf_p = getelementptr i8, ptr %ap, i64 8\n\
+  %ovf_raw = load ptr, ptr %ovf_p, align 8\n\
+  %ovf_i = ptrtoint ptr %ovf_raw to i64\n\
+  %al_m1 = add i64 %align, -1\n\
+  %ovf_a = add i64 %ovf_i, %al_m1\n\
+  %neg_al = sub i64 0, %align\n\
+  %ovf_m = and i64 %ovf_a, %neg_al\n\
+  %ovf_src = inttoptr i64 %ovf_m to ptr\n\
+  %step_a = add i64 %sz, 7\n\
+  %step = and i64 %step_a, -8\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 %step\n\
+  store ptr %ovf_next, ptr %ovf_p, align 8\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %out, ptr align 1 %ovf_src, i64 %sz, i1 false)\n\
+  ret void\n\
+}\n\n",
+            );
+        }
+        if self.va_arg_fp_off_helper {
+            out.push_str(
+                "define private void @__utiny_va_arg_x86_64_fp_off(ptr %ap, ptr %out, i64 %sz, i64 %align, i64 %dst_off) {\n\
+entry:\n\
+  %fp_off_p = getelementptr i8, ptr %ap, i64 4\n\
+  %fp_off = load i32, ptr %fp_off_p, align 4\n\
+  %in_reg = icmp ule i32 %fp_off, 160\n\
+  br i1 %in_reg, label %from_reg, label %from_ovf\n\
+from_reg:\n\
+  %rsa_p = getelementptr i8, ptr %ap, i64 16\n\
+  %rsa = load ptr, ptr %rsa_p, align 8\n\
+  %fp_ext = zext i32 %fp_off to i64\n\
+  %reg_src = getelementptr i8, ptr %rsa, i64 %fp_ext\n\
+  %fp_next = add i32 %fp_off, 16\n\
+  store i32 %fp_next, ptr %fp_off_p, align 4\n\
+  %dst_p = getelementptr i8, ptr %out, i64 %dst_off\n\
+  %rem = sub i64 %sz, %dst_off\n\
+  %over = icmp ugt i64 %rem, 8\n\
+  %copy_sz = select i1 %over, i64 8, i64 %rem\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %dst_p, ptr align 1 %reg_src, i64 %copy_sz, i1 false)\n\
+  ret void\n\
+from_ovf:\n\
+  %ovf_p = getelementptr i8, ptr %ap, i64 8\n\
+  %ovf_raw = load ptr, ptr %ovf_p, align 8\n\
+  %ovf_i = ptrtoint ptr %ovf_raw to i64\n\
+  %al_m1 = add i64 %align, -1\n\
+  %ovf_a = add i64 %ovf_i, %al_m1\n\
+  %neg_al = sub i64 0, %align\n\
+  %ovf_m = and i64 %ovf_a, %neg_al\n\
+  %ovf_src = inttoptr i64 %ovf_m to ptr\n\
+  %step_a = add i64 %sz, 7\n\
+  %step = and i64 %step_a, -8\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 %step\n\
+  store ptr %ovf_next, ptr %ovf_p, align 8\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %out, ptr align 1 %ovf_src, i64 %sz, i1 false)\n\
+  ret void\n\
 }\n\n",
             );
         }
@@ -2334,55 +2415,78 @@ from_ovf:\n\
                             writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");
                     } else if sysv_x64 {
                         let eff_al = al.max(8);
-                        let mode = flatten_ssa_layout(
+                        let layout_opt = flatten_ssa_layout(
                             &self.data.types,
                             &self.data.abi_layouts,
                             &self.target,
                             *ty,
-                        )
-                        .and_then(|layout| classify_aggregate(&self.target, &layout).ok())
-                        .map(|plan| plan.mode)
-                        .unwrap_or(ArgPassMode::Indirect);
+                        );
+                        let mode = layout_opt
+                            .as_ref()
+                            .and_then(|layout| classify_aggregate(&self.target, layout).ok())
+                            .map(|plan| plan.mode)
+                            .unwrap_or(ArgPassMode::Indirect);
                         match mode {
-                            ArgPassMode::Direct(classes) if classes == [AbiClass::Integer] => {
+                            ArgPassMode::Direct(classes)
+                                if classes == [AbiClass::Integer]
+                                    || classes == [AbiClass::Float] =>
+                            {
                                 self.intrinsics.insert(
                                     "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"
                                         .to_owned(),
                                 );
-                                self.va_arg_gp_helper = true;
+                                let dst_off = layout_opt
+                                    .as_ref()
+                                    .and_then(|layout| {
+                                        direct_chunks(
+                                            CcId::Sysv64,
+                                            sz,
+                                            &classes,
+                                            &layout.fields,
+                                            false,
+                                        )
+                                        .1
+                                        .first()
+                                        .map(|(off, _)| *off)
+                                    })
+                                    .unwrap_or(0);
+                                let is_fp = classes[0] == AbiClass::Float;
                                 let slot = self.next_tmp();
-                                let vp = self.next_tmp();
                                 let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
-                                let _ = writeln!(
-                                    out,
-                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_gp(ptr {ap_v}, i64 {sz}, i64 {eff_al}){dbg}"
-                                );
-                                let _ = writeln!(
-                                    out,
-                                    "  call void @llvm.memcpy.p0.p0.i64(ptr align 1 {slot}, ptr align 1 {vp}, i64 {sz}, i1 false){dbg}"
-                                );
-                                let _ = writeln!(
-                                    out,
-                                    "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}"
-                                );
-                            }
-                            ArgPassMode::Direct(classes) if classes == [AbiClass::Float] => {
-                                self.intrinsics.insert(
-                                    "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"
-                                        .to_owned(),
-                                );
-                                self.va_arg_fp_helper = true;
-                                let slot = self.next_tmp();
-                                let vp = self.next_tmp();
-                                let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
-                                let _ = writeln!(
-                                    out,
-                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_fp(ptr {ap_v}, i64 {sz}, i64 {eff_al}){dbg}"
-                                );
-                                let _ = writeln!(
-                                    out,
-                                    "  call void @llvm.memcpy.p0.p0.i64(ptr align 1 {slot}, ptr align 1 {vp}, i64 {sz}, i1 false){dbg}"
-                                );
+                                if dst_off > 0 {
+                                    let helper = if is_fp {
+                                        self.va_arg_fp_off_helper = true;
+                                        "@__utiny_va_arg_x86_64_fp_off"
+                                    } else {
+                                        self.va_arg_gp_off_helper = true;
+                                        "@__utiny_va_arg_x86_64_gp_off"
+                                    };
+                                    let _ = writeln!(
+                                        out,
+                                        "  store {arg_ty} zeroinitializer, ptr {slot}, align {al}{dbg}"
+                                    );
+                                    let _ = writeln!(
+                                        out,
+                                        "  call void {helper}(ptr {ap_v}, ptr {slot}, i64 {sz}, i64 {eff_al}, i64 {dst_off}){dbg}"
+                                    );
+                                } else {
+                                    let helper = if is_fp {
+                                        self.va_arg_fp_helper = true;
+                                        "@__utiny_va_arg_x86_64_fp"
+                                    } else {
+                                        self.va_arg_gp_helper = true;
+                                        "@__utiny_va_arg_x86_64_gp"
+                                    };
+                                    let vp = self.next_tmp();
+                                    let _ = writeln!(
+                                        out,
+                                        "  {vp} = call ptr {helper}(ptr {ap_v}, i64 {sz}, i64 {eff_al}){dbg}"
+                                    );
+                                    let _ = writeln!(
+                                        out,
+                                        "  call void @llvm.memcpy.p0.p0.i64(ptr align 1 {slot}, ptr align 1 {vp}, i64 {sz}, i1 false){dbg}"
+                                    );
+                                }
                                 let _ = writeln!(
                                     out,
                                     "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}"

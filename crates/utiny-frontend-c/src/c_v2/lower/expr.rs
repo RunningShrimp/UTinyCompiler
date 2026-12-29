@@ -50,7 +50,23 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             Some(span),
         );
         if ssa_ty == SsaTypeTable::PTR {
-            if let Some(dims) = self.val_vla_dims.get(&lv.ptr).cloned() {
+            if let CTypeKind::Ptr(pointee) = self.ml.checked.types.get(lv.c_ty).kind {
+                if matches!(
+                    self.ml.checked.types.get(pointee).kind,
+                    CTypeKind::Array { .. }
+                ) {
+                    if let Some(dims) = self
+                        .val_vla_pointee_dims
+                        .get(&lv.ptr)
+                        .or_else(|| self.val_vla_dims.get(&lv.ptr))
+                        .cloned()
+                    {
+                        self.val_vla_dims.insert(val, dims);
+                    }
+                } else if let Some(pdims) = self.val_vla_pointee_dims.get(&lv.ptr).cloned() {
+                    self.val_vla_pointee_dims.insert(val, pdims);
+                }
+            } else if let Some(dims) = self.val_vla_dims.get(&lv.ptr).cloned() {
                 self.val_vla_dims.insert(val, dims);
             }
         }
@@ -580,10 +596,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     if !rem_dims.is_empty() {
                         self.val_vla_dims.insert(p, rem_dims);
                     }
+                    if matches!(
+                        self.ml.checked.types.get(elem_c_ty).kind,
+                        CTypeKind::Ptr(_) | CTypeKind::Array { .. }
+                    ) {
+                        if let Some(pdims) = self.val_vla_pointee_dims.get(&base_ptr).cloned() {
+                            self.val_vla_pointee_dims.insert(p, pdims);
+                        }
+                    }
                     p
                 } else {
                     let elem_ssa = self.ml.lower_value_type(elem_c_ty);
-                    self.emit(
+                    let p = self.emit(
                         SsaTypeTable::PTR,
                         Inst::Gep {
                             base: base_ptr,
@@ -591,7 +615,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             indices: vec![GepIndex::Elem(idx_i64)],
                         },
                         Some(&expr.span),
-                    )
+                    );
+                    if matches!(
+                        self.ml.checked.types.get(elem_c_ty).kind,
+                        CTypeKind::Ptr(_) | CTypeKind::Array { .. }
+                    ) {
+                        if let Some(pdims) = self.val_vla_pointee_dims.get(&base_ptr).cloned() {
+                            self.val_vla_pointee_dims.insert(p, pdims);
+                        }
+                    }
+                    p
                 };
                 Some(LValue {
                     ptr: elem_ptr,
@@ -1012,22 +1045,32 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
                 let res = self.cast_value(rv, dst_c_ty, &expr.span);
                 if let CTypeKind::Ptr(p) = self.ml.checked.types.get(dst_c_ty).kind.clone() {
-                    if self.ml.type_has_runtime_array_dim(p) {
+                    if self.ml.ptr_pointee_has_runtime_dim(dst_c_ty) {
                         let dims = tn
                             .declarator
                             .as_ref()
                             .map(|d| {
                                 self.resolve_vla_pointee_dims(
-                                    &tn.specs, &d.derived, p, false, &expr.span,
+                                    &tn.specs, &d.derived, dst_c_ty, false, &expr.span,
                                 )
                             })
                             .unwrap_or_else(|| {
-                                self.lookup_typedef_vla_dims(&tn.specs).unwrap_or_default()
+                                self.lookup_typedef_pointee_vla_dims(&tn.specs)
+                                    .unwrap_or_default()
                             });
-                        if !dims.is_empty() {
-                            self.val_vla_dims.insert(res.val, dims);
-                        } else if let Some(src_dims) = self.decayed_vla_dims(&rv, dst_c_ty) {
-                            self.val_vla_dims.insert(res.val, src_dims);
+                        let chosen = if !dims.is_empty() {
+                            Some(dims)
+                        } else {
+                            self.decayed_vla_dims(&rv, dst_c_ty)
+                                .or_else(|| self.val_vla_pointee_dims.get(&rv.val).cloned())
+                        };
+                        if let Some(chosen) = chosen {
+                            if matches!(self.ml.checked.types.get(p).kind, CTypeKind::Array { .. })
+                            {
+                                self.val_vla_dims.insert(res.val, chosen);
+                            } else {
+                                self.val_vla_pointee_dims.insert(res.val, chosen);
+                            }
                         }
                     }
                 }
@@ -1037,12 +1080,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             ExprKind::SizeofType(tn) => {
                 let ty = self.ml.checked.type_name_type(tn.type_name_id);
                 if matches!(self.ml.checked.types.get(ty).kind, CTypeKind::Array { .. })
-                    && self.ml.type_has_runtime_array_dim(ty)
+                    && self.ml.array_has_runtime_dim(ty)
                 {
                     let dims = if let Some(decl) = &tn.declarator {
                         self.resolve_vla_decl_dims(&tn.specs, &decl.derived, ty, &expr.span)
                     } else {
-                        self.lookup_typedef_vla_dims(&tn.specs).unwrap_or_default()
+                        self.lookup_typedef_array_vla_dims(&tn.specs)
+                            .unwrap_or_default()
                     };
                     if !dims.is_empty() {
                         let v = self.emit_vla_sizeof_dims(ty, &dims, Some(&expr.span));
@@ -1064,7 +1108,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             ExprKind::SizeofExpr(inner) => {
                 let ty = self.ml.checked.expr_type(inner.expr_id);
                 if matches!(self.ml.checked.types.get(ty).kind, CTypeKind::Array { .. })
-                    && self.ml.type_has_runtime_array_dim(ty)
+                    && self.ml.array_has_runtime_dim(ty)
                 {
                     if let Some(dims) = self.resolve_vla_sizeof_expr_dims(inner) {
                         let v = self.emit_vla_sizeof_dims(ty, &dims, Some(&expr.span));
@@ -1262,13 +1306,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
             }
             ExprKind::StmtExpr(items) => {
-                self.cleanup_stack.push(CleanupScope {
-                    is_loop: false,
-                    is_switch: false,
-                    items: Vec::new(),
-                    vla_save_slots: Vec::new(),
-                    typedef_vla_dims: std::collections::BTreeMap::new(),
-                });
+                let (vla_save_slots, vla_slot_by_sym) = self.prescan_scope_vla_slots(items);
+                let mut scope = CleanupScope::new(false, false);
+                scope.vla_save_slots = vla_save_slots;
+                scope.vla_slot_by_sym = vla_slot_by_sym;
+                self.cleanup_stack.push(scope);
                 let pushed_lbls = self.push_local_labels(items);
                 let mut last: Option<RValue> = None;
                 for (i, item) in items.iter().enumerate() {
@@ -1578,14 +1620,49 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    fn resolve_vla_sizeof_expr_dims(&self, expr: &Expr) -> Option<Vec<ValueId>> {
+    fn resolve_vla_pointee_expr_dims(&mut self, expr: &Expr) -> Option<Vec<ValueId>> {
         match &expr.kind {
-            ExprKind::Paren(inner) => self.resolve_vla_sizeof_expr_dims(inner),
+            ExprKind::Paren(inner) => self.resolve_vla_pointee_expr_dims(inner),
             ExprKind::Ident(_) => self
                 .ml
                 .checked
                 .expr_symbol(expr.expr_id)
-                .and_then(|sid| self.sym_vla_dims.get(&sid).cloned()),
+                .and_then(|sid| self.sym_vla_pointee_dims.get(&sid).cloned()),
+            ExprKind::Cast(tn, inner) => {
+                let dst_c_ty = self.ml.checked.type_name_type(tn.type_name_id);
+                if matches!(self.ml.checked.types.get(dst_c_ty).kind, CTypeKind::Ptr(_))
+                    && self.ml.ptr_pointee_has_runtime_dim(dst_c_ty)
+                {
+                    let dims = tn
+                        .declarator
+                        .as_ref()
+                        .map(|d| {
+                            self.resolve_vla_pointee_dims(
+                                &tn.specs, &d.derived, dst_c_ty, false, &expr.span,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            self.lookup_typedef_pointee_vla_dims(&tn.specs)
+                                .unwrap_or_default()
+                        });
+                    if !dims.is_empty() {
+                        return Some(dims);
+                    }
+                }
+                self.resolve_vla_pointee_expr_dims(inner)
+            }
+            ExprKind::Binary(BinaryOp::Add | BinaryOp::Sub, lhs, rhs) => {
+                let lty = self.ml.checked.expr_type(lhs.expr_id);
+                let ptr_expr = if matches!(
+                    self.ml.checked.types.get(lty).kind,
+                    CTypeKind::Ptr(_) | CTypeKind::Array { .. }
+                ) {
+                    lhs
+                } else {
+                    rhs
+                };
+                self.resolve_vla_pointee_expr_dims(ptr_expr)
+            }
             ExprKind::Index(base, idx) => {
                 let bty = self.ml.checked.expr_type(base.expr_id);
                 let arr_expr = if matches!(
@@ -1596,8 +1673,81 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 } else {
                     idx
                 };
-                let mut dims = self.resolve_vla_sizeof_expr_dims(arr_expr)?;
+                self.resolve_vla_pointee_expr_dims(arr_expr)
+            }
+            ExprKind::Unary(UnaryOp::Deref, inner) => self.resolve_vla_pointee_expr_dims(inner),
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let t_expr = then_expr.as_deref().unwrap_or(cond);
+                match self.ml.eval_const_bool(cond) {
+                    Some(true) => self.resolve_vla_pointee_expr_dims(t_expr),
+                    Some(false) => self.resolve_vla_pointee_expr_dims(else_expr),
+                    None => self
+                        .resolve_vla_pointee_expr_dims(t_expr)
+                        .or_else(|| self.resolve_vla_pointee_expr_dims(else_expr)),
+                }
+            }
+            ExprKind::Comma(_, rhs) => self.resolve_vla_pointee_expr_dims(rhs),
+            _ => None,
+        }
+    }
+
+    fn resolve_vla_sizeof_expr_dims(&mut self, expr: &Expr) -> Option<Vec<ValueId>> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.resolve_vla_sizeof_expr_dims(inner),
+            ExprKind::Ident(_) => {
+                let sid = self.ml.checked.expr_symbol(expr.expr_id)?;
+                let ty = self.ml.checked.expr_type(expr.expr_id);
+                if matches!(self.ml.checked.types.get(ty).kind, CTypeKind::Ptr(_)) {
+                    self.sym_vla_pointee_dims.get(&sid).cloned()
+                } else {
+                    self.sym_vla_dims.get(&sid).cloned()
+                }
+            }
+            ExprKind::Cast(tn, _) => {
+                let dst_c_ty = self.ml.checked.type_name_type(tn.type_name_id);
+                if matches!(self.ml.checked.types.get(dst_c_ty).kind, CTypeKind::Ptr(_))
+                    && self.ml.ptr_pointee_has_runtime_dim(dst_c_ty)
+                {
+                    let dims = tn
+                        .declarator
+                        .as_ref()
+                        .map(|d| {
+                            self.resolve_vla_pointee_dims(
+                                &tn.specs, &d.derived, dst_c_ty, false, &expr.span,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            self.lookup_typedef_pointee_vla_dims(&tn.specs)
+                                .unwrap_or_default()
+                        });
+                    return (!dims.is_empty()).then_some(dims);
+                }
+                None
+            }
+            ExprKind::Index(base, idx) => {
+                let bty = self.ml.checked.expr_type(base.expr_id);
+                let arr_expr = if matches!(
+                    self.ml.checked.types.get(bty).kind,
+                    CTypeKind::Ptr(_) | CTypeKind::Array { .. }
+                ) {
+                    base
+                } else {
+                    idx
+                };
+                let expr_ty = self.ml.checked.expr_type(expr.expr_id);
                 let arr_ty = self.ml.checked.expr_type(arr_expr.expr_id);
+                if matches!(
+                    self.ml.checked.types.get(arr_ty).kind,
+                    CTypeKind::Array { .. }
+                ) && matches!(self.ml.checked.types.get(expr_ty).kind, CTypeKind::Ptr(_))
+                {
+                    return self.resolve_vla_pointee_expr_dims(arr_expr);
+                }
+                let mut dims = self.resolve_vla_sizeof_expr_dims(arr_expr)?;
                 if matches!(
                     self.ml.checked.types.get(arr_ty).kind,
                     CTypeKind::Array { .. }
@@ -1608,8 +1758,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 (!dims.is_empty()).then_some(dims)
             }
             ExprKind::Unary(UnaryOp::Deref, inner) => {
-                let mut dims = self.resolve_vla_sizeof_expr_dims(inner)?;
+                let expr_ty = self.ml.checked.expr_type(expr.expr_id);
                 let inner_ty = self.ml.checked.expr_type(inner.expr_id);
+                if matches!(
+                    self.ml.checked.types.get(inner_ty).kind,
+                    CTypeKind::Array { .. }
+                ) && matches!(self.ml.checked.types.get(expr_ty).kind, CTypeKind::Ptr(_))
+                {
+                    return self.resolve_vla_pointee_expr_dims(inner);
+                }
+                let mut dims = self.resolve_vla_sizeof_expr_dims(inner)?;
                 if matches!(
                     self.ml.checked.types.get(inner_ty).kind,
                     CTypeKind::Array { .. }
@@ -1629,8 +1787,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 } else {
                     rhs
                 };
-                let mut dims = self.resolve_vla_sizeof_expr_dims(ptr_expr)?;
+                let expr_ty = self.ml.checked.expr_type(expr.expr_id);
                 let pty = self.ml.checked.expr_type(ptr_expr.expr_id);
+                if matches!(self.ml.checked.types.get(pty).kind, CTypeKind::Array { .. })
+                    && matches!(self.ml.checked.types.get(expr_ty).kind, CTypeKind::Ptr(_))
+                {
+                    if let Some(pdims) = self.resolve_vla_pointee_expr_dims(ptr_expr) {
+                        return Some(pdims);
+                    }
+                }
+                let mut dims = self.resolve_vla_sizeof_expr_dims(ptr_expr)?;
                 if matches!(self.ml.checked.types.get(pty).kind, CTypeKind::Array { .. })
                     && !dims.is_empty()
                 {
@@ -1646,9 +1812,17 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 let parent_ty = self.ml.checked.expr_type(expr.expr_id);
                 let parent_is_ptr =
                     matches!(self.ml.checked.types.get(parent_ty).kind, CTypeKind::Ptr(_));
-                let pick_branch = |branch: &Expr| -> Option<Vec<ValueId>> {
-                    let mut dims = self.resolve_vla_sizeof_expr_dims(branch)?;
+                let cond_val = self.ml.eval_const_bool(cond);
+                let mut pick_branch = |branch: &Expr| -> Option<Vec<ValueId>> {
                     let bty = self.ml.checked.expr_type(branch.expr_id);
+                    if parent_is_ptr
+                        && matches!(self.ml.checked.types.get(bty).kind, CTypeKind::Array { .. })
+                    {
+                        if let Some(pdims) = self.resolve_vla_pointee_expr_dims(branch) {
+                            return Some(pdims);
+                        }
+                    }
+                    let mut dims = self.resolve_vla_sizeof_expr_dims(branch)?;
                     if parent_is_ptr
                         && matches!(self.ml.checked.types.get(bty).kind, CTypeKind::Array { .. })
                         && !dims.is_empty()
@@ -1658,16 +1832,26 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     (!dims.is_empty()).then_some(dims)
                 };
                 let t_expr = then_expr.as_deref().unwrap_or(cond);
-                match self.ml.eval_const_bool(cond) {
+                match cond_val {
                     Some(true) => pick_branch(t_expr),
                     Some(false) => pick_branch(else_expr),
                     None => pick_branch(t_expr).or_else(|| pick_branch(else_expr)),
                 }
             }
             ExprKind::Comma(_, rhs) => {
-                let mut dims = self.resolve_vla_sizeof_expr_dims(rhs)?;
                 let parent_ty = self.ml.checked.expr_type(expr.expr_id);
                 let rhs_ty = self.ml.checked.expr_type(rhs.expr_id);
+                if matches!(self.ml.checked.types.get(parent_ty).kind, CTypeKind::Ptr(_))
+                    && matches!(
+                        self.ml.checked.types.get(rhs_ty).kind,
+                        CTypeKind::Array { .. }
+                    )
+                {
+                    if let Some(pdims) = self.resolve_vla_pointee_expr_dims(rhs) {
+                        return Some(pdims);
+                    }
+                }
+                let mut dims = self.resolve_vla_sizeof_expr_dims(rhs)?;
                 if matches!(self.ml.checked.types.get(parent_ty).kind, CTypeKind::Ptr(_))
                     && matches!(
                         self.ml.checked.types.get(rhs_ty).kind,

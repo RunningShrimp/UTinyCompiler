@@ -18,7 +18,8 @@ use crate::c_v2::{
 
 use super::{
     BitfieldAccess, BlockIdAlias, CleanupScope, FuncLower, LValue, LocalVar, LoopTargets, RValue,
-    SwitchCtx, concat_string_lits, encode_c_string_bytes, mask_to_bits, unwrap_paren,
+    SwitchCtx, TypedefVlaInfo, concat_string_lits, encode_c_string_bytes, mask_to_bits,
+    unwrap_paren,
 };
 
 impl<'a, 'b> FuncLower<'a, 'b> {
@@ -495,6 +496,58 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    pub(super) fn prescan_scope_vla_slots(
+        &mut self,
+        items: &[BlockItem],
+    ) -> (Vec<ValueId>, BTreeMap<SymbolId, usize>) {
+        fn collect_stmt_decls<'s>(stmt: &'s Stmt, out: &mut Vec<&'s Declaration>) {
+            match stmt {
+                Stmt::Decl(d) => out.push(d),
+                Stmt::Label(_, _, inner, _)
+                | Stmt::Case { stmt: inner, .. }
+                | Stmt::Default(inner, _) => collect_stmt_decls(inner, out),
+                _ => {}
+            }
+        }
+        let mut decls = Vec::new();
+        for item in items {
+            match item {
+                BlockItem::Decl(d) => decls.push(d),
+                BlockItem::Stmt(s) => collect_stmt_decls(s, &mut decls),
+                BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
+            }
+        }
+        let mut slots = Vec::new();
+        let mut sym_map = BTreeMap::new();
+        for decl in decls {
+            for (idx, init_decl) in decl.declarators.iter().enumerate() {
+                let Some(sym_id) = self.ml.checked.init_decl_symbol(decl.decl_id as u32, idx)
+                else {
+                    continue;
+                };
+                let sym = &self.ml.checked.symbols[sym_id.0 as usize];
+                if !matches!(sym.kind, SymbolKind::Var | SymbolKind::Param)
+                    || matches!(sym.storage, SymbolStorage::Extern | SymbolStorage::Static)
+                {
+                    continue;
+                }
+                if init_decl.init.is_none()
+                    && matches!(
+                        self.ml.checked.types.get(sym.ty).kind,
+                        CTypeKind::Array { .. }
+                    )
+                    && self.ml.array_has_runtime_dim(sym.ty)
+                {
+                    let slot_idx = slots.len();
+                    let slot = self.alloc_vla_save_slot();
+                    slots.push(slot);
+                    sym_map.insert(sym_id, slot_idx);
+                }
+            }
+        }
+        (slots, sym_map)
+    }
+
     fn alloc_dead_decl_slots(&mut self, decl: &Declaration) {
         for (idx, init_decl) in decl.declarators.iter().enumerate() {
             let Some(sym_id) = self.ml.checked.init_decl_symbol(decl.decl_id as u32, idx) else {
@@ -515,7 +568,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             if matches!(
                 self.ml.checked.types.get(sym.ty).kind,
                 CTypeKind::Array { .. }
-            ) && self.ml.type_has_runtime_array_dim(sym.ty)
+            ) && self.ml.array_has_runtime_dim(sym.ty)
             {
                 continue;
             }
@@ -540,13 +593,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Compound(items, span) => {
-                self.cleanup_stack.push(CleanupScope {
-                    is_loop: false,
-                    is_switch: false,
-                    items: Vec::new(),
-                    vla_save_slots: Vec::new(),
-                    typedef_vla_dims: BTreeMap::new(),
-                });
+                let (vla_save_slots, vla_slot_by_sym) = self.prescan_scope_vla_slots(items);
+                let mut scope = CleanupScope::new(false, false);
+                scope.vla_save_slots = vla_save_slots;
+                scope.vla_slot_by_sym = vla_slot_by_sym;
+                self.cleanup_stack.push(scope);
                 let pushed_lbls = self.push_local_labels(items);
                 for (idx, item) in items.iter().enumerate() {
                     if matches!(item, BlockItem::LocalLabels(..)) {
@@ -700,13 +751,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     continue_bb: cond_bb,
                     break_bb: end_bb,
                 });
-                self.cleanup_stack.push(CleanupScope {
-                    is_loop: true,
-                    is_switch: false,
-                    items: Vec::new(),
-                    vla_save_slots: Vec::new(),
-                    typedef_vla_dims: BTreeMap::new(),
-                });
+                self.cleanup_stack.push(CleanupScope::new(true, false));
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
                 if let Some(scope) = self.cleanup_stack.pop() {
@@ -731,13 +776,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     continue_bb: cond_bb,
                     break_bb: end_bb,
                 });
-                self.cleanup_stack.push(CleanupScope {
-                    is_loop: true,
-                    is_switch: false,
-                    items: Vec::new(),
-                    vla_save_slots: Vec::new(),
-                    typedef_vla_dims: BTreeMap::new(),
-                });
+                self.cleanup_stack.push(CleanupScope::new(true, false));
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
                 if let Some(scope) = self.cleanup_stack.pop() {
@@ -767,13 +806,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             } => {
                 // Separate `for`-init scope (`is_loop: false`) from loop-body scope (`is_loop: true`)
                 // so `continue` does NOT run cleanups on `for`-init variables (P1 #4).
-                self.cleanup_stack.push(CleanupScope {
-                    is_loop: false,
-                    is_switch: false,
-                    items: Vec::new(),
-                    vla_save_slots: Vec::new(),
-                    typedef_vla_dims: BTreeMap::new(),
-                });
+                self.cleanup_stack.push(CleanupScope::new(false, false));
                 if let Some(fi) = init {
                     match fi.as_ref() {
                         ForInit::Decl(d) => self.lower_local_decl(d),
@@ -814,13 +847,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     continue_bb: step_bb,
                     break_bb: end_bb,
                 });
-                self.cleanup_stack.push(CleanupScope {
-                    is_loop: true,
-                    is_switch: false,
-                    items: Vec::new(),
-                    vla_save_slots: Vec::new(),
-                    typedef_vla_dims: BTreeMap::new(),
-                });
+                self.cleanup_stack.push(CleanupScope::new(true, false));
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
                 if let Some(body_scope) = self.cleanup_stack.pop() {
@@ -874,13 +901,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     scrutinee_bits: scrut_bits,
                     scrutinee_signed: scrut_signed,
                 });
-                self.cleanup_stack.push(CleanupScope {
-                    is_loop: false,
-                    is_switch: true,
-                    items: Vec::new(),
-                    vla_save_slots: Vec::new(),
-                    typedef_vla_dims: BTreeMap::new(),
-                });
+                self.cleanup_stack.push(CleanupScope::new(false, true));
 
                 let body_dead = self.new_block("switch.body");
                 self.switch_to_block(body_dead);
@@ -1072,30 +1093,38 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             let c_kind = self.ml.checked.types.get(sym.ty).kind.clone();
             match sym.kind {
                 SymbolKind::Typedef => {
-                    if self.ml.type_has_runtime_array_dim(sym.ty) {
-                        let dims = match c_kind {
-                            CTypeKind::Ptr(pointee) => self.resolve_vla_pointee_dims(
-                                &decl.specs,
-                                &init_decl.declarator.derived,
-                                pointee,
-                                false,
-                                &init_decl.span,
-                            ),
-                            _ => self.resolve_vla_decl_dims(
-                                &decl.specs,
-                                &init_decl.declarator.derived,
-                                sym.ty,
-                                &init_decl.span,
-                            ),
-                        };
+                    let info = if self.ml.array_has_runtime_dim(sym.ty) {
+                        let dims = self.resolve_vla_decl_dims(
+                            &decl.specs,
+                            &init_decl.declarator.derived,
+                            sym.ty,
+                            &init_decl.span,
+                        );
                         if !dims.is_empty() {
-                            if let Some(scope) = self.cleanup_stack.last_mut() {
-                                scope
-                                    .typedef_vla_dims
-                                    .insert(sym.name.clone(), dims.clone());
-                            }
-                            self.sym_vla_dims.insert(sym_id, dims);
+                            self.sym_vla_dims.insert(sym_id, dims.clone());
+                            TypedefVlaInfo::ArrayDims(dims)
+                        } else {
+                            TypedefVlaInfo::NonVla
                         }
+                    } else if self.ml.ptr_pointee_has_runtime_dim(sym.ty) {
+                        let dims = self.resolve_vla_pointee_dims(
+                            &decl.specs,
+                            &init_decl.declarator.derived,
+                            sym.ty,
+                            false,
+                            &init_decl.span,
+                        );
+                        if !dims.is_empty() {
+                            self.sym_vla_pointee_dims.insert(sym_id, dims.clone());
+                            TypedefVlaInfo::PointeeDims(dims)
+                        } else {
+                            TypedefVlaInfo::NonVla
+                        }
+                    } else {
+                        TypedefVlaInfo::NonVla
+                    };
+                    if let Some(scope) = self.cleanup_stack.last_mut() {
+                        scope.typedef_vla_dims.insert(sym.name.clone(), info);
                     }
                     continue;
                 }
@@ -1110,18 +1139,54 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 continue;
             }
 
-            // Check if this is a VLA (array with non-constant runtime size expression in ANY dimension).
+            // Check if this is a VLA (array with non-constant runtime size expression in ANY dimension,
+            // without crossing a pointer).
             if init_decl.init.is_none()
                 && matches!(c_kind, CTypeKind::Array { .. })
-                && self.ml.type_has_runtime_array_dim(sym.ty)
+                && self.ml.array_has_runtime_dim(sym.ty)
             {
-                let slot = self.alloc_vla_save_slot();
-                if let Some(scope) = self.cleanup_stack.last_mut() {
-                    scope.vla_save_slots.push(slot);
-                }
-                // Reclaim prior iteration if reached via backward `goto`, then save SP right at
-                // the declaration site (so `goto` into the block before the VLA still saves cleanly).
+                let (slot, subsequent_slots) = match self
+                    .cleanup_stack
+                    .last()
+                    .and_then(|s| s.vla_slot_by_sym.get(&sym_id).copied().map(|i| (i, s)))
+                {
+                    Some((slot_idx, scope)) => (
+                        scope.vla_save_slots[slot_idx],
+                        scope.vla_save_slots[slot_idx + 1..].to_vec(),
+                    ),
+                    None => {
+                        let slot = self.alloc_vla_save_slot();
+                        if let Some(scope) = self.cleanup_stack.last_mut() {
+                            let slot_idx = scope.vla_save_slots.len();
+                            scope.vla_save_slots.push(slot);
+                            scope.vla_slot_by_sym.insert(sym_id, slot_idx);
+                        }
+                        (slot, Vec::new())
+                    }
+                };
+                // 1) Reclaim prior iteration if reached via backward `goto`.
                 self.emit_stack_restore(slot, Some(&init_decl.span));
+                // 2) Unconditionally invalidate all subsequent sibling VLA save slots so a later
+                //    sibling cannot restore a stale SP from an earlier iteration into this live VLA.
+                if !subsequent_slots.is_empty() {
+                    let ptr_align = self.ml.c_alignof(CTypeArena::VOID_PTR);
+                    let null_v =
+                        self.emit(SsaTypeTable::PTR, Inst::ConstNull, Some(&init_decl.span));
+                    for sub_slot in subsequent_slots {
+                        self.emit(
+                            SsaTypeTable::VOID,
+                            Inst::Store {
+                                ptr: sub_slot,
+                                val: null_v,
+                                align: ptr_align,
+                                volatile: false,
+                                atomic: None,
+                            },
+                            Some(&init_decl.span),
+                        );
+                    }
+                }
+                // 3) Save SP right before evaluating dims and emitting dynamic Alloca.
                 self.emit_stack_save_into(slot, Some(&init_decl.span));
                 let dim_vals = self.resolve_vla_decl_dims(
                     &decl.specs,
@@ -1150,6 +1215,19 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 );
                 self.sym_vla_dims.insert(sym_id, dim_vals.clone());
                 self.val_vla_dims.insert(vla_ptr, dim_vals);
+                if self.ml.ptr_pointee_has_runtime_dim(sym.ty) {
+                    let pdims = self.resolve_vla_pointee_dims(
+                        &decl.specs,
+                        &init_decl.declarator.derived,
+                        sym.ty,
+                        false,
+                        &init_decl.span,
+                    );
+                    if !pdims.is_empty() {
+                        self.sym_vla_pointee_dims.insert(sym_id, pdims.clone());
+                        self.val_vla_pointee_dims.insert(vla_ptr, pdims);
+                    }
+                }
                 self.locals.insert(
                     sym_id,
                     LocalVar {
@@ -1168,19 +1246,17 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 .max(self.ml.c_alignof(sym.ty))
                 .next_power_of_two();
             let slot = self.emit_entry_alloca(ssa_ty, align);
-            if let CTypeKind::Ptr(pointee) = c_kind {
-                if self.ml.type_has_runtime_array_dim(pointee) {
-                    let dims = self.resolve_vla_pointee_dims(
-                        &decl.specs,
-                        &init_decl.declarator.derived,
-                        pointee,
-                        false,
-                        &init_decl.span,
-                    );
-                    if !dims.is_empty() {
-                        self.sym_vla_dims.insert(sym_id, dims.clone());
-                        self.val_vla_dims.insert(slot, dims);
-                    }
+            if self.ml.ptr_pointee_has_runtime_dim(sym.ty) {
+                let pdims = self.resolve_vla_pointee_dims(
+                    &decl.specs,
+                    &init_decl.declarator.derived,
+                    sym.ty,
+                    false,
+                    &init_decl.span,
+                );
+                if !pdims.is_empty() {
+                    self.sym_vla_pointee_dims.insert(sym_id, pdims.clone());
+                    self.val_vla_pointee_dims.insert(slot, pdims);
                 }
             }
             let lv = LocalVar {

@@ -2513,3 +2513,516 @@ int main(void) {
         clang_run.status.code()
     );
 }
+
+#[test]
+fn test_v2_w4_abi_va_arg_leading_noclass_cross_clang() {
+    let p = TempProject::new("w4b1-fix2-va-noclass");
+    let shared_types = r#"
+#include <stdarg.h>
+struct LeadAnonBF { long long : 1; double d; };
+struct LeadAnonInt { long long : 1; long long x; };
+
+struct LeadAnonBF clang_va_labf_ovf(int tag, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, ...);
+struct LeadAnonInt clang_va_lai_ovf(int a0, int a1, int a2, int a3, int a4, int a5, int s0, ...);
+
+struct LeadAnonBF utiny_va_labf_reg(int tag, ...);
+struct LeadAnonBF utiny_va_labf_ovf(int tag, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, ...);
+struct LeadAnonInt utiny_va_lai_reg(int tag, ...);
+struct LeadAnonInt utiny_va_lai_ovf(int a0, int a1, int a2, int a3, int a4, int a5, int s0, ...);
+"#;
+
+    let make_impls = |prefix: &str| {
+        format!(
+            r#"
+struct LeadAnonBF {prefix}_va_labf_reg(int tag, ...) {{
+    va_list ap;
+    va_start(ap, tag);
+    struct LeadAnonBF v = va_arg(ap, struct LeadAnonBF);
+    va_end(ap);
+    v.d += (double)tag;
+    return v;
+}}
+struct LeadAnonBF {prefix}_va_labf_ovf(int tag, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, ...) {{
+    (void)d0; (void)d1; (void)d2; (void)d3; (void)d4; (void)d5; (void)d6; (void)d7;
+    va_list ap;
+    va_start(ap, d7);
+    struct LeadAnonBF v = va_arg(ap, struct LeadAnonBF);
+    va_end(ap);
+    v.d += (double)tag + d7;
+    return v;
+}}
+struct LeadAnonInt {prefix}_va_lai_reg(int tag, ...) {{
+    va_list ap;
+    va_start(ap, tag);
+    struct LeadAnonInt v = va_arg(ap, struct LeadAnonInt);
+    va_end(ap);
+    v.x += (long long)tag;
+    return v;
+}}
+struct LeadAnonInt {prefix}_va_lai_ovf(int a0, int a1, int a2, int a3, int a4, int a5, int s0, ...) {{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    va_list ap;
+    va_start(ap, s0);
+    struct LeadAnonInt v = va_arg(ap, struct LeadAnonInt);
+    va_end(ap);
+    v.x += (long long)s0;
+    return v;
+}}
+"#
+        )
+    };
+
+    // Note: Ubuntu clang-18.1.3 has known SysV64 leading-NO_CLASS variadic bugs against itself:
+    //   1) callees read reg_save_area + off + 8 on register path (instead of +0),
+    //   2) caller emits 8-byte `double` instead of 16-byte `byval(%struct.LeadAnonBF)` on overflow,
+    //      contradicting clang-18's own callee which reads `ovf + 8`.
+    // So cross-check clang-18 on all psABI-conforming directions, check utiny-to-utiny on all 4,
+    // and cross-check utiny callee `bf_ovf` against gcc -O2 (which pushes the full 16B struct).
+    let clang_src = format!(
+        r#"{shared_types}
+struct LeadAnonBF clang_va_labf_ovf(int tag, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, ...) {{
+    (void)d0; (void)d1; (void)d2; (void)d3; (void)d4; (void)d5; (void)d6; (void)d7;
+    va_list ap;
+    va_start(ap, d7);
+    struct LeadAnonBF v = va_arg(ap, struct LeadAnonBF);
+    va_end(ap);
+    v.d += (double)tag + d7;
+    return v;
+}}
+struct LeadAnonInt clang_va_lai_ovf(int a0, int a1, int a2, int a3, int a4, int a5, int s0, ...) {{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    va_list ap;
+    va_start(ap, s0);
+    struct LeadAnonInt v = va_arg(ap, struct LeadAnonInt);
+    va_end(ap);
+    v.x += (long long)s0;
+    return v;
+}}
+extern int utiny_call_all(void);
+int main(void) {{
+    struct LeadAnonBF bf_in; bf_in.d = 12.25;
+    struct LeadAnonBF bf_r = utiny_va_labf_reg(3, bf_in);
+    if (bf_r.d != 15.25) return 1;
+
+    struct LeadAnonInt li_in; li_in.x = 0x1122334455667700LL;
+    struct LeadAnonInt li_r = utiny_va_lai_reg(0x42, li_in);
+    if (li_r.x != 0x1122334455667742LL) return 2;
+    struct LeadAnonInt li_o = utiny_va_lai_ovf(1, 2, 3, 4, 5, 6, 0x55, li_in);
+    if (li_o.x != 0x1122334455667755LL) return 3;
+
+    int rc = utiny_call_all();
+    if (rc != 0) return 10 + rc;
+    return 0;
+}}
+"#
+    );
+    let utiny_src = format!(
+        "{shared_types}\n{}\n\
+void utiny_va_labf_ovf_out(double *out, int tag, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, ...) {{\n\
+    (void)d0; (void)d1; (void)d2; (void)d3; (void)d4; (void)d5; (void)d6; (void)d7;\n\
+    va_list ap;\n\
+    va_start(ap, d7);\n\
+    struct LeadAnonBF v = va_arg(ap, struct LeadAnonBF);\n\
+    va_end(ap);\n\
+    *out = v.d + (double)tag + d7;\n\
+}}\n\
+int utiny_call_all(void) {{\n\
+    struct LeadAnonBF bf_in; bf_in.d = 12.25;\n\
+    struct LeadAnonBF bf_ur = utiny_va_labf_reg(3, bf_in);\n\
+    if (bf_ur.d != 15.25) return 1;\n\
+    struct LeadAnonBF bf_uo = utiny_va_labf_ovf(5, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5, bf_in);\n\
+    if (bf_uo.d != 24.75) return 2;\n\
+    struct LeadAnonBF bf_co = clang_va_labf_ovf(5, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5, bf_in);\n\
+    if (bf_co.d != 24.75) return 3;\n\
+\n\
+    struct LeadAnonInt li_in; li_in.x = 0x1122334455667700LL;\n\
+    struct LeadAnonInt li_ur = utiny_va_lai_reg(0x42, li_in);\n\
+    if (li_ur.x != 0x1122334455667742LL) return 4;\n\
+    struct LeadAnonInt li_uo = utiny_va_lai_ovf(1, 2, 3, 4, 5, 6, 0x55, li_in);\n\
+    if (li_uo.x != 0x1122334455667755LL) return 5;\n\
+    struct LeadAnonInt li_co = clang_va_lai_ovf(1, 2, 3, 4, 5, 6, 0x55, li_in);\n\
+    if (li_co.x != 0x1122334455667755LL) return 6;\n\
+    return 0;\n\
+}}\n",
+        make_impls("utiny")
+    );
+
+    p.write("clang_noclass.c", &clang_src);
+    p.write("utiny_noclass.c", &utiny_src);
+
+    let ir = emit_c_gnu11_llvm_ir(&p, "utiny_noclass.c", 2, None);
+    assert!(
+        ir.contains("@__utiny_va_arg_x86_64_fp_off(")
+            && ir.contains("@__utiny_va_arg_x86_64_gp_off("),
+        "expected SysV64 offset-aware va_arg helpers in IR:\n{ir}"
+    );
+    assert!(
+        ir.contains("byval("),
+        "expected 16B byval overflow passing in IR:\n{ir}"
+    );
+    verify_and_compile_ir_o2(&p, "utiny_noclass", &ir);
+
+    let clang_obj = p.0.join("clang_noclass.o");
+    let utiny_obj = p.0.join("utiny_noclass.o");
+    let exe = p.0.join("cross_va_noclass.bin");
+    let c_compile = Command::new("clang-18")
+        .args([
+            "-O2",
+            "-c",
+            p.0.join("clang_noclass.c").to_str().unwrap(),
+            "-o",
+            clang_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang-18 compile clang_noclass.c");
+    assert!(
+        c_compile.status.success(),
+        "clang-18 compile failed:\n{}",
+        String::from_utf8_lossy(&c_compile.stderr)
+    );
+    let link = Command::new("clang-18")
+        .args([
+            clang_obj.to_str().unwrap(),
+            utiny_obj.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link cross_va_noclass");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run cross_va_noclass");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "va_arg leading NO_CLASS failed: exit={:?} stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Also verify `gcc -O2` caller (which pushes the full 16B LeadAnonBF on stack) -> utiny callee.
+    if Command::new("gcc").arg("--version").output().is_ok() {
+        p.write(
+            "clang_nomain.c",
+            &clang_src.replace("int main(void)", "int clang_unused_main(void)"),
+        );
+        p.write(
+            "gcc_caller.c",
+            r#"
+struct LeadAnonBF { long long : 1; double d; };
+extern void utiny_va_labf_ovf_out(double *out, int tag, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, ...);
+int main(void) {
+    struct LeadAnonBF bf_in = { 12.25 };
+    double out = 0.0;
+    utiny_va_labf_ovf_out(&out, 5, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5, bf_in);
+    return (out == 24.75) ? 0 : 1;
+}
+"#,
+        );
+        let clang_nomain_obj = p.0.join("clang_nomain.o");
+        let cn_comp = Command::new("clang-18")
+            .args([
+                "-O2",
+                "-c",
+                p.0.join("clang_nomain.c").to_str().unwrap(),
+                "-o",
+                clang_nomain_obj.to_str().unwrap(),
+            ])
+            .output()
+            .expect("clang-18 compile clang_nomain.c");
+        assert!(
+            cn_comp.status.success(),
+            "clang_nomain compile failed:\n{}",
+            String::from_utf8_lossy(&cn_comp.stderr)
+        );
+        let gcc_obj = p.0.join("gcc_caller.o");
+        let gcc_exe = p.0.join("gcc_va_noclass.bin");
+        let g_comp = Command::new("gcc")
+            .args([
+                "-O2",
+                "-c",
+                p.0.join("gcc_caller.c").to_str().unwrap(),
+                "-o",
+                gcc_obj.to_str().unwrap(),
+            ])
+            .output()
+            .expect("gcc compile gcc_caller.c");
+        assert!(
+            g_comp.status.success(),
+            "gcc compile failed:\n{}",
+            String::from_utf8_lossy(&g_comp.stderr)
+        );
+        let g_link = Command::new("gcc")
+            .args([
+                gcc_obj.to_str().unwrap(),
+                utiny_obj.to_str().unwrap(),
+                clang_nomain_obj.to_str().unwrap(),
+                "-o",
+                gcc_exe.to_str().unwrap(),
+            ])
+            .output()
+            .expect("gcc link gcc_va_noclass");
+        assert!(
+            g_link.status.success(),
+            "gcc link failed:\n{}",
+            String::from_utf8_lossy(&g_link.stderr)
+        );
+        let g_run = Command::new(&gcc_exe).output().expect("run gcc_va_noclass");
+        assert_eq!(
+            g_run.status.code(),
+            Some(0),
+            "gcc caller -> utiny bf_ovf callee failed: exit={:?}",
+            g_run.status.code()
+        );
+    }
+}
+
+#[test]
+fn test_v2_w4_vla_ptr_array_typedef_shadow_and_cast_sizeof() {
+    let p = TempProject::new("w4b1-fix2-vla-ptr");
+    let src = r#"
+__attribute__((noinline))
+static int run_ptr_and_shadow(int m, int n) {
+    int mat[m][n];
+    for (int i = 0; i < m; i++) {
+        for (int j = 0; j < n; j++) {
+            mat[i][j] = i * 100 + j + 7;
+        }
+    }
+    void *raw = (void *)mat;
+
+    typedef int (*RowPtr)[n];
+    RowPtr a[3];
+    if (sizeof(a) != 24) return 1;
+    if (sizeof(RowPtr[3]) != 24) return 2;
+    a[0] = mat;
+    if (a[0][1][2] != 109) return 3;
+
+    RowPtr b[m];
+    if (sizeof(b) != (unsigned long)m * 8UL) return 4;
+    if (sizeof(RowPtr[m]) != (unsigned long)m * 8UL) return 5;
+    b[1] = mat;
+    if (b[1][1][2] != 109) return 6;
+    if (sizeof(b[1][1]) != (unsigned long)n * sizeof(int)) return 7;
+
+    int (*c[3])[n];
+    if (sizeof(c) != 24) return 8;
+    c[2] = mat;
+    if (c[2][1][2] != 109) return 9;
+
+    int (*d[m])[n];
+    if (sizeof(d) != (unsigned long)m * 8UL) return 10;
+    d[1] = mat;
+    if (d[1][1][2] != 109) return 11;
+
+    // P2-A: Cast inside sizeof(*(T)raw)
+    if (sizeof(*(int (*)[n])raw) != (unsigned long)n * sizeof(int)) return 12;
+    if (sizeof(*(RowPtr)raw) != (unsigned long)n * sizeof(int)) return 13;
+
+    // P1-C: Inner non-VLA typedef must shadow outer VLA typedef with tombstone
+    typedef int Row[n];
+    int outer_sz = (int)sizeof(Row);
+    if (outer_sz != n * (int)sizeof(int)) return 14;
+    if (sizeof(*(Row *)raw) != (unsigned long)n * sizeof(int)) return 15;
+    {
+        typedef int Row[4];
+        Row x[m];
+        if (sizeof(x) != (unsigned long)m * 4UL * sizeof(int)) return 16;
+        if (sizeof(Row[m]) != (unsigned long)m * 4UL * sizeof(int)) return 17;
+        for (int i = 0; i < m; i++) {
+            for (int j = 0; j < 4; j++) {
+                x[i][j] = i * 10 + j + 3;
+            }
+        }
+        if (x[1][3] != 16) return 18;
+    }
+    if (sizeof(Row) != (unsigned long)n * sizeof(int)) return 19;
+
+    return 0;
+}
+
+int main(void) {
+    return run_ptr_and_shadow(3, 5);
+}
+"#;
+    p.write("vla_ptr.c", src);
+    let ir = emit_c_gnu11_llvm_ir(&p, "vla_ptr.c", 2, None);
+    verify_and_compile_ir_o2(&p, "vla_ptr", &ir);
+    let obj = p.0.join("vla_ptr.o");
+    let exe = p.0.join("vla_ptr.bin");
+    let link = Command::new("clang-18")
+        .args([obj.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("link vla_ptr");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let utiny_run = Command::new(&exe).output().expect("run vla_ptr");
+    let clang_exe = p.0.join("vla_ptr_clang.bin");
+    let clang_build = Command::new("clang-18")
+        .args([
+            "-std=gnu11",
+            "-O2",
+            p.0.join("vla_ptr.c").to_str().unwrap(),
+            "-o",
+            clang_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang-18 build vla_ptr");
+    assert!(
+        clang_build.status.success(),
+        "clang-18 build failed:\n{}",
+        String::from_utf8_lossy(&clang_build.stderr)
+    );
+    let clang_run = Command::new(&clang_exe)
+        .output()
+        .expect("run clang vla_ptr");
+    assert_eq!(clang_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.status.code(),
+        clang_run.status.code(),
+        "VLA ptr/shadow/cast mismatch: utiny={:?} clang={:?}",
+        utiny_run.status.code(),
+        clang_run.status.code()
+    );
+}
+
+#[test]
+fn test_v2_w4_vla_goto_sibling_slot_invalidation() {
+    let p = TempProject::new("w4b1-fix2-vla-goto-sib");
+    let src = r#"
+__attribute__((noinline))
+static int run_sibling_goto(int n, int iters) {
+    int acc = 0;
+    {
+        int a[n];
+        for (int i = 0; i < n; i++) a[i] = 1000 + i;
+        int iter = 0;
+    lbl:
+        ;
+        int m_var = (iter & 1) ? 1024 : 8;
+        int k_var = 64;
+        int b[m_var];
+        for (int i = 0; i < m_var; i++) b[i] = 0x55000 + iter + i;
+        int c[k_var];
+        for (int i = 0; i < k_var; i++) c[i] = 0x11000 + i;
+        for (int i = 0; i < m_var; i++) {
+            if (b[i] != 0x55000 + iter + i) return 1;
+        }
+        for (int i = 0; i < k_var; i++) {
+            if (c[i] != 0x11000 + i) return 2;
+        }
+        acc += (b[m_var - 1] + c[k_var - 1]) & 7;
+        if (++iter < iters) goto lbl;
+        for (int i = 0; i < n; i++) {
+            if (a[i] != 1000 + i) return 3;
+        }
+    }
+    {
+        int a2[n];
+        for (int i = 0; i < n; i++) a2[i] = 700 + i;
+        int iter = 0;
+    lbl2:
+        int b2[(iter & 1) ? 1024 : 8];
+        int sz_b2 = (iter & 1) ? 1024 : 8;
+        for (int i = 0; i < sz_b2; i++) b2[i] = 0x33000 + iter + i;
+        int c2[64];
+        for (int i = 0; i < 64; i++) c2[i] = 0x22000 + i;
+        for (int i = 0; i < sz_b2; i++) {
+            if (b2[i] != 0x33000 + iter + i) return 4;
+        }
+        for (int i = 0; i < 64; i++) {
+            if (c2[i] != 0x22000 + i) return 5;
+        }
+        acc += (b2[sz_b2 - 1] + c2[63]) & 3;
+        if (++iter < iters) goto lbl2;
+        for (int i = 0; i < n; i++) {
+            if (a2[i] != 700 + i) return 6;
+        }
+    }
+    return 10 + (acc & 0x3f);
+}
+
+int main(void) {
+#ifdef BIG_ITERS
+    return run_sibling_goto(16, 50000);
+#else
+    return run_sibling_goto(16, 100);
+#endif
+}
+"#;
+    p.write("vla_sib_goto.c", src);
+    // 50,000-iteration stack-reclaim + corruption check under utiny.
+    let mut big_src = src.replace("#ifdef BIG_ITERS", "#if 1");
+    big_src.push('\n');
+    p.write("vla_sib_goto_big.c", &big_src);
+    let ir_big = emit_c_gnu11_llvm_ir(&p, "vla_sib_goto_big.c", 2, None);
+    verify_and_compile_ir_o2(&p, "vla_sib_goto_big", &ir_big);
+    let obj_big = p.0.join("vla_sib_goto_big.o");
+    let exe_big = p.0.join("vla_sib_goto_big.bin");
+    let link_big = Command::new("clang-18")
+        .args([obj_big.to_str().unwrap(), "-o", exe_big.to_str().unwrap()])
+        .output()
+        .expect("link vla_sib_goto_big");
+    assert!(
+        link_big.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link_big.stderr)
+    );
+    let utiny_big = Command::new(&exe_big)
+        .output()
+        .expect("run vla_sib_goto_big");
+    let big_code = utiny_big.status.code().unwrap_or(-1);
+    assert!(
+        big_code >= 10,
+        "VLA sibling goto 50k failed integrity/reclaim check: exit={:?}",
+        utiny_big.status.code()
+    );
+
+    // Differential check vs clang-18 -O2 (100 iters so clang-18 itself does not blow 8MB stack).
+    let ir = emit_c_gnu11_llvm_ir(&p, "vla_sib_goto.c", 2, None);
+    verify_and_compile_ir_o2(&p, "vla_sib_goto", &ir);
+    let obj = p.0.join("vla_sib_goto.o");
+    let exe = p.0.join("vla_sib_goto.bin");
+    let link = Command::new("clang-18")
+        .args([obj.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("link vla_sib_goto");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let utiny_run = Command::new(&exe).output().expect("run vla_sib_goto");
+    let clang_exe = p.0.join("vla_sib_goto_clang.bin");
+    let clang_build = Command::new("clang-18")
+        .args([
+            "-std=gnu11",
+            "-O2",
+            p.0.join("vla_sib_goto.c").to_str().unwrap(),
+            "-o",
+            clang_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang-18 build vla_sib_goto");
+    assert!(
+        clang_build.status.success(),
+        "clang-18 build failed:\n{}",
+        String::from_utf8_lossy(&clang_build.stderr)
+    );
+    let clang_run = Command::new(&clang_exe)
+        .output()
+        .expect("run clang vla_sib_goto");
+    assert_eq!(
+        utiny_run.status.code(),
+        clang_run.status.code(),
+        "VLA sibling goto mismatch: utiny={:?} clang={:?}",
+        utiny_run.status.code(),
+        clang_run.status.code()
+    );
+}

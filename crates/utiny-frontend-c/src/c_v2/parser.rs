@@ -96,14 +96,14 @@ fn parse_c_tokens_internal(
 }
 
 fn build_line_map(tokens: &[CToken]) -> BTreeMap<String, Vec<(usize, u32, u32)>> {
-    let mut map: BTreeMap<String, Vec<(usize, u32, u32)>> = BTreeMap::new();
+    let mut map: BTreeMap<&str, Vec<(usize, u32, u32)>> = BTreeMap::new();
     for tok in tokens {
         if matches!(tok.kind, CTokenKind::Eof) || tok.loc.line == 0 {
             continue;
         }
         let line = tok.loc.line as u32;
         let col = tok.loc.col.max(1) as u32;
-        let entry = map.entry(tok.loc.file.as_ref().to_owned()).or_default();
+        let entry = map.entry(tok.loc.file.as_ref()).or_default();
         if entry
             .last()
             .is_some_and(|&(b, l, _)| l == line && tok.loc.byte_start >= b)
@@ -112,11 +112,13 @@ fn build_line_map(tokens: &[CToken]) -> BTreeMap<String, Vec<(usize, u32, u32)>>
         }
         entry.push((tok.loc.byte_start, line, col));
     }
-    for entries in map.values_mut() {
-        entries.sort_by_key(|&(b, l, c)| (b, l, c));
-        entries.dedup_by_key(|e| e.0);
-    }
-    map
+    map.into_iter()
+        .map(|(k, mut entries)| {
+            entries.sort_by_key(|&(b, l, c)| (b, l, c));
+            entries.dedup_by_key(|e| e.0);
+            (k.to_owned(), entries)
+        })
+        .collect()
 }
 
 struct Parser<'a> {
@@ -215,10 +217,7 @@ impl<'a> Parser<'a> {
     }
 
     fn cur_span(&self) -> SourceSpan {
-        self.ts
-            .peek()
-            .map(|t| t.span.clone())
-            .unwrap_or_else(empty_span)
+        self.ts.peek().map(|t| t.span()).unwrap_or_else(empty_span)
     }
 
     fn prev_span(&self) -> SourceSpan {
@@ -227,7 +226,7 @@ impl<'a> Parser<'a> {
             let mut tmp = self.ts.clone();
             tmp.rewind(pos - 1);
             if let Some(tok) = tmp.peek() {
-                return tok.span.clone();
+                return tok.span();
             }
         }
         self.cur_span()
@@ -441,7 +440,7 @@ impl<'a> Parser<'a> {
 
     fn parse_external_decl(&mut self) -> Option<ExternalDecl> {
         if let Some(tok) = self.eat_punct(Punct::Semi) {
-            return Some(ExternalDecl::Empty(tok.span.clone()));
+            return Some(ExternalDecl::Empty(tok.span()));
         }
         // Skip GNU `__extension__` prefix at top level.
         while self.eat_kw(Keyword::Extension).is_some() {}
@@ -730,7 +729,7 @@ impl<'a> Parser<'a> {
 
     fn parse_gnu_attribute_into(&mut self, out: &mut Vec<CAttr>) {
         let kw_tok = self.ts.bump();
-        let start = kw_tok.map(|t| t.span.clone()).unwrap_or_else(empty_span);
+        let start = kw_tok.map(|t| t.span()).unwrap_or_else(empty_span);
         if self.eat_punct(Punct::LParen).is_none() {
             return;
         }
@@ -854,7 +853,11 @@ impl<'a> Parser<'a> {
                             self.peek_n_kind(1),
                             Some(CTokenKind::Punct(Punct::Comma | Punct::RParen))
                         ) {
-                            let raw = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
+                            let raw = self
+                                .ts
+                                .bump()
+                                .map(|t| t.raw.as_ref().to_owned())
+                                .unwrap_or_default();
                             args.push(AttrArg::Ident(raw));
                         } else {
                             let expr = self.parse_expr_no_comma();
@@ -889,7 +892,7 @@ impl<'a> Parser<'a> {
     fn take_attr_name_token(&mut self) -> Option<String> {
         match self.peek_kind() {
             Some(CTokenKind::Ident(_)) | Some(CTokenKind::Kw(_)) => {
-                self.ts.bump().map(|t| t.raw.clone())
+                self.ts.bump().map(|t| t.raw.as_ref().to_owned())
             }
             _ => None,
         }
@@ -1529,7 +1532,7 @@ impl<'a> Parser<'a> {
             let tok = self.ts.bump();
             name = Some(n);
             if let Some(t) = tok {
-                span = t.span.clone();
+                span = t.span();
             }
         } else if self.at_punct(Punct::LParen) && !self.is_abstract_param_list_start(allow_abstract)
         {
@@ -1737,11 +1740,7 @@ impl<'a> Parser<'a> {
                 let mut names = Vec::new();
                 while let Some(CTokenKind::Ident(id)) = self.peek_kind() {
                     let n = id.clone();
-                    let sp = self
-                        .ts
-                        .bump()
-                        .map(|t| t.span.clone())
-                        .unwrap_or_else(empty_span);
+                    let sp = self.ts.bump().map(|t| t.span()).unwrap_or_else(empty_span);
                     names.push((n, sp));
                     if self.eat_punct(Punct::Comma).is_none() {
                         break;
@@ -1848,11 +1847,7 @@ impl<'a> Parser<'a> {
                 if self.eat_punct(Punct::Dot).is_some() {
                     if let Some(CTokenKind::Ident(name)) = self.peek_kind() {
                         let n = name.clone();
-                        let sp = self
-                            .ts
-                            .bump()
-                            .map(|t| t.span.clone())
-                            .unwrap_or_else(empty_span);
+                        let sp = self.ts.bump().map(|t| t.span()).unwrap_or_else(empty_span);
                         designators.push(Designator::Field(n, sp));
                     } else {
                         break;
@@ -2031,7 +2026,11 @@ impl<'a> Parser<'a> {
             return Stmt::Expr(None, start);
         }
         if self.is_label_stmt() {
-            let name = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
+            let name = self
+                .ts
+                .bump()
+                .map(|t| t.raw.as_ref().to_owned())
+                .unwrap_or_default();
             let _ = self.ts.bump(); // :
             let attrs = self.parse_attrs();
             let inner = if self.at_punct(Punct::RBrace) {
@@ -2174,9 +2173,11 @@ impl<'a> Parser<'a> {
                 return Stmt::GotoExpr(e, self.merge_span(&start, &end));
             }
             let target = match self.peek_kind() {
-                Some(CTokenKind::Ident(_)) => {
-                    self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
-                }
+                Some(CTokenKind::Ident(_)) => self
+                    .ts
+                    .bump()
+                    .map(|t| t.raw.as_ref().to_owned())
+                    .unwrap_or_default(),
                 _ => {
                     let sp = self.cur_span();
                     self.error("E-C-PARSE-05", "expected label name after `goto`", sp);
@@ -2283,7 +2284,11 @@ impl<'a> Parser<'a> {
             }
             if is_goto && self.eat_asm_colon(&mut pending_colons) {
                 while let Some(CTokenKind::Ident(_)) = self.peek_kind() {
-                    let lbl = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
+                    let lbl = self
+                        .ts
+                        .bump()
+                        .map(|t| t.raw.as_ref().to_owned())
+                        .unwrap_or_default();
                     goto_labels.push(lbl);
                     if self.eat_punct(Punct::Comma).is_none() {
                         break;
@@ -2335,7 +2340,7 @@ impl<'a> Parser<'a> {
         while !self.is_eof() {
             let o_start = self.cur_span();
             let name = if self.eat_punct(Punct::LBracket).is_some() {
-                let n = self.ts.bump().map(|t| t.raw.clone());
+                let n = self.ts.bump().map(|t| t.raw.as_ref().to_owned());
                 let _ = self.expect_punct(Punct::RBracket, "]");
                 n
             } else {
@@ -2670,9 +2675,11 @@ impl<'a> Parser<'a> {
             if self.eat_punct(Punct::AndAnd).is_some() {
                 // GNU label-as-value `&&label`.
                 let lbl = match self.peek_kind() {
-                    Some(CTokenKind::Ident(_)) => {
-                        self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
-                    }
+                    Some(CTokenKind::Ident(_)) => self
+                        .ts
+                        .bump()
+                        .map(|t| t.raw.as_ref().to_owned())
+                        .unwrap_or_default(),
                     _ => {
                         self.error(
                             "E-C-PARSE-06",
@@ -2832,9 +2839,11 @@ impl<'a> Parser<'a> {
                 expr = self.alloc_expr(ExprKind::Call(Box::new(expr), args), sp);
             } else if self.eat_punct(Punct::Dot).is_some() {
                 let member = match self.peek_kind() {
-                    Some(CTokenKind::Ident(_)) => {
-                        self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
-                    }
+                    Some(CTokenKind::Ident(_)) => self
+                        .ts
+                        .bump()
+                        .map(|t| t.raw.as_ref().to_owned())
+                        .unwrap_or_default(),
                     _ => {
                         let sp = self.cur_span();
                         let got = self.describe_cur();
@@ -2851,9 +2860,11 @@ impl<'a> Parser<'a> {
                 expr = self.alloc_expr(ExprKind::Member(Box::new(expr), member), sp);
             } else if self.eat_punct(Punct::Arrow).is_some() {
                 let member = match self.peek_kind() {
-                    Some(CTokenKind::Ident(_)) => {
-                        self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default()
-                    }
+                    Some(CTokenKind::Ident(_)) => self
+                        .ts
+                        .bump()
+                        .map(|t| t.raw.as_ref().to_owned())
+                        .unwrap_or_default(),
                     _ => {
                         let sp = self.cur_span();
                         let got = self.describe_cur();
@@ -2892,7 +2903,7 @@ impl<'a> Parser<'a> {
                     CTokenKind::Ident(s) => s.clone(),
                     _ => String::new(),
                 };
-                self.alloc_expr(ExprKind::Ident(name), tok.span.clone())
+                self.alloc_expr(ExprKind::Ident(name), tok.span())
             }
             Some(CTokenKind::Int(_)) => {
                 let tok = self.ts.bump().unwrap();
@@ -2900,7 +2911,7 @@ impl<'a> Parser<'a> {
                     CTokenKind::Int(l) => l.clone(),
                     _ => unreachable!(),
                 };
-                self.alloc_expr(ExprKind::Int(lit), tok.span.clone())
+                self.alloc_expr(ExprKind::Int(lit), tok.span())
             }
             Some(CTokenKind::Float(_)) => {
                 let tok = self.ts.bump().unwrap();
@@ -2908,7 +2919,7 @@ impl<'a> Parser<'a> {
                     CTokenKind::Float(l) => l.clone(),
                     _ => unreachable!(),
                 };
-                self.alloc_expr(ExprKind::Float(lit), tok.span.clone())
+                self.alloc_expr(ExprKind::Float(lit), tok.span())
             }
             Some(CTokenKind::Char(_)) => {
                 let tok = self.ts.bump().unwrap();
@@ -2916,7 +2927,7 @@ impl<'a> Parser<'a> {
                     CTokenKind::Char(l) => l.clone(),
                     _ => unreachable!(),
                 };
-                self.alloc_expr(ExprKind::Char(lit), tok.span.clone())
+                self.alloc_expr(ExprKind::Char(lit), tok.span())
             }
             Some(CTokenKind::Str(_)) => {
                 let mut parts = Vec::new();
@@ -2963,13 +2974,21 @@ impl<'a> Parser<'a> {
                 let _ = self.expect_punct(Punct::Comma, ",");
                 let mut steps = Vec::new();
                 if let Some(CTokenKind::Ident(_)) = self.peek_kind() {
-                    let f = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
+                    let f = self
+                        .ts
+                        .bump()
+                        .map(|t| t.raw.as_ref().to_owned())
+                        .unwrap_or_default();
                     steps.push(OffsetofStep::Field(f));
                 }
                 loop {
                     if self.eat_punct(Punct::Dot).is_some() {
                         if let Some(CTokenKind::Ident(_)) = self.peek_kind() {
-                            let f = self.ts.bump().map(|t| t.raw.clone()).unwrap_or_default();
+                            let f = self
+                                .ts
+                                .bump()
+                                .map(|t| t.raw.as_ref().to_owned())
+                                .unwrap_or_default();
                             steps.push(OffsetofStep::Field(f));
                         }
                     } else if self.eat_punct(Punct::LBracket).is_some() {

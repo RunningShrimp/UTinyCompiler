@@ -51,7 +51,7 @@ fn pp_mem(src: &str, headers: &[(&str, &str)], config: &PreprocConfig) -> Prepro
 }
 
 fn texts(tokens: &[PpToken]) -> Vec<&str> {
-    tokens.iter().map(|t| t.text.as_str()).collect()
+    tokens.iter().map(|t| t.text.as_ref()).collect()
 }
 
 fn joined(tokens: &[PpToken]) -> String {
@@ -386,7 +386,7 @@ WRAP_BAD(missing_sym)
     let missing_tok = out
         .tokens
         .iter()
-        .find(|t| t.kind == PpTokenKind::Ident && t.text == "missing_sym")
+        .find(|t| t.kind == PpTokenKind::Ident && t.text.as_ref() == "missing_sym")
         .expect("missing_sym token");
     assert!(
         missing_tok.loc.expansion_from.is_some(),
@@ -397,7 +397,7 @@ WRAP_BAD(missing_sym)
         .tokens
         .iter()
         .rev()
-        .find(|t| t.text == "+")
+        .find(|t| t.text.as_ref() == "+")
         .expect("+ token from WRAP_BAD body");
     assert!(
         body_plus.loc.expansion_from.is_some(),
@@ -712,7 +712,10 @@ fn test_v2_pp_13_linear_macro_expansion_stress() {
         "unexpected errors: {:?}",
         out.diagnostics.items()
     );
-    assert_eq!(out.tokens.iter().filter(|t| t.text == "+").count(), 2000);
+    assert_eq!(
+        out.tokens.iter().filter(|t| t.text.as_ref() == "+").count(),
+        2000
+    );
     assert!(
         elapsed.as_secs() < 2,
         "2,000 macro invocations took too long ({elapsed:?}), likely O(N^2)"
@@ -1455,4 +1458,81 @@ OK_RADIX_VARIANTS
             "expected E-C-PREPROC diagnostic for malformed #if: {src:?}"
         );
     }
+}
+
+#[test]
+fn test_v2_w6_6c_01_interner_and_cow_hide_set() {
+    use std::sync::Arc;
+
+    let src =
+        "static inline int foo(int my_custom_var) { return my_custom_var + my_custom_var; }\n";
+    let c = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    let out1 = pp_mem(src, &[], &c);
+    let out2 = pp_mem(src, &[], &c);
+    assert!(!out1.diagnostics.has_errors());
+    assert!(!out2.diagnostics.has_errors());
+
+    // Exact spelling and repeated-run determinism.
+    assert_eq!(texts(&out1.tokens), texts(&out2.tokens));
+
+    // Repeated common keywords, punctuators, and custom identifiers share the same Arc<str> allocation.
+    let ints: Vec<&PpToken> = out1
+        .tokens
+        .iter()
+        .filter(|t| t.kind == PpTokenKind::Ident && t.text.as_ref() == "int")
+        .collect();
+    assert_eq!(ints.len(), 2);
+    assert!(Arc::ptr_eq(&ints[0].text, &ints[1].text));
+
+    let customs: Vec<&PpToken> = out1
+        .tokens
+        .iter()
+        .filter(|t| t.kind == PpTokenKind::Ident && t.text.as_ref() == "my_custom_var")
+        .collect();
+    assert_eq!(customs.len(), 3);
+    assert!(Arc::ptr_eq(&customs[0].text, &customs[1].text));
+    assert!(Arc::ptr_eq(&customs[1].text, &customs[2].text));
+
+    let int_across_runs = out2
+        .tokens
+        .iter()
+        .find(|t| t.kind == PpTokenKind::Ident && t.text.as_ref() == "int")
+        .expect("int token");
+    assert!(Arc::ptr_eq(&ints[0].text, &int_across_runs.text));
+
+    // CoW hide_set isolates sibling tokens from the same macro body and stays empty on normal tokens.
+    let plain_tok = &out1.tokens[0];
+    assert!(plain_tok.hide_set.is_none());
+
+    let mut sib_a = plain_tok.clone();
+    sib_a.add_hide(Arc::from("M1"));
+    let mut sib_b = sib_a.clone();
+    assert!(sib_a.has_hide("M1"));
+    assert!(sib_b.has_hide("M1"));
+    assert!(Arc::ptr_eq(
+        sib_a.hide_set.as_ref().expect("hide_set"),
+        sib_b.hide_set.as_ref().expect("hide_set")
+    ));
+
+    sib_a.add_hide(Arc::from("M2"));
+    assert!(sib_a.has_hide("M2"));
+    assert!(
+        !sib_b.has_hide("M2"),
+        "mutating sibling hide_set must CoW-clone and never mutate sib_b"
+    );
+    sib_b.union_hide(&[Arc::from("M3"), Arc::from("M1")]);
+    assert!(sib_b.has_hide("M3"));
+    assert!(!sib_a.has_hide("M3"));
+
+    // Nested macro self-recursion still terminates properly with CoW hide_set.
+    let rec_src = r#"
+#define A (1 + B)
+#define B (2 + A)
+A
+#define SELF(x) SELF(x) + 1
+SELF(9)
+"#;
+    let rec = pp_mem(rec_src, &[], &c);
+    assert!(!rec.diagnostics.has_errors());
+    assert_eq!(joined(&rec.tokens), "(1 + (2 + A))SELF(9) + 1");
 }

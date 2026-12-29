@@ -23,7 +23,9 @@ use utiny_frontend_kit::TargetSpec;
 pub use directives::{
     is_known_attribute, is_known_builtin, is_known_c_attribute, is_known_feature, lex_header_once,
 };
-pub use lexer::{LexedHeader, PpLocation, PpToken, PpTokenKind, lex_pp_tokens, set_expansion_from};
+pub use lexer::{
+    LexedHeader, PpLocation, PpStrInterner, PpToken, PpTokenKind, lex_pp_tokens, set_expansion_from,
+};
 
 /// C language standard governing preprocessor keywords, predefined macros, and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

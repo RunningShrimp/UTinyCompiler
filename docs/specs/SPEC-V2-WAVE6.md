@@ -89,3 +89,60 @@ Wave 5（`5A / 5D / 5E / 5B / 5C`）已合入 `main @ b4fcc06`，现行实测基
 5. **覆盖率**：`cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w6*-lcov.info --fail-under-lines 80`（产物写 `/tmp`，仓内零残留）。
 6. **自检**：`bash scripts/self-check.sh`
 7. **独立只读终审**：达成 `0 P0 / 0 P1` 后方可进入下一 Track 或合入 `main`。
+
+## 7. Track 6C 实测记录（2026-12-29）
+
+### 7.1 `emit.rs` 领域拆分（`AC-W6-01` 达成）
+
+`crates/utiny-backend-llvm/src/emit.rs`（`3,947` LOC）已拆分为 `crates/utiny-backend-llvm/src/emit/` 目录模块（显式导入，`use super::*; = 0`，`*_fn.rs = 0`）：
+
+| 文件 | LOC（`cargo fmt` 后） |
+|---|---:|
+| `crates/utiny-backend-llvm/src/emit/mod.rs` | `641` |
+| `crates/utiny-backend-llvm/src/emit/abi.rs` | `1,079` |
+| `crates/utiny-backend-llvm/src/emit/inst.rs` | `1,999` |
+| `crates/utiny-backend-llvm/src/emit/fmt.rs` | `300` |
+| 合计（`emit/`） | `4,019` |
+
+- 全工作区 `SRC_FILES`：`120 → 123`（`<= 150`）。
+- 全工作区最大单文件：`crates/utiny-frontend-c/src/c_v2/parser.rs` = `3,167` LOC（`<= 3,200`）；`crates/*/src` 合计 `94,719` LOC。
+
+### 7.2 预处理/解析与目录缓存提速 BEFORE vs AFTER（`AC-W6-02` 如实评估）
+
+实现内容（零新增 `Cargo.lock` 依赖、零 `HashSet`/`HashMap` 迭代顺序依赖）：
+- `PpToken.text: Arc<str>` + 仅查找 `PpStrInterner`（预置 ASCII 单字节直查表 + 常见关键字/标点）+ 切片零分配词法扫描；
+- CoW `PpToken.hide_set: Option<Arc<Vec<Arc<str>>>>`；
+- `macro_expand.rs`：确定性 `MacroBuildHasher`、预计算 `single_hide`（`MacroDef` 公开结构不变）、`expand_tokens_into`、空宏体与单 token 对象宏快路径、`call_loc_arc`/`cached_def_origin` 溯源缓存；
+- `c_v2/mod.rs` & `c_v2/parser.rs`：`CToken.raw: Arc<str>`、惰性 `CToken::span()`、`build_line_map` 阶段使用 `&str` 键；
+- `utiny-driver/src/workspace/capture.rs`：`dir_cache: &mut BTreeMap<String, bool>` 缓存父目录 `canonicalize` 归属检查（保留叶子 `symlink_metadata` 拒绝符号链接）。
+
+回归测试：`crates/utiny-frontend-c/tests/preproc_v3.rs::test_v2_w6_6c_01_interner_and_cow_hide_set`（`TEST-V2-W6-6C-01`，TDD 先红后绿）。
+
+| 基准项 | Wave 5B 空闲基线（`/tmp/utiny-w5b-bench.log`） | `ddac282`（`/tmp/utiny-w6c-bench.log`） | Track 6C AFTER（空闲，`2026-12-29T13:45:29Z`） | 空闲对比加速比 |
+|---|---:|---:|---:|---|
+| `Linux v6.6.70` 24-TU `--emit obj -O2` `w=1`（`183,248 B`，`24/24`） | `52.394s`（`sum=51.495s`） | `59.895s`\* | `41.946s`（`sum=41.830s`） | **`1.25x`**（`-10.448s` / `-19.9%`） |
+| `Linux v6.6.70` 24-TU `--emit obj -O2` `w=4`（`183,248 B`，`24/24`） | `13.555s`（`sum=51.668s`） | `16.157s`\* | `11.078s`（`sum=42.647s`） | **`1.22x`**（`-2.477s` / `-18.3%`） |
+| `musl v1.2.5` per-TU `N=250` `--emit obj -O0` `w=4`（`483,752 B`，`250/250`） | `5.495s`（`sum=21.651s`） | `5.984s`（`sum=23.629s`） | `5.790s`（`sum=22.892s`） | `1.03x` vs `ddac282`（`-5.1%` vs w5b，受进程启动主导） |
+| `musl v1.2.5` clean-merge 单清单 `N=250` `-O0` `j=1`（`367,400 B`，`rc=0`） | N/A（清单不同） | `3.724s`（`tu_s=67.13`） | `3.238s`（`tu_s=77.21`） | **`1.15x`** vs `ddac282` |
+| `musl v1.2.5` clean-merge 单清单 `N=250` `-O0` `j=4`（`367,400 B`，`rc=0`） | N/A（清单不同） | `1.697s`（`tu_s=147.29`） | `1.548s`（`tu_s=161.47`） | **`1.10x`** vs `ddac282` |
+
+\* 注：`ddac282` 的 `BEFORE` Linux 运行（`13:26:26Z`）与 `cargo test -p utiny-backend-llvm` 发生 CPU 并发重叠（导致 `kernel/sysctl.c` 尖峰至 `8.81s`，而空闲 Wave 5B 为 `4.66s`），故上表统一采用 Wave 5B 空闲基线计算真实加速比；`musl` 两组 `BEFORE` 未受重叠影响。
+
+关键单 TU 对比（`Linux v6.6.70` `--emit obj -O2` `w=1`，空闲 Wave 5B vs AFTER）：
+- `kernel/sysctl.c`：`4.66s → 4.18s`（`31,512 B`）
+- `init/calibrate.c`：`1.03s → 0.82s`（`6,512 B`）
+- `init/initramfs.c`：`2.67s → 2.14s`（`23,960 B`）
+- `init/do_mounts_initrd.c`：`2.93s → 2.26s`（`4,768 B`）
+
+`kernel/sysctl.c` 临时分阶段探针（最终代码已全部移除）及 `strace -c`：
+- 总耗时（探针空闲单测）：`4.712s → 3.889s`（Pass 2；Pass 3 另加 `single_hide` 与单 token 对象宏快路径后见上表最终无探针基准）；
+- `pp`：`1,675.6ms → 1,347.3ms`（`expand` `1,431.4ms → 920.9ms`，`-35.6%`；`lex` `5.4ms → 3.6ms`）；
+- `parse_total`：`988.6ms → 749.6ms`（`convert` `380.9ms → 229.1ms`，`-39.9%`；`rd_parse` `490.5ms → 454.5ms`）；
+- `sema`：`326.3ms → 319.3ms`；`lower`：`138.2ms → 135.8ms`；
+- `strace -c`：`38,814` calls / `16,711` errors / `1.041s` → `31,909` calls / `10,434` errors / `0.738s`（`-29.1%` 系统调用时间）。
+
+仓外原生语料验收（`/tmp/utiny-w6c-corpus.log`）：
+- `UTINY_BIN="$(pwd)/target/release/utiny" bash scripts/acceptance/v2-native-corpus.sh cjson lz4 xxhash expat` → **`passed=4 failed=0`**。
+
+**`AC-W6-02` 如实判定**：Linux 24-TU 空闲到空闲实测提速 **`1.25x`（`w=1`）/ `1.22x`（`w=4`）**，产物 24/24 `ELF64 REL x86-64` 且字节数严格一致（`183,248 B`），但**未达到 `>= 1.4x–2x` 预期目标**。原因是预处理/转换已大幅压缩后，剩余 `41.946s` 主要消耗在非预处理阶段（`sema`、`lower`、`drop`、`verify`/`opt`/`emit` 与下游 `clang -O2`）。
+

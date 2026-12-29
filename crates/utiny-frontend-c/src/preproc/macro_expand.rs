@@ -14,7 +14,10 @@ use std::sync::Arc;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::diag::syntax_error;
 
-use crate::preproc::lexer::{PpLocation, PpToken, PpTokenKind, lex_pp_tokens, set_expansion_from};
+use crate::preproc::lexer::{
+    PpLocation, PpToken, PpTokenKind, intern_small_num, intern_static_or_alloc, lex_pp_tokens,
+    set_expansion_from,
+};
 
 /// Kind of macro definition.
 #[derive(Debug, Clone)]
@@ -37,10 +40,49 @@ pub struct MacroDef {
     pub is_builtin: bool,
 }
 
+/// Lookup-only deterministic fast hasher (FxHash-style) for macro identifier lookup.
+#[derive(Clone, Copy, Default)]
+struct MacroBuildHasher;
+
+struct MacroHasher(u64);
+
+impl std::hash::Hasher for MacroHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let w = u64::from_ne_bytes(c.try_into().expect("8 bytes"));
+            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+}
+
+impl std::hash::BuildHasher for MacroBuildHasher {
+    type Hasher = MacroHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> MacroHasher {
+        MacroHasher(0)
+    }
+}
+
+type MacroEntry = (MacroDef, Arc<Vec<Arc<str>>>);
+
 /// Internal lookup-only table of active macro definitions (never iterated).
 #[derive(Debug, Clone, Default)]
 pub struct MacroTable {
-    defs: HashMap<String, MacroDef>,
+    defs: HashMap<Arc<str>, MacroEntry, MacroBuildHasher>,
 }
 
 impl MacroTable {
@@ -48,16 +90,25 @@ impl MacroTable {
         Self::default()
     }
 
+    #[inline]
     pub fn get(&self, name: &str) -> Option<&MacroDef> {
-        self.defs.get(name)
+        self.defs.get(name).map(|(def, _)| def)
     }
 
+    #[inline]
+    pub(crate) fn get_entry(&self, name: &str) -> Option<(&MacroDef, &Arc<Vec<Arc<str>>>)> {
+        self.defs.get(name).map(|(def, hide)| (def, hide))
+    }
+
+    #[inline]
     pub fn is_defined(&self, name: &str) -> bool {
         self.defs.contains_key(name) || is_dynamic_macro(name)
     }
 
     pub fn define(&mut self, def: MacroDef) {
-        self.defs.insert(def.name.as_ref().to_owned(), def);
+        let key = Arc::clone(&def.name);
+        let single_hide = Arc::new(vec![Arc::clone(&def.name)]);
+        self.defs.insert(key, (def, single_hide));
     }
 
     pub fn undef(&mut self, name: &str) {
@@ -164,16 +215,17 @@ fn parse_cli_params(raw: &str) -> (Vec<String>, bool, Option<String>) {
 }
 
 fn is_dynamic_macro(name: &str) -> bool {
-    matches!(
-        name,
-        "__LINE__"
-            | "__FILE__"
-            | "__COUNTER__"
-            | "__INCLUDE_LEVEL__"
-            | "__BASE_FILE__"
-            | "__DATE__"
-            | "__TIME__"
-    )
+    name.starts_with("__")
+        && matches!(
+            name,
+            "__LINE__"
+                | "__FILE__"
+                | "__COUNTER__"
+                | "__INCLUDE_LEVEL__"
+                | "__BASE_FILE__"
+                | "__DATE__"
+                | "__TIME__"
+        )
 }
 
 /// Mutable state shared across macro expansion calls during preprocessing.
@@ -196,10 +248,27 @@ impl<'a> ExpandState<'a> {
     /// Expands all macros in `tokens`, leaving non-macro tokens and hide-set protected tokens intact.
     pub fn expand_tokens(&mut self, tokens: Vec<PpToken>) -> Vec<PpToken> {
         let mut out = Vec::with_capacity(tokens.len());
+        self.expand_tokens_into(tokens, &mut out, 0);
+        out
+    }
+
+    /// Expands `tokens` directly into `out`, avoiding an intermediate output buffer allocation.
+    pub fn expand_tokens_into(
+        &mut self,
+        tokens: Vec<PpToken>,
+        out: &mut Vec<PpToken>,
+        pragma_base: usize,
+    ) {
+        let base_out = out.len();
+        out.reserve(tokens.len());
         let mut pending = tokens;
         pending.reverse();
-        self.expand_pending(&mut pending, &mut out, 0, false);
-        out
+        self.expand_pending(
+            &mut pending,
+            out,
+            pragma_base.saturating_sub(base_out),
+            false,
+        );
     }
 
     /// Expands macros for `#if` / `#elif`, keeping any `defined(NAME)` / `defined NAME`
@@ -225,7 +294,8 @@ impl<'a> ExpandState<'a> {
             if tok.placemarker {
                 continue;
             }
-            if preserve_defined && tok.kind == PpTokenKind::Ident && tok.text == "defined" {
+            if preserve_defined && tok.kind == PpTokenKind::Ident && tok.text.as_ref() == "defined"
+            {
                 let len = pending.len();
                 if len >= 3
                     && pending[len - 1].is_punct("(")
@@ -248,42 +318,90 @@ impl<'a> ExpandState<'a> {
                     continue;
                 }
             }
-            if tok.kind == PpTokenKind::Ident && tok.text == "_Pragma" {
-                if let Some((pragma_text, consumed)) = self.try_consume_pragma_op(pending, &tok) {
-                    let new_len = pending.len().saturating_sub(consumed);
-                    pending.truncate(new_len);
-                    self.pragmas
-                        .push((pragma_base + out.len(), pragma_text, tok.loc));
-                    continue;
-                }
-            }
-            if tok.kind == PpTokenKind::Ident && !tok.has_hide(&tok.text) {
-                if let Some(dyn_tok) = self.expand_dynamic(&tok) {
-                    out.push(dyn_tok);
-                    continue;
-                }
-                if let Some(def) = macros.get(&tok.text) {
-                    if let Some((expanded, consumed)) =
-                        self.try_expand_macro(def, &tok, pending, pragma_base + out.len())
+            if tok.kind == PpTokenKind::Ident {
+                let text_ref = tok.text.as_ref();
+                if text_ref.as_bytes().first() == Some(&b'_') && text_ref == "_Pragma" {
+                    if let Some((pragma_text, consumed)) = self.try_consume_pragma_op(pending, &tok)
                     {
-                        steps += 1;
-                        if steps > MAX_EXPAND_STEPS {
-                            self.diagnostics.push_boxed(syntax_error(
-                                "E-C-PREPROC",
-                                format!(
-                                    "macro expansion step limit ({MAX_EXPAND_STEPS}) exceeded at `{}`",
-                                    def.name
-                                ),
-                                tok.loc.to_source_span(),
-                                "simplify recursive or explosive macro expansions",
-                            ));
-                            out.push(tok);
-                            continue;
-                        }
                         let new_len = pending.len().saturating_sub(consumed);
                         pending.truncate(new_len);
-                        pending.extend(expanded.into_iter().rev());
+                        self.pragmas
+                            .push((pragma_base + out.len(), pragma_text, tok.loc));
                         continue;
+                    }
+                }
+                if !tok.has_hide(text_ref) {
+                    if text_ref.starts_with("__") {
+                        if let Some(dyn_tok) = self.expand_dynamic(&tok) {
+                            out.push(dyn_tok);
+                            continue;
+                        }
+                    }
+                    if let Some((def, single_hide)) = macros.get_entry(text_ref) {
+                        if matches!(def.kind, MacroKind::Object) {
+                            if def.body.is_empty() {
+                                steps += 1;
+                                if steps <= MAX_EXPAND_STEPS {
+                                    continue;
+                                }
+                            } else if def.body.len() == 1
+                                && !def.body[0].placemarker
+                                && self.depth < MAX_EXPAND_DEPTH
+                            {
+                                let b = &def.body[0];
+                                let mut loc = tok.loc.clone();
+                                set_expansion_from(&mut loc, &b.loc);
+                                let mut c = PpToken {
+                                    kind: b.kind,
+                                    text: Arc::clone(&b.text),
+                                    loc,
+                                    leading_space: tok.leading_space,
+                                    at_bol: tok.at_bol,
+                                    hide_set: b.hide_set.clone(),
+                                    placemarker: false,
+                                };
+                                match tok.hide_set.as_ref() {
+                                    None => c.union_hide_arc(single_hide),
+                                    Some(existing) => {
+                                        c.union_hide_arc(existing);
+                                        c.add_hide(Arc::clone(&def.name));
+                                    }
+                                }
+                                steps += 1;
+                                if steps <= MAX_EXPAND_STEPS {
+                                    pending.push(c);
+                                    continue;
+                                }
+                            }
+                        }
+                        if let Some((expanded, consumed)) = self.try_expand_macro(
+                            def,
+                            single_hide,
+                            &tok,
+                            pending,
+                            pragma_base + out.len(),
+                        ) {
+                            steps += 1;
+                            if steps > MAX_EXPAND_STEPS {
+                                self.diagnostics.push_boxed(syntax_error(
+                                    "E-C-PREPROC",
+                                    format!(
+                                        "macro expansion step limit ({MAX_EXPAND_STEPS}) exceeded at `{}`",
+                                        def.name
+                                    ),
+                                    tok.loc.to_source_span(),
+                                    "simplify recursive or explosive macro expansions",
+                                ));
+                                out.push(tok);
+                                continue;
+                            }
+                            let new_len = pending.len().saturating_sub(consumed);
+                            pending.truncate(new_len);
+                            if !expanded.is_empty() {
+                                pending.extend(expanded.into_iter().rev());
+                            }
+                            continue;
+                        }
                     }
                 }
             }
@@ -292,24 +410,36 @@ impl<'a> ExpandState<'a> {
     }
 
     fn expand_dynamic(&mut self, tok: &PpToken) -> Option<PpToken> {
-        let (kind, text) = match tok.text.as_str() {
+        let (kind, text) = match tok.text.as_ref() {
             "__LINE__" => {
-                let eff = (tok.loc.line as i64 + self.line_offset).max(1);
-                (PpTokenKind::Number, eff.to_string())
+                let eff = (tok.loc.line as i64 + self.line_offset).max(1) as u64;
+                (PpTokenKind::Number, intern_small_num(eff))
             }
             "__FILE__" => {
                 let name = self.virtual_file.unwrap_or(tok.loc.file.as_ref());
-                (PpTokenKind::StringLit, quote_c_string(name))
+                (PpTokenKind::StringLit, Arc::from(quote_c_string(name)))
             }
-            "__BASE_FILE__" => (PpTokenKind::StringLit, quote_c_string(self.base_file)),
-            "__INCLUDE_LEVEL__" => (PpTokenKind::Number, self.include_level.to_string()),
+            "__BASE_FILE__" => (
+                PpTokenKind::StringLit,
+                Arc::from(quote_c_string(self.base_file)),
+            ),
+            "__INCLUDE_LEVEL__" => (
+                PpTokenKind::Number,
+                intern_small_num(self.include_level as u64),
+            ),
             "__COUNTER__" => {
                 let v = *self.counter;
                 *self.counter += 1;
-                (PpTokenKind::Number, v.to_string())
+                (PpTokenKind::Number, intern_small_num(v))
             }
-            "__DATE__" => (PpTokenKind::StringLit, "\"Jan  1 2026\"".to_owned()),
-            "__TIME__" => (PpTokenKind::StringLit, "\"00:00:00\"".to_owned()),
+            "__DATE__" => (
+                PpTokenKind::StringLit,
+                intern_static_or_alloc("\"Jan  1 2026\""),
+            ),
+            "__TIME__" => (
+                PpTokenKind::StringLit,
+                intern_static_or_alloc("\"00:00:00\""),
+            ),
             _ => return None,
         };
         Some(PpToken {
@@ -345,11 +475,11 @@ impl<'a> ExpandState<'a> {
             if ai > 0 {
                 raw_inner.push(PpToken {
                     kind: PpTokenKind::Punct,
-                    text: ",".to_owned(),
+                    text: intern_static_or_alloc(","),
                     loc: op_tok.loc.clone(),
                     leading_space: false,
                     at_bol: false,
-                    hide_set: Vec::new(),
+                    hide_set: None,
                     placemarker: false,
                 });
             }
@@ -377,6 +507,7 @@ impl<'a> ExpandState<'a> {
     fn try_expand_macro(
         &mut self,
         def: &MacroDef,
+        single_hide: &Arc<Vec<Arc<str>>>,
         call_tok: &PpToken,
         pending: &[PpToken],
         pragma_base: usize,
@@ -392,10 +523,21 @@ impl<'a> ExpandState<'a> {
         }
         match &def.kind {
             MacroKind::Object => {
-                let mut hide = call_tok.hide_set.clone();
-                if !hide.iter().any(|h| h.as_ref() == def.name.as_ref()) {
-                    hide.push(Arc::clone(&def.name));
+                if def.body.is_empty() {
+                    return Some((Vec::new(), 0));
                 }
+                let hide = match call_tok.hide_set.as_ref() {
+                    Some(existing) if existing.iter().any(|h| h.as_ref() == def.name.as_ref()) => {
+                        Arc::clone(existing)
+                    }
+                    Some(existing) => {
+                        let mut v = Vec::with_capacity(existing.len() + 1);
+                        v.extend(existing.iter().cloned());
+                        v.push(Arc::clone(&def.name));
+                        Arc::new(v)
+                    }
+                    None => Arc::clone(single_hide),
+                };
                 self.depth += 1;
                 let mut body = self.instantiate_body(
                     def,
@@ -433,23 +575,6 @@ impl<'a> ExpandState<'a> {
                     ));
                     return None;
                 };
-                let close_tok = &pending[pending.len() - consumed];
-                // Compute Prosser hide-set intersection + macro name.
-                let mut hide: Vec<Arc<str>> = call_tok
-                    .hide_set
-                    .iter()
-                    .filter(|h| {
-                        close_tok
-                            .hide_set
-                            .iter()
-                            .any(|ch| ch.as_ref() == h.as_ref())
-                    })
-                    .cloned()
-                    .collect();
-                if !hide.iter().any(|h| h.as_ref() == def.name.as_ref()) {
-                    hide.push(Arc::clone(&def.name));
-                }
-
                 // Special case: 0 named params called as `F()` yields 0 args (not 1 empty arg).
                 let adjusted_args = if params.is_empty()
                     && !*variadic
@@ -491,6 +616,28 @@ impl<'a> ExpandState<'a> {
                     return Some((Vec::new(), consumed));
                 }
 
+                if def.body.is_empty() {
+                    return Some((Vec::new(), consumed));
+                }
+
+                let close_tok = &pending[pending.len() - consumed];
+                // Compute Prosser hide-set intersection + macro name.
+                let call_hs = call_tok.hide_slice();
+                let close_hs = close_tok.hide_slice();
+                let hide = if call_hs.is_empty() || close_hs.is_empty() {
+                    Arc::clone(single_hide)
+                } else {
+                    let mut v: Vec<Arc<str>> = call_hs
+                        .iter()
+                        .filter(|h| close_hs.iter().any(|ch| ch.as_ref() == h.as_ref()))
+                        .cloned()
+                        .collect();
+                    if !v.iter().any(|h| h.as_ref() == def.name.as_ref()) {
+                        v.push(Arc::clone(&def.name));
+                    }
+                    Arc::new(v)
+                };
+
                 let (fixed_args, va_args) = if *variadic {
                     let split = params.len();
                     let fixed = adjusted_args[..split].to_vec();
@@ -499,11 +646,11 @@ impl<'a> ExpandState<'a> {
                         if vi > 0 {
                             va.push(PpToken {
                                 kind: PpTokenKind::Punct,
-                                text: ",".to_owned(),
+                                text: intern_static_or_alloc(","),
                                 loc: call_tok.loc.clone(),
                                 leading_space: false,
                                 at_bol: false,
-                                hide_set: Vec::new(),
+                                hide_set: None,
                                 placemarker: false,
                             });
                         }
@@ -552,7 +699,7 @@ impl<'a> ExpandState<'a> {
         fixed_args: &[Vec<PpToken>],
         va_args: Option<&[PpToken]>,
         has_va: bool,
-        hide: &[Arc<str>],
+        hide: &Arc<Vec<Arc<str>>>,
         call_loc: &PpLocation,
         first_space: bool,
         first_bol: bool,
@@ -586,6 +733,8 @@ impl<'a> ExpandState<'a> {
         // Pre-expand each argument lazily only when needed for normal substitution.
         let mut expanded_fixed: Vec<Option<Vec<PpToken>>> = vec![None; fixed_args.len()];
         let mut expanded_va: Option<Vec<PpToken>> = None;
+        let mut call_loc_arc: Option<Arc<PpLocation>> = None;
+        let mut cached_def_origin: Option<Option<Arc<PpLocation>>> = None;
 
         // C23 `__VA_OPT__(...)` only runs for variadic function-like macros and checks
         // emptiness on the expanded `__VA_ARGS__` (ISO C23 §6.10.3.1).
@@ -621,11 +770,11 @@ impl<'a> ExpandState<'a> {
                             let s = stringify_tokens(raw_arg_for(slot));
                             let mut st = PpToken {
                                 kind: PpTokenKind::StringLit,
-                                text: s,
+                                text: Arc::from(s),
                                 loc: call_loc.clone(),
                                 leading_space: tok.leading_space,
                                 at_bol: false,
-                                hide_set: hide.to_vec(),
+                                hide_set: Some(Arc::clone(hide)),
                                 placemarker: false,
                             };
                             set_expansion_from(&mut st.loc, &def.def_loc);
@@ -681,7 +830,7 @@ impl<'a> ExpandState<'a> {
                     }
                 } else {
                     let mut c = rhs_tok.clone();
-                    c.union_hide(hide);
+                    c.union_hide_arc(hide);
                     set_expansion_from(&mut c.loc, call_loc);
                     vec![c]
                 };
@@ -749,9 +898,15 @@ impl<'a> ExpandState<'a> {
                             if ei == 0 {
                                 c.leading_space = tok.leading_space;
                             }
-                            c.union_hide(hide);
+                            c.union_hide_arc(hide);
                             // Provenance rule: stamp expansion_from onto substituted normal argument tokens too.
-                            set_expansion_from(&mut c.loc, call_loc);
+                            if c.loc.expansion_from.is_none() && call_loc.expansion_from.is_none() {
+                                let arc =
+                                    call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
+                                c.loc.expansion_from = Some(Arc::clone(arc));
+                            } else {
+                                set_expansion_from(&mut c.loc, call_loc);
+                            }
                             out.push(c);
                         }
                     }
@@ -766,18 +921,38 @@ impl<'a> ExpandState<'a> {
                 continue;
             }
 
-            let mut loc = call_loc.clone();
-            set_expansion_from(&mut loc, &tok.loc);
+            let loc = if tok.loc.expansion_from.is_none()
+                && tok.loc.line == def.def_loc.line
+                && Arc::ptr_eq(&tok.loc.file, &def.def_loc.file)
+            {
+                let exp = cached_def_origin.get_or_insert_with(|| {
+                    let mut tmp = call_loc.clone();
+                    set_expansion_from(&mut tmp, &def.def_loc);
+                    tmp.expansion_from
+                });
+                PpLocation {
+                    file: Arc::clone(&call_loc.file),
+                    line: call_loc.line,
+                    col: call_loc.col,
+                    byte_start: call_loc.byte_start,
+                    byte_end: call_loc.byte_end,
+                    expansion_from: exp.clone(),
+                }
+            } else {
+                let mut l = call_loc.clone();
+                set_expansion_from(&mut l, &tok.loc);
+                l
+            };
             let mut c = PpToken {
                 kind: tok.kind,
-                text: tok.text.clone(),
+                text: Arc::clone(&tok.text),
                 loc,
                 leading_space: tok.leading_space,
                 at_bol: tok.at_bol,
                 hide_set: tok.hide_set.clone(),
                 placemarker: tok.placemarker,
             };
-            c.union_hide(hide);
+            c.union_hide_arc(hide);
             out.push(c);
             i += 1;
         }
@@ -869,11 +1044,20 @@ fn expand_va_opt(body: &[PpToken], has_va: bool, call_loc: &PpLocation) -> Vec<P
     out
 }
 
-fn intersect_hide_sets(lhs: &[Arc<str>], rhs: &[Arc<str>]) -> Vec<Arc<str>> {
-    lhs.iter()
+fn intersect_hide_sets(lhs: &[Arc<str>], rhs: &[Arc<str>]) -> Option<Arc<Vec<Arc<str>>>> {
+    if lhs.is_empty() || rhs.is_empty() {
+        return None;
+    }
+    let v: Vec<Arc<str>> = lhs
+        .iter()
         .filter(|h| rhs.iter().any(|rh| rh.as_ref() == h.as_ref()))
         .cloned()
-        .collect()
+        .collect();
+    if v.is_empty() {
+        None
+    } else {
+        Some(Arc::new(v))
+    }
 }
 
 fn paste_token_lists(
@@ -918,7 +1102,7 @@ fn paste_token_lists(
         return lhs;
     }
 
-    let pasted_hide = intersect_hide_sets(&left.hide_set, &right.hide_set);
+    let pasted_hide = intersect_hide_sets(left.hide_slice(), right.hide_slice());
     let combined = format!("{}{}", left.text, right.text);
     let file = Arc::clone(&left.loc.file);
     let mut diag = DiagnosticBag::default();

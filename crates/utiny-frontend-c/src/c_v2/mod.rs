@@ -404,10 +404,16 @@ pub enum CTokenKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CToken {
     pub kind: CTokenKind,
-    pub span: SourceSpan,
     pub loc: PpLocation,
-    pub raw: String,
+    pub raw: Arc<str>,
     pub leading_space: bool,
+}
+
+impl CToken {
+    #[inline]
+    pub fn span(&self) -> SourceSpan {
+        self.loc.to_source_span()
+    }
 }
 
 /// Mapping from a macro callsite span to its originating macro definition span.
@@ -569,12 +575,12 @@ pub(crate) fn attach_macro_origins_from_tokens(bag: &mut DiagnosticBag, pp_token
                 origin.byte_end,
             );
             if seen.insert(key) {
-                let macro_name = tok
-                    .hide_set
+                let hs = tok.hide_slice();
+                let macro_name = hs
                     .iter()
                     .rev()
                     .nth(depth)
-                    .or_else(|| tok.hide_set.last())
+                    .or_else(|| hs.last())
                     .map(|s| s.as_ref().to_owned())
                     .unwrap_or_default();
                 filtered.push(MacroOriginEntry {
@@ -628,12 +634,12 @@ pub fn extract_macro_origins(pp_tokens: &[PpToken]) -> Vec<MacroOriginEntry> {
                 origin.byte_end,
             );
             if seen.insert(key) {
-                let macro_name = tok
-                    .hide_set
+                let hs = tok.hide_slice();
+                let macro_name = hs
                     .iter()
                     .rev()
                     .nth(depth)
-                    .or_else(|| tok.hide_set.last())
+                    .or_else(|| hs.last())
                     .map(|s| s.as_ref().to_owned())
                     .unwrap_or_default();
                 out.push(MacroOriginEntry {
@@ -668,11 +674,10 @@ pub fn convert_pp_tokens(
         if tok.placemarker {
             continue;
         }
-        let span = tok.loc.to_source_span();
         let kind = match tok.kind {
             PpTokenKind::Ident => match Keyword::from_ident(&tok.text, standard) {
                 Some(kw) => CTokenKind::Kw(kw),
-                None => CTokenKind::Ident(tok.text.clone()),
+                None => CTokenKind::Ident(tok.text.as_ref().to_owned()),
             },
             PpTokenKind::Number => match decode_pp_number(&tok.text, standard) {
                 Ok(num) => num,
@@ -680,7 +685,7 @@ pub fn convert_pp_tokens(
                     diags.push_boxed(syntax_error(
                         "E-C-NUM-01",
                         msg,
-                        span.clone(),
+                        tok.loc.to_source_span(),
                         "check the numeric literal syntax and suffix",
                     ));
                     CTokenKind::Int(IntLit {
@@ -688,7 +693,7 @@ pub fn convert_pp_tokens(
                         unsigned: false,
                         long_count: 0,
                         bit_int: false,
-                        raw: tok.text.clone(),
+                        raw: tok.text.as_ref().to_owned(),
                     })
                 }
             },
@@ -698,13 +703,13 @@ pub fn convert_pp_tokens(
                     diags.push_boxed(syntax_error(
                         "E-C-CHAR-01",
                         msg,
-                        span.clone(),
+                        tok.loc.to_source_span(),
                         "check the character literal escape sequence",
                     ));
                     CTokenKind::Char(CharLit {
                         value: 0,
                         prefix: StringPrefix::None,
-                        raw: tok.text.clone(),
+                        raw: tok.text.as_ref().to_owned(),
                     })
                 }
             },
@@ -714,13 +719,13 @@ pub fn convert_pp_tokens(
                     diags.push_boxed(syntax_error(
                         "E-C-STR-01",
                         msg,
-                        span.clone(),
+                        tok.loc.to_source_span(),
                         "check the string literal escape sequence",
                     ));
                     CTokenKind::Str(StringLit {
                         bytes: Vec::new(),
                         prefix: StringPrefix::None,
-                        raw: tok.text.clone(),
+                        raw: tok.text.as_ref().to_owned(),
                     })
                 }
             },
@@ -730,7 +735,7 @@ pub fn convert_pp_tokens(
                     diags.push_boxed(syntax_error(
                         "E-C-TOK-01",
                         format!("unexpected punctuator `{}`", tok.text),
-                        span.clone(),
+                        tok.loc.to_source_span(),
                         "remove or replace the invalid token",
                     ));
                     continue;
@@ -740,7 +745,7 @@ pub fn convert_pp_tokens(
                 diags.push_boxed(syntax_error(
                     "E-C-TOK-02",
                     format!("unexpected preprocessing token `{}`", tok.text),
-                    span.clone(),
+                    tok.loc.to_source_span(),
                     "remove or replace the stray token",
                 ));
                 continue;
@@ -749,9 +754,8 @@ pub fn convert_pp_tokens(
         pp_indices.push(idx);
         out.push(CToken {
             kind,
-            span,
             loc: tok.loc.clone(),
-            raw: tok.text.clone(),
+            raw: Arc::clone(&tok.text),
             leading_space: tok.leading_space,
         });
     }
@@ -773,12 +777,10 @@ pub fn convert_pp_tokens(
             byte_end: 0,
             expansion_from: None,
         });
-    let eof_span = eof_loc.to_source_span();
     out.push(CToken {
         kind: CTokenKind::Eof,
-        span: eof_span,
         loc: eof_loc,
-        raw: String::new(),
+        raw: Arc::from(""),
         leading_space: false,
     });
     (out, pp_indices)

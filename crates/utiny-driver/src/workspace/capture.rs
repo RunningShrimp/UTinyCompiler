@@ -40,15 +40,23 @@ pub(crate) fn capture_workspace_headers(
     }
     let dirs = workspace_include_dirs(cfg);
     let mut candidate_cache = BTreeMap::new();
+    let mut dir_cache = BTreeMap::new();
     extend_seeds_with_forced_includes(
         canon_root,
         &mut seeds,
         &cfg.forced_includes,
         &dirs,
         &mut candidate_cache,
+        &mut dir_cache,
     );
-    let mut captured =
-        include_closure(canon_root, &seeds, header_exts, &dirs, &mut candidate_cache)?;
+    let mut captured = include_closure(
+        canon_root,
+        &seeds,
+        header_exts,
+        &dirs,
+        &mut candidate_cache,
+        &mut dir_cache,
+    )?;
     captured.extend(include_dir_surface(canon_root, &dirs, header_exts));
     let mut headers = Vec::new();
     let mut seen_physical = BTreeSet::new();
@@ -558,6 +566,7 @@ fn check_disk_candidate(
     canon_root: &Path,
     rel: PathBuf,
     candidate_cache: &mut BTreeMap<String, Option<String>>,
+    dir_cache: &mut BTreeMap<String, bool>,
 ) -> Option<String> {
     let norm = normalize_rel_contained(&rel)?;
     if let Some(cached) = candidate_cache.get(&norm) {
@@ -569,8 +578,22 @@ fn check_disk_candidate(
         if meta.file_type().is_symlink() || !meta.is_file() {
             return None;
         }
-        let phys = full.canonicalize().ok()?;
-        if !phys.starts_with(canon_root) {
+        let parent_key = norm.rsplit_once('/').map_or("", |(p, _)| p);
+        let parent_ok = if let Some(&ok) = dir_cache.get(parent_key) {
+            ok
+        } else {
+            let parent_path = if parent_key.is_empty() {
+                canon_root.to_path_buf()
+            } else {
+                canon_root.join(parent_key)
+            };
+            let ok = parent_path
+                .canonicalize()
+                .is_ok_and(|phys| phys.starts_with(canon_root));
+            dir_cache.insert(parent_key.to_owned(), ok);
+            ok
+        };
+        if !parent_ok {
             return None;
         }
         Some(norm.clone())
@@ -591,6 +614,7 @@ fn resolve_operand_on_disk(
     target: &str,
     is_angle: bool,
     candidate_cache: &mut BTreeMap<String, Option<String>>,
+    dir_cache: &mut BTreeMap<String, bool>,
 ) -> Option<String> {
     if target.starts_with('/') {
         return None;
@@ -598,7 +622,7 @@ fn resolve_operand_on_disk(
     if !is_angle {
         if let Some(parent) = Path::new(current).parent() {
             if let Some(hit) =
-                check_disk_candidate(canon_root, parent.join(target), candidate_cache)
+                check_disk_candidate(canon_root, parent.join(target), candidate_cache, dir_cache)
             {
                 return Some(hit);
             }
@@ -613,7 +637,7 @@ fn resolve_operand_on_disk(
             };
             Path::new(&norm_dir).join(target)
         };
-        if let Some(hit) = check_disk_candidate(canon_root, joined, candidate_cache) {
+        if let Some(hit) = check_disk_candidate(canon_root, joined, candidate_cache, dir_cache) {
             return Some(hit);
         }
     }
@@ -631,6 +655,7 @@ pub(crate) fn include_closure(
     header_exts: &[String],
     dirs: &[String],
     candidate_cache: &mut BTreeMap<String, Option<String>>,
+    dir_cache: &mut BTreeMap<String, bool>,
 ) -> DiagnosticResult<BTreeSet<String>> {
     let mut closure: BTreeSet<String> = BTreeSet::new();
     // Seeds that are themselves headers (forced includes) are captured too:
@@ -660,6 +685,7 @@ pub(crate) fn include_closure(
                 &target,
                 is_angle,
                 candidate_cache,
+                dir_cache,
             ) else {
                 continue;
             };
@@ -692,6 +718,7 @@ pub(crate) fn extend_seeds_with_forced_includes(
     forced: &[String],
     dirs: &[String],
     candidate_cache: &mut BTreeMap<String, Option<String>>,
+    dir_cache: &mut BTreeMap<String, bool>,
 ) {
     let mut seed_names: BTreeSet<String> = seeds.iter().map(|(n, _)| n.clone()).collect();
     for inc in forced {
@@ -699,7 +726,8 @@ pub(crate) fn extend_seeds_with_forced_includes(
         let Some(rel) = normalize_rel_contained(Path::new(trimmed)) else {
             continue;
         };
-        let mut resolved = check_disk_candidate(canon_root, PathBuf::from(&rel), candidate_cache);
+        let mut resolved =
+            check_disk_candidate(canon_root, PathBuf::from(&rel), candidate_cache, dir_cache);
         if resolved.is_none() {
             for dir in dirs {
                 let joined = if dir == "." || dir.is_empty() {
@@ -710,7 +738,9 @@ pub(crate) fn extend_seeds_with_forced_includes(
                     };
                     Path::new(&norm_dir).join(&rel)
                 };
-                if let Some(hit) = check_disk_candidate(canon_root, joined, candidate_cache) {
+                if let Some(hit) =
+                    check_disk_candidate(canon_root, joined, candidate_cache, dir_cache)
+                {
                     resolved = Some(hit);
                     break;
                 }

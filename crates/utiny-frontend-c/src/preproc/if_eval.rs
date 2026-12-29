@@ -80,9 +80,13 @@ pub fn eval_if_expr(
         .filter(|t| !t.placemarker)
         .map(|mut t| {
             if t.kind == PpTokenKind::Ident {
-                let val = if is_c23 && t.text == "true" { "1" } else { "0" };
+                let val = if is_c23 && t.text.as_ref() == "true" {
+                    1
+                } else {
+                    0
+                };
                 t.kind = PpTokenKind::Number;
-                t.text = val.to_owned();
+                t.text = crate::preproc::lexer::intern_small_num(val);
             }
             t
         })
@@ -121,11 +125,11 @@ pub fn eval_if_expr(
 fn make_num_tok(val: u64, loc: &PpLocation) -> PpToken {
     PpToken {
         kind: PpTokenKind::Number,
-        text: val.to_string(),
+        text: crate::preproc::lexer::intern_small_num(val),
         loc: loc.clone(),
         leading_space: true,
         at_bol: false,
-        hide_set: Vec::new(),
+        hide_set: None,
         placemarker: false,
     }
 }
@@ -141,14 +145,14 @@ fn preprocess_if_tokens(
     while i < tokens.len() {
         let tok = &tokens[i];
         if tok.kind == PpTokenKind::Ident {
-            if tok.text == "defined" {
+            if tok.text.as_ref() == "defined" {
                 let (val, next_i) = consume_defined(tokens, i, expand);
                 out.push(make_num_tok(u64::from(val), &tok.loc));
                 i = next_i;
                 continue;
             }
             if matches!(
-                tok.text.as_str(),
+                tok.text.as_ref(),
                 "__has_include"
                     | "__has_include_next"
                     | "__has_builtin"
@@ -312,7 +316,7 @@ fn consume_has_query(
     is_c23: bool,
     include_query: &mut impl FnMut(IncludeQuery<'_>) -> bool,
 ) -> Option<(u64, usize)> {
-    let kind = tokens[idx].text.as_str();
+    let kind = tokens[idx].text.as_ref();
     if !tokens.get(idx + 1).is_some_and(|t| t.is_punct("(")) {
         return None;
     }
@@ -346,35 +350,35 @@ fn consume_has_query(
             let name = inner
                 .iter()
                 .find(|t| t.kind == PpTokenKind::Ident)
-                .map(|t| t.text.as_str());
+                .map(|t| t.text.as_ref());
             u64::from(name.is_some_and(is_known_builtin))
         }
         "__has_attribute" => {
             let name = inner
                 .iter()
                 .find(|t| t.kind == PpTokenKind::Ident)
-                .map(|t| t.text.as_str());
+                .map(|t| t.text.as_ref());
             u64::from(name.is_some_and(is_known_attribute))
         }
         "__has_c_attribute" => {
             let name = inner
                 .iter()
                 .find(|t| t.kind == PpTokenKind::Ident)
-                .map(|t| t.text.as_str());
+                .map(|t| t.text.as_ref());
             name.map_or(0, is_known_c_attribute)
         }
         "__has_feature" | "__has_extension" => {
             let name = inner
                 .iter()
                 .find(|t| t.kind == PpTokenKind::Ident)
-                .map(|t| t.text.as_str());
+                .map(|t| t.text.as_ref());
             u64::from(name.is_some_and(is_known_feature))
         }
         "__is_identifier" => {
             let name = inner
                 .iter()
                 .find(|t| t.kind == PpTokenKind::Ident)
-                .map(|t| t.text.as_str());
+                .map(|t| t.text.as_ref());
             u64::from(name.is_some_and(|n| !is_c_keyword(n, is_c23)))
         }
         _ => 0,
@@ -391,7 +395,7 @@ fn parse_has_include_arg(
     }
     if inner.len() == 1 {
         if inner[0].kind == PpTokenKind::HeaderName {
-            let s = inner[0].text.as_str();
+            let s = inner[0].text.as_ref();
             let name = s
                 .strip_prefix('<')
                 .and_then(|x| x.strip_suffix('>'))
@@ -399,7 +403,7 @@ fn parse_has_include_arg(
             return Some((name.to_owned(), true));
         }
         if inner[0].kind == PpTokenKind::StringLit {
-            let s = inner[0].text.as_str();
+            let s = inner[0].text.as_ref();
             let name = s
                 .strip_prefix('"')
                 .and_then(|x| x.strip_suffix('"'))
@@ -419,7 +423,7 @@ fn parse_has_include_arg(
     // Macro operand case: expand first.
     let exp = expand.expand_tokens(inner.to_vec());
     if exp.len() == 1 && exp[0].kind == PpTokenKind::StringLit {
-        let s = exp[0].text.as_str();
+        let s = exp[0].text.as_ref();
         let name = s
             .strip_prefix('"')
             .and_then(|x| x.strip_suffix('"'))
@@ -427,7 +431,7 @@ fn parse_has_include_arg(
         return Some((name.to_owned(), false));
     }
     if exp.len() == 1 && exp[0].kind == PpTokenKind::HeaderName {
-        let s = exp[0].text.as_str();
+        let s = exp[0].text.as_ref();
         let name = s
             .strip_prefix('<')
             .and_then(|x| x.strip_suffix('>'))

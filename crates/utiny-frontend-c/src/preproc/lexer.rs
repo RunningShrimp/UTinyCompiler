@@ -3,11 +3,272 @@
 //! Tracks physical byte spans for diagnostics alongside true logical 1-based
 //! line/column numbers across CRLF normalization and backslash-newline splicing.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use utiny_base::diagnostic::{Diagnostic, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::diag::syntax_error;
+
+/// Lookup-only preprocessing token text interner (`HashSet<Arc<str>>`, never iterated).
+///
+/// Pre-seeded common C punctuators, keywords, and directives are served from a
+/// process-global `OnceLock` table with zero heap allocation and deterministic
+/// `Arc::ptr_eq` sharing across lex calls.
+#[derive(Debug, Default)]
+pub struct PpStrInterner {
+    local: HashSet<Arc<str>>,
+}
+
+struct CommonPpStrs {
+    empty: Arc<str>,
+    zero: Arc<str>,
+    one: Arc<str>,
+    two: Arc<str>,
+    four: Arc<str>,
+    eight: Arc<str>,
+    // Direct ASCII lookup for single-byte punctuators and digits (zero hashing).
+    ascii: [Option<Arc<str>>; 128],
+    // Lookup-only set for common multi-byte punctuators, keywords, and directives.
+    words: HashSet<Arc<str>>,
+}
+
+fn common_strs() -> &'static CommonPpStrs {
+    static TABLE: OnceLock<CommonPpStrs> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        const EMPTY: Option<Arc<str>> = None;
+        let mut ascii = [EMPTY; 128];
+        for ch in *b"[](){}.-+&*~!/%<>^|?:;=,#0123456789" {
+            let s = std::str::from_utf8(std::slice::from_ref(&ch)).expect("ascii");
+            ascii[ch as usize] = Some(Arc::from(s));
+        }
+        let mut words = HashSet::new();
+        for w in [
+            "...",
+            "<<=",
+            ">>=",
+            "##",
+            "++",
+            "+=",
+            "--",
+            "-=",
+            "->",
+            "*=",
+            "/=",
+            "%=",
+            "&&",
+            "&=",
+            "||",
+            "|=",
+            "^=",
+            "==",
+            "!=",
+            "<<",
+            "<=",
+            ">>",
+            ">=",
+            "::",
+            "auto",
+            "break",
+            "case",
+            "char",
+            "const",
+            "continue",
+            "default",
+            "do",
+            "double",
+            "else",
+            "enum",
+            "extern",
+            "float",
+            "for",
+            "goto",
+            "if",
+            "inline",
+            "int",
+            "long",
+            "register",
+            "restrict",
+            "return",
+            "short",
+            "signed",
+            "sizeof",
+            "static",
+            "struct",
+            "switch",
+            "typedef",
+            "union",
+            "unsigned",
+            "void",
+            "volatile",
+            "while",
+            "_Alignas",
+            "_Alignof",
+            "_Atomic",
+            "_Bool",
+            "_Complex",
+            "_Generic",
+            "_Imaginary",
+            "_Noreturn",
+            "_Static_assert",
+            "_Thread_local",
+            "_BitInt",
+            "bool",
+            "true",
+            "false",
+            "nullptr",
+            "constexpr",
+            "alignas",
+            "alignof",
+            "static_assert",
+            "thread_local",
+            "typeof",
+            "typeof_unqual",
+            "asm",
+            "__asm",
+            "__asm__",
+            "__const",
+            "__const__",
+            "__inline",
+            "__inline__",
+            "__restrict",
+            "__restrict__",
+            "__signed",
+            "__signed__",
+            "__volatile",
+            "__volatile__",
+            "__typeof",
+            "__typeof__",
+            "__typeof_unqual__",
+            "__attribute",
+            "__attribute__",
+            "__extension__",
+            "__auto_type",
+            "__int128",
+            "__int128__",
+            "__alignof",
+            "__alignof__",
+            "__thread",
+            "__builtin_expect",
+            "__builtin_types_compatible_p",
+            "__builtin_constant_p",
+            "__builtin_offsetof",
+            "__builtin_va_list",
+            "__builtin_va_arg",
+            "__builtin_choose_expr",
+            "__builtin_unreachable",
+            "__VA_ARGS__",
+            "__VA_OPT__",
+            "defined",
+            "_Pragma",
+            "include",
+            "include_next",
+            "define",
+            "undef",
+            "ifdef",
+            "ifndef",
+            "elif",
+            "elifdef",
+            "elifndef",
+            "endif",
+            "pragma",
+            "once",
+            "line",
+            "error",
+            "warning",
+            "NULL",
+            "u8",
+            "u16",
+            "u32",
+            "u64",
+            "s8",
+            "s16",
+            "s32",
+            "s64",
+            "size_t",
+            "ssize_t",
+            "ptrdiff_t",
+            "uintptr_t",
+            "intptr_t",
+            "uint8_t",
+            "uint16_t",
+            "uint32_t",
+            "uint64_t",
+            "int8_t",
+            "int16_t",
+            "int32_t",
+            "int64_t",
+        ] {
+            words.insert(Arc::from(w));
+        }
+        let empty = Arc::from("");
+        let zero = Arc::clone(ascii[b'0' as usize].as_ref().expect("0"));
+        let one = Arc::clone(ascii[b'1' as usize].as_ref().expect("1"));
+        let two = Arc::clone(ascii[b'2' as usize].as_ref().expect("2"));
+        let four = Arc::clone(ascii[b'4' as usize].as_ref().expect("4"));
+        let eight = Arc::clone(ascii[b'8' as usize].as_ref().expect("8"));
+        CommonPpStrs {
+            empty,
+            zero,
+            one,
+            two,
+            four,
+            eight,
+            ascii,
+            words,
+        }
+    })
+}
+
+pub(crate) fn intern_common(s: &str) -> Option<Arc<str>> {
+    let table = common_strs();
+    match s.len() {
+        0 => Some(Arc::clone(&table.empty)),
+        1 => {
+            let b = s.as_bytes()[0];
+            if b < 128 {
+                table.ascii[b as usize].as_ref().map(Arc::clone)
+            } else {
+                None
+            }
+        }
+        _ => table.words.get(s).map(Arc::clone),
+    }
+}
+
+pub(crate) fn intern_static_or_alloc(s: &str) -> Arc<str> {
+    intern_common(s).unwrap_or_else(|| Arc::from(s))
+}
+
+pub(crate) fn intern_small_num(val: u64) -> Arc<str> {
+    let t = common_strs();
+    match val {
+        0 => Arc::clone(&t.zero),
+        1 => Arc::clone(&t.one),
+        2 => Arc::clone(&t.two),
+        4 => Arc::clone(&t.four),
+        8 => Arc::clone(&t.eight),
+        _ => Arc::from(val.to_string()),
+    }
+}
+
+impl PpStrInterner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn intern(&mut self, s: &str) -> Arc<str> {
+        if let Some(common) = intern_common(s) {
+            return common;
+        }
+        if let Some(hit) = self.local.get(s) {
+            return Arc::clone(hit);
+        }
+        let arc: Arc<str> = Arc::from(s);
+        self.local.insert(Arc::clone(&arc));
+        arc
+    }
+}
 
 /// Maximum depth of macro expansion provenance links to prevent unbounded memory chains.
 const MAX_PROVENANCE_DEPTH: usize = 8;
@@ -82,53 +343,91 @@ pub fn set_expansion_from(loc: &mut PpLocation, origin: &PpLocation) {
     }
 }
 
-/// Single preprocessing token with Prosser hide-set state.
+/// Single preprocessing token with copy-on-write Prosser hide-set state.
 #[derive(Debug, Clone)]
 pub struct PpToken {
     pub kind: PpTokenKind,
-    pub text: String,
+    pub text: Arc<str>,
     pub loc: PpLocation,
     pub leading_space: bool,
     pub at_bol: bool,
-    pub hide_set: Vec<Arc<str>>,
+    pub hide_set: Option<Arc<Vec<Arc<str>>>>,
     pub placemarker: bool,
 }
 
 impl PpToken {
     pub fn is_ident(&self, s: &str) -> bool {
-        self.kind == PpTokenKind::Ident && self.text == s
+        self.kind == PpTokenKind::Ident && self.text.as_ref() == s
     }
 
     pub fn is_punct(&self, s: &str) -> bool {
-        self.kind == PpTokenKind::Punct && self.text == s
+        self.kind == PpTokenKind::Punct && self.text.as_ref() == s
+    }
+
+    pub fn hide_slice(&self) -> &[Arc<str>] {
+        self.hide_set.as_deref().map_or(&[], Vec::as_slice)
     }
 
     pub fn has_hide(&self, name: &str) -> bool {
-        self.hide_set.iter().any(|h| h.as_ref() == name)
+        self.hide_set
+            .as_deref()
+            .is_some_and(|hs| hs.iter().any(|h| h.as_ref() == name))
     }
 
     pub fn add_hide(&mut self, name: Arc<str>) {
-        if !self.has_hide(name.as_ref()) {
-            self.hide_set.push(name);
+        if self.has_hide(name.as_ref()) {
+            return;
         }
+        let hs = self
+            .hide_set
+            .get_or_insert_with(|| Arc::new(Vec::with_capacity(1)));
+        Arc::make_mut(hs).push(name);
     }
 
     pub fn union_hide(&mut self, other: &[Arc<str>]) {
-        for h in other {
-            if !self.has_hide(h.as_ref()) {
-                self.hide_set.push(Arc::clone(h));
+        if other.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.hide_set.as_ref() {
+            if other
+                .iter()
+                .all(|h| existing.iter().any(|e| e.as_ref() == h.as_ref()))
+            {
+                return;
             }
+        }
+        let hs = self
+            .hide_set
+            .get_or_insert_with(|| Arc::new(Vec::with_capacity(other.len())));
+        let vec = Arc::make_mut(hs);
+        for h in other {
+            if !vec.iter().any(|e| e.as_ref() == h.as_ref()) {
+                vec.push(Arc::clone(h));
+            }
+        }
+    }
+
+    pub(crate) fn union_hide_arc(&mut self, other: &Arc<Vec<Arc<str>>>) {
+        if other.is_empty() {
+            return;
+        }
+        match self.hide_set.as_ref() {
+            None => {
+                self.hide_set = Some(Arc::clone(other));
+            }
+            Some(existing) if Arc::ptr_eq(existing, other) => {}
+            Some(_) => self.union_hide(other.as_slice()),
         }
     }
 
     pub fn new_placemarker(loc: PpLocation) -> Self {
         Self {
             kind: PpTokenKind::Other,
-            text: String::new(),
+            text: Arc::clone(&common_strs().empty),
             loc,
             leading_space: false,
             at_bol: false,
-            hide_set: Vec::new(),
+            hide_set: None,
             placemarker: true,
         }
     }
@@ -287,8 +586,10 @@ fn is_ident_continue(c: char) -> bool {
 
 /// Runs Translation Phases 1–3 on `src`, producing a flat stream of [`PpToken`]s.
 pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag) -> Vec<PpToken> {
+    let mut interner = PpStrInterner::new();
     let mut cur = CharCursor::new(src);
     let mut tokens = Vec::new();
+    let mut scratch = String::new();
     let mut leading_space = false;
     let mut at_bol = true;
     let mut in_include_header = false;
@@ -358,15 +659,22 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
         // Angle-bracket header names immediately after `#include` / `#include_next`
         if in_include_header && c.ch == '<' {
             let start = cur.bump().expect("peeked '<'");
-            let mut text = String::from("<");
             let mut end_byte = start.byte_end;
+            let mut prev_end = start.byte_end;
+            let mut spliced = false;
             let mut closed = false;
+            scratch.clear();
+            scratch.push('<');
             while let Some(k) = cur.peek() {
                 if k.ch == '\n' {
                     break;
                 }
                 let ch = cur.bump().expect("peeked");
-                text.push(ch.ch);
+                if ch.byte_start != prev_end {
+                    spliced = true;
+                }
+                prev_end = ch.byte_end;
+                scratch.push(ch.ch);
                 end_byte = ch.byte_end;
                 if ch.ch == '>' {
                     closed = true;
@@ -385,9 +693,14 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                     "add the closing `>`",
                 ));
             }
+            let slice = if spliced {
+                scratch.as_str()
+            } else {
+                &src[start.byte_start..end_byte]
+            };
             tokens.push(PpToken {
                 kind: PpTokenKind::HeaderName,
-                text,
+                text: interner.intern(slice),
                 loc: PpLocation {
                     file: Arc::clone(file),
                     line: start.line,
@@ -398,7 +711,7 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                 },
                 leading_space,
                 at_bol,
-                hide_set: Vec::new(),
+                hide_set: None,
                 placemarker: false,
             });
             in_include_header = false;
@@ -412,10 +725,18 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
             if let Some(n) = cur.peek2() {
                 if n.ch == '"' || n.ch == '\'' {
                     let prefix_ch = cur.bump().expect("peeked");
+                    let pfx = match prefix_ch.ch {
+                        'u' => "u",
+                        'U' => "U",
+                        _ => "L",
+                    };
                     let tok = lex_quoted(
                         &mut cur,
+                        src,
+                        &mut interner,
+                        &mut scratch,
                         file,
-                        &prefix_ch.ch.to_string(),
+                        pfx,
                         prefix_ch,
                         leading_space,
                         at_bol,
@@ -437,6 +758,9 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                     if cur.peek().is_some_and(|q| q.ch == '"' || q.ch == '\'') {
                         let tok = lex_quoted(
                             &mut cur,
+                            src,
+                            &mut interner,
+                            &mut scratch,
                             file,
                             "u8",
                             p1,
@@ -460,7 +784,18 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
 
         // Plain string or char literal
         if c.ch == '"' || c.ch == '\'' {
-            let tok = lex_quoted(&mut cur, file, "", c, leading_space, at_bol, diagnostics);
+            let tok = lex_quoted(
+                &mut cur,
+                src,
+                &mut interner,
+                &mut scratch,
+                file,
+                "",
+                c,
+                leading_space,
+                at_bol,
+                diagnostics,
+            );
             tokens.push(tok);
             leading_space = false;
             at_bol = false;
@@ -473,9 +808,9 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
             || (c.ch == '.' && cur.peek2().is_some_and(|n| n.ch.is_ascii_digit()))
         {
             let start = cur.bump().expect("peeked");
-            let mut text = String::new();
-            text.push(start.ch);
             let mut end_byte = start.byte_end;
+            let mut prev_end = start.byte_end;
+            let mut spliced = false;
             let mut prev_ch = start.ch;
             while let Some(k) = cur.peek() {
                 let take = if is_ident_continue(k.ch)
@@ -493,13 +828,28 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                     break;
                 }
                 let ch = cur.bump().expect("peeked");
-                text.push(ch.ch);
+                if ch.byte_start != prev_end {
+                    if !spliced {
+                        scratch.clear();
+                        scratch.push_str(&src[start.byte_start..prev_end]);
+                        spliced = true;
+                    }
+                    scratch.push(ch.ch);
+                } else if spliced {
+                    scratch.push(ch.ch);
+                }
+                prev_end = ch.byte_end;
                 end_byte = ch.byte_end;
                 prev_ch = ch.ch;
             }
+            let slice = if spliced {
+                scratch.as_str()
+            } else {
+                &src[start.byte_start..end_byte]
+            };
             tokens.push(PpToken {
                 kind: PpTokenKind::Number,
-                text,
+                text: interner.intern(slice),
                 loc: PpLocation {
                     file: Arc::clone(file),
                     line: start.line,
@@ -510,7 +860,7 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                 },
                 leading_space,
                 at_bol,
-                hide_set: Vec::new(),
+                hide_set: None,
                 placemarker: false,
             });
             leading_space = false;
@@ -522,26 +872,41 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
         // Identifier
         if is_ident_start(c.ch) {
             let start = cur.bump().expect("peeked");
-            let mut text = String::new();
-            text.push(start.ch);
             let mut end_byte = start.byte_end;
+            let mut prev_end = start.byte_end;
+            let mut spliced = false;
             while let Some(k) = cur.peek() {
                 if !is_ident_continue(k.ch) {
                     break;
                 }
                 let ch = cur.bump().expect("peeked");
-                text.push(ch.ch);
+                if ch.byte_start != prev_end {
+                    if !spliced {
+                        scratch.clear();
+                        scratch.push_str(&src[start.byte_start..prev_end]);
+                        spliced = true;
+                    }
+                    scratch.push(ch.ch);
+                } else if spliced {
+                    scratch.push(ch.ch);
+                }
+                prev_end = ch.byte_end;
                 end_byte = ch.byte_end;
             }
+            let slice = if spliced {
+                scratch.as_str()
+            } else {
+                &src[start.byte_start..end_byte]
+            };
             if directive_head {
-                if text == "include" || text == "include_next" {
+                if slice == "include" || slice == "include_next" {
                     in_include_header = true;
                 }
                 directive_head = false;
             }
             tokens.push(PpToken {
                 kind: PpTokenKind::Ident,
-                text,
+                text: interner.intern(slice),
                 loc: PpLocation {
                     file: Arc::clone(file),
                     line: start.line,
@@ -552,7 +917,7 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                 },
                 leading_space,
                 at_bol,
-                hide_set: Vec::new(),
+                hide_set: None,
                 placemarker: false,
             });
             leading_space = false;
@@ -562,8 +927,8 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
 
         // Punctuators (including multi-char C23 / GNU tokens & digraphs)
         let start = cur.bump().expect("peeked");
-        let (text, end_byte) = lex_punct(&mut cur, start);
-        let is_bol_hash = at_bol && (text == "#" || text == "%:");
+        let (text, end_byte) = lex_punct(&mut cur, start, &mut interner, &mut scratch);
+        let is_bol_hash = at_bol && (text.as_ref() == "#" || text.as_ref() == "%:");
         if is_bol_hash {
             directive_head = true;
         } else {
@@ -588,7 +953,7 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
             },
             leading_space,
             at_bol,
-            hide_set: Vec::new(),
+            hide_set: None,
             placemarker: false,
         });
         leading_space = false;
@@ -598,8 +963,12 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
     tokens
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lex_quoted(
     cur: &mut CharCursor<'_>,
+    src: &str,
+    interner: &mut PpStrInterner,
+    scratch: &mut String,
     file: &Arc<str>,
     prefix: &str,
     start: LogicalChar,
@@ -609,22 +978,48 @@ fn lex_quoted(
 ) -> PpToken {
     let quote_lc = cur.bump().expect("peeked quote");
     let quote = quote_lc.ch;
-    let mut text = String::from(prefix);
-    text.push(quote);
+    let mut prev_end = quote_lc.byte_end;
     let mut end_byte = quote_lc.byte_end;
+    let mut spliced =
+        !prefix.is_empty() && (quote_lc.byte_start - start.byte_start) != prefix.len();
+    if spliced {
+        scratch.clear();
+        scratch.push_str(prefix);
+        scratch.push(quote);
+    }
     let mut closed = false;
     while let Some(k) = cur.peek() {
         if k.ch == '\n' {
             break;
         }
         let ch = cur.bump().expect("peeked");
-        text.push(ch.ch);
+        if ch.byte_start != prev_end {
+            if !spliced {
+                scratch.clear();
+                scratch.push_str(&src[start.byte_start..prev_end]);
+                spliced = true;
+            }
+            scratch.push(ch.ch);
+        } else if spliced {
+            scratch.push(ch.ch);
+        }
+        prev_end = ch.byte_end;
         end_byte = ch.byte_end;
         if ch.ch == '\\' {
             if let Some(esc) = cur.peek() {
                 if esc.ch != '\n' {
                     let e = cur.bump().expect("esc");
-                    text.push(e.ch);
+                    if e.byte_start != prev_end {
+                        if !spliced {
+                            scratch.clear();
+                            scratch.push_str(&src[start.byte_start..prev_end]);
+                            spliced = true;
+                        }
+                        scratch.push(e.ch);
+                    } else if spliced {
+                        scratch.push(e.ch);
+                    }
+                    prev_end = e.byte_end;
                     end_byte = e.byte_end;
                 }
             }
@@ -648,13 +1043,18 @@ fn lex_quoted(
             format!("add the closing `{quote}`"),
         ));
     }
+    let slice = if spliced {
+        scratch.as_str()
+    } else {
+        &src[start.byte_start..end_byte]
+    };
     PpToken {
         kind: if quote == '"' {
             PpTokenKind::StringLit
         } else {
             PpTokenKind::CharLit
         },
-        text,
+        text: interner.intern(slice),
         loc: PpLocation {
             file: Arc::clone(file),
             line: start.line,
@@ -665,7 +1065,7 @@ fn lex_quoted(
         },
         leading_space,
         at_bol,
-        hide_set: Vec::new(),
+        hide_set: None,
         placemarker: false,
     }
 }
@@ -700,24 +1100,30 @@ fn is_punct_char(c: char) -> bool {
     )
 }
 
-fn lex_punct(cur: &mut CharCursor<'_>, start: LogicalChar) -> (String, usize) {
-    let mut s = String::new();
-    s.push(start.ch);
-    let mut end_byte = start.byte_end;
+fn lex_punct(
+    cur: &mut CharCursor<'_>,
+    start: LogicalChar,
+    interner: &mut PpStrInterner,
+    scratch: &mut String,
+) -> (Arc<str>, usize) {
     let next = cur.peek().map(|c| c.ch);
     let next2 = cur.peek2().map(|c| c.ch);
 
-    let take1 = |cur: &mut CharCursor<'_>, s: &mut String, end: &mut usize| {
-        if let Some(c) = cur.bump() {
-            s.push(c.ch);
-            *end = c.byte_end;
-        }
-    };
-
     match (start.ch, next, next2) {
-        ('.', Some('.'), Some('.')) | ('<', Some('<'), Some('=')) | ('>', Some('>'), Some('=')) => {
-            take1(cur, &mut s, &mut end_byte);
-            take1(cur, &mut s, &mut end_byte);
+        ('.', Some('.'), Some('.')) => {
+            let _ = cur.bump();
+            let c2 = cur.bump().expect(".");
+            return (interner.intern("..."), c2.byte_end);
+        }
+        ('<', Some('<'), Some('=')) => {
+            let _ = cur.bump();
+            let c2 = cur.bump().expect("=");
+            return (interner.intern("<<="), c2.byte_end);
+        }
+        ('>', Some('>'), Some('=')) => {
+            let _ = cur.bump();
+            let c2 = cur.bump().expect("=");
+            return (interner.intern(">>="), c2.byte_end);
         }
         ('#', Some('#'), _)
         | ('+', Some('+'), _)
@@ -740,39 +1146,70 @@ fn lex_punct(cur: &mut CharCursor<'_>, start: LogicalChar) -> (String, usize) {
         | ('>', Some('>'), _)
         | ('>', Some('='), _)
         | (':', Some(':'), _) => {
-            take1(cur, &mut s, &mut end_byte);
+            let c1 = cur.bump().expect("second punct");
+            let pair = match (start.ch, c1.ch) {
+                ('#', '#') => "##",
+                ('+', '+') => "++",
+                ('+', '=') => "+=",
+                ('-', '-') => "--",
+                ('-', '=') => "-=",
+                ('-', '>') => "->",
+                ('*', '=') => "*=",
+                ('/', '=') => "/=",
+                ('%', '=') => "%=",
+                ('&', '&') => "&&",
+                ('&', '=') => "&=",
+                ('|', '|') => "||",
+                ('|', '=') => "|=",
+                ('^', '=') => "^=",
+                ('=', '=') => "==",
+                ('!', '=') => "!=",
+                ('<', '<') => "<<",
+                ('<', '=') => "<=",
+                ('>', '>') => ">>",
+                ('>', '=') => ">=",
+                _ => "::",
+            };
+            return (interner.intern(pair), c1.byte_end);
         }
         // Digraphs (ISO C11 §6.4.6p3)
         ('<', Some(':'), _) => {
             let c1 = cur.bump().expect(":");
-            return ("[".to_owned(), c1.byte_end);
+            return (interner.intern("["), c1.byte_end);
         }
         (':', Some('>'), _) => {
             let c1 = cur.bump().expect(">");
-            return ("]".to_owned(), c1.byte_end);
+            return (interner.intern("]"), c1.byte_end);
         }
         ('<', Some('%'), _) => {
             let c1 = cur.bump().expect("%");
-            return ("{".to_owned(), c1.byte_end);
+            return (interner.intern("{"), c1.byte_end);
         }
         ('%', Some('>'), _) => {
             let c1 = cur.bump().expect(">");
-            return ("}".to_owned(), c1.byte_end);
+            return (interner.intern("}"), c1.byte_end);
         }
         ('%', Some(':'), _) => {
             let c1 = cur.bump().expect(":");
-            end_byte = c1.byte_end;
             if cur.peek().is_some_and(|c| c.ch == '%') && cur.peek2().is_some_and(|c| c.ch == ':') {
                 let _ = cur.bump();
                 let c3 = cur.bump().expect(":");
-                return ("##".to_owned(), c3.byte_end);
+                return (interner.intern("##"), c3.byte_end);
             }
-            return ("#".to_owned(), end_byte);
+            return (interner.intern("#"), c1.byte_end);
         }
         _ => {}
     }
 
-    (s, end_byte)
+    let mut buf = [0u8; 4];
+    let s = if start.ch.is_ascii() {
+        start.ch.encode_utf8(&mut buf)
+    } else {
+        scratch.clear();
+        scratch.push(start.ch);
+        scratch.as_str()
+    };
+    (interner.intern(s), start.byte_end)
 }
 
 /// Scans a pre-lexed token stream for a classic `#ifndef G / #define G ... #endif` guard.
@@ -792,7 +1229,7 @@ pub fn detect_header_guards(tokens: &[PpToken]) -> (bool, Option<String>) {
         && !tokens[2].at_bol
         && tokens[2].kind == PpTokenKind::Ident
     {
-        let gname = tokens[2].text.clone();
+        let gname = tokens[2].text.as_ref().to_owned();
         // Ensure nothing else is on the #ifndef line.
         if tokens[3].at_bol
             && tokens[3].is_punct("#")
@@ -814,7 +1251,7 @@ pub fn detect_header_guards(tokens: &[PpToken]) -> (bool, Option<String>) {
                 while pos < tokens.len() {
                     if tokens[pos].at_bol && tokens[pos].is_punct("#") {
                         if let Some(kw) = tokens.get(pos + 1).filter(|t| !t.at_bol) {
-                            match kw.text.as_str() {
+                            match kw.text.as_ref() {
                                 "if" | "ifdef" | "ifndef" => depth += 1,
                                 "else" | "elif" | "elifdef" | "elifndef" if depth == 1 => {
                                     depth = -1;

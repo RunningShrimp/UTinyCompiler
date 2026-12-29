@@ -162,7 +162,7 @@ impl<'a> Preprocessor<'a> {
                     }
                     continue;
                 }
-                let dname = head.text.as_str();
+                let dname = head.text.as_ref();
                 let args = &rest[1..];
                 match dname {
                     "if" => {
@@ -471,7 +471,7 @@ impl<'a> Preprocessor<'a> {
         *paren_depth = 0;
         let base_len = self.output.len();
         let mut pragmas = Vec::new();
-        let expanded = {
+        {
             let mut ex = ExpandState {
                 macros: &self.macros,
                 counter: &mut self.counter,
@@ -483,9 +483,8 @@ impl<'a> Preprocessor<'a> {
                 pragmas: &mut pragmas,
                 depth: 0,
             };
-            ex.expand_tokens(chunk)
-        };
-        self.output.extend(expanded);
+            ex.expand_tokens_into(chunk, &mut self.output, base_len);
+        }
         for (offset, ptext, ploc) in pragmas {
             let target_file = ploc.file.as_ref();
             let tok_idx = (base_len + offset).min(self.output.len());
@@ -556,7 +555,7 @@ impl<'a> Preprocessor<'a> {
             ));
             return;
         }
-        let name = Arc::from(name_tok.text.as_str());
+        let name = Arc::clone(&name_tok.text);
         let def_loc = name_tok.loc.clone();
 
         // Function-like macro iff `(` immediately follows macro name with NO whitespace.
@@ -619,7 +618,7 @@ impl<'a> Preprocessor<'a> {
                         continue;
                     }
                     if cur.kind == PpTokenKind::Ident {
-                        let pname = cur.text.clone();
+                        let pname = cur.text.as_ref().to_owned();
                         if params.iter().any(|p| p == &pname) {
                             self.diagnostics.push_boxed(syntax_error(
                                 "E-C-PREPROC",
@@ -789,7 +788,7 @@ impl<'a> Preprocessor<'a> {
         for tok in &self.output {
             if tok.loc.file.as_ref() == self.base_file.as_str() {
                 if tok.kind == PpTokenKind::Ident {
-                    root_idents.insert(tok.text.as_str());
+                    root_idents.insert(tok.text.as_ref());
                 }
                 let mut cur = tok.loc.expansion_from.as_deref();
                 while let Some(orig) = cur {
@@ -868,7 +867,7 @@ impl<'a> Preprocessor<'a> {
             let any_used = seg
                 .iter()
                 .filter(|t| t.kind == PpTokenKind::Ident && !is_c_kw(&t.text))
-                .any(|t| root_idents.contains(t.text.as_str()));
+                .any(|t| root_idents.contains(t.text.as_ref()));
             if !any_used {
                 let mut diag = Diagnostic::warning_with_span(
                     "W-UNUSED-INCLUDE",
@@ -1155,7 +1154,7 @@ fn parse_header_operand(tokens: &[PpToken]) -> Option<(String, bool)> {
         return None;
     }
     if tokens[0].kind == PpTokenKind::HeaderName {
-        let s = tokens[0].text.as_str();
+        let s = tokens[0].text.as_ref();
         let name = s
             .strip_prefix('<')
             .and_then(|x| x.strip_suffix('>'))

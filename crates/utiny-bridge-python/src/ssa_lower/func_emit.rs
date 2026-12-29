@@ -14,7 +14,7 @@ use crate::ast_bridge::node_tag;
 
 use super::{
     AotLowerer, ERR_OVERFLOW, ERR_VALUE, ERR_ZERO_DIV, FnDef, ScalarTy, const_i64,
-    is_nonzero_numeric_lit, is_safe_int_divisor_lit,
+    is_nonneg_numeric_lit, is_nonzero_numeric_lit, is_safe_int_divisor_lit,
 };
 
 pub(super) struct FuncEmitCtx<'a, 'b> {
@@ -395,12 +395,47 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                 Some(promote_pair(t, e))
             }
             "Call" => {
-                let nm = expr.get("func")?.get("id")?.as_str()?;
+                let func = expr.get("func")?;
+                if node_tag(func) == "Attribute" {
+                    if self.is_unshadowed_math()
+                        && func.get("value").is_some_and(|b| {
+                            node_tag(b) == "Name"
+                                && b.get("id").and_then(Value::as_str) == Some("math")
+                        })
+                    {
+                        return match func.get("attr").and_then(Value::as_str)? {
+                            "sqrt" | "fabs" | "sin" | "cos" => Some(ScalarTy::Float),
+                            "floor" | "ceil" => Some(ScalarTy::Int),
+                            _ => None,
+                        };
+                    }
+                    return None;
+                }
+                let nm = func.get("id")?.as_str()?;
                 match nm {
                     "int" => Some(ScalarTy::Int),
                     "float" => Some(ScalarTy::Float),
                     "bool" => Some(ScalarTy::Bool),
                     "abs" => self.infer_scalar_ty(expr.get("args")?.as_array()?.first()?),
+                    "pow"
+                        if !self.lowerer.fn_sigs.contains_key("pow")
+                            && !self.vars.contains_key("pow") =>
+                    {
+                        let args = expr.get("args")?.as_array()?;
+                        if args.len() != 2 {
+                            return None;
+                        }
+                        let l = self.infer_scalar_ty(&args[0])?;
+                        let r = self.infer_scalar_ty(&args[1])?;
+                        if const_i64(&args[1]).is_some_and(|n| n < 0)
+                            || l == ScalarTy::Float
+                            || r == ScalarTy::Float
+                        {
+                            Some(ScalarTy::Float)
+                        } else {
+                            Some(ScalarTy::Int)
+                        }
+                    }
                     "min" | "max" => {
                         let args = expr.get("args")?.as_array()?;
                         let mut acc = self.infer_scalar_ty(args.first()?)?;
@@ -1868,16 +1903,95 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
         }
     }
 
-    fn lower_call(&mut self, call: &Value) -> Option<(ValueId, ScalarTy)> {
-        let Some(fname) = call
-            .get("func")
-            .filter(|f| node_tag(f) == "Name")
-            .and_then(|f| f.get("id"))
-            .and_then(Value::as_str)
-        else {
-            self.fail_aot("only direct named function calls are supported in AOT");
+    fn is_unshadowed_math(&self) -> bool {
+        self.fdef.math_imported && !self.vars.contains_key("math")
+    }
+
+    fn lower_math_call(&mut self, attr: &str, args: &[Value]) -> Option<(ValueId, ScalarTy)> {
+        if args.len() != 1 {
+            self.fail_aot(format!("`math.{attr}()` requires exactly 1 argument"));
             return None;
-        };
+        }
+        let (v, ty) = self.lower_expr(&args[0])?;
+        match attr {
+            "sqrt" => {
+                let fv = self.coerce(v, ty, ScalarTy::Float)?;
+                if !is_nonneg_numeric_lit(&args[0]) {
+                    let z = self.zero_val(self.cur, ScalarTy::Float);
+                    let is_neg = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::FCmp {
+                            pred: FCmpPred::Olt,
+                            lhs: fv,
+                            rhs: z,
+                        },
+                    );
+                    self.emit_guard_err(is_neg, ERR_VALUE);
+                }
+                let callee = self.lowerer.ensure_libm_unary(self.data, "sqrt");
+                let res = self.fb.emit(
+                    self.cur,
+                    SsaTypeTable::F64,
+                    Inst::Call {
+                        callee,
+                        args: vec![fv],
+                    },
+                );
+                Some((res, ScalarTy::Float))
+            }
+            "fabs" | "sin" | "cos" => {
+                let fv = self.coerce(v, ty, ScalarTy::Float)?;
+                let libm_name = match attr {
+                    "fabs" => "fabs",
+                    "sin" => "sin",
+                    _ => "cos",
+                };
+                let callee = self.lowerer.ensure_libm_unary(self.data, libm_name);
+                let res = self.fb.emit(
+                    self.cur,
+                    SsaTypeTable::F64,
+                    Inst::Call {
+                        callee,
+                        args: vec![fv],
+                    },
+                );
+                Some((res, ScalarTy::Float))
+            }
+            "floor" | "ceil" => {
+                if matches!(ty, ScalarTy::Int | ScalarTy::Bool) {
+                    return Some((self.coerce(v, ty, ScalarTy::Int)?, ScalarTy::Int));
+                }
+                let fv = self.coerce(v, ty, ScalarTy::Float)?;
+                let libm_name = if attr == "floor" { "floor" } else { "ceil" };
+                let callee = self.lowerer.ensure_libm_unary(self.data, libm_name);
+                let rounded = self.fb.emit(
+                    self.cur,
+                    SsaTypeTable::F64,
+                    Inst::Call {
+                        callee,
+                        args: vec![fv],
+                    },
+                );
+                let iv = self.fb.emit(
+                    self.cur,
+                    SsaTypeTable::I64,
+                    Inst::FpCast {
+                        op: FpCastOp::FpToSI,
+                        val: rounded,
+                        to: SsaTypeTable::I64,
+                    },
+                );
+                Some((iv, ScalarTy::Int))
+            }
+            _ => {
+                self.fail_aot(format!("unsupported `math.{attr}` call in AOT"));
+                None
+            }
+        }
+    }
+
+    fn lower_call(&mut self, call: &Value) -> Option<(ValueId, ScalarTy)> {
         if call
             .get("keywords")
             .and_then(Value::as_array)
@@ -1891,6 +2005,31 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let Some(func) = call.get("func") else {
+            self.fail_aot("only direct named function calls are supported in AOT");
+            return None;
+        };
+        if node_tag(func) == "Attribute" {
+            let is_math_base = self.is_unshadowed_math()
+                && func.get("value").is_some_and(|b| {
+                    node_tag(b) == "Name" && b.get("id").and_then(Value::as_str) == Some("math")
+                });
+            if is_math_base {
+                if let Some(attr) = func.get("attr").and_then(Value::as_str) {
+                    return self.lower_math_call(attr, args);
+                }
+            }
+            self.fail_aot("only direct named function calls are supported in AOT");
+            return None;
+        }
+        let Some(fname) = func
+            .get("id")
+            .filter(|_| node_tag(func) == "Name")
+            .and_then(Value::as_str)
+        else {
+            self.fail_aot("only direct named function calls are supported in AOT");
+            return None;
+        };
 
         match fname {
             "abs" if args.len() == 1 => {
@@ -1993,6 +2132,15 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                     acc = (sel, ty);
                 }
                 return Some(acc);
+            }
+            "pow"
+                if args.len() == 2
+                    && !self.lowerer.fn_sigs.contains_key("pow")
+                    && !self.vars.contains_key("pow") =>
+            {
+                let l = self.lower_expr(&args[0])?;
+                let r = self.lower_expr(&args[1])?;
+                return self.lower_binop_vals("Pow", l, r, Some(&args[1]));
             }
             "int" if args.len() == 1 => {
                 let (v, ty) = self.lower_expr(&args[0])?;

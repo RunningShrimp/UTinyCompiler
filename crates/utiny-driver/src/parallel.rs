@@ -1642,7 +1642,7 @@ fn bridge_module_cache_key(
 ) -> String {
     use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
     let mut buf = Vec::new();
-    push_hash_field(&mut buf, b"utiny.bridge.v1");
+    push_hash_field(&mut buf, b"utiny.bridge.v2");
     push_hash_field(&mut buf, env!("CARGO_PKG_VERSION").as_bytes());
     push_hash_field(&mut buf, crate::BUILD_ID.as_bytes());
     push_hash_field(&mut buf, DATA_MODEL_VERSION.as_bytes());

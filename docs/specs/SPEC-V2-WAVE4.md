@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE4 · UTinyCompiler Wave 4 主计划规格（`4A → 4D → 4B → 4C`）
 
-- **状态**：已批准（2026-12-28，用户签核 Wave 4 顺序与 R5 授权）
+- **状态**：已批准；Wave 4 四轨（`4A / 4D / 4B / 4C`）均已在 `feat/v2-wave4` 完成（尚未合入 `main`），2026-12-29
 - **基线提交**：`main` @ `d2b72f13cffb3627943a8af46472b8f9d0674de2`（工作分支：`feat/v2-wave4`）
 - **上游规格**：[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)
 - **执行原则**：宪法 **C11「每一行代码都是负担」**（subtraction-first）、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准的第三方依赖变更（R5）。
@@ -170,3 +170,13 @@ Wave 0–3（Track 3A C 语料 + Track 3B 方案 Alpha 四语言薄桥接 + `plu
   2. 在大型内核 TU 上（`Linux v6.6.70`），`clang-18 -O0` 仅占 `1.7%–1.8%`，`98%+` 耗时仍在前端解析/降级。
   3. 仅在冷启动逐 TU 独立进程 `musl` 构建下，`clang-18` 启动（`40.9%`）与 `HostToolchain::discover` 的 `clang --version` 探测（`28.0%`，`45.6ms/次`）占 `65.3%–68.8%`；对此优先应消除逐 TU 进程启动与重复版本探测（如批处理/常驻模式或工具链指纹缓存），再考虑引入 Cranelift 带来的编译体积、维护面（C11）及跨架构 ABI 对齐成本。
 
+> 注（`P2-2` 口径澄清）：`AC-V2-10`（`>= 50 TU/s`）仅在 `musl v1.2.5` 单 manifest 多 TU `obj -O0` 下达成（`50.92 TU/s` `j=1`、`125.23 TU/s` `j=4`）；`Linux v6.6.70` `tinyconfig` 逐 TU 实测仍为 `0.19–0.76 TU/s`（`-O2` `24/24 PASS`）。
+
+## 8. Track 4C 完成记录（2026-12-29，`feat/v2-wave4`，尚未合入 `main`）
+
+- **4C.1（`2b6cc62` / `6259d8e`）**：`plugins/rustc_codegen_utiny` 补齐 `Reborrow`、DST ADT `size_of_val` / `align_of_val`、多 crate Cargo workspace 与 `min/max_number_nsz`（`llvm.minnum`/`maxnum` sNaN 对齐，固定 `nightly-2026-12-28`），插件端到端测试 `15/15 PASS`。
+- **4C.2（`ABI-CC-10` 运行时防线 + Python SSA 扩展 + 五语言混编）**：
+  - `ABI-CC-10`：`utiny-bridge-cpp/src/compiler.rs` 为非 `nounwind` 且非隐藏的公共 `extern "C"` 导出（含同 TU 别名与 `byval`/`sret`/`signext`/`zeroext`/`void` 签名转发）注入 Itanium ABI terminate guard（`invoke` + `landingpad` + `__cxa_begin_catch` + `_ZSt9terminatev`），并在 IR 与对象输出路径均生效；`utiny-bridge-rust/src/abi.rs` 拒绝 `extern "C-unwind"` / `extern "system-unwind"` 导出（`E-ABI-UNWIND-UNSUPPORTED`）；`crates/utiny-driver/src/diagnostics/catalog.rs:150` 已清零 TODO；`parallel.rs` 桥接缓存键域名升至 `utiny.bridge.v2`。验证：`test_v2_w4_unwind_01`（含外层 C++ `try/catch(...)` 拦截测试与 `test_abi_cc10_01..04` `5/5 PASS`）。
+  - `utiny-bridge-python`：支持未遮蔽的 `math.{sqrt,floor,ceil,fabs,sin,cos}`（`sqrt(x < 0)` 抛 `ValueError`，`floor`/`ceil` 返回 `int`）与 2 参数内置 `pow(x, y)` 直降 Tier-1 SSA IR v3 与 libm；参数/局部/顶层遮蔽及缺失 `import math` 均 fail-closed。验证：`test_v2_w4_py_ssa_01`（`py3_frontend` `13/13 PASS`）。
+  - 五语言统一工作区与 Tier-2 Cross-LTO（`tests/abi_mixed_polyglot_5lang.rs`）：单 `schema_version: 2` 工作区含 `c11/0.3`、`cpp20/0.1`、`rust2024/0.1`、`go1/0.3`、`py3/0.1` 通过非 LTO 链接运行、`abi dump`/`abi header` 确定性覆盖全部 5 模块、暖缓存命中 `hits >= 4 && misses == 0`；因宿主 `rustc 1.100.0` 内嵌 LLVM 23.1.5 且 Go 产 `c-archive`，5 语言整体 `--lto` 按 `E-NATIVE-TOOLCHAIN-FAILED` fail-closed，全 LLVM-18 路径（`c11/0.3` + `cpp20/0.1` + `py3/0.1`）实测 Cross-LTO 链接运行通过。
+- **收口指标**：`SRC_FILES=111≤150`、`LOC=87,966`、`use super::*; = 0`、`*_fn.rs = 0`、`127` suites / `971` passed / `0` failed / `0` ignored、`cargo-llvm-cov 0.9.2` **83.02%**（LH/LF `53,539/64,493`，DA `83.55%` `53,100/63,553`，`/tmp/utiny-w4c2-lcov.info`）。

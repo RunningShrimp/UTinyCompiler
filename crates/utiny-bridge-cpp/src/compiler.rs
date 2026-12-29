@@ -16,7 +16,8 @@ use utiny_bridge_kit::{
     make_llvm_ir_artifact, sanitized_command, stage_file as kit_stage_file,
 };
 use utiny_frontend_spi::spi::{
-    BridgeAbiSurface, BridgeArtifact, BridgeBuildKind, BridgeCompileContext, BridgeCompileOutput,
+    BridgeAbiFunc, BridgeAbiSurface, BridgeArtifact, BridgeBuildKind, BridgeCompileContext,
+    BridgeCompileOutput,
 };
 
 use crate::abi::extract_abi_surface_and_checks;
@@ -371,6 +372,661 @@ fn make_ir_artifact(unit_id: &str, llvm_major: u32, ir_text: String, lto: bool) 
     make_llvm_ir_artifact(unit_id, llvm_major, ir_text)
 }
 
+#[derive(Debug, Clone)]
+struct ParsedDefineHeader {
+    symbol: String,
+    calling_conv: Option<String>,
+    ret_attrs: Vec<String>,
+    ret_ty: String,
+    params_raw: String,
+    suffix: String,
+    internal_prefix_extras: Vec<String>,
+}
+
+fn find_matching_delim(s: &str, open_idx: usize, open: u8, close: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(open_idx) != Some(&open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_quotes = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_quotes = true;
+        } else if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn tokenize_ir_segment(s: &str) -> Vec<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut paren = 0usize;
+        let mut brace = 0usize;
+        let mut bracket = 0usize;
+        let mut angle = 0usize;
+        let mut in_quotes = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_quotes {
+                if b == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if b == b'"' {
+                    in_quotes = false;
+                }
+                i += 1;
+                continue;
+            }
+            match b {
+                b'"' => in_quotes = true,
+                b'(' => paren += 1,
+                b')' => paren = paren.saturating_sub(1),
+                b'{' => brace += 1,
+                b'}' => brace = brace.saturating_sub(1),
+                b'[' => bracket += 1,
+                b']' => bracket = bracket.saturating_sub(1),
+                b'<' => angle += 1,
+                b'>' => angle = angle.saturating_sub(1),
+                c if c.is_ascii_whitespace()
+                    && paren == 0
+                    && brace == 0
+                    && bracket == 0
+                    && angle == 0 =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if i > start {
+            out.push(s[start..i].to_owned());
+        }
+    }
+    out
+}
+
+fn is_linkage_or_vis_tok(tok: &str) -> bool {
+    matches!(
+        tok,
+        "private"
+            | "internal"
+            | "available_externally"
+            | "linkonce"
+            | "weak"
+            | "common"
+            | "appending"
+            | "extern_weak"
+            | "linkonce_odr"
+            | "weak_odr"
+            | "external"
+            | "dso_preemptable"
+            | "dso_local"
+            | "default"
+            | "hidden"
+            | "protected"
+            | "dllimport"
+            | "dllexport"
+    )
+}
+
+fn is_cconv_tok(tok: &str) -> bool {
+    matches!(
+        tok,
+        "ccc"
+            | "fastcc"
+            | "coldcc"
+            | "webkit_jscc"
+            | "anyregcc"
+            | "preserve_mostcc"
+            | "preserve_allcc"
+            | "preserve_nonecc"
+            | "cxx_fast_tlscc"
+            | "tailcc"
+            | "swiftcc"
+            | "swifttailcc"
+            | "ghccc"
+            | "cc10"
+            | "cc11"
+            | "x86_stdcallcc"
+            | "x86_fastcallcc"
+            | "x86_thiscallcc"
+            | "x86_vectorcallcc"
+            | "arm_apcscc"
+            | "arm_aapcscc"
+            | "arm_aapcs_vfpcc"
+            | "aarch64_vector_pcs"
+    )
+}
+
+fn is_ret_attr_tok(tok: &str) -> bool {
+    matches!(
+        tok,
+        "zeroext" | "signext" | "inreg" | "noalias" | "nonnull" | "noundef"
+    ) || tok.starts_with("dereferenceable(")
+        || tok.starts_with("dereferenceable_or_null(")
+        || tok.starts_with("nofpclass(")
+        || tok.starts_with("range(")
+}
+
+fn parse_ir_symbol_at(s: &str, at_idx: usize) -> Option<(String, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.get(at_idx) != Some(&b'@') {
+        return None;
+    }
+    let mut i = at_idx + 1;
+    if bytes.get(i) == Some(&b'"') {
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'"' {
+            if bytes[i] == b'\\' {
+                i += 1;
+            }
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        return Some((s[start..i].to_owned(), i + 1));
+    }
+    let start = i;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'-') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (i > start).then(|| (s[start..i].to_owned(), i))
+}
+
+fn format_ir_symbol(sym: &str) -> String {
+    if sym
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'-'))
+        && !sym.is_empty()
+    {
+        format!("@{sym}")
+    } else {
+        format!("@\"{sym}\"")
+    }
+}
+
+fn parse_define_header(line: &str) -> Option<ParsedDefineHeader> {
+    let rest = line.strip_prefix("define ")?;
+    let trimmed_end = rest.trim_end();
+    let before_brace = trimmed_end.strip_suffix('{')?.trim_end();
+
+    let mut in_quotes = false;
+    let mut at_idx = None;
+    let bytes = before_brace.as_bytes();
+    for i in 0..bytes.len() {
+        if in_quotes {
+            if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'"' => in_quotes = true,
+            b'@' => {
+                at_idx = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let at_idx = at_idx?;
+    let (symbol, after_sym) = parse_ir_symbol_at(before_brace, at_idx)?;
+    if before_brace.as_bytes().get(after_sym) != Some(&b'(') {
+        return None;
+    }
+    let close_paren = find_matching_delim(before_brace, after_sym, b'(', b')')?;
+    let params_raw = before_brace[after_sym + 1..close_paren].trim().to_owned();
+    let suffix = before_brace[close_paren + 1..].trim().to_owned();
+
+    let prefix_toks = tokenize_ir_segment(&before_brace[..at_idx]);
+    let mut calling_conv = None;
+    let mut ret_attrs = Vec::new();
+    let mut ret_ty_toks = Vec::new();
+    let mut internal_prefix_extras = Vec::new();
+    let mut i = 0;
+    let mut saw_ret_ty = false;
+    while i < prefix_toks.len() {
+        let tok = &prefix_toks[i];
+        if !saw_ret_ty && is_linkage_or_vis_tok(tok) {
+            i += 1;
+            continue;
+        }
+        if !saw_ret_ty && is_cconv_tok(tok) {
+            calling_conv = Some(tok.clone());
+            internal_prefix_extras.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        if !saw_ret_ty && tok == "cc" && i + 1 < prefix_toks.len() {
+            let cc = format!("cc {}", prefix_toks[i + 1]);
+            calling_conv = Some(cc.clone());
+            internal_prefix_extras.push(cc);
+            i += 2;
+            continue;
+        }
+        if !saw_ret_ty && is_ret_attr_tok(tok) {
+            ret_attrs.push(tok.clone());
+            internal_prefix_extras.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        if !saw_ret_ty && tok == "align" && i + 1 < prefix_toks.len() {
+            ret_attrs.push(format!("align {}", prefix_toks[i + 1]));
+            internal_prefix_extras.push(format!("align {}", prefix_toks[i + 1]));
+            i += 2;
+            continue;
+        }
+        if !saw_ret_ty && tok == "preemption_specifier" {
+            i += 1;
+            continue;
+        }
+        saw_ret_ty = true;
+        ret_ty_toks.push(tok.clone());
+        internal_prefix_extras.push(tok.clone());
+        i += 1;
+    }
+    if ret_ty_toks.is_empty() {
+        return None;
+    }
+    Some(ParsedDefineHeader {
+        symbol,
+        calling_conv,
+        ret_attrs,
+        ret_ty: ret_ty_toks.join(" "),
+        params_raw,
+        suffix,
+        internal_prefix_extras,
+    })
+}
+
+fn suffix_is_nounwind(suffix: &str, nounwind_groups: &BTreeSet<String>) -> bool {
+    for tok in tokenize_ir_segment(suffix) {
+        if tok == "nounwind" || (tok.starts_with('#') && nounwind_groups.contains(&tok)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_external_suffix_attrs(suffix: &str) -> String {
+    let toks = tokenize_ir_segment(suffix);
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let t = &toks[i];
+        if t == "comdat" {
+            i += 1;
+            continue;
+        }
+        if t.starts_with("comdat(") {
+            i += 1;
+            continue;
+        }
+        if t == "section" && i + 1 < toks.len() {
+            i += 2;
+            continue;
+        }
+        kept.push(t.as_str());
+        i += 1;
+    }
+    kept.join(" ")
+}
+
+fn split_top_level_params(params_raw: &str) -> Option<Vec<(String, String)>> {
+    let trimmed = params_raw.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut paren = 0usize;
+    let mut brace = 0usize;
+    let mut bracket = 0usize;
+    let mut angle = 0usize;
+    let mut in_quotes = false;
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_quotes = true,
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'<' => angle += 1,
+            b'>' => angle = angle.saturating_sub(1),
+            b',' if paren == 0 && brace == 0 && bracket == 0 && angle == 0 => {
+                parts.push(trimmed[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(trimmed[start..].trim());
+
+    let mut out = Vec::with_capacity(parts.len());
+    for (idx, part) in parts.into_iter().enumerate() {
+        if part == "..." {
+            // Do not wrap variadic definitions; ABI-CC-07 rejects varargs exports.
+            return None;
+        }
+        let toks = tokenize_ir_segment(part);
+        if toks.is_empty() {
+            continue;
+        }
+        let ty_and_attrs = if toks.last().is_some_and(|t| t.starts_with('%')) {
+            toks[..toks.len() - 1].join(" ")
+        } else {
+            toks.join(" ")
+        };
+        out.push((ty_and_attrs, format!("%__utiny_p{idx}")));
+    }
+    Some(out)
+}
+
+fn alloc_unique_impl_sym(existing: &mut BTreeSet<String>, base_sym: &str) -> String {
+    let mut candidate = format!("__utiny_cc10_impl_{base_sym}");
+    let mut n = 1usize;
+    while !existing.insert(candidate.clone()) {
+        candidate = format!("__utiny_cc10_impl_{base_sym}_{n}");
+        n += 1;
+    }
+    candidate
+}
+
+fn build_terminate_wrapper(header: &ParsedDefineHeader, target_sym: &str) -> Option<String> {
+    let params = split_top_level_params(&header.params_raw)?;
+    let wrap_params = params
+        .iter()
+        .map(|(ty, nm)| format!("{ty} {nm}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let invoke_args = params
+        .iter()
+        .map(|(ty, nm)| format!("{ty} {nm}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cc_prefix = header
+        .calling_conv
+        .as_deref()
+        .map(|c| format!("{c} "))
+        .unwrap_or_default();
+    let ret_attr_prefix = if header.ret_attrs.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", header.ret_attrs.join(" "))
+    };
+    let ret_spec = format!("{ret_attr_prefix}{}", header.ret_ty);
+    let wrap_name = format_ir_symbol(&header.symbol);
+    let target_name = format_ir_symbol(target_sym);
+    if header.ret_ty == "void" {
+        Some(format!(
+            "define dso_local {cc_prefix}void {wrap_name}({wrap_params}) personality ptr @__gxx_personality_v0 {{\n\
+entry:\n\
+  invoke {cc_prefix}void {target_name}({invoke_args})\n\
+          to label %__utiny_ok unwind label %__utiny_lpad\n\
+__utiny_ok:\n\
+  ret void\n\
+__utiny_lpad:\n\
+  %__utiny_lp = landingpad {{ ptr, i32 }}\n\
+          catch ptr null\n\
+  %__utiny_exn = extractvalue {{ ptr, i32 }} %__utiny_lp, 0\n\
+  %__utiny_ign = call ptr @__cxa_begin_catch(ptr %__utiny_exn)\n\
+  call void @_ZSt9terminatev()\n\
+  unreachable\n\
+}}\n"
+        ))
+    } else {
+        Some(format!(
+            "define dso_local {cc_prefix}{ret_spec} {wrap_name}({wrap_params}) personality ptr @__gxx_personality_v0 {{\n\
+entry:\n\
+  %__utiny_ret = invoke {cc_prefix}{ret_spec} {target_name}({invoke_args})\n\
+          to label %__utiny_ok unwind label %__utiny_lpad\n\
+__utiny_ok:\n\
+  ret {} %__utiny_ret\n\
+__utiny_lpad:\n\
+  %__utiny_lp = landingpad {{ ptr, i32 }}\n\
+          catch ptr null\n\
+  %__utiny_exn = extractvalue {{ ptr, i32 }} %__utiny_lp, 0\n\
+  %__utiny_ign = call ptr @__cxa_begin_catch(ptr %__utiny_exn)\n\
+  call void @_ZSt9terminatev()\n\
+  unreachable\n\
+}}\n",
+            header.ret_ty
+        ))
+    }
+}
+
+fn parse_alias_line(line: &str) -> Option<(String, String)> {
+    if !line.starts_with('@') || !line.contains(" alias ") {
+        return None;
+    }
+    let (sym, _) = parse_ir_symbol_at(line, 0)?;
+    let (_, rhs) = line.split_once(" alias ")?;
+    let target_at = rhs.rfind('@')?;
+    let (target, _) = parse_ir_symbol_at(rhs, target_at)?;
+    Some((sym, target))
+}
+
+/// Wraps every non-hidden public `extern "C"` export defined in `ir_text` (or aliased to a
+/// non-`nounwind` definition in the same TU) with an Itanium C++ ABI terminate guard so no
+/// runtime exception can ever unwind across a `utiny.abi.v1` boundary (`ABI-CC-10`).
+fn inject_abi_cc10_unwind_guards(ir_text: &str, exports: &[BridgeAbiFunc]) -> (String, usize) {
+    let target_exports: BTreeSet<&str> = exports
+        .iter()
+        .filter(|e| e.is_exported && !e.is_hidden && e.symbol != "main")
+        .map(|e| e.symbol.as_str())
+        .collect();
+    if target_exports.is_empty() {
+        return (ir_text.to_owned(), 0);
+    }
+
+    let mut nounwind_groups = BTreeSet::new();
+    let mut existing_syms = BTreeSet::new();
+    let mut defined_headers: BTreeMap<String, ParsedDefineHeader> = BTreeMap::new();
+    for line in ir_text.lines() {
+        if let Some(rest) = line.strip_prefix("attributes #") {
+            if let Some((num, body)) = rest.split_once(" = {") {
+                let inner = body.trim_end_matches('}');
+                if tokenize_ir_segment(inner).iter().any(|t| t == "nounwind") {
+                    nounwind_groups.insert(format!("#{}", num.trim()));
+                }
+            }
+        } else if let Some(h) = parse_define_header(line) {
+            existing_syms.insert(h.symbol.clone());
+            defined_headers.insert(h.symbol.clone(), h);
+        } else if let Some(rest) = line.strip_prefix("declare ") {
+            if let Some(at) = rest.find('@') {
+                if let Some((sym, _)) = parse_ir_symbol_at(rest, at) {
+                    existing_syms.insert(sym);
+                }
+            }
+        } else if line.starts_with('@') {
+            if let Some((sym, _)) = parse_ir_symbol_at(line, 0) {
+                existing_syms.insert(sym);
+            }
+        }
+    }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut wrappers: Vec<String> = Vec::new();
+    let mut wrapped_count = 0usize;
+    let mut wrapped_targets: BTreeMap<String, String> = BTreeMap::new();
+
+    for line in ir_text.lines() {
+        if let Some(h) = parse_define_header(line) {
+            if target_exports.contains(h.symbol.as_str())
+                && !suffix_is_nounwind(&h.suffix, &nounwind_groups)
+            {
+                let impl_sym = alloc_unique_impl_sym(&mut existing_syms, &h.symbol);
+                if let Some(wrapper) = build_terminate_wrapper(&h, &impl_sym) {
+                    let clean_suffix = strip_external_suffix_attrs(&h.suffix);
+                    let suffix_part = if clean_suffix.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {clean_suffix}")
+                    };
+                    let rewritten = format!(
+                        "define internal {} {}({}){suffix_part} {{",
+                        h.internal_prefix_extras.join(" "),
+                        format_ir_symbol(&impl_sym),
+                        h.params_raw
+                    );
+                    out_lines.push(rewritten);
+                    wrapped_targets.insert(h.symbol.clone(), impl_sym);
+                    wrappers.push(wrapper);
+                    wrapped_count += 1;
+                    continue;
+                }
+            }
+        }
+        out_lines.push(line.to_owned());
+    }
+
+    // Also guard exported aliases pointing to a defined non-`nounwind` function in this TU.
+    for line in &mut out_lines {
+        let Some((alias_sym, aliasee)) = parse_alias_line(line) else {
+            continue;
+        };
+        if !target_exports.contains(alias_sym.as_str()) {
+            continue;
+        }
+        let Some(target_hdr) = defined_headers.get(&aliasee) else {
+            continue;
+        };
+        if suffix_is_nounwind(&target_hdr.suffix, &nounwind_groups) {
+            continue;
+        }
+        let mut alias_hdr = target_hdr.clone();
+        alias_hdr.symbol = alias_sym.clone();
+        let impl_alias = alloc_unique_impl_sym(&mut existing_syms, &alias_sym);
+        let target_ref = wrapped_targets
+            .get(&aliasee)
+            .cloned()
+            .unwrap_or_else(|| aliasee.clone());
+        if let Some(wrapper) = build_terminate_wrapper(&alias_hdr, &target_ref) {
+            let rewritten_rhs = line
+                .split_once(" = ")
+                .map(|(_, rhs)| rhs)
+                .unwrap_or_default();
+            *line = format!(
+                "{} = internal {rewritten_rhs}",
+                format_ir_symbol(&impl_alias)
+            );
+            if let Some(pos) = line.find("internal internal ") {
+                line.replace_range(pos..pos + "internal ".len(), "");
+            }
+            for vis in [
+                "dso_local ",
+                "weak ",
+                "linkonce_odr ",
+                "hidden ",
+                "protected ",
+            ] {
+                *line = line.replace(&format!("= internal {vis}"), "= internal ");
+            }
+            wrappers.push(wrapper);
+            wrapped_count += 1;
+        }
+    }
+
+    if wrapped_count == 0 {
+        return (ir_text.to_owned(), 0);
+    }
+
+    let mut missing_decls = Vec::new();
+    for (sym, decl) in [
+        (
+            "__gxx_personality_v0",
+            "declare i32 @__gxx_personality_v0(...)",
+        ),
+        ("__cxa_begin_catch", "declare ptr @__cxa_begin_catch(ptr)"),
+        ("_ZSt9terminatev", "declare void @_ZSt9terminatev()"),
+    ] {
+        if !existing_syms.contains(sym) {
+            missing_decls.push(decl.to_owned());
+        }
+    }
+
+    let insert_at = out_lines
+        .iter()
+        .position(|l| l.starts_with("attributes #") || l.starts_with('!'))
+        .unwrap_or(out_lines.len());
+
+    let mut result = String::with_capacity(ir_text.len() + wrappers.len() * 480 + 160);
+    for line in &out_lines[..insert_at] {
+        result.push_str(line);
+        result.push('\n');
+    }
+    if !wrappers.is_empty() {
+        result.push('\n');
+        for w in &wrappers {
+            result.push_str(w);
+            result.push('\n');
+        }
+    }
+    if !missing_decls.is_empty() {
+        for d in &missing_decls {
+            result.push_str(d);
+            result.push('\n');
+        }
+        result.push('\n');
+    }
+    for line in &out_lines[insert_at..] {
+        result.push_str(line);
+        result.push('\n');
+    }
+    (result, wrapped_count)
+}
+
 /// Compiles a single C++ module via host `clang++` (`CompilationMode::NativeBridge`).
 pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput {
     let cpp_std = match normalize_cpp_standard(ctx.workspace.language_standard.as_deref()) {
@@ -551,6 +1207,12 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
     }
 
     let emit_ir = ctx.build_kind == BridgeBuildKind::LlvmIr || ctx.lto;
+    let has_public_exports = abi_surface
+        .exports
+        .iter()
+        .any(|e| e.is_exported && !e.is_hidden && e.symbol != "main");
+    let stage_via_ll =
+        emit_ir || (ctx.build_kind != BridgeBuildKind::CheckOnly && has_public_exports);
     let mut artifacts: Vec<BridgeArtifact> = Vec::new();
 
     for tu_rel in tu_paths {
@@ -622,7 +1284,7 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         let out_path = if ctx.build_kind == BridgeBuildKind::CheckOnly {
             cmd.arg("-fsyntax-only").arg(tu_path);
             None
-        } else if emit_ir {
+        } else if stage_via_ll {
             let p = stage.path().join(format!("{stem}.ll"));
             cmd.arg("-emit-llvm").arg("-S");
             if ctx.lto && ctx.opt_level == 0 {
@@ -630,6 +1292,13 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
                 // so downstream `opt -O2` Cross-LTO can inline across languages
                 // (while defining `__OPTIMIZE__=1` to match `-O1` frontend attrs).
                 cmd.args(["-O1", "-Xclang", "-disable-llvm-optzns"]);
+            } else if !emit_ir && ctx.opt_level > 0 {
+                // Avoid double-running LLVM optimizations; `-x ir -c -O{n}` optimizes once.
+                cmd.args([
+                    format!("-O{}", ctx.opt_level.min(3)),
+                    "-Xclang".to_owned(),
+                    "-disable-llvm-optzns".to_owned(),
+                ]);
             } else {
                 cmd.arg(format!("-O{}", ctx.opt_level.min(3)));
             }
@@ -682,22 +1351,89 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         }
 
         if let Some(p) = out_path {
-            if emit_ir {
-                match fs::read_to_string(&p) {
-                    Ok(ir_text) => {
-                        let unit_id = format!("{}::{tu_rel}", ctx.module.module_id);
-                        artifacts.push(make_ir_artifact(
-                            &unit_id,
-                            host.llvm_major,
-                            ir_text,
-                            ctx.lto,
+            if stage_via_ll {
+                let raw_ir = match fs::read_to_string(&p) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        bag.push_boxed(bridge_error(
+                            "E-CPP-TOOLCHAIN",
+                            format!("failed to read emitted LLVM IR `{}`: {e}", p.display()),
+                            "verify clang++ emitted the requested IR file",
                         ));
+                        continue;
                     }
-                    Err(e) => bag.push_boxed(bridge_error(
-                        "E-CPP-TOOLCHAIN",
-                        format!("failed to read emitted LLVM IR `{}`: {e}", p.display()),
-                        "verify clang++ emitted the requested IR file",
-                    )),
+                };
+                let (guarded_ir, wrapped) =
+                    inject_abi_cc10_unwind_guards(&raw_ir, &abi_surface.exports);
+                if emit_ir {
+                    let unit_id = format!("{}::{tu_rel}", ctx.module.module_id);
+                    artifacts.push(make_ir_artifact(
+                        &unit_id,
+                        host.llvm_major,
+                        guarded_ir,
+                        ctx.lto,
+                    ));
+                } else {
+                    if wrapped > 0 {
+                        if let Err(e) = fs::write(&p, guarded_ir.as_bytes()) {
+                            bag.push_boxed(bridge_error(
+                                "E-CPP-TOOLCHAIN",
+                                format!("failed to write guarded LLVM IR `{}`: {e}", p.display()),
+                                "verify TMPDIR is writable",
+                            ));
+                            continue;
+                        }
+                    }
+                    let obj_path = stage.path().join(format!("{stem}.o"));
+                    let mut ir_cmd = sanitized_command(&host.program);
+                    ir_cmd.args(["-x", "ir", "-c", "-Wno-override-module"]);
+                    if !ctx.target_triple.is_empty() {
+                        ir_cmd.args(["-target", ctx.target_triple]);
+                    }
+                    ir_cmd.arg(format!("-O{}", ctx.opt_level.min(3)));
+                    if let Some(sr) = ctx.sysroot {
+                        ir_cmd.arg(format!("--sysroot={sr}"));
+                    }
+                    if !ctx.sanitizers.is_empty() {
+                        ir_cmd.arg(format!("-fsanitize={}", ctx.sanitizers.join(",")));
+                    }
+                    if ctx.debug {
+                        ir_cmd.arg("-g");
+                    }
+                    if ctx.pic || ctx.build_kind == BridgeBuildKind::SharedLib {
+                        ir_cmd.arg("-fPIC");
+                    }
+                    ir_cmd.arg(&p).arg("-o").arg(&obj_path);
+                    match ir_cmd.output() {
+                        Ok(o) if o.status.success() => match fs::read(&obj_path) {
+                            Ok(bytes) => artifacts.push(BridgeArtifact::ObjectFile {
+                                name: format!("{stem}.o"),
+                                bytes,
+                            }),
+                            Err(e) => bag.push_boxed(bridge_error(
+                                "E-CPP-TOOLCHAIN",
+                                format!(
+                                    "failed to read emitted object `{}`: {e}",
+                                    obj_path.display()
+                                ),
+                                "verify clang++ emitted the requested object file",
+                            )),
+                        },
+                        Ok(o) => bag.push_boxed(bridge_error(
+                            "E-CPP-COMPILE",
+                            format!(
+                                "clang++ failed compiling guarded LLVM IR ({}): {}",
+                                o.status.code().unwrap_or(-1),
+                                String::from_utf8_lossy(&o.stderr).trim()
+                            ),
+                            "inspect ABI-CC-10 terminate-guard LLVM IR",
+                        )),
+                        Err(e) => bag.push_boxed(bridge_error(
+                            "E-CPP-TOOLCHAIN",
+                            format!("failed to invoke `{}` on IR: {e}", host.program.display()),
+                            "verify clang++ is installed and executable",
+                        )),
+                    }
                 }
             } else {
                 match fs::read(&p) {
@@ -1159,5 +1895,74 @@ mod tests {
             )
             .0
         );
+    }
+
+    #[test]
+    fn cc10_unwind_guard_handles_nounwind_dedup_collision_alias_and_attrs() {
+        use crate::compiler::inject_abi_cc10_unwind_guards;
+        use utiny_frontend_spi::spi::BridgeAbiFunc;
+
+        let exp = |sym: &str, is_hidden: bool| BridgeAbiFunc {
+            symbol: sym.to_owned(),
+            params: Vec::new(),
+            ret: None,
+            is_exported: true,
+            is_hidden,
+            is_weak: false,
+            source: None,
+        };
+        let ir = r#"
+define dso_local i32 @__utiny_cc10_impl_foo() #0 {
+  ret i32 0
+}
+define dso_local signext i8 @foo(ptr noundef byval(%struct.Big) align 8 %0, i16 noundef zeroext %1) #0 section ".text.foo" comdat {
+  ret i8 1
+}
+define dso_local void @bar(ptr dead_on_unwind noalias writable sret(%struct.Big) align 8 %0) #0 {
+  ret void
+}
+define dso_local i32 @ok_nounwind() #1 {
+  ret i32 7
+}
+define dso_local i32 @inline_nw() nounwind {
+  ret i32 8
+}
+define dso_local i32 @hidden_exp() #0 {
+  ret i32 9
+}
+@aliased_foo = dso_local alias i8 (ptr, i16), ptr @foo
+attributes #0 = { mustprogress uwtable }
+attributes #1 = { mustprogress nounwind uwtable }
+"#;
+        let exports = vec![
+            exp("foo", false),
+            exp("bar", false),
+            exp("ok_nounwind", false),
+            exp("inline_nw", false),
+            exp("hidden_exp", true),
+            exp("aliased_foo", false),
+        ];
+        let (out, count) = inject_abi_cc10_unwind_guards(ir, &exports);
+        assert_eq!(count, 3, "expected foo + bar + aliased_foo wrapped:\n{out}");
+        assert!(out.contains("define internal signext i8 @__utiny_cc10_impl_foo_1("));
+        assert!(out.contains("define dso_local signext i8 @foo(ptr noundef byval(%struct.Big) align 8 %__utiny_p0, i16 noundef zeroext %__utiny_p1) personality ptr @__gxx_personality_v0"));
+        assert!(out.contains("ret i8 %__utiny_ret"));
+        assert!(out.contains("define internal void @__utiny_cc10_impl_bar("));
+        assert!(out.contains("@__utiny_cc10_impl_aliased_foo = internal alias"));
+        assert!(out.contains("define dso_local signext i8 @aliased_foo("));
+        assert!(out.contains("define dso_local i32 @ok_nounwind() #1"));
+        assert!(out.contains("define dso_local i32 @inline_nw() nounwind"));
+        assert!(out.contains("define dso_local i32 @hidden_exp() #0"));
+        assert!(!out.contains("comdat"));
+        assert_eq!(
+            out.matches("declare i32 @__gxx_personality_v0(...)")
+                .count(),
+            1
+        );
+        assert_eq!(
+            out.matches("declare ptr @__cxa_begin_catch(ptr)").count(),
+            1
+        );
+        assert_eq!(out.matches("declare void @_ZSt9terminatev()").count(), 1);
     }
 }

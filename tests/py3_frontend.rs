@@ -1467,3 +1467,169 @@ fn test_v2_bridge_py_12_argv_discovery_and_bigint() {
         chk_big.diagnostics
     );
 }
+
+#[test]
+fn test_v2_w4_py_ssa_01_math_pow_and_nested_hotpath_parity() {
+    let sess = Session::new();
+    let ext = py_ext_suffix();
+
+    let p = TempProject::new("w4-py-ssa-math");
+    let src = r#"import math
+
+def hyp_helper(a: float, b: float) -> float:
+    return math.sqrt(pow(a, 2.0) + pow(b, 2.0))
+
+def math_bundle(x: float, y: float) -> float:
+    return math.fabs(math.sin(x)) + math.cos(y) + hyp_helper(x, y)
+
+def math_floor_ceil(x: float) -> int:
+    return math.floor(x) + math.ceil(x)
+
+def math_floor_int(n: int) -> int:
+    return math.floor(n) + math.ceil(n)
+
+def math_sqrt_checked(x: float) -> float:
+    return math.sqrt(x)
+
+def pow_int_fn(a: int, b: int) -> int:
+    return pow(a, b)
+
+def pow_flt_fn(a: float, b: float) -> float:
+    return pow(a, b)
+"#;
+    p.write("math_hot.py", src);
+    let input = load_input(&p, &py_manifest(&["math_hot.py"]));
+
+    // 1. Verify Tier-1 SSA IR v3 emits exported functions calling libm directly (not CPython fallback).
+    let ll_path = p.path("math_hot.ll");
+    sess.build_native_artifact(
+        &input,
+        &ll_path,
+        &build_req(EmitKind::LlvmIr, false, 0, &p.path("c-ll")),
+    )
+    .expect("emit LLVM IR for Python math hot path");
+    let ir = fs::read_to_string(&ll_path).expect("read emitted .ll");
+    for sym in [
+        "define ",
+        "@math_bundle",
+        "@math_floor_ceil",
+        "@math_sqrt_checked",
+        "@pow_int_fn",
+        "@pow_flt_fn",
+        "@sqrt",
+        "@floor",
+        "@ceil",
+        "@fabs",
+        "@sin",
+        "@cos",
+        "@pow",
+    ] {
+        assert!(
+            ir.contains(sym),
+            "expected `{sym}` in emitted SSA LLVM IR:\n{ir}"
+        );
+    }
+
+    // 2. Build CPython extension cdylib and verify exact parity vs host python3.
+    let so_path = p.path(&format!("math_hot{ext}"));
+    sess.build_native_artifact(
+        &input,
+        &so_path,
+        &build_req(EmitKind::SharedLib, false, 2, &p.path("c-so")),
+    )
+    .expect("build math_hot cdylib");
+
+    let script = r#"
+import importlib.util, math, sys
+so_path, py_path = sys.argv[1], sys.argv[2]
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+nat = load("math_hot", so_path)
+ref = load("math_hot_ref", py_path)
+
+for x, y in [(0.0, 0.0), (3.0, 4.0), (-3.0, 4.0), (1.25, -2.75), (-0.5, -1.5)]:
+    got = nat.math_bundle(x, y)
+    exp = ref.math_bundle(x, y)
+    assert math.isclose(got, exp, rel_tol=1e-12, abs_tol=1e-12), (x, y, got, exp)
+
+for x in [-3.7, -3.0, -0.0, 0.0, 0.1, 2.3, 4.0]:
+    g = nat.math_floor_ceil(x)
+    e = ref.math_floor_ceil(x)
+    assert type(g) is int and g == e, (x, type(g), g, e)
+
+assert nat.math_floor_int(-7) == ref.math_floor_int(-7) == -14
+assert math.isclose(nat.math_sqrt_checked(0.0), 0.0)
+assert math.isnan(nat.math_sqrt_checked(float("nan")))
+assert math.isclose(nat.math_sqrt_checked(9.0), 3.0)
+
+try:
+    nat.math_sqrt_checked(-1.0)
+    raise AssertionError("math.sqrt(-1.0) must raise ValueError")
+except ValueError:
+    pass
+
+for a, b in [(2, 0), (2, 10), (-3, 3), (0, 0)]:
+    g = nat.pow_int_fn(a, b)
+    e = ref.pow_int_fn(a, b)
+    assert type(g) is int and g == e, (a, b, g, e)
+
+for a, b in [(2.0, 3.0), (2.0, -1.0), (9.0, 0.5)]:
+    g = nat.pow_flt_fn(a, b)
+    e = ref.pow_flt_fn(a, b)
+    assert math.isclose(g, e, rel_tol=1e-12, abs_tol=1e-12), (a, b, g, e)
+
+try:
+    nat.pow_flt_fn(0.0, -1.0)
+    raise AssertionError("pow(0.0, -1.0) must raise ZeroDivisionError")
+except ZeroDivisionError:
+    pass
+
+print("W4_PY_SSA_OK")
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&so_path)
+        .arg(p.path("math_hot.py"))
+        .output()
+        .expect("run python3 parity");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("W4_PY_SSA_OK"),
+        "parity failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 3. Shadowing and missing `import math` must NOT miscompile as stdlib math.*.
+    for (tag, bad_src) in [
+        (
+            "shadow-param",
+            "import math\ndef f(x: float, math: float) -> float:\n    return math.sqrt(x)\n",
+        ),
+        (
+            "shadow-local",
+            "import math\ndef f(x: float) -> float:\n    y: float = math.sqrt(x)\n    math: float = 1.0\n    return y + math\n",
+        ),
+        (
+            "no-import",
+            "def f(x: float) -> float:\n    return math.sqrt(x)\n",
+        ),
+    ] {
+        let pb = TempProject::new(&format!("w4-py-{tag}"));
+        pb.write("bad.py", bad_src);
+        let bi = load_input(&pb, &py_manifest(&["bad.py"]));
+        let out_so = pb.path(&format!("bad{ext}"));
+        let res = sess.build_native_artifact(
+            &bi,
+            &out_so,
+            &build_req(EmitKind::SharedLib, false, 0, &pb.path("c")),
+        );
+        assert!(
+            res.is_err() && !out_so.exists(),
+            "{tag} must fail closed instead of miscompiling as stdlib math.*"
+        );
+    }
+}

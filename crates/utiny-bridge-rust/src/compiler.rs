@@ -18,7 +18,7 @@ use utiny_frontend_spi::spi::{
     BridgeAbiSurface, BridgeArtifact, BridgeBuildKind, BridgeCompileContext, BridgeCompileOutput,
 };
 
-use crate::abi::extract_abi_surface;
+use crate::abi::extract_abi_surface_and_checks;
 use crate::diagnostics::{
     CargoArtifactRecord, parse_cargo_ndjson, parse_rustc_ndjson, split_native_static_libs,
 };
@@ -364,7 +364,7 @@ fn select_crate_root(files: &[String], prefer_lib: bool) -> Option<&str> {
 /// Compiles a single Rust module via `cargo` (Cargo.toml roots) or `rustc` (standalone staging).
 pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput {
     let edition = resolve_edition(ctx.workspace.language_standard.as_deref());
-    let abi_surface = extract_abi_surface(
+    let (abi_surface, abi_diags) = extract_abi_surface_and_checks(
         &ctx.module.module_id,
         &ctx.module.language_profile,
         &ctx.workspace.snapshot,
@@ -376,6 +376,16 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
         .as_ref()
         .map(|(ws_root, manifest_path)| (ws_root.as_path(), manifest_path.as_path()));
     let (source_digest, interface_digest) = compute_digests(ctx, edition, &abi_surface, cargo_refs);
+
+    if !abi_diags.is_empty() {
+        let mut bag = DiagnosticBag::new(ctx.limits);
+        for d in abi_diags {
+            bag.push(d);
+        }
+        if bag.has_errors() {
+            return empty_output(ctx, source_digest, interface_digest, abi_surface, bag);
+        }
+    }
 
     let host_info = host_rustc_info();
     let llvm_major = host_info.map_or(0, |i| i.llvm_major);

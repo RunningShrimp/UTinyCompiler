@@ -131,6 +131,7 @@ pub(super) struct FnDef<'a> {
     pub(super) params: Vec<(String, ScalarTy)>,
     pub(super) ret: ScalarTy,
     pub(super) is_extern_stub: bool,
+    pub(super) math_imported: bool,
     pub(super) body: &'a [Value],
     pub(super) span: SourceSpan,
 }
@@ -217,6 +218,7 @@ pub fn lower_python_module(
         let Some(body) = tree.get("body").and_then(Value::as_array) else {
             continue;
         };
+        let file_has_math = body.iter().any(is_plain_math_import);
         for (idx, stmt) in body.iter().enumerate() {
             if is_skippable_top_stmt(stmt, idx == 0, &known_mod_files, path) {
                 continue;
@@ -231,7 +233,7 @@ pub fn lower_python_module(
                             node_tag(stmt)
                         ),
                         ast_node_span(path, src, stmt),
-                        "keep only typed scalar `def` declarations (and typing imports/docstrings) in AOT modules",
+                        "keep only typed scalar `def` declarations (and typing/math imports/docstrings) in AOT modules",
                     ));
                 }
                 continue;
@@ -254,7 +256,7 @@ pub fn lower_python_module(
                 ));
                 continue;
             }
-            match parse_aot_func_def(stmt, span.clone(), ctx.is_mixed) {
+            match parse_aot_func_def(stmt, span.clone(), ctx.is_mixed, file_has_math) {
                 Ok(fd) => {
                     if !fn_names.insert(fd.name.clone()) {
                         bag.push_boxed(Diagnostic::user_source_with_span(
@@ -280,6 +282,11 @@ pub fn lower_python_module(
                     }
                 }
             }
+        }
+    }
+    if fn_names.contains("math") {
+        for f in &mut fns {
+            f.math_imported = false;
         }
     }
 
@@ -330,8 +337,14 @@ pub fn lower_python_module(
         if f.is_extern_stub {
             continue;
         }
+        let math_ok = f.math_imported
+            && !f.params.iter().any(|(p, _)| p == "math")
+            && !body_binds_name(f.body, "math");
+        let pow_builtin_ok = !fn_sigs.contains_key("pow")
+            && !f.params.iter().any(|(p, _)| p == "pow")
+            && !body_binds_name(f.body, "pow");
         let mut info = BodyScan::default();
-        scan_stmts_fallible(f.body, &fn_sigs, &mut info);
+        scan_stmts_fallible(f.body, &fn_sigs, math_ok, pow_builtin_ok, &mut info);
         if info.direct_fallible {
             fallible.insert(f.name.clone());
         }
@@ -365,6 +378,7 @@ pub fn lower_python_module(
         extern_spans: BTreeMap::new(),
         fn_spans: BTreeMap::new(),
         pow_id: None,
+        libm_unary_ids: BTreeMap::new(),
         used_libm: false,
         str_counter: 0,
         str_globals: BTreeMap::new(),
@@ -627,14 +641,17 @@ fn is_skippable_top_stmt(
             .is_some_and(|ns| {
                 ns.iter().all(|a| {
                     let nm = a.get("name").and_then(Value::as_str).unwrap_or("");
-                    nm == "typing" || {
-                        let imp = crate::ScannedImport {
-                            level: 0,
-                            module: Some(nm.to_owned()),
-                            names: Vec::new(),
-                        };
-                        crate::resolve_workspace_import(cur_file, &imp, known_mod_files).is_some()
-                    }
+                    nm == "typing"
+                        || (nm == "math" && a.get("asname").is_none_or(Value::is_null))
+                        || {
+                            let imp = crate::ScannedImport {
+                                level: 0,
+                                module: Some(nm.to_owned()),
+                                names: Vec::new(),
+                            };
+                            crate::resolve_workspace_import(cur_file, &imp, known_mod_files)
+                                .is_some()
+                        }
                 })
             }),
         "ImportFrom" => {
@@ -677,10 +694,60 @@ fn is_skippable_top_stmt(
     }
 }
 
+fn is_plain_math_import(stmt: &Value) -> bool {
+    node_tag(stmt) == "Import"
+        && stmt
+            .get("names")
+            .and_then(Value::as_array)
+            .is_some_and(|ns| {
+                ns.iter().any(|a| {
+                    a.get("name").and_then(Value::as_str) == Some("math")
+                        && a.get("asname").is_none_or(Value::is_null)
+                })
+            })
+}
+
+fn body_binds_name(stmts: &[Value], target: &str) -> bool {
+    for stmt in stmts {
+        match node_tag(stmt) {
+            "Assign"
+                if stmt
+                    .get("targets")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ts| {
+                        ts.iter().any(|t| {
+                            node_tag(t) == "Name"
+                                && t.get("id").and_then(Value::as_str) == Some(target)
+                        })
+                    }) =>
+            {
+                return true;
+            }
+            "AnnAssign" | "AugAssign" | "For"
+                if stmt.get("target").is_some_and(|t| {
+                    node_tag(t) == "Name" && t.get("id").and_then(Value::as_str) == Some(target)
+                }) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        for key in ["body", "orelse"] {
+            if let Some(sub) = stmt.get(key).and_then(Value::as_array) {
+                if body_binds_name(sub, target) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn parse_aot_func_def<'a>(
     stmt: &'a Value,
     span: SourceSpan,
     is_mixed: bool,
+    math_imported: bool,
 ) -> Result<FnDef<'a>, String> {
     let name = stmt
         .get("name")
@@ -750,6 +817,7 @@ fn parse_aot_func_def<'a>(
         params,
         ret,
         is_extern_stub,
+        math_imported,
         body,
         span,
     })
@@ -785,16 +853,20 @@ struct BodyScan {
 fn scan_stmts_fallible(
     stmts: &[Value],
     sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    math_ok: bool,
+    pow_builtin_ok: bool,
     out: &mut BodyScan,
 ) {
     for s in stmts {
-        scan_value_fallible(s, sigs, out);
+        scan_value_fallible(s, sigs, math_ok, pow_builtin_ok, out);
     }
 }
 
 fn scan_value_fallible(
     v: &Value,
     sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    math_ok: bool,
+    pow_builtin_ok: bool,
     out: &mut BodyScan,
 ) {
     match node_tag(v) {
@@ -834,20 +906,40 @@ fn scan_value_fallible(
             }
         }
         "Call" => {
-            if let Some(nm) = v
-                .get("func")
-                .filter(|f| node_tag(f) == "Name")
-                .and_then(|f| f.get("id"))
-                .and_then(Value::as_str)
-            {
-                if nm == "range" {
-                    if let Some(args) = v.get("args").and_then(Value::as_array) {
-                        if args.len() == 3 && !is_nonzero_numeric_lit(&args[2]) {
-                            out.direct_fallible = true;
+            if let Some(func) = v.get("func") {
+                if node_tag(func) == "Name" {
+                    if let Some(nm) = func.get("id").and_then(Value::as_str) {
+                        if nm == "range" {
+                            if let Some(args) = v.get("args").and_then(Value::as_array) {
+                                if args.len() == 3 && !is_nonzero_numeric_lit(&args[2]) {
+                                    out.direct_fallible = true;
+                                }
+                            }
+                        } else if nm == "pow" && pow_builtin_ok {
+                            if let Some(args) = v.get("args").and_then(Value::as_array) {
+                                if args.len() == 2 && !const_i64(&args[1]).is_some_and(|n| n >= 0) {
+                                    out.direct_fallible = true;
+                                }
+                            }
+                        } else if sigs.contains_key(nm) {
+                            out.callees.insert(nm.to_owned());
                         }
                     }
-                } else if sigs.contains_key(nm) {
-                    out.callees.insert(nm.to_owned());
+                } else if math_ok
+                    && node_tag(func) == "Attribute"
+                    && func.get("value").is_some_and(|base| {
+                        node_tag(base) == "Name"
+                            && base.get("id").and_then(Value::as_str) == Some("math")
+                    })
+                    && func.get("attr").and_then(Value::as_str) == Some("sqrt")
+                {
+                    let nonneg = v
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .is_some_and(|args| args.len() == 1 && is_nonneg_numeric_lit(&args[0]));
+                    if !nonneg {
+                        out.direct_fallible = true;
+                    }
                 }
             }
         }
@@ -859,10 +951,10 @@ fn scan_value_fallible(
                 continue;
             }
             if val.is_object() {
-                scan_value_fallible(val, sigs, out);
+                scan_value_fallible(val, sigs, math_ok, pow_builtin_ok, out);
             } else if let Some(arr) = val.as_array() {
                 for item in arr {
-                    scan_value_fallible(item, sigs, out);
+                    scan_value_fallible(item, sigs, math_ok, pow_builtin_ok, out);
                 }
             }
         }
@@ -901,6 +993,10 @@ pub(super) fn const_f64(v: &Value) -> Option<f64> {
 
 pub(super) fn is_nonzero_numeric_lit(v: &Value) -> bool {
     const_i64(v).is_some_and(|n| n != 0) || const_f64(v).is_some_and(|f| f != 0.0)
+}
+
+pub(super) fn is_nonneg_numeric_lit(v: &Value) -> bool {
+    const_i64(v).is_some_and(|n| n >= 0) || const_f64(v).is_some_and(|f| f >= 0.0)
 }
 
 pub(super) fn is_safe_int_divisor_lit(v: &Value) -> bool {
@@ -950,6 +1046,7 @@ pub(super) struct AotLowerer {
     extern_spans: BTreeMap<FuncId, SourceSpan>,
     fn_spans: BTreeMap<FuncId, SourceSpan>,
     pow_id: Option<FuncId>,
+    libm_unary_ids: BTreeMap<&'static str, FuncId>,
     used_libm: bool,
     str_counter: usize,
     str_globals: BTreeMap<Vec<u8>, GlobalId>,
@@ -1004,6 +1101,20 @@ impl AotLowerer {
             false,
         );
         self.pow_id = Some(id);
+        id
+    }
+
+    pub(super) fn ensure_libm_unary(
+        &mut self,
+        data: &mut utiny_ir::ssa::SsaModuleData,
+        name: &'static str,
+    ) -> FuncId {
+        self.used_libm = true;
+        if let Some(&id) = self.libm_unary_ids.get(name) {
+            return id;
+        }
+        let id = declare_ext_fn(data, name, &[SsaTypeTable::F64], SsaTypeTable::F64, false);
+        self.libm_unary_ids.insert(name, id);
         id
     }
 

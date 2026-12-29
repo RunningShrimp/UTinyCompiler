@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use utiny_base::diagnostic::Diagnostic;
 use utiny_base::source::{Snapshot, SourceSpan};
 use utiny_frontend_spi::spi::{BridgeAbiFunc, BridgeAbiSurface, BridgeAbiType};
 
@@ -405,9 +406,22 @@ pub fn extract_abi_surface(
     files: &[String],
     target_triple: &str,
 ) -> BridgeAbiSurface {
+    extract_abi_surface_and_checks(module_id, language_profile, snapshot, files, target_triple).0
+}
+
+/// Extracts the public `utiny.abi.v1` surface together with ABI-CC-10 checks
+/// rejecting `extern "C-unwind"` / `extern "system-unwind"` public exports.
+pub fn extract_abi_surface_and_checks(
+    module_id: &str,
+    language_profile: &str,
+    snapshot: &Snapshot,
+    files: &[String],
+    target_triple: &str,
+) -> (BridgeAbiSurface, Vec<Diagnostic>) {
     let file_set: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let mut exports = Vec::new();
     let mut imports = Vec::new();
+    let mut diags = Vec::new();
     let mut has_entry_main = false;
 
     for captured in &snapshot.files {
@@ -424,19 +438,23 @@ pub fn extract_abi_surface(
             &mut exports,
             &mut imports,
             &mut has_entry_main,
+            &mut diags,
         );
     }
 
     exports.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     imports.sort_by(|a, b| a.symbol.cmp(&b.symbol));
 
-    BridgeAbiSurface {
-        module_id: module_id.to_owned(),
-        language_profile: language_profile.to_owned(),
-        exports,
-        imports,
-        has_entry_main,
-    }
+    (
+        BridgeAbiSurface {
+            module_id: module_id.to_owned(),
+            language_profile: language_profile.to_owned(),
+            exports,
+            imports,
+            has_entry_main,
+        },
+        diags,
+    )
 }
 
 fn scan_file_abi(
@@ -446,6 +464,7 @@ fn scan_file_abi(
     exports: &mut Vec<BridgeAbiFunc>,
     imports: &mut Vec<BridgeAbiFunc>,
     has_entry_main: &mut bool,
+    diags: &mut Vec<Diagnostic>,
 ) {
     let toks = lex_rust(src);
     let mut i = 0;
@@ -494,10 +513,10 @@ fn scan_file_abi(
             cursor += 1;
         }
         if is_ident(toks.get(cursor), "extern") {
-            let (abi_ok, after_abi) = match toks.get(cursor + 1).map(|t| &t.kind) {
-                Some(TokKind::Str(abi)) => (is_c_abi(abi), cursor + 2),
+            let (abi_name, abi_ok, after_abi) = match toks.get(cursor + 1).map(|t| &t.kind) {
+                Some(TokKind::Str(abi)) => (Some(abi.as_str()), is_c_abi(abi), cursor + 2),
                 // Bare `extern { ... }` / `extern fn ...` defaults to C ABI in Rust.
-                _ => (true, cursor + 1),
+                _ => (None, true, cursor + 1),
             };
             if abi_ok && is_punct(toks.get(after_abi), '{') {
                 let block_end = skip_balanced(&toks, after_abi, '{', '}');
@@ -513,7 +532,7 @@ fn scan_file_abi(
                 i = block_end;
                 continue;
             }
-            // Otherwise `[pub] [const] [unsafe] extern ["C"|"system"] fn ...`.
+            // Otherwise `[pub] [const] [unsafe] extern ["C"|"system"|...] fn ...`.
             if abi_ok && is_ident(toks.get(after_abi), "fn") {
                 let fn_start = toks[after_abi].start;
                 if let Some((func, next_idx)) =
@@ -526,15 +545,32 @@ fn scan_file_abi(
                     let wants_export = attrs.no_mangle || attrs.export_name.is_some();
                     if wants_export && !attrs.is_cfg_test {
                         let symbol = attrs.export_name.clone().unwrap_or(func.symbol);
-                        exports.push(BridgeAbiFunc {
-                            symbol,
-                            params: func.params,
-                            ret: func.ret,
-                            is_exported: true,
-                            is_hidden: false,
-                            is_weak: attrs.is_weak,
-                            source: func.source,
-                        });
+                        if let Some(unwind_abi @ ("C-unwind" | "system-unwind")) = abi_name {
+                            let span = func.source.unwrap_or(SourceSpan {
+                                file: file.to_owned(),
+                                start: fn_start,
+                                end: fn_start,
+                            });
+                            diags.push(*Diagnostic::user_source_with_span(
+                                "E-ABI-UNWIND-UNSUPPORTED",
+                                "link",
+                                format!(
+                                    "ABI-CC-10: Rust export `{symbol}` uses unwinding ABI `extern \"{unwind_abi}\"` which cannot cross a utiny.abi.v1 boundary"
+                                ),
+                                span,
+                                "use `extern \"C\"` (or `extern \"system\"`) and catch panics before crossing the ABI boundary",
+                            ));
+                        } else {
+                            exports.push(BridgeAbiFunc {
+                                symbol,
+                                params: func.params,
+                                ret: func.ret,
+                                is_exported: true,
+                                is_hidden: false,
+                                is_weak: attrs.is_weak,
+                                source: func.source,
+                            });
+                        }
                     }
                     attrs = ItemAttrs::default();
                     i = next_idx;

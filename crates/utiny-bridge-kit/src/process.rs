@@ -35,14 +35,14 @@ pub fn sanitized_command_with_env(
 ) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear()
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .env("SOURCE_DATE_EPOCH", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     pass_through_env(&mut cmd, &BASE_PASSTHROUGH_ENV);
     pass_through_env(&mut cmd, extra_passthrough);
+    cmd.env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .env("SOURCE_DATE_EPOCH", "0");
     if env::var_os("PATH").filter(|v| !v.is_empty()).is_none() {
         cmd.env("PATH", fallback_path);
     }

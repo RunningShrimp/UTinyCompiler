@@ -27,7 +27,7 @@ pub fn ceil_char_boundary(src: &str, idx: usize) -> usize {
 
 /// Advances from `start` to the next UTF-8 char boundary in `src`.
 pub fn next_char_boundary(src: &str, start: usize) -> usize {
-    let mut end = (start + 1).min(src.len());
+    let mut end = start.saturating_add(1).min(src.len());
     while end < src.len() && !src.is_char_boundary(end) {
         end += 1;
     }
@@ -68,8 +68,8 @@ pub fn line_col_to_byte_1based(src: &str, line: usize, col: usize) -> usize {
 /// Converts a 1-based line number and 0-based UTF-8 byte column offset (as
 /// emitted by CPython's `ast` module) into a valid UTF-8 byte offset in `src`.
 pub fn line_col_to_byte_0based(src: &str, line: Option<u64>, col: Option<u64>) -> usize {
-    let target_line = line.unwrap_or(1).max(1) as usize;
-    let col_off = col.unwrap_or(0) as usize;
+    let target_line = usize::try_from(line.unwrap_or(1).max(1)).unwrap_or(usize::MAX);
+    let col_off = usize::try_from(col.unwrap_or(0)).unwrap_or(usize::MAX);
     let mut line_start = 0usize;
     let mut cur_line = 1usize;
     let bytes = src.as_bytes();

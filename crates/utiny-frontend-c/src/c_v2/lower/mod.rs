@@ -1,0 +1,1771 @@
+//! C11/C23/GNU11 to orthogonal SSA IR v3 (`SsaModule<Verified>`) lowering.
+//!
+//! Purely `TargetSpec`-driven, deterministic (`BTreeMap`/`BTreeSet` only),
+//! safe Rust only, explicit imports, and zero host-target conditional code.
+//! Every emitted module is verified through [`verify_ssa`] before returning
+//! `Some(SsaModule<Verified>)`.
+
+mod const_eval;
+mod expr;
+mod global_init;
+mod stmt;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use utiny_base::diagnostic::{DiagnosticLimits, SourceSpan};
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_frontend_kit::TargetSpec;
+use utiny_ir::ssa::{
+    CallingConv, DebugLoc, DebugSubprogram, FuncBuilder, FuncId, GlobalData, GlobalId, GlobalInit,
+    Inst, Linkage, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable, SymbolRef, SymbolVisibility,
+    Term, TypeId as SsaTypeId, ValueId, Verified, verify_ssa,
+};
+
+use crate::c_v2::sema::{CheckedUnit, SymbolId, SymbolKind, SymbolStorage, Visibility};
+use crate::c_v2::types::{CTypeArena, CTypeKind, RecordId, TypeId as CTypeId};
+use crate::c_v2::{
+    Expr, ExprKind, ExternalDecl, FuncDef, Initializer, RecordKind, StorageClass, StringLit,
+    StringPrefix, TranslationUnit,
+};
+use crate::preproc::CStandard;
+
+/// Configuration for [`lower_checked_unit`].
+#[derive(Debug, Clone)]
+pub struct CLowerConfig {
+    pub module_id: String,
+    pub source_file: Option<String>,
+    pub target: TargetSpec,
+    pub standard: CStandard,
+    pub freestanding: bool,
+}
+
+/// Lowers a semantically checked C translation unit into a verified SSA IR v3 module.
+///
+/// Any SSA verifier diagnostics are merged into `diagnostics`, and `None` is
+/// returned if verification fails.
+pub fn lower_checked_unit(
+    unit: &TranslationUnit,
+    checked: &CheckedUnit,
+    config: &CLowerConfig,
+    diagnostics: &mut DiagnosticBag,
+) -> Option<SsaModule<Verified>> {
+    let lowerer = ModuleLowerer::new(unit, checked, config);
+    let (unverified, lower_diags) = lowerer.finish_module();
+    let had_errors = lower_diags.has_errors();
+    diagnostics.merge(lower_diags);
+    if had_errors {
+        return None;
+    }
+    match verify_ssa(unverified) {
+        Ok(verified) => Some(verified),
+        Err(bag) => {
+            diagnostics.merge(bag);
+            None
+        }
+    }
+}
+
+/// Internal representation of an addressable C location.
+#[derive(Debug, Clone)]
+struct LValue {
+    ptr: ValueId,
+    c_ty: CTypeId,
+    align: u32,
+    is_volatile: bool,
+    is_atomic: bool,
+    bitfield: Option<BitfieldAccess>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BitfieldAccess {
+    bit_offset: u32,
+    bit_width: u32,
+    storage_unit_bytes: u64,
+    signed: bool,
+}
+
+/// Typed expression value paired with its C type.
+#[derive(Debug, Clone, Copy)]
+struct RValue {
+    val: ValueId,
+    c_ty: CTypeId,
+    ssa_ty: SsaTypeId,
+}
+
+#[derive(Debug, Clone)]
+struct LocalVar {
+    ptr: ValueId,
+    c_ty: CTypeId,
+    align: u32,
+    is_volatile: bool,
+    is_atomic: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CleanupScope {
+    is_loop: bool,
+    is_switch: bool,
+    /// `(ptr_to_var, cleanup_fn_name)` executed in LIFO order.
+    items: Vec<(ValueId, String)>,
+}
+
+#[derive(Debug, Clone)]
+struct LoopTargets {
+    continue_bb: BlockIdAlias,
+    break_bb: BlockIdAlias,
+}
+
+type BlockIdAlias = utiny_ir::ssa::BlockId;
+
+#[derive(Debug, Clone)]
+struct SwitchCtx {
+    break_bb: BlockIdAlias,
+    default_bb: Option<BlockIdAlias>,
+    cases: Vec<(u128, BlockIdAlias)>,
+    seen_values: BTreeSet<u128>,
+    scrutinee_bits: u16,
+    scrutinee_signed: bool,
+}
+
+fn lower_visibility(v: Visibility) -> SymbolVisibility {
+    match v {
+        Visibility::Default => SymbolVisibility::Default,
+        Visibility::Hidden => SymbolVisibility::Hidden,
+        Visibility::Protected => SymbolVisibility::Protected,
+    }
+}
+
+struct PendingGlobal<'a> {
+    name: String,
+    sym_id: Option<SymbolId>,
+    c_ty: CTypeId,
+    linkage: Linkage,
+    visibility: SymbolVisibility,
+    is_const: bool,
+    is_used: bool,
+    align: u32,
+    section: Option<String>,
+    init: Option<&'a Initializer>,
+    span: SourceSpan,
+}
+
+#[derive(Clone)]
+struct PendingFunc<'a> {
+    name: String,
+    sym_id: Option<SymbolId>,
+    orig_name: String,
+    func_ty: CTypeId,
+    linkage: Linkage,
+    visibility: SymbolVisibility,
+    section: Option<String>,
+    is_used: bool,
+    is_noreturn: bool,
+    is_constructor: bool,
+    is_destructor: bool,
+    is_elidable_inline: bool,
+    def: Option<&'a FuncDef>,
+    span: SourceSpan,
+}
+
+struct ModuleLowerer<'a> {
+    unit: &'a TranslationUnit,
+    checked: &'a CheckedUnit,
+    config: &'a CLowerConfig,
+    mb: SsaModuleBuilder,
+    /// Interned mirror of `mb`'s type table for queries during lowering.
+    type_cache: SsaTypeTable,
+    ptr_int_ty: SsaTypeId,
+    /// File-scope functions by C linkage name.
+    file_funcs: BTreeMap<String, FuncId>,
+    /// Signature metadata for registered functions (`(param_ssa_tys, param_c_tys, ret_ssa_ty, variadic)`).
+    func_sigs: BTreeMap<FuncId, (Vec<SsaTypeId>, Vec<CTypeId>, SsaTypeId, bool)>,
+    /// File-scope globals by C linkage name.
+    file_globals: BTreeMap<String, GlobalId>,
+    /// File-scope global register variables (`SymbolId -> (reg_name, c_ty)`).
+    global_reg_vars: BTreeMap<SymbolId, (String, CTypeId)>,
+    /// File-scope global register variables by C variable name (`name -> (reg_name, c_ty)`).
+    file_global_regs: BTreeMap<String, (String, CTypeId)>,
+    /// Deferred `static inline` / `extern gnu_inline` function definitions lowered on demand.
+    deferred_inlines: BTreeMap<String, PendingFunc<'a>>,
+    /// File-scope `SymbolId` -> IR linkage name in `deferred_inlines`.
+    sym_to_deferred_inline: BTreeMap<SymbolId, String>,
+    /// Deferred inline functions already queued or lowered.
+    queued_inlines: BTreeSet<String>,
+    /// FIFO worklist of demand-driven inline function names to lower.
+    inline_worklist: VecDeque<String>,
+    /// Global SSA types keyed by `GlobalId`.
+    global_types: BTreeMap<GlobalId, SsaTypeId>,
+    /// SymbolId -> FuncId (file-scope).
+    sym_funcs: BTreeMap<SymbolId, FuncId>,
+    /// SymbolId -> GlobalId (file-scope and static locals).
+    sym_globals: BTreeMap<SymbolId, GlobalId>,
+    /// String literal dedup table `(bytes, prefix_tag) -> GlobalId`.
+    str_literals: BTreeMap<(Vec<u8>, u8), GlobalId>,
+    /// Deferred global initializers written after all file-scope symbols exist.
+    deferred_globals: Vec<(GlobalId, CTypeId, Option<&'a Initializer>, SourceSpan)>,
+    next_str_id: u32,
+    next_static_id: u32,
+    record_ssa_types: BTreeMap<RecordId, SsaTypeId>,
+    /// Pending `GlobalData` updates collected before finishing module.
+    pending_global_inits: Vec<(GlobalId, SsaTypeId, GlobalInit)>,
+    /// Diagnostics emitted during lowering (e.g. non-static global initializer offsets).
+    diagnostics: DiagnosticBag,
+}
+
+impl<'a> ModuleLowerer<'a> {
+    fn new(unit: &'a TranslationUnit, checked: &'a CheckedUnit, config: &'a CLowerConfig) -> Self {
+        let mut mb = SsaModuleBuilder::new(&config.module_id, config.target.triple);
+        if let Some(src) = &config.source_file {
+            mb.set_source_file(src);
+        }
+        let ptr_bits = u16::from(config.target.pointer_width) * 8;
+        let ptr_int_ty = if ptr_bits >= 64 {
+            SsaTypeTable::I64
+        } else {
+            SsaTypeTable::I32
+        };
+        Self {
+            unit,
+            checked,
+            config,
+            mb,
+            type_cache: SsaTypeTable::new(),
+            ptr_int_ty,
+            file_funcs: BTreeMap::new(),
+            func_sigs: BTreeMap::new(),
+            file_globals: BTreeMap::new(),
+            global_reg_vars: BTreeMap::new(),
+            file_global_regs: BTreeMap::new(),
+            deferred_inlines: BTreeMap::new(),
+            sym_to_deferred_inline: BTreeMap::new(),
+            queued_inlines: BTreeSet::new(),
+            inline_worklist: VecDeque::new(),
+            global_types: BTreeMap::new(),
+            sym_funcs: BTreeMap::new(),
+            sym_globals: BTreeMap::new(),
+            str_literals: BTreeMap::new(),
+            deferred_globals: Vec::new(),
+            next_str_id: 0,
+            next_static_id: 0,
+            record_ssa_types: BTreeMap::new(),
+            pending_global_inits: Vec::new(),
+            diagnostics: DiagnosticBag::new(DiagnosticLimits::default()),
+        }
+    }
+
+    fn intern_type(&mut self, ty: SsaType) -> SsaTypeId {
+        let id = self.mb.intern_type(ty.clone());
+        let cached = self.type_cache.intern(ty);
+        debug_assert_eq!(id, cached);
+        id
+    }
+
+    fn c_is_signed(&self, c_ty: CTypeId) -> bool {
+        let t = &self.checked.types;
+        match &t.get(c_ty).kind {
+            CTypeKind::Bool => false,
+            _ => t.is_signed_int(c_ty),
+        }
+    }
+
+    fn c_is_complex(&self, c_ty: CTypeId) -> bool {
+        matches!(
+            self.checked.types.get(c_ty).kind,
+            CTypeKind::ComplexFloat | CTypeKind::ComplexDouble | CTypeKind::ComplexLongDouble
+        )
+    }
+
+    fn complex_elem_c_ty(&self, c_ty: CTypeId) -> CTypeId {
+        match self.checked.types.get(c_ty).kind {
+            CTypeKind::ComplexFloat => CTypeArena::FLOAT,
+            CTypeKind::ComplexDouble => CTypeArena::DOUBLE,
+            CTypeKind::ComplexLongDouble => CTypeArena::LONG_DOUBLE,
+            _ => CTypeArena::DOUBLE,
+        }
+    }
+
+    fn c_is_record(&self, c_ty: CTypeId) -> Option<RecordId> {
+        match self.checked.types.get(c_ty).kind {
+            CTypeKind::Record(rid) => Some(rid),
+            _ => None,
+        }
+    }
+
+    fn c_sizeof(&self, c_ty: CTypeId) -> u64 {
+        if self.config.standard.is_gnu()
+            && matches!(
+                self.checked.types.get(c_ty).kind,
+                CTypeKind::Void | CTypeKind::Func { .. }
+            )
+        {
+            1
+        } else {
+            self.checked.types.sizeof(c_ty).unwrap_or(0)
+        }
+    }
+
+    fn c_alignof(&self, c_ty: CTypeId) -> u32 {
+        let a = self.checked.types.alignof(c_ty).unwrap_or(1);
+        let a_u32 = a.min(u32::MAX as u64) as u32;
+        if a_u32 == 0 {
+            1
+        } else if a_u32.is_power_of_two() {
+            a_u32
+        } else {
+            a_u32.next_power_of_two()
+        }
+    }
+
+    fn int_ssa_ty(&mut self, bits: u16) -> SsaTypeId {
+        match bits {
+            1 => SsaTypeTable::I1,
+            8 => SsaTypeTable::I8,
+            16 => SsaTypeTable::I16,
+            32 => SsaTypeTable::I32,
+            64 => SsaTypeTable::I64,
+            b => self.intern_type(SsaType::Int {
+                bits: b.clamp(1, 128),
+            }),
+        }
+    }
+
+    fn uses_f80(&self) -> bool {
+        self.config.target.arch == "x86_64" && !self.config.target.is_apple()
+    }
+
+    fn lower_type(&mut self, c_ty: CTypeId) -> SsaTypeId {
+        let kind = self.checked.types.get(c_ty).kind.clone();
+        match kind {
+            CTypeKind::Void => SsaTypeTable::VOID,
+            CTypeKind::Bool => SsaTypeTable::I8,
+            CTypeKind::Char | CTypeKind::SChar | CTypeKind::UChar => SsaTypeTable::I8,
+            CTypeKind::Short | CTypeKind::UShort => SsaTypeTable::I16,
+            CTypeKind::Int | CTypeKind::UInt => SsaTypeTable::I32,
+            CTypeKind::Long | CTypeKind::ULong => {
+                if self.config.target.pointer_width >= 8 {
+                    SsaTypeTable::I64
+                } else {
+                    SsaTypeTable::I32
+                }
+            }
+            CTypeKind::LLong | CTypeKind::ULLong => SsaTypeTable::I64,
+            CTypeKind::Int128 | CTypeKind::UInt128 => self.intern_type(SsaType::Int { bits: 128 }),
+            CTypeKind::BitInt { bits, .. } => self.int_ssa_ty(bits.clamp(1, 128) as u16),
+            CTypeKind::Float => SsaTypeTable::F32,
+            CTypeKind::Double | CTypeKind::Float128 => SsaTypeTable::F64,
+            CTypeKind::LongDouble => {
+                if self.uses_f80() {
+                    self.intern_type(SsaType::Float(utiny_ir::ssa::FloatKind::F80))
+                } else {
+                    SsaTypeTable::F64
+                }
+            }
+            CTypeKind::ComplexFloat => self.intern_type(SsaType::Struct {
+                name: Some("_Complex.f32".to_owned()),
+                fields: vec![SsaTypeTable::F32, SsaTypeTable::F32],
+                packed: false,
+            }),
+            CTypeKind::ComplexDouble => self.intern_type(SsaType::Struct {
+                name: Some("_Complex.f64".to_owned()),
+                fields: vec![SsaTypeTable::F64, SsaTypeTable::F64],
+                packed: false,
+            }),
+            CTypeKind::ComplexLongDouble => {
+                let elem = if self.uses_f80() {
+                    self.intern_type(SsaType::Float(utiny_ir::ssa::FloatKind::F80))
+                } else {
+                    SsaTypeTable::F64
+                };
+                self.intern_type(SsaType::Struct {
+                    name: Some("_Complex.ld".to_owned()),
+                    fields: vec![elem, elem],
+                    packed: false,
+                })
+            }
+            CTypeKind::VaList => {
+                let sz = self.c_sizeof(c_ty).max(1);
+                self.intern_type(SsaType::Array {
+                    elem: SsaTypeTable::I8,
+                    len: sz,
+                })
+            }
+            CTypeKind::Ptr(_) | CTypeKind::Func { .. } => SsaTypeTable::PTR,
+            CTypeKind::Array { elem, len } => {
+                let elem_ty = self.lower_value_type(elem);
+                let n = len.unwrap_or(0);
+                self.intern_type(SsaType::Array {
+                    elem: elem_ty,
+                    len: n,
+                })
+            }
+            CTypeKind::Record(rid) => self.lower_record_type(rid),
+            CTypeKind::Enum(eid) => {
+                let u = self.checked.types.enum_info(eid).underlying;
+                self.lower_type(u)
+            }
+            CTypeKind::Error => SsaTypeTable::I32,
+        }
+    }
+
+    /// Lowers a type for a value/storage position (never `Void` or `Func`).
+    fn lower_value_type(&mut self, c_ty: CTypeId) -> SsaTypeId {
+        let t = self.lower_type(c_ty);
+        if t == SsaTypeTable::VOID {
+            SsaTypeTable::I8
+        } else {
+            t
+        }
+    }
+
+    fn lower_record_type(&mut self, rid: RecordId) -> SsaTypeId {
+        if let Some(&cached) = self.record_ssa_types.get(&rid) {
+            return cached;
+        }
+        // Insert opaque placeholder first to break any unexpected recursion.
+        let placeholder = self.intern_type(SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 0,
+        });
+        self.record_ssa_types.insert(rid, placeholder);
+
+        let rec = self.checked.types.record(rid).clone();
+        let res = if !rec.complete || rec.size == 0 {
+            self.intern_type(SsaType::Array {
+                elem: SsaTypeTable::I8,
+                len: rec.size,
+            })
+        } else if rec.kind == RecordKind::Struct
+            && !rec.has_flexible_array
+            && rec.min_align == 0
+            && rec.fields.iter().all(|f| f.bit_width.is_none())
+            && self.can_lower_natural_struct(&rec.fields, rec.size, rec.packed)
+        {
+            let mut fields = Vec::with_capacity(rec.fields.len());
+            for f in &rec.fields {
+                fields.push(self.lower_value_type(f.ty));
+            }
+            let ty = SsaType::Struct {
+                name: rec.tag.clone(),
+                fields,
+                packed: rec.packed,
+            };
+            self.intern_type(ty)
+        } else {
+            self.intern_type(SsaType::Array {
+                elem: SsaTypeTable::I8,
+                len: rec.size,
+            })
+        };
+        self.record_ssa_types.insert(rid, res);
+        res
+    }
+
+    fn can_lower_natural_struct(
+        &mut self,
+        fields: &[crate::c_v2::types::FieldInfo],
+        c_size: u64,
+        packed: bool,
+    ) -> bool {
+        if fields.is_empty() {
+            return false;
+        }
+        let mut ssa_fields = Vec::with_capacity(fields.len());
+        for f in fields {
+            let fkind = &self.checked.types.get(f.ty).kind;
+            if matches!(fkind, CTypeKind::Float128)
+                || (!self.uses_f80()
+                    && matches!(fkind, CTypeKind::LongDouble | CTypeKind::ComplexLongDouble))
+            {
+                return false;
+            }
+            let ft = self.lower_value_type(f.ty);
+            if !self.type_cache.is_sized(ft) {
+                return false;
+            }
+            ssa_fields.push(ft);
+        }
+        let probe = SsaType::Struct {
+            name: None,
+            fields: ssa_fields,
+            packed,
+        };
+        let mut tmp = self.type_cache.clone();
+        let tid = tmp.intern(probe);
+        if tmp.size_of(&self.config.target, tid) != Some(c_size) {
+            return false;
+        }
+        for (idx, f) in fields.iter().enumerate() {
+            if tmp.field_offset(&self.config.target, tid, idx) != Some(f.byte_offset) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn lower_func_sig(&mut self, func_ty: CTypeId) -> (Vec<SsaTypeId>, SsaTypeId, bool) {
+        let (ssa, _, ret, var) = self.lower_func_sig_with_c(func_ty);
+        (ssa, ret, var)
+    }
+
+    fn va_list_decays_to_ptr(&self) -> bool {
+        self.config.target.cc_id.as_str() == "sysv64"
+    }
+
+    fn lower_func_sig_with_c(
+        &mut self,
+        func_ty: CTypeId,
+    ) -> (Vec<SsaTypeId>, Vec<CTypeId>, SsaTypeId, bool) {
+        let kind = self.checked.types.get(func_ty).kind.clone();
+        match kind {
+            CTypeKind::Ptr(inner) => self.lower_func_sig_with_c(inner),
+            CTypeKind::Func {
+                ret,
+                params,
+                variadic,
+            } => {
+                let ssa_ret = if matches!(self.checked.types.get(ret).kind, CTypeKind::Void) {
+                    SsaTypeTable::VOID
+                } else {
+                    self.lower_value_type(ret)
+                };
+                let mut ssa_params = Vec::with_capacity(params.len());
+                let mut c_params = Vec::with_capacity(params.len());
+                let decay_va = self.va_list_decays_to_ptr();
+                for p in params {
+                    if matches!(self.checked.types.get(p).kind, CTypeKind::Void) {
+                        continue;
+                    }
+                    let (adjusted_ssa, adjusted_c) = match self.checked.types.get(p).kind {
+                        CTypeKind::Array { .. } | CTypeKind::Func { .. } => {
+                            (SsaTypeTable::PTR, CTypeArena::VOID_PTR)
+                        }
+                        CTypeKind::VaList if decay_va => (SsaTypeTable::PTR, CTypeArena::VOID_PTR),
+                        _ => (self.lower_value_type(p), p),
+                    };
+                    ssa_params.push(adjusted_ssa);
+                    c_params.push(adjusted_c);
+                }
+                (ssa_params, c_params, ssa_ret, variadic)
+            }
+            _ => (Vec::new(), Vec::new(), SsaTypeTable::I32, false),
+        }
+    }
+
+    fn resolve_debug_loc(&self, span: &SourceSpan) -> Option<DebugLoc> {
+        let file = if span.file.is_empty() {
+            self.config.source_file.as_deref()?
+        } else {
+            span.file.as_str()
+        };
+        let (line, col) = self.lookup_line_col(file, span.start);
+        Some(DebugLoc {
+            file: file.to_owned(),
+            line,
+            column: col,
+        })
+    }
+
+    fn lookup_line_col(&self, file: &str, byte: usize) -> (u32, u32) {
+        if let Some(entries) = self.unit.line_map.get(file) {
+            if !entries.is_empty() {
+                let idx = match entries.binary_search_by_key(&byte, |&(b, _, _)| b) {
+                    Ok(i) => i,
+                    Err(i) => i.saturating_sub(1),
+                };
+                let (eb, line, col) = entries[idx];
+                let adj_col = col.saturating_add(byte.saturating_sub(eb) as u32);
+                return (line.max(1), adj_col.max(1));
+            }
+        }
+        (1, 1)
+    }
+
+    fn intern_string_literal(&mut self, bytes: &[u8], prefix: StringPrefix) -> GlobalId {
+        let big_endian = self.config.target.endianness == "big";
+        let encoded = encode_c_string_bytes(bytes, prefix, &self.checked.types, big_endian);
+        let tag = prefix as u8;
+        if let Some(&gid) = self.str_literals.get(&(encoded.clone(), tag)) {
+            return gid;
+        }
+        let name = format!(".str.{}", self.next_str_id);
+        self.next_str_id += 1;
+        let ty = self.intern_type(SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: encoded.len() as u64,
+        });
+        let gid = self.mb.add_global(GlobalData {
+            name,
+            ty,
+            linkage: Linkage::Internal,
+            is_const: true,
+            align: 1,
+            section: None,
+            init: GlobalInit::Bytes(encoded.clone()),
+            span: None,
+        });
+        self.global_types.insert(gid, ty);
+        self.str_literals.insert((encoded, tag), gid);
+        gid
+    }
+
+    fn get_or_declare_func(
+        &mut self,
+        name: &str,
+        params: Vec<SsaTypeId>,
+        ret: SsaTypeId,
+        variadic: bool,
+    ) -> FuncId {
+        if let Some(&fid) = self.file_funcs.get(name) {
+            return fid;
+        }
+        let fid = self
+            .mb
+            .declare_function(name, CallingConv::C, params.clone(), ret, variadic);
+        self.file_funcs.insert(name.to_owned(), fid);
+        let c_params = vec![CTypeArena::VOID_PTR; params.len()];
+        self.func_sigs
+            .insert(fid, (params, c_params, ret, variadic));
+        fid
+    }
+
+    fn register_func_slot(&mut self, pf: &PendingFunc<'a>) -> FuncId {
+        if let Some(&fid) = self.file_funcs.get(&pf.name) {
+            if let Some(sid) = pf.sym_id {
+                self.sym_funcs.entry(sid).or_insert(fid);
+            }
+            return fid;
+        }
+        let (params, c_params, ret, variadic) = self.lower_func_sig_with_c(pf.func_ty);
+        let fid = self
+            .mb
+            .declare_function(&pf.name, CallingConv::C, params.clone(), ret, variadic);
+        if pf.is_noreturn {
+            self.mb.set_func_noreturn(fid, true);
+        }
+        if pf.linkage != Linkage::Internal && pf.visibility != SymbolVisibility::Default {
+            self.mb
+                .set_symbol_visibility(SymbolRef::Func(fid), pf.visibility);
+        }
+        if pf.def.is_some() && pf.is_used {
+            self.mb.mark_used(SymbolRef::Func(fid));
+        }
+        self.file_funcs.insert(pf.name.clone(), fid);
+        self.func_sigs
+            .insert(fid, (params, c_params, ret, variadic));
+        if let Some(sid) = pf.sym_id {
+            self.sym_funcs.insert(sid, fid);
+        }
+        fid
+    }
+
+    fn ensure_func_id_by_sym(&mut self, sid: SymbolId) -> Option<FuncId> {
+        if let Some(&fid) = self.sym_funcs.get(&sid) {
+            return Some(fid);
+        }
+        let name = self.sym_to_deferred_inline.get(&sid)?.clone();
+        let fid = self.ensure_func_id_by_name(&name)?;
+        self.sym_funcs.insert(sid, fid);
+        Some(fid)
+    }
+
+    fn ensure_func_id_by_name(&mut self, name: &str) -> Option<FuncId> {
+        if let Some(&fid) = self.file_funcs.get(name) {
+            return Some(fid);
+        }
+        let pf = self.deferred_inlines.get(name)?.clone();
+        let fid = self.register_func_slot(&pf);
+        if self.queued_inlines.insert(pf.name.clone()) {
+            self.inline_worklist.push_back(pf.name);
+        }
+        Some(fid)
+    }
+
+    fn finish_module(mut self) -> (SsaModule<utiny_ir::ssa::Unverified>, DiagnosticBag) {
+        struct PendingAlias {
+            name: String,
+            target: String,
+            linkage: Linkage,
+            visibility: SymbolVisibility,
+            is_func: bool,
+            span: SourceSpan,
+        }
+
+        let mut pending_globals: BTreeMap<String, PendingGlobal<'a>> = BTreeMap::new();
+        let mut pending_funcs: BTreeMap<String, PendingFunc<'a>> = BTreeMap::new();
+        let mut pending_aliases: BTreeMap<String, PendingAlias> = BTreeMap::new();
+        let mut alias_order: Vec<String> = Vec::new();
+        let mut sym_to_ir_name: BTreeMap<String, String> = BTreeMap::new();
+        let mut func_order: Vec<String> = Vec::new();
+        let mut global_order: Vec<String> = Vec::new();
+        let mut module_asm_tokens: BTreeSet<String> = BTreeSet::new();
+
+        for ext in &self.unit.decls {
+            match ext {
+                ExternalDecl::FuncDef(fdef) => {
+                    let sym_id = self
+                        .checked
+                        .decl_symbols
+                        .get(fdef.decl_id)
+                        .copied()
+                        .flatten();
+                    let Some(sym) = sym_id.and_then(|s| self.checked.symbols.get(s.0 as usize))
+                    else {
+                        continue;
+                    };
+                    let name = sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                    sym_to_ir_name.insert(sym.name.clone(), name.clone());
+                    if let Some(lbl) = &sym.asm_label {
+                        sym_to_ir_name.insert(lbl.clone(), name.clone());
+                    }
+                    let is_extern_gnu_inline = sym.is_inline
+                        && sym.is_gnu_inline
+                        && fdef.specs.storage.contains(&StorageClass::Extern);
+                    let linkage = if sym.storage == SymbolStorage::Static || is_extern_gnu_inline {
+                        Linkage::Internal
+                    } else if sym.is_weak {
+                        Linkage::Weak
+                    } else {
+                        Linkage::External
+                    };
+                    let is_elidable_inline = (sym.storage == SymbolStorage::Static
+                        || is_extern_gnu_inline)
+                        && sym.is_inline
+                        && !sym.is_used
+                        && !sym.is_constructor
+                        && !sym.is_destructor;
+                    let sym_vis = lower_visibility(sym.visibility);
+                    let (prev_vis, prev_used, prev_noreturn, prev_ctor, prev_dtor) = pending_funcs
+                        .get(&name)
+                        .map(|p| {
+                            (
+                                p.visibility,
+                                p.is_used,
+                                p.is_noreturn,
+                                p.is_constructor,
+                                p.is_destructor,
+                            )
+                        })
+                        .unwrap_or((SymbolVisibility::Default, false, false, false, false));
+                    if !pending_funcs.contains_key(&name) {
+                        func_order.push(name.clone());
+                    }
+                    let prev_alias_vis = pending_aliases
+                        .remove(&name)
+                        .map(|a| a.visibility)
+                        .unwrap_or(SymbolVisibility::Default);
+                    pending_funcs.insert(
+                        name.clone(),
+                        PendingFunc {
+                            name,
+                            sym_id,
+                            orig_name: sym.name.clone(),
+                            func_ty: sym.ty,
+                            linkage,
+                            visibility: prev_vis.merge(prev_alias_vis).merge(sym_vis),
+                            section: sym.section.clone(),
+                            is_used: prev_used || sym.is_used,
+                            is_noreturn: prev_noreturn || sym.is_noreturn,
+                            is_constructor: prev_ctor || sym.is_constructor,
+                            is_destructor: prev_dtor || sym.is_destructor,
+                            is_elidable_inline,
+                            def: Some(fdef.as_ref()),
+                            span: fdef.declarator.span.clone(),
+                        },
+                    );
+                }
+                ExternalDecl::Decl(decl) => {
+                    for (idx, init_decl) in decl.declarators.iter().enumerate() {
+                        let sym_id = self.checked.init_decl_symbol(decl.decl_id as u32, idx);
+                        let Some(sym) = sym_id.and_then(|s| self.checked.symbols.get(s.0 as usize))
+                        else {
+                            continue;
+                        };
+                        match sym.kind {
+                            SymbolKind::Func => {
+                                let name =
+                                    sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                                let sym_vis = lower_visibility(sym.visibility);
+                                sym_to_ir_name.insert(sym.name.clone(), name.clone());
+                                if let Some(lbl) = &sym.asm_label {
+                                    sym_to_ir_name.insert(lbl.clone(), name.clone());
+                                }
+                                if let Some(existing) = pending_funcs.get_mut(&name) {
+                                    if existing.def.is_some() {
+                                        existing.visibility = existing.visibility.merge(sym_vis);
+                                        existing.is_used |= sym.is_used;
+                                        existing.is_noreturn |= sym.is_noreturn;
+                                        existing.is_constructor |= sym.is_constructor;
+                                        existing.is_destructor |= sym.is_destructor;
+                                        continue;
+                                    }
+                                }
+                                if let Some(target) = &sym.alias_target {
+                                    let alias_linkage = if sym.storage == SymbolStorage::Static {
+                                        Linkage::Internal
+                                    } else if sym.is_weak {
+                                        Linkage::Weak
+                                    } else {
+                                        Linkage::External
+                                    };
+                                    let prev_alias_vis = pending_aliases
+                                        .get(&name)
+                                        .map(|a| a.visibility)
+                                        .unwrap_or(SymbolVisibility::Default);
+                                    if !pending_aliases.contains_key(&name) {
+                                        alias_order.push(name.clone());
+                                    }
+                                    pending_aliases.insert(
+                                        name.clone(),
+                                        PendingAlias {
+                                            name: name.clone(),
+                                            target: target.clone(),
+                                            linkage: alias_linkage,
+                                            visibility: prev_alias_vis.merge(sym_vis),
+                                            is_func: true,
+                                            span: init_decl.span.clone(),
+                                        },
+                                    );
+                                    let decl_linkage = if sym.is_weak {
+                                        Linkage::ExternWeak
+                                    } else {
+                                        Linkage::ExternDecl
+                                    };
+                                    if let Some(existing) = pending_funcs.get_mut(&name) {
+                                        if decl_linkage == Linkage::ExternWeak {
+                                            existing.linkage = Linkage::ExternWeak;
+                                        }
+                                        existing.visibility = existing.visibility.merge(sym_vis);
+                                        existing.is_used |= sym.is_used;
+                                        existing.is_noreturn |= sym.is_noreturn;
+                                        existing.is_constructor |= sym.is_constructor;
+                                        existing.is_destructor |= sym.is_destructor;
+                                    } else {
+                                        func_order.push(name.clone());
+                                        pending_funcs.insert(
+                                            name.clone(),
+                                            PendingFunc {
+                                                name,
+                                                sym_id,
+                                                orig_name: sym.name.clone(),
+                                                func_ty: sym.ty,
+                                                linkage: decl_linkage,
+                                                visibility: sym_vis,
+                                                section: sym.section.clone(),
+                                                is_used: sym.is_used,
+                                                is_noreturn: sym.is_noreturn,
+                                                is_constructor: sym.is_constructor,
+                                                is_destructor: sym.is_destructor,
+                                                is_elidable_inline: false,
+                                                def: None,
+                                                span: init_decl.span.clone(),
+                                            },
+                                        );
+                                    }
+                                    continue;
+                                }
+                                let decl_linkage = if sym.is_weak {
+                                    Linkage::ExternWeak
+                                } else {
+                                    Linkage::ExternDecl
+                                };
+                                if let Some(existing) = pending_funcs.get_mut(&name) {
+                                    if decl_linkage == Linkage::ExternWeak {
+                                        existing.linkage = Linkage::ExternWeak;
+                                    }
+                                    existing.visibility = existing.visibility.merge(sym_vis);
+                                    existing.is_used |= sym.is_used;
+                                    existing.is_noreturn |= sym.is_noreturn;
+                                    existing.is_constructor |= sym.is_constructor;
+                                    existing.is_destructor |= sym.is_destructor;
+                                } else {
+                                    func_order.push(name.clone());
+                                    pending_funcs.insert(
+                                        name.clone(),
+                                        PendingFunc {
+                                            name,
+                                            sym_id,
+                                            orig_name: sym.name.clone(),
+                                            func_ty: sym.ty,
+                                            linkage: decl_linkage,
+                                            visibility: sym_vis,
+                                            section: sym.section.clone(),
+                                            is_used: sym.is_used,
+                                            is_noreturn: sym.is_noreturn,
+                                            is_constructor: sym.is_constructor,
+                                            is_destructor: sym.is_destructor,
+                                            is_elidable_inline: false,
+                                            def: None,
+                                            span: init_decl.span.clone(),
+                                        },
+                                    );
+                                }
+                            }
+                            SymbolKind::Var => {
+                                if sym.is_file_scope && sym.storage == SymbolStorage::Register {
+                                    if let Some(lbl) = &sym.asm_label {
+                                        let reg = lbl.trim_start_matches('%').to_owned();
+                                        if !reg.is_empty() {
+                                            if let Some(sid) = sym_id {
+                                                self.global_reg_vars
+                                                    .insert(sid, (reg.clone(), sym.ty));
+                                            }
+                                            self.file_global_regs
+                                                .insert(sym.name.clone(), (reg, sym.ty));
+                                            continue;
+                                        }
+                                    }
+                                }
+                                let name =
+                                    sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
+                                let sym_vis = lower_visibility(sym.visibility);
+                                sym_to_ir_name.insert(sym.name.clone(), name.clone());
+                                if let Some(lbl) = &sym.asm_label {
+                                    sym_to_ir_name.insert(lbl.clone(), name.clone());
+                                }
+                                let has_init = init_decl.init.is_some();
+                                let is_extern = sym.storage == SymbolStorage::Extern && !has_init;
+                                let is_static = sym.storage == SymbolStorage::Static;
+                                let is_const = self.checked.types.get(sym.ty).is_const;
+                                let natural_align = self.c_alignof(sym.ty);
+                                let align = (sym.min_align as u32)
+                                    .max(natural_align)
+                                    .next_power_of_two();
+                                if let Some(target) = &sym.alias_target {
+                                    let alias_linkage = if is_static {
+                                        Linkage::Internal
+                                    } else if sym.is_weak {
+                                        Linkage::Weak
+                                    } else {
+                                        Linkage::External
+                                    };
+                                    let prev_alias_vis = pending_aliases
+                                        .get(&name)
+                                        .map(|a| a.visibility)
+                                        .unwrap_or(SymbolVisibility::Default);
+                                    if !pending_aliases.contains_key(&name) {
+                                        alias_order.push(name.clone());
+                                    }
+                                    pending_aliases.insert(
+                                        name.clone(),
+                                        PendingAlias {
+                                            name: name.clone(),
+                                            target: target.clone(),
+                                            linkage: alias_linkage,
+                                            visibility: prev_alias_vis.merge(sym_vis),
+                                            is_func: false,
+                                            span: init_decl.span.clone(),
+                                        },
+                                    );
+                                    let decl_linkage = if sym.is_weak {
+                                        Linkage::ExternWeak
+                                    } else {
+                                        Linkage::ExternDecl
+                                    };
+                                    if !pending_globals.contains_key(&name) {
+                                        global_order.push(name.clone());
+                                    }
+                                    let existing_is_concrete = pending_globals
+                                        .get(&name)
+                                        .is_some_and(|g| g.init.is_some());
+                                    let prev_vis = pending_globals
+                                        .get(&name)
+                                        .map(|g| g.visibility)
+                                        .unwrap_or(SymbolVisibility::Default);
+                                    let prev_used =
+                                        pending_globals.get(&name).is_some_and(|g| g.is_used);
+                                    if !existing_is_concrete {
+                                        pending_globals.insert(
+                                            name.clone(),
+                                            PendingGlobal {
+                                                name,
+                                                sym_id,
+                                                c_ty: sym.ty,
+                                                linkage: decl_linkage,
+                                                visibility: prev_vis.merge(sym_vis),
+                                                is_const,
+                                                is_used: prev_used || sym.is_used,
+                                                align,
+                                                section: sym.section.clone(),
+                                                init: None,
+                                                span: init_decl.span.clone(),
+                                            },
+                                        );
+                                    } else if let Some(existing) = pending_globals.get_mut(&name) {
+                                        existing.visibility = existing.visibility.merge(sym_vis);
+                                        existing.is_used |= sym.is_used;
+                                    }
+                                    continue;
+                                }
+                                let is_extern_decl =
+                                    is_extern && !sym.is_defined && !sym.is_tentative;
+                                let linkage = if is_static {
+                                    Linkage::Internal
+                                } else if is_extern_decl {
+                                    if sym.is_weak {
+                                        Linkage::ExternWeak
+                                    } else {
+                                        Linkage::ExternDecl
+                                    }
+                                } else if sym.is_weak {
+                                    Linkage::Weak
+                                } else {
+                                    Linkage::External
+                                };
+                                if !pending_globals.contains_key(&name) {
+                                    global_order.push(name.clone());
+                                }
+                                let existing_has_init =
+                                    pending_globals.get(&name).is_some_and(|g| g.init.is_some());
+                                let existing_linkage =
+                                    pending_globals.get(&name).map(|g| g.linkage);
+                                let prev_vis = pending_globals
+                                    .get(&name)
+                                    .map(|g| g.visibility)
+                                    .unwrap_or(SymbolVisibility::Default);
+                                let prev_used =
+                                    pending_globals.get(&name).is_some_and(|g| g.is_used);
+                                let existing_is_extern = matches!(
+                                    existing_linkage,
+                                    Some(Linkage::ExternDecl | Linkage::ExternWeak)
+                                );
+                                let is_cur_extern =
+                                    matches!(linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+                                let is_alias_placeholder = pending_aliases.contains_key(&name);
+                                let upgrade_to_extern_weak = existing_linkage
+                                    == Some(Linkage::ExternDecl)
+                                    && linkage == Linkage::ExternWeak;
+                                let should_update = !pending_globals.contains_key(&name)
+                                    || has_init
+                                    || (!is_alias_placeholder
+                                        && !existing_has_init
+                                        && !is_cur_extern
+                                        && existing_is_extern)
+                                    || upgrade_to_extern_weak;
+                                if should_update {
+                                    let prev_alias_vis = if has_init {
+                                        pending_aliases
+                                            .remove(&name)
+                                            .map(|a| a.visibility)
+                                            .unwrap_or(SymbolVisibility::Default)
+                                    } else {
+                                        SymbolVisibility::Default
+                                    };
+                                    pending_globals.insert(
+                                        name.clone(),
+                                        PendingGlobal {
+                                            name,
+                                            sym_id,
+                                            c_ty: sym.ty,
+                                            linkage,
+                                            visibility: prev_vis
+                                                .merge(prev_alias_vis)
+                                                .merge(sym_vis),
+                                            is_const,
+                                            is_used: prev_used || sym.is_used,
+                                            align,
+                                            section: sym.section.clone(),
+                                            init: init_decl.init.as_ref(),
+                                            span: init_decl.span.clone(),
+                                        },
+                                    );
+                                } else if let Some(existing) = pending_globals.get_mut(&name) {
+                                    existing.visibility = existing.visibility.merge(sym_vis);
+                                    existing.is_used |= sym.is_used;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ExternalDecl::Asm(asm) => {
+                    if !asm.template.trim().is_empty() {
+                        for tok in asm
+                            .template
+                            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        {
+                            if !tok.is_empty() {
+                                module_asm_tokens.insert(tok.to_owned());
+                            }
+                        }
+                        self.mb.push_module_asm(asm.template.clone());
+                    }
+                }
+                ExternalDecl::StaticAssert(_)
+                | ExternalDecl::PragmaVisibility(_)
+                | ExternalDecl::Empty(_) => {}
+            }
+        }
+
+        // Collect all symbol names targeted by module-level aliases (including chains).
+        let mut alias_targets: BTreeSet<String> = BTreeSet::new();
+        for pa in pending_aliases.values() {
+            let mut visited = BTreeSet::new();
+            visited.insert(pa.name.clone());
+            let mut cur = sym_to_ir_name
+                .get(&pa.target)
+                .cloned()
+                .unwrap_or_else(|| pa.target.clone());
+            loop {
+                alias_targets.insert(cur.clone());
+                if !visited.insert(cur.clone()) {
+                    break;
+                }
+                if let Some(next_pa) = pending_aliases.get(&cur) {
+                    cur = sym_to_ir_name
+                        .get(&next_pa.target)
+                        .cloned()
+                        .unwrap_or_else(|| next_pa.target.clone());
+                    continue;
+                }
+                break;
+            }
+        }
+
+        // Pre-allocate globals.
+        for name in &global_order {
+            let Some(pg) = pending_globals.get(name) else {
+                continue;
+            };
+            let ssa_ty = self.lower_value_type(pg.c_ty);
+            let is_extern_link = matches!(pg.linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+            let placeholder_init = if is_extern_link {
+                GlobalInit::Extern
+            } else {
+                GlobalInit::ZeroInit
+            };
+            let gid = self.mb.add_global(GlobalData {
+                name: pg.name.clone(),
+                ty: ssa_ty,
+                linkage: pg.linkage,
+                is_const: pg.is_const,
+                align: pg.align,
+                section: pg.section.clone(),
+                init: placeholder_init,
+                span: Some(pg.span.clone()),
+            });
+            if pg.linkage != Linkage::Internal && pg.visibility != SymbolVisibility::Default {
+                self.mb
+                    .set_symbol_visibility(SymbolRef::Global(gid), pg.visibility);
+            }
+            if !is_extern_link && pg.is_used {
+                self.mb.mark_used(SymbolRef::Global(gid));
+            }
+            self.file_globals.insert(pg.name.clone(), gid);
+            self.global_types.insert(gid, ssa_ty);
+            if let Some(sid) = pg.sym_id {
+                self.sym_globals.insert(sid, gid);
+            }
+            if !is_extern_link {
+                self.deferred_globals
+                    .push((gid, pg.c_ty, pg.init, pg.span.clone()));
+            }
+        }
+
+        // Pre-allocate non-elidable function slots; defer unused static/gnu_inline bodies.
+        for name in &func_order {
+            let Some(pf) = pending_funcs.get(name) else {
+                continue;
+            };
+            let is_elidable = pf.def.is_some()
+                && pf.is_elidable_inline
+                && !pf.is_used
+                && !pf.is_constructor
+                && !pf.is_destructor
+                && !alias_targets.contains(&pf.name)
+                && !module_asm_tokens.contains(&pf.name)
+                && !module_asm_tokens.contains(&pf.orig_name);
+            if is_elidable {
+                self.deferred_inlines.insert(pf.name.clone(), pf.clone());
+                if let Some(sid) = pf.sym_id {
+                    self.sym_to_deferred_inline.insert(sid, pf.name.clone());
+                }
+                continue;
+            }
+            self.register_func_slot(pf);
+        }
+
+        for sym in &self.checked.symbols {
+            if !sym.is_file_scope {
+                continue;
+            }
+            let name = sym.asm_label.as_deref().unwrap_or(sym.name.as_str());
+            match sym.kind {
+                SymbolKind::Func => {
+                    if let Some(&fid) = self.file_funcs.get(name) {
+                        self.sym_funcs.entry(sym.id).or_insert(fid);
+                    } else if self.deferred_inlines.contains_key(name) {
+                        self.sym_to_deferred_inline
+                            .entry(sym.id)
+                            .or_insert_with(|| name.to_owned());
+                    }
+                }
+                SymbolKind::Var => {
+                    if sym.storage == SymbolStorage::Register {
+                        if let Some(info) = self.file_global_regs.get(sym.name.as_str()).cloned() {
+                            self.global_reg_vars.entry(sym.id).or_insert(info);
+                            continue;
+                        }
+                    }
+                    if let Some(&gid) = self.file_globals.get(name) {
+                        self.sym_globals.entry(sym.id).or_insert(gid);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Materialize global initializers (may reference deferred inlines).
+        let deferred = std::mem::take(&mut self.deferred_globals);
+        for (gid, c_ty, init_opt, _span) in deferred {
+            if let Some(init) = init_opt {
+                let ssa_ty = self.global_types[&gid];
+                let (eff_ty, ginit) = self.lower_global_init(c_ty, ssa_ty, init);
+                self.pending_global_inits.push((gid, eff_ty, ginit));
+            }
+        }
+
+        // Lower all non-elidable function bodies, then drain referenced deferred inlines transitively.
+        let mut built_funcs: Vec<(FuncId, utiny_ir::ssa::SsaFunction)> = Vec::new();
+        for name in &func_order {
+            if self.deferred_inlines.contains_key(name) {
+                continue;
+            }
+            let Some(pf) = pending_funcs.get(name) else {
+                continue;
+            };
+            let Some(fdef) = pf.def else {
+                continue;
+            };
+            let fid = self.file_funcs[&pf.name];
+            let ssa_func = self.lower_func_def(pf, fdef);
+            built_funcs.push((fid, ssa_func));
+        }
+        while let Some(name) = self.inline_worklist.pop_front() {
+            let Some(pf) = self.deferred_inlines.get(&name).cloned() else {
+                continue;
+            };
+            let Some(fdef) = pf.def else {
+                continue;
+            };
+            let fid = self.file_funcs[&pf.name];
+            let ssa_func = self.lower_func_def(&pf, fdef);
+            built_funcs.push((fid, ssa_func));
+        }
+
+        // Commit into SsaModule<Unverified> and patch pre-allocated slots in-place.
+        let mut module = self.mb.finish();
+        for (gid, ty, init) in self.pending_global_inits {
+            if let Some(g) = module.globals_mut().get_mut(gid.0) {
+                g.ty = ty;
+                g.init = init;
+            }
+        }
+        for (fid, func) in built_funcs {
+            if let Some(slot) = module.functions_mut().get_mut(fid.0) {
+                *slot = func;
+            }
+        }
+        for name in &func_order {
+            let Some(pf) = pending_funcs.get(name) else {
+                continue;
+            };
+            if pf.def.is_none() && pf.linkage == Linkage::ExternWeak {
+                if let Some(&fid) = self.file_funcs.get(name) {
+                    if let Some(slot) = module.functions_mut().get_mut(fid.0) {
+                        slot.linkage = Linkage::ExternWeak;
+                    }
+                }
+            }
+        }
+
+        // Resolve symbol alias chains to concrete defined FuncId / GlobalId targets.
+        for name in &alias_order {
+            let Some(pa) = pending_aliases.get(name) else {
+                continue;
+            };
+            let mut visited = BTreeSet::new();
+            visited.insert(pa.name.clone());
+            let mut cur = sym_to_ir_name
+                .get(&pa.target)
+                .cloned()
+                .unwrap_or_else(|| pa.target.clone());
+            let mut cycled = false;
+            loop {
+                if !visited.insert(cur.clone()) {
+                    cycled = true;
+                    break;
+                }
+                if let Some(next_pa) = pending_aliases.get(&cur) {
+                    cur = sym_to_ir_name
+                        .get(&next_pa.target)
+                        .cloned()
+                        .unwrap_or_else(|| next_pa.target.clone());
+                    continue;
+                }
+                break;
+            }
+            if cycled {
+                continue;
+            }
+            let lookup_func = |n: &str| {
+                self.file_funcs.get(n).copied().filter(|fid| {
+                    module
+                        .functions()
+                        .get(fid.0)
+                        .is_some_and(|f| !f.is_declaration)
+                })
+            };
+            let lookup_global = |n: &str| {
+                self.file_globals.get(n).copied().filter(|gid| {
+                    module.globals().get(gid.0).is_some_and(|g| {
+                        !matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak)
+                    })
+                })
+            };
+            let target_ref = if pa.is_func {
+                lookup_func(&cur)
+                    .map(SymbolRef::Func)
+                    .or_else(|| lookup_global(&cur).map(SymbolRef::Global))
+            } else {
+                lookup_global(&cur)
+                    .map(SymbolRef::Global)
+                    .or_else(|| lookup_func(&cur).map(SymbolRef::Func))
+            };
+            if let Some(target) = target_ref {
+                module.aliases_mut().push(utiny_ir::ssa::SymbolAlias {
+                    name: pa.name.clone(),
+                    target,
+                    linkage: pa.linkage,
+                    span: Some(pa.span.clone()),
+                });
+                if pa.linkage != Linkage::Internal && pa.visibility != SymbolVisibility::Default {
+                    module.set_alias_visibility(pa.name.clone(), pa.visibility);
+                }
+            }
+        }
+        (module, self.diagnostics)
+    }
+
+    fn lower_func_def(
+        &mut self,
+        pf: &PendingFunc<'a>,
+        fdef: &FuncDef,
+    ) -> utiny_ir::ssa::SsaFunction {
+        let (param_tys, ret_ty, variadic) = self.lower_func_sig(pf.func_ty);
+        let param_syms = self.checked.func_params(fdef.decl_id as u32);
+        let mut owned_param_names: Vec<String> = Vec::with_capacity(param_tys.len());
+        for i in 0..param_tys.len() {
+            let pname = param_syms
+                .get(i)
+                .and_then(|sid| self.checked.symbols.get(sid.0 as usize))
+                .map(|s| s.name.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("arg{i}"));
+            owned_param_names.push(pname);
+        }
+        let param_pairs: Vec<(&str, SsaTypeId)> = owned_param_names
+            .iter()
+            .zip(param_tys.iter().copied())
+            .map(|(n, t)| (n.as_str(), t))
+            .collect();
+
+        // Build into a throwaway SsaModuleBuilder so we get an owned SsaFunction without changing
+        // `SsaModuleBuilder`'s public API.
+        let mut tmp_mb = SsaModuleBuilder::new("_tmp", self.config.target.triple);
+        let mut fb = tmp_mb.begin_function(
+            &pf.name,
+            pf.linkage,
+            CallingConv::C,
+            param_pairs,
+            ret_ty,
+            variadic,
+        );
+        if let Some(sec) = &pf.section {
+            fb.set_section(sec);
+        }
+        if pf.is_noreturn {
+            fb.set_noreturn(true);
+        }
+        let dbg_file = if pf.span.file.is_empty() {
+            self.config
+                .source_file
+                .clone()
+                .unwrap_or_else(|| "<input>".to_owned())
+        } else {
+            pf.span.file.clone()
+        };
+        let (dbg_line, _) = self.lookup_line_col(&dbg_file, pf.span.start);
+        fb.set_debug_subprogram(DebugSubprogram {
+            name: pf.name.clone(),
+            file: dbg_file,
+            line: dbg_line,
+        });
+
+        let entry_bb = fb.new_block("entry");
+        let body_bb = fb.new_block("body");
+        fb.set_entry(entry_bb);
+
+        let ret_c_ty = match self.checked.types.get(pf.func_ty).kind.clone() {
+            CTypeKind::Func { ret, .. } => ret,
+            _ => CTypeArena::INT,
+        };
+        let mut fl = FuncLower {
+            ml: self,
+            fb,
+            fn_name: pf.name.clone(),
+            ret_ty,
+            ret_c_ty,
+            entry_bb,
+            cur_bb: body_bb,
+            terminated: false,
+            locals: BTreeMap::new(),
+            labels: BTreeMap::new(),
+            label_ids: BTreeMap::new(),
+            label_tag_by_bb: BTreeMap::new(),
+            label_scope_depths: BTreeMap::new(),
+            local_label_scopes: Vec::new(),
+            local_label_prescan_scopes: Vec::new(),
+            next_local_label_id: 0,
+            addr_taken_labels: Vec::new(),
+            cleanup_stack: Vec::new(),
+            loop_stack: Vec::new(),
+            switch_stack: Vec::new(),
+            decayed_va_list_params: BTreeSet::new(),
+            next_bb_id: 0,
+            next_label_tag: 1,
+        };
+
+        // Pre-scan labels so forward `goto` and `asm goto` have valid BlockIds immediately.
+        fl.prescan_labels(&fdef.body);
+
+        let decay_va = fl.ml.va_list_decays_to_ptr();
+        // Allocate entry-block slots for all parameters and store incoming values.
+        for (i, &sid) in param_syms.iter().enumerate() {
+            if i >= param_tys.len() {
+                break;
+            }
+            let sym = fl.ml.checked.symbols[sid.0 as usize].clone();
+            let is_decayed_va =
+                decay_va && matches!(fl.ml.checked.types.get(sym.ty).kind, CTypeKind::VaList);
+            let ssa_ty = if is_decayed_va {
+                SsaTypeTable::PTR
+            } else {
+                param_tys[i]
+            };
+            let align = if is_decayed_va {
+                fl.ml.c_alignof(CTypeArena::VOID_PTR)
+            } else {
+                fl.ml.c_alignof(sym.ty)
+            };
+            let slot = fl.emit_entry_alloca(ssa_ty, align);
+            let pval = fl.fb.param_value(i);
+            let loc = fl.ml.resolve_debug_loc(&sym.span);
+            fl.fb.emit_with_loc(
+                fl.entry_bb,
+                SsaTypeTable::VOID,
+                Inst::Store {
+                    ptr: slot,
+                    val: pval,
+                    align,
+                    volatile: false,
+                    atomic: None,
+                },
+                Some(sym.span.clone()),
+                loc,
+            );
+            let param_c_ty = if is_decayed_va {
+                fl.decayed_va_list_params.insert(sid);
+                CTypeArena::VOID_PTR
+            } else {
+                match fl.ml.checked.types.get(sym.ty).kind.clone() {
+                    CTypeKind::Array { elem, .. } => {
+                        // Already adjusted to ptr by C ABI; treat slot as holding a Ptr.
+                        let _ = elem;
+                        CTypeArena::VOID_PTR
+                    }
+                    _ => sym.ty,
+                }
+            };
+            fl.locals.insert(
+                sid,
+                LocalVar {
+                    ptr: slot,
+                    c_ty: param_c_ty,
+                    align,
+                    is_volatile: fl.ml.checked.types.get(sym.ty).is_volatile,
+                    is_atomic: fl.ml.checked.types.get(sym.ty).is_atomic,
+                },
+            );
+        }
+
+        // Lower the body statement.
+        fl.lower_stmt(&fdef.body);
+
+        // Ensure current block is terminated.
+        if !fl.terminated {
+            if fl.ret_ty == SsaTypeTable::VOID {
+                fl.terminate(Term::Ret(None));
+            } else {
+                let z = fl.emit_zero_val(fl.ret_ty, None);
+                fl.terminate(Term::Ret(Some(z)));
+            }
+        }
+
+        // Connect entry block (all static allocas + param stores) to body entry.
+        fl.fb.terminate(fl.entry_bb, Term::Br(body_bb));
+
+        let fid = tmp_mb.finish_function(fl.fb);
+        let mut tmp_mod = tmp_mb.finish();
+        tmp_mod
+            .functions_mut()
+            .get(fid.0)
+            .expect("built function present")
+            .clone()
+    }
+}
+
+struct FuncLower<'a, 'b> {
+    ml: &'b mut ModuleLowerer<'a>,
+    fb: FuncBuilder,
+    fn_name: String,
+    ret_ty: SsaTypeId,
+    ret_c_ty: CTypeId,
+    entry_bb: BlockIdAlias,
+    cur_bb: BlockIdAlias,
+    terminated: bool,
+    locals: BTreeMap<SymbolId, LocalVar>,
+    labels: BTreeMap<String, BlockIdAlias>,
+    label_ids: BTreeMap<String, u64>,
+    label_tag_by_bb: BTreeMap<BlockIdAlias, u64>,
+    label_scope_depths: BTreeMap<String, usize>,
+    local_label_scopes: Vec<BTreeMap<String, (BlockIdAlias, usize)>>,
+    local_label_prescan_scopes: Vec<BTreeSet<String>>,
+    next_local_label_id: u32,
+    addr_taken_labels: Vec<(u64, BlockIdAlias)>,
+    cleanup_stack: Vec<CleanupScope>,
+    loop_stack: Vec<LoopTargets>,
+    switch_stack: Vec<SwitchCtx>,
+    decayed_va_list_params: BTreeSet<SymbolId>,
+    next_bb_id: u32,
+    next_label_tag: u64,
+}
+
+impl<'a, 'b> FuncLower<'a, 'b> {
+    fn new_block(&mut self, prefix: &str) -> BlockIdAlias {
+        let id = self.next_bb_id;
+        self.next_bb_id += 1;
+        self.fb.new_block(format!("{prefix}.{id}"))
+    }
+
+    fn ensure_open_block(&mut self) {
+        if self.terminated {
+            let dead = self.new_block("unreachable");
+            self.cur_bb = dead;
+            self.terminated = false;
+        }
+    }
+
+    fn emit(&mut self, ty: SsaTypeId, inst: Inst, span: Option<&SourceSpan>) -> ValueId {
+        self.ensure_open_block();
+        let debug_loc = span.and_then(|s| self.ml.resolve_debug_loc(s));
+        self.fb
+            .emit_with_loc(self.cur_bb, ty, inst, span.cloned(), debug_loc)
+    }
+
+    fn emit_entry_alloca(&mut self, ty: SsaTypeId, align: u32) -> ValueId {
+        let safe_ty = if ty == SsaTypeTable::VOID {
+            SsaTypeTable::I8
+        } else {
+            ty
+        };
+        let safe_align = if align == 0 || align.is_power_of_two() {
+            align
+        } else {
+            align.next_power_of_two()
+        };
+        self.fb.emit(
+            self.entry_bb,
+            SsaTypeTable::PTR,
+            Inst::Alloca {
+                ty: safe_ty,
+                align: safe_align,
+                count: None,
+            },
+        )
+    }
+
+    fn terminate(&mut self, term: Term) {
+        if !self.terminated {
+            self.fb.terminate(self.cur_bb, term);
+            self.terminated = true;
+        }
+    }
+
+    fn switch_to_block(&mut self, bb: BlockIdAlias) {
+        self.cur_bb = bb;
+        self.terminated = false;
+    }
+
+    fn emit_const_int(&mut self, ty: SsaTypeId, value: u128, span: Option<&SourceSpan>) -> ValueId {
+        let bits = self.ml.type_cache.int_bits(ty).unwrap_or(32);
+        let masked = mask_to_bits(bits, value);
+        self.emit(ty, Inst::ConstInt { ty, value: masked }, span)
+    }
+
+    fn emit_zero_val(&mut self, ty: SsaTypeId, span: Option<&SourceSpan>) -> ValueId {
+        if self.ml.type_cache.is_int(ty) {
+            self.emit_const_int(ty, 0, span)
+        } else if self.ml.type_cache.is_float(ty) {
+            self.emit(ty, Inst::ConstFloat { ty, bits: 0 }, span)
+        } else if ty == SsaTypeTable::PTR {
+            self.emit(ty, Inst::ConstNull, span)
+        } else {
+            let slot = self.emit_entry_alloca(ty, 8);
+            let sz = self
+                .ml
+                .type_cache
+                .size_of(&self.ml.config.target, ty)
+                .unwrap_or(0);
+            if sz > 0 {
+                let z8 = self.emit_const_int(SsaTypeTable::I8, 0, span);
+                let len_v = self.emit_const_int(SsaTypeTable::I64, u128::from(sz), span);
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::Memset {
+                        dst: slot,
+                        val: z8,
+                        len: len_v,
+                        volatile: false,
+                    },
+                    span,
+                );
+            }
+            self.emit(
+                ty,
+                Inst::Load {
+                    ptr: slot,
+                    ty,
+                    align: 1,
+                    volatile: false,
+                    atomic: None,
+                },
+                span,
+            )
+        }
+    }
+}
+
+fn unwrap_paren(mut e: &Expr) -> &Expr {
+    while let ExprKind::Paren(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+fn mask_to_bits(bits: u16, value: u128) -> u128 {
+    if bits >= 128 {
+        value
+    } else if bits == 0 {
+        0
+    } else {
+        value & ((1u128 << bits) - 1)
+    }
+}
+
+fn bf_wide_bits(storage_unit_bytes: u64) -> u16 {
+    if storage_unit_bytes <= 1 {
+        8
+    } else if storage_unit_bytes <= 2 {
+        16
+    } else if storage_unit_bytes <= 4 {
+        32
+    } else if storage_unit_bytes <= 8 {
+        64
+    } else {
+        128
+    }
+}
+
+fn is_imaginary_raw(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.ends_with(['i', 'j'])
+        || lower.ends_with("if")
+        || lower.ends_with("il")
+        || lower.ends_with("jf")
+        || lower.ends_with("jl")
+}
+
+fn concat_string_lits(parts: &[StringLit]) -> (Vec<u8>, StringPrefix) {
+    let mut bytes = Vec::new();
+    let mut prefix = StringPrefix::None;
+    for p in parts {
+        if prefix == StringPrefix::None && p.prefix != StringPrefix::None {
+            prefix = p.prefix;
+        }
+        bytes.extend_from_slice(&p.bytes);
+    }
+    (bytes, prefix)
+}
+
+fn encode_c_string_bytes(
+    bytes: &[u8],
+    prefix: StringPrefix,
+    types: &CTypeArena,
+    big_endian: bool,
+) -> Vec<u8> {
+    let push_u16 = |out: &mut Vec<u8>, v: u16| {
+        if big_endian {
+            out.extend_from_slice(&v.to_be_bytes());
+        } else {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    let push_u32 = |out: &mut Vec<u8>, v: u32| {
+        if big_endian {
+            out.extend_from_slice(&v.to_be_bytes());
+        } else {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    match prefix {
+        StringPrefix::None | StringPrefix::U8 => {
+            let mut out = bytes.to_vec();
+            out.push(0);
+            out
+        }
+        StringPrefix::U16 => {
+            let mut out = Vec::with_capacity((bytes.len() + 1) * 2);
+            for &b in bytes {
+                push_u16(&mut out, u16::from(b));
+            }
+            push_u16(&mut out, 0);
+            out
+        }
+        StringPrefix::U32 => {
+            let mut out = Vec::with_capacity((bytes.len() + 1) * 4);
+            for &b in bytes {
+                push_u32(&mut out, u32::from(b));
+            }
+            push_u32(&mut out, 0);
+            out
+        }
+        StringPrefix::L => {
+            if types.short_wchar {
+                let mut out = Vec::with_capacity((bytes.len() + 1) * 2);
+                for &b in bytes {
+                    push_u16(&mut out, u16::from(b));
+                }
+                push_u16(&mut out, 0);
+                out
+            } else {
+                let mut out = Vec::with_capacity((bytes.len() + 1) * 4);
+                for &b in bytes {
+                    push_u32(&mut out, u32::from(b));
+                }
+                push_u32(&mut out, 0);
+                out
+            }
+        }
+    }
+}

@@ -223,6 +223,12 @@ pub fn ensure_private_subdir(
     name: &str,
     expected_uid: Option<u32>,
 ) -> Result<PathBuf, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err(format!(
+            "refusing unsafe subdir name `{name}` under `{}`",
+            parent.display()
+        ));
+    }
     let dir = parent.join(name);
     ensure_private_dir_for_uid(&dir, expected_uid)?;
     Ok(dir)
@@ -237,17 +243,59 @@ pub fn stage_file(
     help: &str,
 ) -> Result<(), Box<Diagnostic>> {
     validate_logical_path(logical_path)?;
-    let dest = stage_root.join(logical_path);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            bridge_error(
-                err_code,
-                format!("failed to create staged directory for `{logical_path}`: {e}"),
-                help,
-            )
-        })?;
+    let rel_path = Path::new(logical_path);
+    let mut cur = stage_root.to_path_buf();
+    let mut components = rel_path.components().peekable();
+    while let Some(comp) = components.next() {
+        cur.push(comp);
+        if components.peek().is_some() {
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(bridge_error(
+                            err_code,
+                            format!(
+                                "refusing unsafe staged directory `{}` for `{logical_path}`",
+                                cur.display()
+                            ),
+                            help,
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir(&cur).map_err(|err| {
+                        bridge_error(
+                            err_code,
+                            format!(
+                                "failed to create staged directory for `{logical_path}`: {err}"
+                            ),
+                            help,
+                        )
+                    })?;
+                }
+                Err(e) => {
+                    return Err(bridge_error(
+                        err_code,
+                        format!(
+                            "failed to stat staged directory `{}` for `{logical_path}`: {e}",
+                            cur.display()
+                        ),
+                        help,
+                    ));
+                }
+            }
+        }
     }
-    fs::write(&dest, bytes).map_err(|e| {
+    if let Ok(meta) = fs::symlink_metadata(&cur) {
+        if meta.file_type().is_symlink() {
+            return Err(bridge_error(
+                err_code,
+                format!("refusing to overwrite symlink destination `{logical_path}`"),
+                help,
+            ));
+        }
+    }
+    fs::write(&cur, bytes).map_err(|e| {
         bridge_error(
             err_code,
             format!("failed to stage `{logical_path}`: {e}"),

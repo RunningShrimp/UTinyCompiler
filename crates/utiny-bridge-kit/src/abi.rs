@@ -133,6 +133,7 @@ pub fn append_abi_surface_digest(
     hasher.field(domain);
     hasher.field(&abi.module_id);
     hasher.field(if abi.has_entry_main { "main" } else { "nomain" });
+    hasher.field(&abi.exports.len().to_string());
     for f in &abi.exports {
         hasher.field("exp");
         hasher.field(&f.symbol);
@@ -140,14 +141,17 @@ pub fn append_abi_surface_digest(
             hasher.field(if f.is_hidden { "hidden" } else { "pub" });
         }
         hasher.field(if f.is_weak { "weak" } else { "strong" });
+        hasher.field(&f.params.len().to_string());
         for p in &f.params {
             hasher.field(&p.key);
         }
         hasher.field(f.ret.as_ref().map_or("void", |r| r.key.as_str()));
     }
+    hasher.field(&abi.imports.len().to_string());
     for f in &abi.imports {
         hasher.field("imp");
         hasher.field(&f.symbol);
+        hasher.field(&f.params.len().to_string());
         for p in &f.params {
             hasher.field(&p.key);
         }

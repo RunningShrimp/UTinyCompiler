@@ -242,4 +242,110 @@ mod tests {
             BridgeArtifact::ForeignLlvmIr { llvm_major: 19, .. }
         ));
     }
+
+    #[test]
+    fn test_v2_w4_bkit_05_defense_in_depth_polish() {
+        use crate::abi::append_abi_surface_digest;
+        use crate::span::next_char_boundary;
+        use utiny_base::hash::Sha256Builder;
+        use utiny_frontend_spi::spi::{BridgeAbiFunc, BridgeAbiSurface, BridgeAbiType};
+
+        // P2-1: framing distinguishes (2 params, 0 params) vs (1 param, 1 param) across functions
+        let ty = |k: &str| BridgeAbiType {
+            key: k.to_owned(),
+            c_spelling: k.to_owned(),
+        };
+        let mk_fn = |sym: &str, params: Vec<BridgeAbiType>| BridgeAbiFunc {
+            symbol: sym.to_owned(),
+            params,
+            ret: None,
+            is_exported: true,
+            is_hidden: false,
+            is_weak: false,
+            source: None,
+        };
+        let s1 = BridgeAbiSurface {
+            module_id: "m".to_owned(),
+            language_profile: "p".to_owned(),
+            exports: vec![mk_fn("f", vec![ty("i32"), ty("exp")]), mk_fn("g", vec![])],
+            imports: vec![],
+            has_entry_main: false,
+        };
+        let s2 = BridgeAbiSurface {
+            module_id: "m".to_owned(),
+            language_profile: "p".to_owned(),
+            exports: vec![mk_fn("f", vec![ty("i32")]), mk_fn("exp", vec![ty("g")])],
+            imports: vec![],
+            has_entry_main: false,
+        };
+        let mut h1 = Sha256Builder::new();
+        append_abi_surface_digest(&mut h1, "d", &s1, true);
+        let mut h2 = Sha256Builder::new();
+        append_abi_surface_digest(&mut h2, "d", &s2, true);
+        assert_ne!(h1.finish_prefixed(), h2.finish_prefixed());
+
+        // P2-2 & P2-3: ensure_private_subdir rejects non-single-component names;
+        // stage_file rejects symlinked intermediate dir and destination file.
+        let g = TempDirGuard::new("bkit-p2").expect("temp dir");
+        for bad in ["", ".", "..", "a/b", "a\\b"] {
+            let err = ensure_private_subdir(g.path(), bad, None)
+                .expect_err("non-single-component subdir must fail");
+            assert!(err.contains("refusing unsafe"), "got: {err}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = TempDirGuard::new("bkit-outside").expect("outside temp dir");
+            let victim = outside.join("victim.txt");
+            fs::write(&victim, b"orig").expect("write victim");
+            symlink(outside.path(), g.join("symdir")).expect("symlink dir");
+            let err = stage_file(g.path(), "symdir/sub/pwn.txt", b"bad", "E-TEST", "help")
+                .expect_err("symlinked intermediate dir must be rejected");
+            assert!(
+                err.message.contains("refusing unsafe"),
+                "got: {}",
+                err.message
+            );
+
+            symlink(&victim, g.join("symfile.txt")).expect("symlink file");
+            let ferr = stage_file(g.path(), "symfile.txt", b"bad", "E-TEST", "help")
+                .expect_err("symlinked destination file must be rejected");
+            assert!(
+                ferr.message.contains("refusing to overwrite symlink"),
+                "got: {}",
+                ferr.message
+            );
+            assert_eq!(fs::read(&victim).unwrap(), b"orig");
+        }
+
+        // P2-4: fixed determinism env vars override host passthrough
+        let cmd =
+            sanitized_command_with_env("true", &["LC_ALL", "TZ", "SOURCE_DATE_EPOCH"], "/bin");
+        let envs: BTreeMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(envs.get("LC_ALL").and_then(|v| v.as_deref()), Some("C"));
+        assert_eq!(envs.get("TZ").and_then(|v| v.as_deref()), Some("UTC"));
+        assert_eq!(
+            envs.get("SOURCE_DATE_EPOCH").and_then(|v| v.as_deref()),
+            Some("0")
+        );
+
+        // P2-5: saturating next_char_boundary & checked u64->usize conversion
+        assert_eq!(next_char_boundary("abc", usize::MAX), 3);
+        assert_eq!(
+            line_col_to_byte_0based("abc\ndef", Some(u64::MAX), Some(0)),
+            7
+        );
+        assert_eq!(
+            line_col_to_byte_0based("abc\ndef", Some(1), Some(u64::MAX)),
+            3
+        );
+    }
 }

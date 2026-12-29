@@ -317,33 +317,6 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.emit(ret_ty, Inst::Call { callee: fid, args }, span);
     }
 
-    pub(super) fn compound_has_direct_vla(&self, items: &[BlockItem]) -> bool {
-        for item in items {
-            let BlockItem::Decl(decl) = item else {
-                continue;
-            };
-            for (idx, init_decl) in decl.declarators.iter().enumerate() {
-                if init_decl.init.is_some() {
-                    continue;
-                }
-                let Some(sym_id) = self.ml.checked.init_decl_symbol(decl.decl_id as u32, idx)
-                else {
-                    continue;
-                };
-                let sym = &self.ml.checked.symbols[sym_id.0 as usize];
-                if !matches!(sym.kind, SymbolKind::Var | SymbolKind::Param)
-                    || matches!(sym.storage, SymbolStorage::Extern | SymbolStorage::Static)
-                {
-                    continue;
-                }
-                if self.ml.type_has_runtime_array_dim(sym.ty) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     pub(super) fn emit_stack_save_into(&mut self, slot: ValueId, span: Option<&SourceSpan>) {
         if self.terminated {
             return;
@@ -438,11 +411,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     }
 
     pub(super) fn emit_cleanup_scope(&mut self, scope: &CleanupScope, span: Option<&SourceSpan>) {
-        // Execute `__attribute__((cleanup))` callbacks FIRST in LIFO order, then restore stack.
+        // Execute `__attribute__((cleanup))` callbacks FIRST in LIFO order, then restore VLAs LIFO.
         for (ptr, fn_name) in scope.items.iter().rev() {
             self.emit_cleanup_call(*ptr, fn_name, span);
         }
-        if let Some(slot) = scope.stack_save_slot {
+        for &slot in scope.vla_save_slots.iter().rev() {
             self.emit_stack_restore(slot, span);
         }
     }
@@ -539,7 +512,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 self.lower_local_static_decl(sym_id, &sym, init_decl);
                 continue;
             }
-            if self.ml.type_has_runtime_array_dim(sym.ty) {
+            if matches!(
+                self.ml.checked.types.get(sym.ty).kind,
+                CTypeKind::Array { .. }
+            ) && self.ml.type_has_runtime_array_dim(sym.ty)
+            {
                 continue;
             }
             let ssa_ty = self.ml.lower_value_type(sym.ty);
@@ -563,18 +540,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Compound(items, span) => {
-                let stack_save_slot = if self.compound_has_direct_vla(items) {
-                    let slot = self.alloc_vla_save_slot();
-                    self.emit_stack_save_into(slot, Some(span));
-                    Some(slot)
-                } else {
-                    None
-                };
                 self.cleanup_stack.push(CleanupScope {
                     is_loop: false,
                     is_switch: false,
                     items: Vec::new(),
-                    stack_save_slot,
+                    vla_save_slots: Vec::new(),
+                    typedef_vla_dims: BTreeMap::new(),
                 });
                 let pushed_lbls = self.push_local_labels(items);
                 for (idx, item) in items.iter().enumerate() {
@@ -733,7 +704,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: true,
                     is_switch: false,
                     items: Vec::new(),
-                    stack_save_slot: None,
+                    vla_save_slots: Vec::new(),
+                    typedef_vla_dims: BTreeMap::new(),
                 });
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
@@ -763,7 +735,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: true,
                     is_switch: false,
                     items: Vec::new(),
-                    stack_save_slot: None,
+                    vla_save_slots: Vec::new(),
+                    typedef_vla_dims: BTreeMap::new(),
                 });
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
@@ -798,7 +771,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: false,
                     is_switch: false,
                     items: Vec::new(),
-                    stack_save_slot: None,
+                    vla_save_slots: Vec::new(),
+                    typedef_vla_dims: BTreeMap::new(),
                 });
                 if let Some(fi) = init {
                     match fi.as_ref() {
@@ -844,7 +818,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: true,
                     is_switch: false,
                     items: Vec::new(),
-                    stack_save_slot: None,
+                    vla_save_slots: Vec::new(),
+                    typedef_vla_dims: BTreeMap::new(),
                 });
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
@@ -903,7 +878,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: false,
                     is_switch: true,
                     items: Vec::new(),
-                    stack_save_slot: None,
+                    vla_save_slots: Vec::new(),
+                    typedef_vla_dims: BTreeMap::new(),
                 });
 
                 let body_dead = self.new_block("switch.body");
@@ -1093,8 +1069,37 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 continue;
             };
             let sym = self.ml.checked.symbols[sym_id.0 as usize].clone();
+            let c_kind = self.ml.checked.types.get(sym.ty).kind.clone();
             match sym.kind {
-                SymbolKind::Typedef | SymbolKind::EnumConst | SymbolKind::Func => continue,
+                SymbolKind::Typedef => {
+                    if self.ml.type_has_runtime_array_dim(sym.ty) {
+                        let dims = match c_kind {
+                            CTypeKind::Ptr(pointee) => self.resolve_vla_pointee_dims(
+                                &decl.specs,
+                                &init_decl.declarator.derived,
+                                pointee,
+                                false,
+                                &init_decl.span,
+                            ),
+                            _ => self.resolve_vla_decl_dims(
+                                &decl.specs,
+                                &init_decl.declarator.derived,
+                                sym.ty,
+                                &init_decl.span,
+                            ),
+                        };
+                        if !dims.is_empty() {
+                            if let Some(scope) = self.cleanup_stack.last_mut() {
+                                scope
+                                    .typedef_vla_dims
+                                    .insert(sym.name.clone(), dims.clone());
+                            }
+                            self.sym_vla_dims.insert(sym_id, dims);
+                        }
+                    }
+                    continue;
+                }
+                SymbolKind::EnumConst | SymbolKind::Func => continue,
                 SymbolKind::Var | SymbolKind::Param => {}
             }
             if sym.storage == SymbolStorage::Extern {
@@ -1106,23 +1111,20 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
 
             // Check if this is a VLA (array with non-constant runtime size expression in ANY dimension).
-            let c_kind = self.ml.checked.types.get(sym.ty).kind.clone();
             if init_decl.init.is_none()
                 && matches!(c_kind, CTypeKind::Array { .. })
                 && self.ml.type_has_runtime_array_dim(sym.ty)
             {
-                if self
-                    .cleanup_stack
-                    .last()
-                    .is_some_and(|s| s.stack_save_slot.is_none())
-                {
-                    let slot = self.alloc_vla_save_slot();
-                    self.emit_stack_save_into(slot, Some(&init_decl.span));
-                    if let Some(scope) = self.cleanup_stack.last_mut() {
-                        scope.stack_save_slot = Some(slot);
-                    }
+                let slot = self.alloc_vla_save_slot();
+                if let Some(scope) = self.cleanup_stack.last_mut() {
+                    scope.vla_save_slots.push(slot);
                 }
-                let dim_vals = self.lower_vla_array_dims(
+                // Reclaim prior iteration if reached via backward `goto`, then save SP right at
+                // the declaration site (so `goto` into the block before the VLA still saves cleanly).
+                self.emit_stack_restore(slot, Some(&init_decl.span));
+                self.emit_stack_save_into(slot, Some(&init_decl.span));
+                let dim_vals = self.resolve_vla_decl_dims(
+                    &decl.specs,
                     &init_decl.declarator.derived,
                     sym.ty,
                     &init_decl.span,
@@ -1168,7 +1170,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             let slot = self.emit_entry_alloca(ssa_ty, align);
             if let CTypeKind::Ptr(pointee) = c_kind {
                 if self.ml.type_has_runtime_array_dim(pointee) {
-                    let dims = self.lower_vla_pointee_dims(
+                    let dims = self.resolve_vla_pointee_dims(
+                        &decl.specs,
                         &init_decl.declarator.derived,
                         pointee,
                         false,

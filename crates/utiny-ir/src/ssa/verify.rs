@@ -235,11 +235,14 @@ fn verify_abi_layouts(data: &SsaModuleData, target: &TargetSpec, bag: &mut Diagn
             );
             continue;
         }
-        if layout.align == 0 {
+        if layout.align == 0 || !layout.align.is_power_of_two() {
             err(
                 bag,
                 "E-SSA-TYPE",
-                format!("abi_layouts entry for t{} has zero alignment", tid.0),
+                format!(
+                    "abi_layouts entry for t{} has invalid alignment {}",
+                    tid.0, layout.align
+                ),
                 "set TypeLayout::align to a positive power of two",
             );
         }
@@ -253,6 +256,33 @@ fn verify_abi_layouts(data: &SsaModuleData, target: &TargetSpec, bag: &mut Diagn
                         tid.0, layout.size
                     ),
                     "keep TypeLayout::size synchronized with the backing SSA type byte size",
+                );
+            }
+        }
+        for (fidx, field) in layout.fields.iter().enumerate() {
+            if field.size == 0 {
+                err(
+                    bag,
+                    "E-SSA-TYPE",
+                    format!(
+                        "abi_layouts entry for t{} field {fidx} has zero size",
+                        tid.0
+                    ),
+                    "set FieldLayout::size to a positive byte count",
+                );
+            } else if field
+                .offset
+                .checked_add(field.size)
+                .is_none_or(|end| end > layout.size)
+            {
+                err(
+                    bag,
+                    "E-SSA-TYPE",
+                    format!(
+                        "abi_layouts entry for t{} field {fidx} (offset {}, size {}) exceeds layout size {}",
+                        tid.0, field.offset, field.size, layout.size
+                    ),
+                    "ensure every FieldLayout fits within TypeLayout::size without overflow",
                 );
             }
         }
@@ -1885,5 +1915,98 @@ fn verify_term_types(
                 "match func.ret_ty",
             ),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use utiny_abi::{FieldLayout, ScalarAbiKind, TypeLayout};
+
+    use crate::ssa::module::{SsaModule, SsaModuleData};
+    use crate::ssa::types::{SsaType, SsaTypeTable};
+    use crate::ssa::verify::verify_ssa;
+
+    fn make_byte_struct_module(size: u64, layout: TypeLayout) -> SsaModuleData {
+        let mut data = SsaModuleData::new("abi_verify_test", "x86_64-unknown-linux-gnu");
+        let arr = data.types.intern(SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: size,
+        });
+        let sty = data.types.intern(SsaType::Struct {
+            name: Some("test_abi_rec".to_owned()),
+            fields: vec![arr],
+            packed: true,
+        });
+        data.abi_layouts.insert(sty, layout);
+        data
+    }
+
+    #[test]
+    fn test_v2_w4_verify_abi_layouts_bounds_and_align() {
+        let non_pow2 = make_byte_struct_module(
+            8,
+            TypeLayout {
+                size: 8,
+                align: 6,
+                fields: Vec::new(),
+            },
+        );
+        assert!(verify_ssa(SsaModule::from_data(non_pow2)).is_err());
+
+        let zero_field = make_byte_struct_module(
+            8,
+            TypeLayout {
+                size: 8,
+                align: 4,
+                fields: vec![FieldLayout {
+                    offset: 0,
+                    size: 0,
+                    kind: ScalarAbiKind::Int(8),
+                }],
+            },
+        );
+        assert!(verify_ssa(SsaModule::from_data(zero_field)).is_err());
+
+        let oob_field = make_byte_struct_module(
+            3,
+            TypeLayout {
+                size: 3,
+                align: 1,
+                fields: vec![FieldLayout {
+                    offset: 1,
+                    size: 4,
+                    kind: ScalarAbiKind::Int(32),
+                }],
+            },
+        );
+        assert!(verify_ssa(SsaModule::from_data(oob_field)).is_err());
+
+        let overflow_field = make_byte_struct_module(
+            8,
+            TypeLayout {
+                size: 8,
+                align: 8,
+                fields: vec![FieldLayout {
+                    offset: u64::MAX - 1,
+                    size: 4,
+                    kind: ScalarAbiKind::Int(32),
+                }],
+            },
+        );
+        assert!(verify_ssa(SsaModule::from_data(overflow_field)).is_err());
+
+        let valid = make_byte_struct_module(
+            8,
+            TypeLayout {
+                size: 8,
+                align: 8,
+                fields: vec![FieldLayout {
+                    offset: 0,
+                    size: 8,
+                    kind: ScalarAbiKind::Float(64),
+                }],
+            },
+        );
+        assert!(verify_ssa(SsaModule::from_data(valid)).is_ok());
     }
 }

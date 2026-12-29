@@ -853,7 +853,7 @@ from_ovf:\n\
         }
         if self.va_arg_gp_helper {
             out.push_str(
-                "define private ptr @__utiny_va_arg_x86_64_gp(ptr %ap) {\n\
+                "define private ptr @__utiny_va_arg_x86_64_gp(ptr %ap, i64 %sz, i64 %align) {\n\
 entry:\n\
   %gp_off = load i32, ptr %ap, align 4\n\
   %in_reg = icmp ule i32 %gp_off, 40\n\
@@ -868,8 +868,16 @@ from_reg:\n\
   ret ptr %reg_src\n\
 from_ovf:\n\
   %ovf_p = getelementptr i8, ptr %ap, i64 8\n\
-  %ovf_src = load ptr, ptr %ovf_p, align 8\n\
-  %ovf_next = getelementptr i8, ptr %ovf_src, i64 8\n\
+  %ovf_raw = load ptr, ptr %ovf_p, align 8\n\
+  %ovf_i = ptrtoint ptr %ovf_raw to i64\n\
+  %al_m1 = add i64 %align, -1\n\
+  %ovf_a = add i64 %ovf_i, %al_m1\n\
+  %neg_al = sub i64 0, %align\n\
+  %ovf_m = and i64 %ovf_a, %neg_al\n\
+  %ovf_src = inttoptr i64 %ovf_m to ptr\n\
+  %step_a = add i64 %sz, 7\n\
+  %step = and i64 %step_a, -8\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 %step\n\
   store ptr %ovf_next, ptr %ovf_p, align 8\n\
   ret ptr %ovf_src\n\
 }\n\n",
@@ -877,7 +885,7 @@ from_ovf:\n\
         }
         if self.va_arg_fp_helper {
             out.push_str(
-                "define private ptr @__utiny_va_arg_x86_64_fp(ptr %ap) {\n\
+                "define private ptr @__utiny_va_arg_x86_64_fp(ptr %ap, i64 %sz, i64 %align) {\n\
 entry:\n\
   %fp_off_p = getelementptr i8, ptr %ap, i64 4\n\
   %fp_off = load i32, ptr %fp_off_p, align 4\n\
@@ -893,8 +901,16 @@ from_reg:\n\
   ret ptr %reg_src\n\
 from_ovf:\n\
   %ovf_p = getelementptr i8, ptr %ap, i64 8\n\
-  %ovf_src = load ptr, ptr %ovf_p, align 8\n\
-  %ovf_next = getelementptr i8, ptr %ovf_src, i64 8\n\
+  %ovf_raw = load ptr, ptr %ovf_p, align 8\n\
+  %ovf_i = ptrtoint ptr %ovf_raw to i64\n\
+  %al_m1 = add i64 %align, -1\n\
+  %ovf_a = add i64 %ovf_i, %al_m1\n\
+  %neg_al = sub i64 0, %align\n\
+  %ovf_m = and i64 %ovf_a, %neg_al\n\
+  %ovf_src = inttoptr i64 %ovf_m to ptr\n\
+  %step_a = add i64 %sz, 7\n\
+  %step = and i64 %step_a, -8\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 %step\n\
   store ptr %ovf_next, ptr %ovf_p, align 8\n\
   ret ptr %ovf_src\n\
 }\n\n",
@@ -904,6 +920,17 @@ from_ovf:\n\
 
     fn uses_c_abi(cc: CallingConv) -> bool {
         matches!(cc, CallingConv::C | CallingConv::Wasm)
+    }
+
+    fn effective_type_align(&self, ty: TypeId) -> u64 {
+        if let Some(layout) = self.data.abi_layouts.get(&ty) {
+            return layout.align.max(1);
+        }
+        self.data
+            .types
+            .align_of(&self.target, ty)
+            .unwrap_or(1)
+            .max(1)
     }
 
     fn classify_fn_sig(
@@ -1518,12 +1545,7 @@ from_ovf:\n\
         for (idx, param) in func.params.iter().enumerate() {
             let pabi = &sig.params[idx];
             let ssa_ty = self.ty_str(param.ty);
-            let align = self
-                .data
-                .types
-                .align_of(&self.target, param.ty)
-                .unwrap_or(1)
-                .max(1);
+            let align = self.effective_type_align(param.ty);
             match pabi {
                 ParamAbi::Direct { .. } => {
                     value_repr.insert(param.value, raw_param_names[idx].clone());
@@ -1829,12 +1851,8 @@ from_ovf:\n\
                     || is_aggregate(&self.data.types, *to)
                 {
                     let align = self
-                        .data
-                        .types
-                        .align_of(&self.target, from_id)
-                        .unwrap_or(1)
-                        .max(self.data.types.align_of(&self.target, *to).unwrap_or(1))
-                        .max(1);
+                        .effective_type_align(from_id)
+                        .max(self.effective_type_align(*to));
                     let slot = self.next_tmp();
                     let _ = writeln!(allocas, "  {slot} = alloca {from_ty}, align {align}");
                     let _ = writeln!(out, "  store {from_ty} {v}, ptr {slot}, align {align}{dbg}");
@@ -2262,7 +2280,7 @@ from_ovf:\n\
                                 let vp = self.next_tmp();
                                 let _ = writeln!(
                                     out,
-                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_fp(ptr {ap_v}){dbg}"
+                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_fp(ptr {ap_v}, i64 8, i64 8){dbg}"
                                 );
                                 let _ = writeln!(
                                     out,
@@ -2291,7 +2309,7 @@ from_ovf:\n\
                                 let vp = self.next_tmp();
                                 let _ = writeln!(
                                     out,
-                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_gp(ptr {ap_v}){dbg}"
+                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_gp(ptr {ap_v}, i64 8, i64 8){dbg}"
                                 );
                                 let _ = writeln!(
                                     out,
@@ -2304,12 +2322,7 @@ from_ovf:\n\
                     }
                 } else {
                     let sz = self.data.types.size_of(&self.target, *ty).unwrap_or(0);
-                    let al = self
-                        .data
-                        .types
-                        .align_of(&self.target, *ty)
-                        .unwrap_or(1)
-                        .max(1);
+                    let al = self.effective_type_align(*ty);
                     if sz == 0 {
                         let slot = self.next_tmp();
                         let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
@@ -2342,7 +2355,7 @@ from_ovf:\n\
                                 let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
                                 let _ = writeln!(
                                     out,
-                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_gp(ptr {ap_v}){dbg}"
+                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_gp(ptr {ap_v}, i64 {sz}, i64 {eff_al}){dbg}"
                                 );
                                 let _ = writeln!(
                                     out,
@@ -2364,7 +2377,7 @@ from_ovf:\n\
                                 let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
                                 let _ = writeln!(
                                     out,
-                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_fp(ptr {ap_v}){dbg}"
+                                    "  {vp} = call ptr @__utiny_va_arg_x86_64_fp(ptr {ap_v}, i64 {sz}, i64 {eff_al}){dbg}"
                                 );
                                 let _ = writeln!(
                                     out,
@@ -2533,12 +2546,7 @@ from_ovf:\n\
         pabi: &ParamAbi,
         dbg: &str,
     ) {
-        let align = self
-            .data
-            .types
-            .align_of(&self.target, arg_ty_id)
-            .unwrap_or(1)
-            .max(1);
+        let align = self.effective_type_align(arg_ty_id);
         match pabi {
             ParamAbi::Empty => {}
             ParamAbi::Direct { .. } => call_args.push(format!("{arg_llvm} {arg_repr}")),
@@ -2714,12 +2722,7 @@ from_ovf:\n\
             }
             RetAbi::DirectScalar { llvm_ty } | RetAbi::Hfa { llvm_ty } => {
                 let raw = self.next_tmp();
-                let align = self
-                    .data
-                    .types
-                    .align_of(&self.target, result_ty)
-                    .unwrap_or(1)
-                    .max(1);
+                let align = self.effective_type_align(result_ty);
                 let slot = self.next_tmp();
                 let _ = writeln!(allocas, "  {slot} = alloca {res_ssa_ty}, align {align}");
                 let _ = writeln!(
@@ -2740,12 +2743,7 @@ from_ovf:\n\
                 agg_size,
             } => {
                 let raw = self.next_tmp();
-                let align = self
-                    .data
-                    .types
-                    .align_of(&self.target, result_ty)
-                    .unwrap_or(1)
-                    .max(1);
+                let align = self.effective_type_align(result_ty);
                 let slot = self.next_tmp();
                 if buf_bytes > agg_size {
                     let slot_align = align.max(8);
@@ -2867,12 +2865,7 @@ from_ovf:\n\
                 let v = self.val_str(vals, *val);
                 let vty_id = self.val_ty_id(func, *val);
                 let vty = self.ty_str(vty_id);
-                let align = self
-                    .data
-                    .types
-                    .align_of(&self.target, vty_id)
-                    .unwrap_or(1)
-                    .max(1);
+                let align = self.effective_type_align(vty_id);
                 match ret_abi {
                     RetAbi::Void | RetAbi::Empty => {
                         let _ = writeln!(out, "  ret void{dbg}");
@@ -3345,11 +3338,24 @@ fn direct_chunks(
 ) -> (u64, Vec<(u64, String)>) {
     match cc {
         CcId::Sysv64 => {
+            let n_chunks = usize::try_from(size.div_ceil(8)).unwrap_or(0);
+            let mut active_offs: Vec<u64> = Vec::with_capacity(classes.len());
+            for eb in 0..n_chunks {
+                let off = (eb as u64) * 8;
+                if fields
+                    .iter()
+                    .any(|f| f.offset < off + 8 && f.offset + f.size.max(1) > off)
+                {
+                    active_offs.push(off);
+                }
+            }
+            if active_offs.len() != classes.len() {
+                active_offs = (0..classes.len()).map(|i| (i as u64) * 8).collect();
+            }
             let chunks = classes
                 .iter()
-                .enumerate()
-                .map(|(idx, cls)| {
-                    let off = (idx as u64) * 8;
+                .zip(active_offs)
+                .map(|(cls, off)| {
                     let overlapping: Vec<&FieldLayout> = fields
                         .iter()
                         .filter(|f| f.offset < off + 8 && f.offset + f.size.max(1) > off)

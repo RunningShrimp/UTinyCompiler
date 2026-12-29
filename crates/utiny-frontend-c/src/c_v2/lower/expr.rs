@@ -1011,12 +1011,24 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     };
                 }
                 let res = self.cast_value(rv, dst_c_ty, &expr.span);
-                if matches!(
-                    self.ml.checked.types.get(dst_c_ty).kind,
-                    CTypeKind::Ptr(p) if self.ml.type_has_runtime_array_dim(p)
-                ) {
-                    if let Some(dims) = self.val_vla_dims.get(&rv.val).cloned() {
-                        self.val_vla_dims.insert(res.val, dims);
+                if let CTypeKind::Ptr(p) = self.ml.checked.types.get(dst_c_ty).kind.clone() {
+                    if self.ml.type_has_runtime_array_dim(p) {
+                        let dims = tn
+                            .declarator
+                            .as_ref()
+                            .map(|d| {
+                                self.resolve_vla_pointee_dims(
+                                    &tn.specs, &d.derived, p, false, &expr.span,
+                                )
+                            })
+                            .unwrap_or_else(|| {
+                                self.lookup_typedef_vla_dims(&tn.specs).unwrap_or_default()
+                            });
+                        if !dims.is_empty() {
+                            self.val_vla_dims.insert(res.val, dims);
+                        } else if let Some(src_dims) = self.decayed_vla_dims(&rv, dst_c_ty) {
+                            self.val_vla_dims.insert(res.val, src_dims);
+                        }
                     }
                 }
                 res
@@ -1027,16 +1039,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 if matches!(self.ml.checked.types.get(ty).kind, CTypeKind::Array { .. })
                     && self.ml.type_has_runtime_array_dim(ty)
                 {
-                    if let Some(decl) = &tn.declarator {
-                        let dims = self.lower_vla_array_dims(&decl.derived, ty, &expr.span);
-                        if !dims.is_empty() {
-                            let v = self.emit_vla_sizeof_dims(ty, &dims, Some(&expr.span));
-                            return RValue {
-                                val: v,
-                                c_ty: expr_c_ty,
-                                ssa_ty: self.ml.ptr_int_ty,
-                            };
-                        }
+                    let dims = if let Some(decl) = &tn.declarator {
+                        self.resolve_vla_decl_dims(&tn.specs, &decl.derived, ty, &expr.span)
+                    } else {
+                        self.lookup_typedef_vla_dims(&tn.specs).unwrap_or_default()
+                    };
+                    if !dims.is_empty() {
+                        let v = self.emit_vla_sizeof_dims(ty, &dims, Some(&expr.span));
+                        return RValue {
+                            val: v,
+                            c_ty: expr_c_ty,
+                            ssa_ty: self.ml.ptr_int_ty,
+                        };
                     }
                 }
                 let sz = self.ml.c_sizeof(ty);
@@ -1248,18 +1262,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
             }
             ExprKind::StmtExpr(items) => {
-                let stack_save_slot = if self.compound_has_direct_vla(items) {
-                    let slot = self.alloc_vla_save_slot();
-                    self.emit_stack_save_into(slot, Some(&expr.span));
-                    Some(slot)
-                } else {
-                    None
-                };
                 self.cleanup_stack.push(CleanupScope {
                     is_loop: false,
                     is_switch: false,
                     items: Vec::new(),
-                    stack_save_slot,
+                    vla_save_slots: Vec::new(),
+                    typedef_vla_dims: std::collections::BTreeMap::new(),
                 });
                 let pushed_lbls = self.push_local_labels(items);
                 let mut last: Option<RValue> = None;
@@ -1599,7 +1607,78 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
                 (!dims.is_empty()).then_some(dims)
             }
-            ExprKind::Unary(UnaryOp::Deref, inner) => self.resolve_vla_sizeof_expr_dims(inner),
+            ExprKind::Unary(UnaryOp::Deref, inner) => {
+                let mut dims = self.resolve_vla_sizeof_expr_dims(inner)?;
+                let inner_ty = self.ml.checked.expr_type(inner.expr_id);
+                if matches!(
+                    self.ml.checked.types.get(inner_ty).kind,
+                    CTypeKind::Array { .. }
+                ) && !dims.is_empty()
+                {
+                    dims.remove(0);
+                }
+                (!dims.is_empty()).then_some(dims)
+            }
+            ExprKind::Binary(BinaryOp::Add | BinaryOp::Sub, lhs, rhs) => {
+                let lty = self.ml.checked.expr_type(lhs.expr_id);
+                let ptr_expr = if matches!(
+                    self.ml.checked.types.get(lty).kind,
+                    CTypeKind::Ptr(_) | CTypeKind::Array { .. }
+                ) {
+                    lhs
+                } else {
+                    rhs
+                };
+                let mut dims = self.resolve_vla_sizeof_expr_dims(ptr_expr)?;
+                let pty = self.ml.checked.expr_type(ptr_expr.expr_id);
+                if matches!(self.ml.checked.types.get(pty).kind, CTypeKind::Array { .. })
+                    && !dims.is_empty()
+                {
+                    dims.remove(0);
+                }
+                (!dims.is_empty()).then_some(dims)
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let parent_ty = self.ml.checked.expr_type(expr.expr_id);
+                let parent_is_ptr =
+                    matches!(self.ml.checked.types.get(parent_ty).kind, CTypeKind::Ptr(_));
+                let pick_branch = |branch: &Expr| -> Option<Vec<ValueId>> {
+                    let mut dims = self.resolve_vla_sizeof_expr_dims(branch)?;
+                    let bty = self.ml.checked.expr_type(branch.expr_id);
+                    if parent_is_ptr
+                        && matches!(self.ml.checked.types.get(bty).kind, CTypeKind::Array { .. })
+                        && !dims.is_empty()
+                    {
+                        dims.remove(0);
+                    }
+                    (!dims.is_empty()).then_some(dims)
+                };
+                let t_expr = then_expr.as_deref().unwrap_or(cond);
+                match self.ml.eval_const_bool(cond) {
+                    Some(true) => pick_branch(t_expr),
+                    Some(false) => pick_branch(else_expr),
+                    None => pick_branch(t_expr).or_else(|| pick_branch(else_expr)),
+                }
+            }
+            ExprKind::Comma(_, rhs) => {
+                let mut dims = self.resolve_vla_sizeof_expr_dims(rhs)?;
+                let parent_ty = self.ml.checked.expr_type(expr.expr_id);
+                let rhs_ty = self.ml.checked.expr_type(rhs.expr_id);
+                if matches!(self.ml.checked.types.get(parent_ty).kind, CTypeKind::Ptr(_))
+                    && matches!(
+                        self.ml.checked.types.get(rhs_ty).kind,
+                        CTypeKind::Array { .. }
+                    )
+                    && !dims.is_empty()
+                {
+                    dims.remove(0);
+                }
+                (!dims.is_empty()).then_some(dims)
+            }
             _ => None,
         }
     }
@@ -1990,7 +2069,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         ssa_ty: SsaTypeTable::I8,
                     }
                 } else {
+                    let dims = self.decayed_vla_dims(&tv, res_c_ty);
                     let coerced = self.cast_to_ssa(tv, res_c_ty, res_ssa, Some(span));
+                    if res_ssa == SsaTypeTable::PTR {
+                        if let Some(d) = dims {
+                            self.val_vla_dims.insert(coerced, d);
+                        }
+                    }
                     RValue {
                         val: coerced,
                         c_ty: res_c_ty,
@@ -2008,7 +2093,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         ssa_ty: SsaTypeTable::I8,
                     }
                 } else {
+                    let dims = self.decayed_vla_dims(&ev, res_c_ty);
                     let coerced = self.cast_to_ssa(ev, res_c_ty, res_ssa, Some(span));
+                    if res_ssa == SsaTypeTable::PTR {
+                        if let Some(d) = dims {
+                            self.val_vla_dims.insert(coerced, d);
+                        }
+                    }
                     RValue {
                         val: coerced,
                         c_ty: res_c_ty,
@@ -2047,6 +2138,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         } else {
             saved_cond.expect("saved cond for ?: ")
         };
+        let tv_dims = if res_ssa == SsaTypeTable::PTR {
+            self.decayed_vla_dims(&tv, res_c_ty)
+        } else {
+            None
+        };
         if let Some(s) = slot {
             let coerced = self.cast_to_ssa(tv, res_c_ty, res_ssa, Some(span));
             self.emit(
@@ -2067,6 +2163,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
 
         self.switch_to_block(else_bb);
         let ev = self.lower_expr_rvalue(else_expr);
+        let ev_dims = if res_ssa == SsaTypeTable::PTR {
+            self.decayed_vla_dims(&ev, res_c_ty)
+        } else {
+            None
+        };
         if let Some(s) = slot {
             let coerced = self.cast_to_ssa(ev, res_c_ty, res_ssa, Some(span));
             self.emit(
@@ -2098,6 +2199,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 },
                 Some(span),
             );
+            if res_ssa == SsaTypeTable::PTR {
+                if let Some(dims) = tv_dims.or(ev_dims) {
+                    self.val_vla_dims.insert(val, dims);
+                }
+            }
             RValue {
                 val,
                 c_ty: res_c_ty,

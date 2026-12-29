@@ -2139,3 +2139,377 @@ int main(void) {
         clang_ref.exit_code
     );
 }
+
+#[test]
+fn test_v2_w4_abi_flatten_02_va_arg_anon_bitfields_packed_and_u129_cross_clang() {
+    let p = TempProject::new("w4b1-abi-fixes");
+    let u129_fields: String = (0..129).map(|i| format!("    float f{i};\n")).collect();
+    let shared_types = format!(
+        r#"
+#include <stdarg.h>
+struct __attribute__((aligned(16))) AlignedPair {{ float x, y; }};
+struct __attribute__((aligned(16))) AlignedIntPair {{ long a, b; }};
+struct __attribute__((aligned(32))) OverAligned32 {{ int x, y; }};
+struct LeadAnonBF {{ long long : 1; double d; }};
+struct __attribute__((packed)) PackedBF1 {{ char a; unsigned b : 10; }};
+struct __attribute__((packed)) PackedBF2 {{ char a; unsigned long long b : 60; }};
+struct __attribute__((packed)) PackedBF4 {{ char a; unsigned b : 10; float f; }};
+union U129 {{
+{u129_fields}    double d;
+}};
+
+struct AlignedPair clang_va_ap_ovf(int a, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, int s0, ...);
+struct AlignedIntPair clang_va_aip_ovf(int a, int i0, int i1, int i2, int i3, int i4, int s0, ...);
+struct OverAligned32 clang_va_oa32(int a, int s0, ...);
+struct LeadAnonBF clang_labf(struct LeadAnonBF v);
+struct PackedBF1 clang_pbf1(struct PackedBF1 v);
+struct PackedBF2 clang_pbf2(struct PackedBF2 v);
+struct PackedBF4 clang_pbf4(struct PackedBF4 v);
+union U129 clang_u129(union U129 v);
+
+struct AlignedPair utiny_va_ap_ovf(int a, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, int s0, ...);
+struct AlignedIntPair utiny_va_aip_ovf(int a, int i0, int i1, int i2, int i3, int i4, int s0, ...);
+struct OverAligned32 utiny_va_oa32(int a, int s0, ...);
+struct LeadAnonBF utiny_labf(struct LeadAnonBF v);
+struct PackedBF1 utiny_pbf1(struct PackedBF1 v);
+struct PackedBF2 utiny_pbf2(struct PackedBF2 v);
+struct PackedBF4 utiny_pbf4(struct PackedBF4 v);
+union U129 utiny_u129(union U129 v);
+"#
+    );
+
+    let make_impls = |prefix: &str| {
+        format!(
+            r#"
+struct AlignedPair {prefix}_va_ap_ovf(int a, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7, int s0, ...) {{
+    (void)a; (void)d0; (void)d1; (void)d2; (void)d3; (void)d4; (void)d5; (void)d6; (void)d7; (void)s0;
+    va_list ap;
+    va_start(ap, s0);
+    int pad = va_arg(ap, int);
+    struct AlignedPair r = va_arg(ap, struct AlignedPair);
+    va_end(ap);
+    r.x += (float)pad;
+    r.y -= 1.5f;
+    return r;
+}}
+struct AlignedIntPair {prefix}_va_aip_ovf(int a, int i0, int i1, int i2, int i3, int i4, int s0, ...) {{
+    (void)a; (void)i0; (void)i1; (void)i2; (void)i3; (void)i4; (void)s0;
+    va_list ap;
+    va_start(ap, s0);
+    int pad = va_arg(ap, int);
+    struct AlignedIntPair r = va_arg(ap, struct AlignedIntPair);
+    va_end(ap);
+    r.a += pad;
+    r.b += 100;
+    return r;
+}}
+struct OverAligned32 {prefix}_va_oa32(int a, int s0, ...) {{
+    (void)a; (void)s0;
+    va_list ap;
+    va_start(ap, s0);
+    int pad = va_arg(ap, int);
+    struct OverAligned32 r = va_arg(ap, struct OverAligned32);
+    va_end(ap);
+    r.x += pad;
+    r.y -= 7;
+    return r;
+}}
+struct LeadAnonBF {prefix}_labf(struct LeadAnonBF v) {{
+    struct LeadAnonBF r;
+    r.d = v.d * 2.0 + 3.25;
+    return r;
+}}
+struct PackedBF1 {prefix}_pbf1(struct PackedBF1 v) {{
+    struct PackedBF1 r;
+    r.a = (char)(v.a + 3);
+    r.b = (v.b + 17u) & 0x3ffu;
+    return r;
+}}
+struct PackedBF2 {prefix}_pbf2(struct PackedBF2 v) {{
+    struct PackedBF2 r;
+    r.a = (char)(v.a + 5);
+    r.b = (v.b + 0x123456789abcULL) & 0x0fffffffffffffffULL;
+    return r;
+}}
+struct PackedBF4 {prefix}_pbf4(struct PackedBF4 v) {{
+    struct PackedBF4 r;
+    r.a = (char)(v.a + 1);
+    r.b = (v.b + 9u) & 0x3ffu;
+    r.f = v.f + 2.5f;
+    return r;
+}}
+union U129 {prefix}_u129(union U129 v) {{
+    v.d += 4.25;
+    return v;
+}}
+"#
+        )
+    };
+
+    let make_checks = |peer: &str| {
+        format!(
+            r#"
+    struct AlignedPair ap_in; ap_in.x = 2.5f; ap_in.y = 9.0f;
+    struct AlignedPair ap_out = {peer}_va_ap_ovf(1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10, 7, ap_in);
+    if (ap_out.x != 9.5f || ap_out.y != 7.5f) return 1;
+
+    struct AlignedIntPair aip_in; aip_in.a = 10; aip_in.b = 20;
+    struct AlignedIntPair aip_out = {peer}_va_aip_ovf(1, 2, 3, 4, 5, 6, 7, 11, aip_in);
+    if (aip_out.a != 21 || aip_out.b != 120) return 2;
+
+    struct OverAligned32 oa_in; oa_in.x = 40; oa_in.y = 50;
+    struct OverAligned32 oa_out = {peer}_va_oa32(1, 2, 13, oa_in);
+    if (oa_out.x != 53 || oa_out.y != 43) return 3;
+
+    struct LeadAnonBF labf_in; labf_in.d = 6.5;
+    struct LeadAnonBF labf_out = {peer}_labf(labf_in);
+    if (labf_out.d != 16.25) return 4;
+
+    struct PackedBF1 p1_in; p1_in.a = 12; p1_in.b = 500u;
+    struct PackedBF1 p1_out = {peer}_pbf1(p1_in);
+    if (p1_out.a != 15 || p1_out.b != 517u) return 5;
+
+    struct PackedBF2 p2_in; p2_in.a = 4; p2_in.b = 0x0102030405060708ULL;
+    struct PackedBF2 p2_out = {peer}_pbf2(p2_in);
+    if (p2_out.a != 9 || p2_out.b != ((0x0102030405060708ULL + 0x123456789abcULL) & 0x0fffffffffffffffULL)) return 6;
+
+    struct PackedBF4 p4_in; p4_in.a = 8; p4_in.b = 300u; p4_in.f = 1.25f;
+    struct PackedBF4 p4_out = {peer}_pbf4(p4_in);
+    if (p4_out.a != 9 || p4_out.b != 309u || p4_out.f != 3.75f) return 7;
+
+    union U129 u_in; u_in.d = 3.5;
+    union U129 u_out = {peer}_u129(u_in);
+    if (u_out.d != 7.75) return 8;
+"#
+        )
+    };
+
+    let clang_src = format!(
+        "{shared_types}\n{}\nextern int utiny_call_clang(void);\nint main(void) {{\n{}\n    int rc = utiny_call_clang();\n    if (rc != 0) return 20 + rc;\n    return 0;\n}}\n",
+        make_impls("clang"),
+        make_checks("utiny")
+    );
+    let utiny_src = format!(
+        "{shared_types}\n{}\nint utiny_call_clang(void) {{\n{}\n    return 0;\n}}\n",
+        make_impls("utiny"),
+        make_checks("clang")
+    );
+
+    p.write("clang_fixes.c", &clang_src);
+    p.write("utiny_fixes.c", &utiny_src);
+
+    let ir = emit_c_gnu11_llvm_ir(&p, "utiny_fixes.c", 2, None);
+    assert!(
+        ir.contains("define dso_local double @utiny_labf(double")
+            || ir.contains("define double @utiny_labf(double"),
+        "expected LeadAnonBF passed/returned in double (%xmm0):\n{ir}"
+    );
+    assert!(
+        ir.contains("define dso_local double @utiny_u129(double")
+            || ir.contains("define double @utiny_u129(double"),
+        "expected U129 passed/returned in double (%xmm0):\n{ir}"
+    );
+    assert!(
+        ir.contains("define dso_local i24 @utiny_pbf1(i24")
+            || ir.contains("define i24 @utiny_pbf1(i24"),
+        "expected PackedBF1 passed/returned as i24:\n{ir}"
+    );
+    assert!(
+        ir.contains("define dso_local { i64, i8 } @utiny_pbf2(i64")
+            || ir.contains("define { i64, i8 } @utiny_pbf2(i64"),
+        "expected PackedBF2 passed/returned as {{ i64, i8 }}:\n{ir}"
+    );
+    assert!(
+        ir.contains("@utiny_pbf4(") && ir.contains("sret(") && ir.contains("byval("),
+        "expected PackedBF4 passed/returned indirectly:\n{ir}"
+    );
+    assert!(
+        ir.contains("-32"),
+        "expected 32-byte overflow_arg_area alignment mask for OverAligned32 va_arg:\n{ir}"
+    );
+
+    verify_and_compile_ir_o2(&p, "utiny_fixes", &ir);
+    let clang_obj = p.0.join("clang_fixes.o");
+    let utiny_obj = p.0.join("utiny_fixes.o");
+    let exe = p.0.join("cross_abi_fixes.bin");
+    let c_compile = Command::new("clang-18")
+        .args([
+            "-O2",
+            "-c",
+            p.0.join("clang_fixes.c").to_str().unwrap(),
+            "-o",
+            clang_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang-18 compile clang_fixes.c");
+    assert!(
+        c_compile.status.success(),
+        "clang-18 compile failed:\n{}",
+        String::from_utf8_lossy(&c_compile.stderr)
+    );
+    let link = Command::new("clang-18")
+        .args([
+            clang_obj.to_str().unwrap(),
+            utiny_obj.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link cross_abi_fixes");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run cross_abi_fixes");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "cross-TU ABI fixes interop failed: exit={:?} stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn test_v2_w4_vla_2d_02_cast_ternary_ptrptr_sizeof_and_goto_reclaim() {
+    let p = TempProject::new("w4b1-vla-fixes");
+    let src = r#"
+__attribute__((noinline))
+static int read_via_pp(int n, int (**pp)[n]) {
+    (*pp)[1][2] += 11;
+    return (*pp)[1][2];
+}
+
+__attribute__((noinline))
+static int run_vla_edge_cases(int m, int n, int cond, int enter_flag, int big_n) {
+    int a[m][n];
+    int b[m][n];
+    for (int i = 0; i < m; i++) {
+        for (int j = 0; j < n; j++) {
+            a[i][j] = i * 20 + j + 3;
+            b[i][j] = i * 30 + j + 7;
+        }
+    }
+    void *raw = (void *)a;
+    int r_cast = ((int (*)[n])raw)[2][3];
+    int (*p)[n] = a;
+    int r_tern1 = (cond ? p : p + 1)[0][1];
+    int r_tern2 = (!cond ? p : p + 1)[0][2];
+    int r_tern3 = (cond ? a : b)[1][2];
+    int (**pp)[n] = &p;
+    int r_pp1 = (*pp)[1][2];
+    int r_pp2 = read_via_pp(n, pp);
+
+    int saved_n = n;
+    typedef int Row[n];
+    int sz1 = (int)sizeof(*(p + 1));
+    int sz2 = (int)sizeof(*(a + 1));
+    int sz3 = (int)sizeof(*a);
+    int sz4 = (int)sizeof((cond ? a : b)[0]);
+    int sz5 = (int)sizeof((0, a)[0]);
+    int sz6 = (int)sizeof(**pp);
+    n += 5;
+    int sz7 = (int)sizeof(Row);
+    int sz8 = (int)sizeof(Row[3]);
+    int r_tdef_cast = ((Row *)raw)[1][2];
+    n = saved_n;
+
+    int acc = r_cast + r_tern1 + r_tern2 + r_tern3 + r_pp1 + r_pp2
+            + sz1 + sz2 + sz3 + sz4 + sz5 + sz6 + sz7 + sz8 + r_tdef_cast;
+
+    if (enter_flag) {
+        goto after_compound_entry;
+    }
+    {
+        acc += 1;
+    after_compound_entry:
+        ;
+        int buf[big_n];
+        buf[0] = 9;
+        acc += buf[0];
+    }
+
+    // 50,000 x 4 KB backward-goto loop inside the same block: would overflow 8 MB stack without reclaim.
+    int iter = 0;
+    {
+    before_buf:
+        ;
+        int big[big_n];
+        big[0] = iter & 7;
+        acc += big[0];
+        iter++;
+        if (iter < 50000) {
+            goto before_buf;
+        }
+    }
+
+    // Two sibling VLAs in the same block: `keep` survives while `loop_b` is reclaimed 50,000 times.
+    {
+        int keep[n];
+        keep[0] = 55;
+        keep[n - 1] = 33;
+        int k = 0;
+    sib_lbl:
+        ;
+        int loop_b[big_n];
+        loop_b[0] = k & 3;
+        loop_b[big_n - 1] = (k + 1) & 3;
+        acc += loop_b[0] + loop_b[big_n - 1];
+        k++;
+        if (k < 50000) {
+            goto sib_lbl;
+        }
+        acc += keep[0] + keep[n - 1];
+    }
+
+    return acc & 0x7f;
+}
+
+int main(void) {
+    return run_vla_edge_cases(4, 5, 1, 1, 1024);
+}
+"#;
+    p.write("vla_fixes.c", src);
+    let ir = emit_c_gnu11_llvm_ir(&p, "vla_fixes.c", 2, None);
+    verify_and_compile_ir_o2(&p, "vla_fixes", &ir);
+    let obj = p.0.join("vla_fixes.o");
+    let exe = p.0.join("vla_fixes.bin");
+    let link = Command::new("clang-18")
+        .args([obj.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("link vla_fixes");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let utiny_run = Command::new(&exe).output().expect("run vla_fixes");
+    // clang-18 -O0 overflows the 8 MB stack on sibling VLAs with backward goto; compare against -O2.
+    let clang_exe = p.0.join("vla_fixes_clang.bin");
+    let clang_build = Command::new("clang-18")
+        .args([
+            "-std=gnu11",
+            "-O2",
+            p.0.join("vla_fixes.c").to_str().unwrap(),
+            "-o",
+            clang_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang-18 build vla_fixes");
+    assert!(
+        clang_build.status.success(),
+        "clang-18 build failed:\n{}",
+        String::from_utf8_lossy(&clang_build.stderr)
+    );
+    let clang_run = Command::new(&clang_exe)
+        .output()
+        .expect("run clang vla_fixes");
+    assert_eq!(
+        utiny_run.status.code(),
+        clang_run.status.code(),
+        "VLA fixes differential mismatch: utiny={:?} clang={:?}",
+        utiny_run.status.code(),
+        clang_run.status.code()
+    );
+}

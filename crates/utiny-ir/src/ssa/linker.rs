@@ -99,10 +99,26 @@ pub fn link_ssa_modules(
         let tmap = &type_maps[mod_idx];
         for (&tid, layout) in &m.data().abi_layouts {
             let dst_tid = tmap[tid.0 as usize];
-            out.abi_layouts
-                .entry(dst_tid)
-                .or_insert_with(|| layout.clone());
+            if let Some(existing) = out.abi_layouts.get(&dst_tid) {
+                if existing != layout {
+                    bag.push_boxed(Diagnostic::ir_invalid(
+                        "E-SSA-LINK-DUP",
+                        "link",
+                        format!(
+                            "conflicting ABI layout for linked type t{} in module `{}`",
+                            dst_tid.0,
+                            m.module_id()
+                        ),
+                        "ensure linked modules agree on TypeLayout for each interned SSA type",
+                    ));
+                }
+            } else {
+                out.abi_layouts.insert(dst_tid, layout.clone());
+            }
         }
+    }
+    if bag.has_errors() {
+        return Err(bag);
     }
 
     // Reserve every non-internal name upfront across globals, functions, and aliases
@@ -637,5 +653,72 @@ fn remap_ssa_type(ty: &SsaType, map: &[Option<TypeId>]) -> Option<SsaType> {
                 variadic: *variadic,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use utiny_abi::{FieldLayout, ScalarAbiKind, TypeLayout};
+
+    use crate::ssa::linker::link_ssa_modules;
+    use crate::ssa::module::{SsaModule, SsaModuleData};
+    use crate::ssa::types::{SsaType, SsaTypeTable};
+    use crate::ssa::verify::verify_ssa;
+
+    #[test]
+    fn test_v2_w4_linker_conflicting_abi_layouts() {
+        let mut d1 = SsaModuleData::new("m1", "x86_64-unknown-linux-gnu");
+        let a1 = d1.types.intern(SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 8,
+        });
+        let s1 = d1.types.intern(SsaType::Struct {
+            name: Some("dup_abi_rec".to_owned()),
+            fields: vec![a1],
+            packed: true,
+        });
+        d1.abi_layouts.insert(
+            s1,
+            TypeLayout {
+                size: 8,
+                align: 8,
+                fields: vec![FieldLayout {
+                    offset: 0,
+                    size: 8,
+                    kind: ScalarAbiKind::Float(64),
+                }],
+            },
+        );
+
+        let mut d2 = SsaModuleData::new("m2", "x86_64-unknown-linux-gnu");
+        let a2 = d2.types.intern(SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 8,
+        });
+        let s2 = d2.types.intern(SsaType::Struct {
+            name: Some("dup_abi_rec".to_owned()),
+            fields: vec![a2],
+            packed: true,
+        });
+        d2.abi_layouts.insert(
+            s2,
+            TypeLayout {
+                size: 8,
+                align: 8,
+                fields: vec![FieldLayout {
+                    offset: 0,
+                    size: 8,
+                    kind: ScalarAbiKind::Int(64),
+                }],
+            },
+        );
+
+        let m1 = verify_ssa(SsaModule::from_data(d1)).expect("m1 valid");
+        let m2 = verify_ssa(SsaModule::from_data(d2)).expect("m2 valid");
+        let err = link_ssa_modules("linked", &[m1, m2]).expect_err("must reject conflict");
+        assert!(
+            err.items().iter().any(|d| d.code == "E-SSA-LINK-DUP"),
+            "expected E-SSA-LINK-DUP, got: {err:?}"
+        );
     }
 }

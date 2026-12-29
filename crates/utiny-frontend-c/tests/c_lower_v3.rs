@@ -5135,3 +5135,198 @@ out:
         "expected my_cleanup to execute before llvm.stackrestore.p0:\n{dumped}"
     );
 }
+
+#[test]
+fn test_v2_w4_vla_2d_02_goto_per_vla_save_slot_and_cleanup_order() {
+    let src = r#"
+void my_cleanup(int *p);
+
+int test_goto_and_dims(int m, int n, void *raw, int cond) {
+    typedef int Row[n];
+    int sz_row = (int)sizeof(Row);
+    int acc = sz_row;
+    int (*p)[n] = (int (*)[n])raw;
+    int (**pp)[n] = &p;
+    acc += ((int (*)[n])raw)[1][2] + (cond ? p : p + 1)[0][1] + (*pp)[1][2];
+
+    if (cond) {
+        goto enter_block;
+    }
+    {
+        int skip_me = 1;
+        acc += skip_me;
+    enter_block:
+        int a[n];
+        a[0] = 77;
+        int iter = 0;
+    lbl:
+        {
+            int guard __attribute__((cleanup(my_cleanup))) = iter;
+            int b[m];
+            b[0] = guard;
+            acc += b[0];
+            if (++iter < 3) {
+                goto lbl;
+            }
+        }
+        acc += a[0];
+    }
+    {
+        int s1[n];
+        s1[0] = 5;
+        int k = 0;
+    sib_lbl:
+        int s2[m];
+        s2[0] = k;
+        acc += s2[0];
+        if (++k < 3) {
+            goto sib_lbl;
+        }
+        acc += s1[0];
+    }
+    return acc;
+}
+"#;
+    let m = lower_src("test-w4b1-vla-goto", "vla_goto.c", src, CStandard::Gnu11);
+    let dumped = dump_ssa_module(m.data());
+    let f = find_func(&m, "test_goto_and_dims");
+    let save_fid = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "llvm.stacksave.p0")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("stacksave decl");
+    let restore_fid = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "llvm.stackrestore.p0")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("stackrestore decl");
+    let cleanup_fid = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "my_cleanup")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("my_cleanup decl");
+
+    // Each runtime VLA (`a`, `b`, `s1`, `s2`) must have its own save slot stored from stacksave.
+    let mut save_slots = std::collections::BTreeSet::new();
+    let mut dynamic_alloca_count = 0usize;
+    let mut saves_count = 0usize;
+    for (_, b) in f.blocks.iter() {
+        for (idx, n) in b.insts.iter().enumerate() {
+            if matches!(n.inst, Inst::Alloca { count: Some(_), .. }) {
+                dynamic_alloca_count += 1;
+            }
+            if let Inst::Call { callee, .. } = &n.inst {
+                if *callee == save_fid {
+                    saves_count += 1;
+                    if let Some(next) = b.insts.get(idx + 1) {
+                        if let Inst::Store { ptr, val, .. } = next.inst {
+                            if val == n.result {
+                                save_slots.insert(ptr);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(dynamic_alloca_count, 4, "expected 4 VLAs:\n{dumped}");
+    assert!(
+        save_slots.len() >= 4 && saves_count >= 4,
+        "expected >= 4 distinct per-VLA stack save slots, got {} slots / {} saves:\n{dumped}",
+        save_slots.len(),
+        saves_count
+    );
+
+    // Every dynamic alloca block must be preceded by a stacksave (never hoisted past `enter_block:`).
+    let mut saw_restore_before_save_for_s2 = false;
+    for (_, b) in f.blocks.iter() {
+        let mut saw_save = false;
+        let mut saw_restore = false;
+        for n in &b.insts {
+            if let Inst::Call { callee, .. } = &n.inst {
+                if *callee == restore_fid {
+                    saw_restore = true;
+                }
+                if *callee == save_fid {
+                    saw_save = true;
+                    if saw_restore {
+                        saw_restore_before_save_for_s2 = true;
+                    }
+                }
+            }
+            if matches!(n.inst, Inst::Alloca { count: Some(_), .. }) {
+                assert!(
+                    saw_save,
+                    "expected llvm.stacksave.p0 right before VLA alloca in block:\n{dumped}"
+                );
+            }
+        }
+    }
+    // Note: restore creates `vla.after` block before save, so check any predecessor block calling stackrestore.
+    let mut restore_bbs = std::collections::BTreeSet::new();
+    for (bid, b) in f.blocks.iter() {
+        if b.insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::Call { callee, .. } if callee == restore_fid))
+        {
+            restore_bbs.insert(utiny_ir::ssa::BlockId(bid));
+        }
+    }
+    let mut pred_of: std::collections::BTreeMap<
+        utiny_ir::ssa::BlockId,
+        Vec<utiny_ir::ssa::BlockId>,
+    > = std::collections::BTreeMap::new();
+    for (bid, b) in f.blocks.iter() {
+        let src_bb = utiny_ir::ssa::BlockId(bid);
+        match &b.term {
+            Term::Br(t) => pred_of.entry(*t).or_default().push(src_bb),
+            Term::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                pred_of.entry(*then_bb).or_default().push(src_bb);
+                pred_of.entry(*else_bb).or_default().push(src_bb);
+            }
+            _ => {}
+        }
+    }
+    for (bid, b) in f.blocks.iter() {
+        if b.insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::Call { callee, .. } if callee == save_fid))
+        {
+            let cur = utiny_ir::ssa::BlockId(bid);
+            let has_restore_pred = pred_of.get(&cur).is_some_and(|ps| {
+                ps.iter()
+                    .any(|p| restore_bbs.contains(p) || matches!(f.blocks.get(p.0), Some(pb) if matches!(pb.term, Term::CondBr { else_bb, .. } if else_bb == cur)))
+            });
+            if has_restore_pred {
+                saw_restore_before_save_for_s2 = true;
+            }
+        }
+    }
+    assert!(
+        saw_restore_before_save_for_s2,
+        "expected guarded stackrestore before stacksave at VLA declaration site:\n{dumped}"
+    );
+    // Ensure cleanup still runs before restore.
+    let mut saw_cleanup_before_restore = false;
+    for (_, b) in f.blocks.iter() {
+        if b.insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::Call { callee, .. } if callee == cleanup_fid))
+        {
+            if let Term::CondBr { then_bb, .. } = b.term {
+                if restore_bbs.contains(&then_bb) {
+                    saw_cleanup_before_restore = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_cleanup_before_restore,
+        "expected my_cleanup before stackrestore:\n{dumped}"
+    );
+}

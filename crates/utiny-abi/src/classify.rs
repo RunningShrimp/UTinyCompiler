@@ -113,6 +113,9 @@ fn classify_sysv64(layout: &TypeLayout) -> ArgPassMode {
     if layout.size > 16 {
         return ArgPassMode::Indirect;
     }
+    if layout.size > 0 && layout.fields.is_empty() {
+        return ArgPassMode::Indirect;
+    }
     if layout
         .fields
         .iter()
@@ -128,7 +131,6 @@ fn classify_sysv64(layout: &TypeLayout) -> ArgPassMode {
         return ArgPassMode::Indirect;
     }
     let n_chunks = usize::try_from(layout.size.div_ceil(8)).unwrap_or(usize::MAX);
-    let mut classes = vec![AbiClass::Integer; n_chunks];
     let mut has_any = vec![false; n_chunks];
     let mut has_int = vec![false; n_chunks];
     for field in &layout.fields {
@@ -149,15 +151,18 @@ fn classify_sysv64(layout: &TypeLayout) -> ArgPassMode {
             }
         }
     }
-    let mut active_chunks = n_chunks;
-    while active_chunks > 1 && !has_any[active_chunks - 1] {
-        active_chunks -= 1;
-    }
-    classes.truncate(active_chunks);
-    for (i, cls) in classes.iter_mut().enumerate() {
-        if has_any[i] && !has_int[i] {
-            *cls = AbiClass::Float;
+    let mut classes = Vec::with_capacity(n_chunks);
+    for i in 0..n_chunks {
+        if has_any[i] {
+            classes.push(if has_int[i] {
+                AbiClass::Integer
+            } else {
+                AbiClass::Float
+            });
         }
+    }
+    if classes.is_empty() {
+        return ArgPassMode::Indirect;
     }
     ArgPassMode::Direct(classes)
 }
@@ -433,6 +438,69 @@ mod tests {
         assert_eq!(
             classify_aggregate(&aapcs, &aligned_pair).unwrap().mode,
             ArgPassMode::Direct(vec![AbiClass::Integer, AbiClass::Integer])
+        );
+    }
+
+    #[test]
+    fn test_v2_w4_abi_flatten_empty_fields_and_lead_anon_bf() {
+        let sysv = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+        let empty_16 = TypeLayout {
+            size: 16,
+            align: 8,
+            fields: Vec::new(),
+        };
+        assert_eq!(
+            classify_aggregate(&sysv, &empty_16).unwrap().mode,
+            ArgPassMode::Indirect
+        );
+        let empty_8 = TypeLayout {
+            size: 8,
+            align: 8,
+            fields: Vec::new(),
+        };
+        assert_eq!(
+            classify_aggregate(&sysv, &empty_8).unwrap().mode,
+            ArgPassMode::Indirect
+        );
+        // Leading unnamed bitfield leaves eightbyte 0 as NO_CLASS and eightbyte 1 as Float.
+        let lead_anon_bf = TypeLayout {
+            size: 16,
+            align: 8,
+            fields: vec![FieldLayout {
+                offset: 8,
+                size: 8,
+                kind: ScalarAbiKind::Float(64),
+            }],
+        };
+        assert_eq!(
+            classify_aggregate(&sysv, &lead_anon_bf).unwrap().mode,
+            ArgPassMode::Direct(vec![AbiClass::Float])
+        );
+        // Packed bitfields represented as byte-level leaves stay Direct Integer.
+        let packed_bf1 = TypeLayout {
+            size: 3,
+            align: 1,
+            fields: vec![
+                FieldLayout {
+                    offset: 0,
+                    size: 1,
+                    kind: ScalarAbiKind::Int(8),
+                },
+                FieldLayout {
+                    offset: 1,
+                    size: 1,
+                    kind: ScalarAbiKind::Int(8),
+                },
+                FieldLayout {
+                    offset: 2,
+                    size: 1,
+                    kind: ScalarAbiKind::Int(8),
+                },
+            ],
+        };
+        assert_eq!(
+            classify_aggregate(&sysv, &packed_bf1).unwrap().mode,
+            ArgPassMode::Direct(vec![AbiClass::Integer])
         );
     }
 }

@@ -108,8 +108,10 @@ struct CleanupScope {
     is_switch: bool,
     /// `(ptr_to_var, cleanup_fn_name)` executed in LIFO order.
     items: Vec<(ValueId, String)>,
-    /// Optional entry-block `ptr` slot holding `@llvm.stacksave.p0()` for VLAs in this scope.
-    stack_save_slot: Option<ValueId>,
+    /// Per-VLA entry-block `ptr` slots holding `@llvm.stacksave.p0()`, restored in LIFO order.
+    vla_save_slots: Vec<ValueId>,
+    /// Runtime dimensions evaluated at `typedef` declaration sites in this scope.
+    typedef_vla_dims: BTreeMap<String, Vec<ValueId>>,
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +306,9 @@ impl<'a> ModuleLowerer<'a> {
                         return true;
                     }
                     c_ty = elem;
+                }
+                CTypeKind::Ptr(p) => {
+                    c_ty = p;
                 }
                 _ => return false,
             }
@@ -530,77 +535,104 @@ impl<'a> ModuleLowerer<'a> {
         match kind {
             CTypeKind::Void | CTypeKind::Func { .. } | CTypeKind::Error => true,
             CTypeKind::Bool | CTypeKind::Char | CTypeKind::SChar | CTypeKind::UChar => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 1,
-                    kind: ScalarAbiKind::Int(8),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 1,
+                        kind: ScalarAbiKind::Int(8),
+                    },
+                );
                 true
             }
             CTypeKind::Short | CTypeKind::UShort => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 2,
-                    kind: ScalarAbiKind::Int(16),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 2,
+                        kind: ScalarAbiKind::Int(16),
+                    },
+                );
                 true
             }
             CTypeKind::Int | CTypeKind::UInt => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 4,
-                    kind: ScalarAbiKind::Int(32),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 4,
+                        kind: ScalarAbiKind::Int(32),
+                    },
+                );
                 true
             }
             CTypeKind::Long | CTypeKind::ULong => {
                 let sz = u64::from(self.config.target.pointer_width).clamp(4, 8);
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: sz,
-                    kind: ScalarAbiKind::Int((sz * 8) as u16),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: sz,
+                        kind: ScalarAbiKind::Int((sz * 8) as u16),
+                    },
+                );
                 true
             }
             CTypeKind::LLong | CTypeKind::ULLong => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 8,
-                    kind: ScalarAbiKind::Int(64),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 8,
+                        kind: ScalarAbiKind::Int(64),
+                    },
+                );
                 true
             }
             CTypeKind::Int128 | CTypeKind::UInt128 => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 16,
-                    kind: ScalarAbiKind::Int(128),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 16,
+                        kind: ScalarAbiKind::Int(128),
+                    },
+                );
                 true
             }
             CTypeKind::BitInt { bits, .. } => {
                 let sz = self.c_sizeof(c_ty).max(1);
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: sz,
-                    kind: ScalarAbiKind::Int(bits.clamp(1, 128) as u16),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: sz,
+                        kind: ScalarAbiKind::Int(bits.clamp(1, 128) as u16),
+                    },
+                );
                 true
             }
             CTypeKind::Float => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 4,
-                    kind: ScalarAbiKind::Float(32),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 4,
+                        kind: ScalarAbiKind::Float(32),
+                    },
+                );
                 true
             }
             CTypeKind::Double => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 8,
-                    kind: ScalarAbiKind::Float(64),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 8,
+                        kind: ScalarAbiKind::Float(64),
+                    },
+                );
                 true
             }
             CTypeKind::LongDouble => {
@@ -612,45 +644,63 @@ impl<'a> ModuleLowerer<'a> {
                 } else {
                     64
                 };
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: sz.max(8),
-                    kind: ScalarAbiKind::Float(bits),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: sz.max(8),
+                        kind: ScalarAbiKind::Float(bits),
+                    },
+                );
                 true
             }
             CTypeKind::Float128 => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 16,
-                    kind: ScalarAbiKind::Float(128),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 16,
+                        kind: ScalarAbiKind::Float(128),
+                    },
+                );
                 true
             }
             CTypeKind::ComplexFloat => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 4,
-                    kind: ScalarAbiKind::Float(32),
-                });
-                out.push(FieldLayout {
-                    offset: base_offset + 4,
-                    size: 4,
-                    kind: ScalarAbiKind::Float(32),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 4,
+                        kind: ScalarAbiKind::Float(32),
+                    },
+                );
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset + 4,
+                        size: 4,
+                        kind: ScalarAbiKind::Float(32),
+                    },
+                );
                 true
             }
             CTypeKind::ComplexDouble => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: 8,
-                    kind: ScalarAbiKind::Float(64),
-                });
-                out.push(FieldLayout {
-                    offset: base_offset + 8,
-                    size: 8,
-                    kind: ScalarAbiKind::Float(64),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: 8,
+                        kind: ScalarAbiKind::Float(64),
+                    },
+                );
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset + 8,
+                        size: 8,
+                        kind: ScalarAbiKind::Float(64),
+                    },
+                );
                 true
             }
             CTypeKind::ComplexLongDouble => {
@@ -662,24 +712,33 @@ impl<'a> ModuleLowerer<'a> {
                 } else {
                     64
                 };
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: elem_sz,
-                    kind: ScalarAbiKind::Float(bits),
-                });
-                out.push(FieldLayout {
-                    offset: base_offset + elem_sz,
-                    size: elem_sz,
-                    kind: ScalarAbiKind::Float(bits),
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: elem_sz,
+                        kind: ScalarAbiKind::Float(bits),
+                    },
+                );
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset + elem_sz,
+                        size: elem_sz,
+                        kind: ScalarAbiKind::Float(bits),
+                    },
+                );
                 true
             }
             CTypeKind::Ptr(_) => {
-                out.push(FieldLayout {
-                    offset: base_offset,
-                    size: u64::from(self.config.target.pointer_width),
-                    kind: ScalarAbiKind::Pointer,
-                });
+                push_unique_field(
+                    out,
+                    FieldLayout {
+                        offset: base_offset,
+                        size: u64::from(self.config.target.pointer_width),
+                        kind: ScalarAbiKind::Pointer,
+                    },
+                );
                 true
             }
             CTypeKind::Enum(eid) => {
@@ -729,19 +788,25 @@ impl<'a> ModuleLowerer<'a> {
                 base_offset + f.byte_offset
             };
             if let Some(bw) = f.bit_width {
-                if bw == 0 {
+                // SysV64 treats unnamed bitfields (both zero and non-zero width) as NO_CLASS.
+                if bw == 0 || f.name.is_none() {
                     continue;
                 }
-                let su = f
-                    .storage_unit_bytes
-                    .unwrap_or_else(|| self.c_sizeof(f.ty).max(1))
-                    .max(1);
-                let bits = (su.saturating_mul(8)).clamp(8, 128) as u16;
-                out.push(FieldLayout {
-                    offset: f_off,
-                    size: su,
-                    kind: ScalarAbiKind::Int(bits),
-                });
+                // Emit byte-level INTEGER leaves for bitfields so packed bitfields never trigger
+                // misaligned-scalar MEMORY fallback or exceed record byte bounds.
+                let bit_off = u64::from(f.bit_offset.unwrap_or(0));
+                let start_byte = f_off + bit_off / 8;
+                let end_byte = f_off + (bit_off + u64::from(bw)).div_ceil(8);
+                for byte_off in start_byte..end_byte {
+                    push_unique_field(
+                        out,
+                        FieldLayout {
+                            offset: byte_off,
+                            size: 1,
+                            kind: ScalarAbiKind::Int(8),
+                        },
+                    );
+                }
             } else if !self.flatten_c_type_layout(f.ty, f_off, out) {
                 return false;
             }
@@ -2034,10 +2099,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     pub(super) fn lower_vla_pointee_dims(
         &mut self,
         derived: &[crate::c_v2::DerivedDecl],
-        pointee_c_ty: CTypeId,
+        mut pointee_c_ty: CTypeId,
         is_param: bool,
         span: &SourceSpan,
     ) -> Vec<ValueId> {
+        while let CTypeKind::Ptr(p) = self.ml.checked.types.get(pointee_c_ty).kind {
+            pointee_c_ty = p;
+        }
         let start = if is_param {
             match derived.first() {
                 Some(crate::c_v2::DerivedDecl::Array(_)) => 1,
@@ -2054,6 +2122,64 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 .unwrap_or(derived.len())
         };
         self.lower_vla_array_dims(&derived[start..], pointee_c_ty, span)
+    }
+
+    pub(super) fn lookup_typedef_vla_dims(
+        &self,
+        specs: &crate::c_v2::DeclSpecs,
+    ) -> Option<Vec<ValueId>> {
+        for ts in &specs.type_specs {
+            if let crate::c_v2::TypeSpec::TypedefName(name) = ts {
+                for scope in self.cleanup_stack.iter().rev() {
+                    if let Some(dims) = scope.typedef_vla_dims.get(name) {
+                        return Some(dims.clone());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn resolve_vla_decl_dims(
+        &mut self,
+        specs: &crate::c_v2::DeclSpecs,
+        derived: &[crate::c_v2::DerivedDecl],
+        cur_c_ty: CTypeId,
+        span: &SourceSpan,
+    ) -> Vec<ValueId> {
+        let mut dims = self.lower_vla_array_dims(derived, cur_c_ty, span);
+        if let Some(td_dims) = self.lookup_typedef_vla_dims(specs) {
+            dims.extend(td_dims);
+        }
+        dims
+    }
+
+    pub(super) fn resolve_vla_pointee_dims(
+        &mut self,
+        specs: &crate::c_v2::DeclSpecs,
+        derived: &[crate::c_v2::DerivedDecl],
+        pointee_c_ty: CTypeId,
+        is_param: bool,
+        span: &SourceSpan,
+    ) -> Vec<ValueId> {
+        let mut dims = self.lower_vla_pointee_dims(derived, pointee_c_ty, is_param, span);
+        if let Some(td_dims) = self.lookup_typedef_vla_dims(specs) {
+            dims.extend(td_dims);
+        }
+        dims
+    }
+
+    pub(super) fn decayed_vla_dims(&self, rv: &RValue, dst_c_ty: CTypeId) -> Option<Vec<ValueId>> {
+        let mut dims = self.val_vla_dims.get(&rv.val)?.clone();
+        if matches!(
+            self.ml.checked.types.get(rv.c_ty).kind,
+            CTypeKind::Array { .. }
+        ) && matches!(self.ml.checked.types.get(dst_c_ty).kind, CTypeKind::Ptr(_))
+            && !dims.is_empty()
+        {
+            dims.remove(0);
+        }
+        (!dims.is_empty()).then_some(dims)
     }
 
     pub(super) fn emit_vla_product(
@@ -2291,4 +2417,10 @@ fn canonical_abi_rec_name(layout: &TypeLayout) -> String {
     }
     let hex = utiny_base::hash::blake3_hex(&buf);
     format!("__utiny_abi_{}", &hex[..16])
+}
+
+fn push_unique_field(out: &mut Vec<FieldLayout>, field: FieldLayout) {
+    if !out.contains(&field) {
+        out.push(field);
+    }
 }

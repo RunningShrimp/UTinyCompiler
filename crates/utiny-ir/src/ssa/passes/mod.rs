@@ -2,7 +2,9 @@
 
 pub mod const_prop;
 pub mod dce;
+pub mod mem2reg;
 pub mod simplify_cfg;
+pub mod sroa;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +22,9 @@ use crate::ssa::visitor::{
 
 pub use const_prop::ConstPropPass;
 pub use dce::DcePass;
+pub use mem2reg::Mem2RegPass;
 pub use simplify_cfg::SimplifyCfgPass;
+pub use sroa::SroaPass;
 
 /// Single module-level transformation over mutable `SsaModuleData`.
 pub trait SsaPass: Send + Sync {
@@ -68,9 +72,11 @@ impl PassManager {
     pub fn for_opt_level(opt_level: u8) -> Self {
         let mut pm = Self::new();
         if opt_level >= 1 {
+            pm.add_pass(SimplifyCfgPass);
+            pm.add_pass(SroaPass);
+            pm.add_pass(Mem2RegPass);
             pm.add_pass(ConstPropPass);
             pm.add_pass(DcePass);
-            pm.add_pass(SimplifyCfgPass);
         }
         pm
     }

@@ -119,86 +119,118 @@ fn prune_unreachable_blocks(func: &mut SsaFunction) -> bool {
     changed
 }
 
-fn find_merge_candidate(func: &SsaFunction, cfg: &SsaCfg) -> Option<(BlockId, BlockId)> {
-    for (raw_a, block_a) in func.blocks.iter() {
-        let a = BlockId(raw_a);
-        let Term::Br(b) = block_a.term else {
-            continue;
-        };
-        if a == b || func.entry == Some(b) {
-            continue;
-        }
-        let ai = a.0 as usize;
-        let bi = b.0 as usize;
-        if ai >= cfg.reachable.len()
-            || bi >= cfg.reachable.len()
-            || !cfg.reachable[ai]
-            || !cfg.reachable[bi]
-        {
+fn merge_linear_blocks(func: &mut SsaFunction) -> bool {
+    let cfg = SsaCfg::build(func);
+    let count = func.blocks.len();
+    if count == 0 {
+        return false;
+    }
+
+    let mut sole_pred: Vec<Option<BlockId>> = vec![None; count];
+    let mut multi_pred = vec![false; count];
+    for (bi, preds) in cfg.predecessors.iter().enumerate() {
+        if !cfg.reachable.get(bi).copied().unwrap_or(false) {
             continue;
         }
-        let reach_preds = &cfg.predecessors[bi];
-        let mut has_a = false;
-        let mut sole_a = true;
-        for &pred in reach_preds {
+        for &pred in preds {
             if !cfg.reachable.get(pred.0 as usize).copied().unwrap_or(false) {
                 continue;
             }
-            if pred == a {
-                has_a = true;
-            } else {
-                sole_a = false;
-                break;
-            }
-        }
-        if !has_a || !sole_a {
-            continue;
-        }
-        let block_b = func.blocks.get(b.0).expect("block b exists");
-        if block_b
-            .insts
-            .iter()
-            .any(|node| matches!(node.inst, Inst::Phi { .. }))
-        {
-            continue;
-        }
-        return Some((a, b));
-    }
-    None
-}
-
-fn merge_linear_blocks(func: &mut SsaFunction) -> bool {
-    let mut changed = false;
-    loop {
-        let cfg = SsaCfg::build(func);
-        let Some((a, b)) = find_merge_candidate(func, &cfg) else {
-            break;
-        };
-        let b_block = func.blocks.get(b.0).expect("b exists").clone();
-        let b_succs: BTreeSet<BlockId> = cfg.successors[b.0 as usize].iter().copied().collect();
-        {
-            let a_block = func.blocks.get_mut(a.0).expect("a exists");
-            a_block.insts.extend(b_block.insts);
-            a_block.term = b_block.term;
-        }
-        for succ in b_succs {
-            if let Some(s_block) = func.blocks.get_mut(succ.0) {
-                for node in &mut s_block.insts {
-                    if let Inst::Phi { incoming } = &mut node.inst {
-                        for (pred, _) in incoming.iter_mut() {
-                            if *pred == b {
-                                *pred = a;
-                            }
-                        }
-                    }
+            match sole_pred[bi] {
+                None => sole_pred[bi] = Some(pred),
+                Some(prev) if prev == pred => {}
+                Some(_) => {
+                    multi_pred[bi] = true;
+                    break;
                 }
             }
         }
-        let mut kept: BTreeSet<BlockId> =
-            (0..func.blocks.len()).map(|i| BlockId(i as u32)).collect();
-        kept.remove(&b);
-        compact_function(func, Some(&kept));
-        changed = true;
     }
-    changed
+
+    let mut has_phi = vec![false; count];
+    let mut br_target: Vec<Option<BlockId>> = vec![None; count];
+    for (raw, block) in func.blocks.iter() {
+        let i = raw as usize;
+        has_phi[i] = block
+            .insts
+            .iter()
+            .any(|node| matches!(node.inst, Inst::Phi { .. }));
+        if let Term::Br(target) = block.term {
+            br_target[i] = Some(target);
+        }
+    }
+
+    let entry = func.entry;
+    let is_mergeable = |b: BlockId| -> bool {
+        let bi = b.0 as usize;
+        if bi >= count || entry == Some(b) || !cfg.reachable[bi] || has_phi[bi] || multi_pred[bi] {
+            return false;
+        }
+        let Some(a) = sole_pred[bi] else {
+            return false;
+        };
+        a != b && br_target[a.0 as usize] == Some(b)
+    };
+
+    let mut removed: BTreeSet<BlockId> = BTreeSet::new();
+    let mut tail_to_head: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+
+    for raw_a in 0..count {
+        let a = BlockId(raw_a as u32);
+        if !cfg.reachable[raw_a] || is_mergeable(a) {
+            continue;
+        }
+        let Some(mut cur) = br_target[raw_a] else {
+            continue;
+        };
+        if !is_mergeable(cur) || removed.contains(&cur) {
+            continue;
+        }
+
+        let mut merged_insts = Vec::new();
+        let mut tail = cur;
+        let mut final_term = Term::Unreachable;
+        while is_mergeable(cur) && cur != a && removed.insert(cur) {
+            let cur_blk = func.blocks.get_mut(cur.0).expect("mergeable block exists");
+            merged_insts.extend(std::mem::take(&mut cur_blk.insts));
+            final_term = std::mem::replace(&mut cur_blk.term, Term::Unreachable);
+            tail = cur;
+            match &final_term {
+                Term::Br(next) => cur = *next,
+                _ => break,
+            }
+        }
+
+        let a_blk = func.blocks.get_mut(a.0).expect("chain head exists");
+        a_blk.insts.extend(merged_insts);
+        a_blk.term = final_term;
+        tail_to_head.insert(tail, a);
+    }
+
+    if removed.is_empty() {
+        return false;
+    }
+
+    for (raw_bb, block) in func.blocks.iter_mut() {
+        if removed.contains(&BlockId(raw_bb)) {
+            continue;
+        }
+        for node in &mut block.insts {
+            let Inst::Phi { incoming } = &mut node.inst else {
+                break;
+            };
+            for (pred, _) in incoming.iter_mut() {
+                if let Some(&head) = tail_to_head.get(pred) {
+                    *pred = head;
+                }
+            }
+        }
+    }
+
+    let kept: BTreeSet<BlockId> = (0..count)
+        .map(|i| BlockId(i as u32))
+        .filter(|b| !removed.contains(b))
+        .collect();
+    compact_function(func, Some(&kept));
+    true
 }

@@ -2167,3 +2167,2475 @@ fn test_v2_w5_pass_06_edge_cases() {
         "BinOp::Xor 0b1110 ^ 0b1010 must fold to 0b0100"
     );
 }
+
+fn count_insts_matching(func: &SsaFunction, pred: impl Fn(&Inst) -> bool) -> usize {
+    func.blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter(|n| pred(&n.inst))
+        .count()
+}
+
+fn emit_void(f: &mut utiny_ir::ssa::FuncBuilder, block: utiny_ir::ssa::BlockId, inst: Inst) {
+    f.emit(block, SsaTypeTable::VOID, inst);
+}
+
+fn count_all_mem_ops(func: &SsaFunction) -> usize {
+    count_insts_matching(func, |inst| {
+        matches!(
+            inst,
+            Inst::Alloca { .. }
+                | Inst::Gep { .. }
+                | Inst::Load { .. }
+                | Inst::Store { .. }
+                | Inst::Memset { .. }
+        )
+    })
+}
+
+// TEST-V2-W6-MEM2REG-01
+#[test]
+fn test_v2_w6_mem2reg_01_diamond_loop_and_uninit_zero_refinement() {
+    use utiny_ir::ssa::Mem2RegPass;
+
+    let mut b = SsaModuleBuilder::new("mem2reg-01", X86_64);
+    let i1_ty = SsaTypeTable::I1;
+    let i32_ty = SsaTypeTable::I32;
+    let f64_ty = SsaTypeTable::F64;
+    let ptr_ty = SsaTypeTable::PTR;
+    let sink_fn = b.declare_function(
+        "sink3",
+        CallingConv::C,
+        vec![i32_ty, f64_ty, ptr_ty],
+        i32_ty,
+        false,
+    );
+
+    // 1. Straight-line overwrite.
+    {
+        let mut f = b.begin_function(
+            "straight_line",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let x = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let c10 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 10,
+            },
+        );
+        emit_void(
+            &mut f,
+            entry,
+            Inst::Store {
+                ptr: x,
+                val: c10,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let _dead_ld = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: x,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let c25 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 25,
+            },
+        );
+        emit_void(
+            &mut f,
+            entry,
+            Inst::Store {
+                ptr: x,
+                val: c25,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let final_ld = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: x,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(final_ld)));
+        b.finish_function(f);
+    }
+
+    // 2. Diamond if/else over i32, f64, ptr (must insert 1 Phi each = 3 Phis).
+    {
+        let mut f = b.begin_function(
+            "diamond",
+            Linkage::External,
+            CallingConv::C,
+            vec![("cond", i1_ty), ("p", ptr_ty)],
+            i32_ty,
+            false,
+        );
+        let cond = f.param_value(0);
+        let p_arg = f.param_value(1);
+        let entry = f.new_block("entry");
+        let then_bb = f.new_block("then");
+        let else_bb = f.new_block("else");
+        let merge_bb = f.new_block("merge");
+        f.set_entry(entry);
+        let x = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let d = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: f64_ty,
+                align: 8,
+                count: None,
+            },
+        );
+        let p = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: ptr_ty,
+                align: 8,
+                count: None,
+            },
+        );
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond,
+                then_bb,
+                else_bb,
+            },
+        );
+
+        let c11 = f.emit(
+            then_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 11,
+            },
+        );
+        let d1 = f.emit(
+            then_bb,
+            f64_ty,
+            Inst::ConstFloat {
+                ty: f64_ty,
+                bits: 1.5_f64.to_bits() as u128,
+            },
+        );
+        emit_void(
+            &mut f,
+            then_bb,
+            Inst::Store {
+                ptr: x,
+                val: c11,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            then_bb,
+            Inst::Store {
+                ptr: d,
+                val: d1,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            then_bb,
+            Inst::Store {
+                ptr: p,
+                val: p_arg,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(then_bb, Term::Br(merge_bb));
+
+        let c22 = f.emit(
+            else_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 22,
+            },
+        );
+        let d2 = f.emit(
+            else_bb,
+            f64_ty,
+            Inst::ConstFloat {
+                ty: f64_ty,
+                bits: 2.5_f64.to_bits() as u128,
+            },
+        );
+        let null_p = f.emit(else_bb, ptr_ty, Inst::ConstNull);
+        emit_void(
+            &mut f,
+            else_bb,
+            Inst::Store {
+                ptr: x,
+                val: c22,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            else_bb,
+            Inst::Store {
+                ptr: d,
+                val: d2,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            else_bb,
+            Inst::Store {
+                ptr: p,
+                val: null_p,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(else_bb, Term::Br(merge_bb));
+
+        let lx = f.emit(
+            merge_bb,
+            i32_ty,
+            Inst::Load {
+                ptr: x,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let ld = f.emit(
+            merge_bb,
+            f64_ty,
+            Inst::Load {
+                ptr: d,
+                ty: f64_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let lp = f.emit(
+            merge_bb,
+            ptr_ty,
+            Inst::Load {
+                ptr: p,
+                ty: ptr_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let out = f.emit(
+            merge_bb,
+            i32_ty,
+            Inst::Call {
+                callee: sink_fn,
+                args: vec![lx, ld, lp],
+            },
+        );
+        f.terminate(merge_bb, Term::Ret(Some(out)));
+        b.finish_function(f);
+    }
+
+    // 3. Loop counter + accumulator (must insert 2 loop-header Phis).
+    {
+        let mut f = b.begin_function(
+            "loop_acc",
+            Linkage::External,
+            CallingConv::C,
+            vec![("n", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let n = f.param_value(0);
+        let entry = f.new_block("entry");
+        let header = f.new_block("header");
+        let body = f.new_block("body");
+        let exit = f.new_block("exit");
+        f.set_entry(entry);
+        let i_slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let acc_slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let zero = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        emit_void(
+            &mut f,
+            entry,
+            Inst::Store {
+                ptr: i_slot,
+                val: zero,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            entry,
+            Inst::Store {
+                ptr: acc_slot,
+                val: zero,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Br(header));
+
+        let i_h = f.emit(
+            header,
+            i32_ty,
+            Inst::Load {
+                ptr: i_slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let cmp = f.emit(
+            header,
+            i1_ty,
+            Inst::ICmp {
+                pred: ICmpPred::Slt,
+                lhs: i_h,
+                rhs: n,
+            },
+        );
+        f.terminate(
+            header,
+            Term::CondBr {
+                cond: cmp,
+                then_bb: body,
+                else_bb: exit,
+            },
+        );
+
+        let i_b = f.emit(
+            body,
+            i32_ty,
+            Inst::Load {
+                ptr: i_slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let acc_b = f.emit(
+            body,
+            i32_ty,
+            Inst::Load {
+                ptr: acc_slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let acc_next = f.emit(
+            body,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: acc_b,
+                rhs: i_b,
+            },
+        );
+        let one = f.emit(
+            body,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let i_next = f.emit(
+            body,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: i_b,
+                rhs: one,
+            },
+        );
+        emit_void(
+            &mut f,
+            body,
+            Inst::Store {
+                ptr: acc_slot,
+                val: acc_next,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            body,
+            Inst::Store {
+                ptr: i_slot,
+                val: i_next,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(body, Term::Br(header));
+
+        let acc_out = f.emit(
+            exit,
+            i32_ty,
+            Inst::Load {
+                ptr: acc_slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(acc_out)));
+        b.finish_function(f);
+    }
+
+    // 4. Simultaneous multi-alloca copy chain (b = a; c = b;).
+    {
+        let mut f = b.begin_function(
+            "copy_chain",
+            Linkage::External,
+            CallingConv::C,
+            vec![("v", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let v = f.param_value(0);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let a_s = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let b_s = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let c_s = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            entry,
+            Inst::Store {
+                ptr: a_s,
+                val: v,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let la = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: a_s,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            entry,
+            Inst::Store {
+                ptr: b_s,
+                val: la,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let lb = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: b_s,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            entry,
+            Inst::Store {
+                ptr: c_s,
+                val: lb,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let lc = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: c_s,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(lc)));
+        b.finish_function(f);
+    }
+
+    // 5. Uninitialized branch read refined cleanly to typed zero constants.
+    {
+        let mut f = b.begin_function(
+            "uninit_branch",
+            Linkage::External,
+            CallingConv::C,
+            vec![("cond", i1_ty), ("p", ptr_ty)],
+            i32_ty,
+            false,
+        );
+        let cond = f.param_value(0);
+        let p_arg = f.param_value(1);
+        let entry = f.new_block("entry");
+        let then_bb = f.new_block("then");
+        let else_bb = f.new_block("else");
+        let merge_bb = f.new_block("merge");
+        f.set_entry(entry);
+        let x = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let d = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: f64_ty,
+                align: 8,
+                count: None,
+            },
+        );
+        let p = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: ptr_ty,
+                align: 8,
+                count: None,
+            },
+        );
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond,
+                then_bb,
+                else_bb,
+            },
+        );
+
+        let c7 = f.emit(
+            then_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 7,
+            },
+        );
+        let d7 = f.emit(
+            then_bb,
+            f64_ty,
+            Inst::ConstFloat {
+                ty: f64_ty,
+                bits: 7.0_f64.to_bits() as u128,
+            },
+        );
+        emit_void(
+            &mut f,
+            then_bb,
+            Inst::Store {
+                ptr: x,
+                val: c7,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            then_bb,
+            Inst::Store {
+                ptr: d,
+                val: d7,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            then_bb,
+            Inst::Store {
+                ptr: p,
+                val: p_arg,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(then_bb, Term::Br(merge_bb));
+        f.terminate(else_bb, Term::Br(merge_bb));
+
+        let lx = f.emit(
+            merge_bb,
+            i32_ty,
+            Inst::Load {
+                ptr: x,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let ld = f.emit(
+            merge_bb,
+            f64_ty,
+            Inst::Load {
+                ptr: d,
+                ty: f64_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let lp = f.emit(
+            merge_bb,
+            ptr_ty,
+            Inst::Load {
+                ptr: p,
+                ty: ptr_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let out = f.emit(
+            merge_bb,
+            i32_ty,
+            Inst::Call {
+                callee: sink_fn,
+                args: vec![lx, ld, lp],
+            },
+        );
+        f.terminate(merge_bb, Term::Ret(Some(out)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("mem2reg-01 module must verify");
+    let (opt, stats) = run_single_pass(Mem2RegPass, verified);
+    assert!(stats.changed_passes > 0, "Mem2RegPass must report changes");
+
+    let sl = find_fn(&opt, "straight_line");
+    assert_eq!(
+        count_all_mem_ops(sl),
+        0,
+        "straight_line must have no memory ops"
+    );
+    assert!(matches!(ret_inst(sl), Inst::ConstInt { value: 25, .. }));
+
+    let dm = find_fn(&opt, "diamond");
+    assert_eq!(count_all_mem_ops(dm), 0, "diamond must have no memory ops");
+    assert_eq!(
+        count_insts_matching(dm, |i| matches!(i, Inst::Phi { .. })),
+        3,
+        "diamond must insert 1 Phi per scalar alloca"
+    );
+
+    let lp = find_fn(&opt, "loop_acc");
+    assert_eq!(count_all_mem_ops(lp), 0, "loop_acc must have no memory ops");
+    assert_eq!(
+        count_insts_matching(lp, |i| matches!(i, Inst::Phi { .. })),
+        2,
+        "loop_acc must insert 2 loop-header Phis"
+    );
+
+    let cc = find_fn(&opt, "copy_chain");
+    assert_eq!(
+        count_all_mem_ops(cc),
+        0,
+        "copy_chain must have no memory ops"
+    );
+    let cc_entry = cc.blocks.get(cc.entry.unwrap().0).unwrap();
+    assert_eq!(cc_entry.term, Term::Ret(Some(cc.params[0].value)));
+
+    let ub = find_fn(&opt, "uninit_branch");
+    assert_eq!(
+        count_all_mem_ops(ub),
+        0,
+        "uninit_branch must have no memory ops"
+    );
+    assert_eq!(
+        count_insts_matching(ub, |i| matches!(i, Inst::Phi { .. })),
+        3,
+        "uninit_branch must insert 3 Phis with typed zero refinements"
+    );
+    assert!(
+        ub.blocks
+            .get(ub.entry.unwrap().0)
+            .unwrap()
+            .insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::ConstInt { ty, value: 0 } if ty == i32_ty))
+    );
+    assert!(
+        ub.blocks
+            .get(ub.entry.unwrap().0)
+            .unwrap()
+            .insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::ConstFloat { ty, bits: 0 } if ty == f64_ty))
+    );
+    assert!(
+        ub.blocks
+            .get(ub.entry.unwrap().0)
+            .unwrap()
+            .insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::ConstNull))
+    );
+}
+
+// TEST-V2-W6-MEM2REG-02
+#[test]
+fn test_v2_w6_mem2reg_02_safety_rejections() {
+    use utiny_ir::ssa::{GepIndex, Mem2RegPass};
+
+    let mut b = SsaModuleBuilder::new("mem2reg-02", X86_64);
+    let i1_ty = SsaTypeTable::I1;
+    let i16_ty = SsaTypeTable::I16;
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let f32_ty = SsaTypeTable::F32;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+    let take_ptr = b.declare_function("take_ptr", CallingConv::C, vec![ptr_ty], void_ty, false);
+
+    // Address passed to Call.
+    {
+        let mut f = b.begin_function(
+            "addr_call",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Call {
+                callee: take_ptr,
+                args: vec![a],
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // Address stored as value into another pointer.
+    {
+        let mut f = b.begin_function(
+            "addr_stored",
+            Linkage::External,
+            CallingConv::C,
+            vec![("out", ptr_ty)],
+            void_ty,
+            false,
+        );
+        let out = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: out,
+                val: a,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // Address cast via PtrToInt.
+    {
+        let mut f = b.begin_function(
+            "addr_ptrtoint",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i64_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let iv = f.emit(e, i64_ty, Inst::PtrToInt { val: a, to: i64_ty });
+        f.terminate(e, Term::Ret(Some(iv)));
+        b.finish_function(f);
+    }
+
+    // Address passed to BitCast.
+    {
+        let mut f = b.begin_function(
+            "addr_bitcast",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            ptr_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let bc = f.emit(e, ptr_ty, Inst::BitCast { val: a, to: ptr_ty });
+        f.terminate(e, Term::Ret(Some(bc)));
+        b.finish_function(f);
+    }
+
+    // Address used in Gep.
+    {
+        let mut f = b.begin_function(
+            "addr_gep",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            ptr_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let z = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 0,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: a,
+                base_ty: i32_ty,
+                indices: vec![GepIndex::Elem(z)],
+            },
+        );
+        f.terminate(e, Term::Ret(Some(gp)));
+        b.finish_function(f);
+    }
+
+    // Address used in InlineAsm.
+    {
+        let mut f = b.begin_function(
+            "addr_inline_asm",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::InlineAsm(InlineAsmPayload {
+                template: "# $0".to_owned(),
+                constraints: "r".to_owned(),
+                args: vec![a],
+                arg_types: vec![ptr_ty],
+                arg_elem_types: vec![None],
+                side_effects: true,
+                align_stack: false,
+                dialect: AsmDialect::Att,
+            }),
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // Address flowing through Select and Phi.
+    {
+        let mut f = b.begin_function(
+            "addr_phi_select",
+            Linkage::External,
+            CallingConv::C,
+            vec![("cond", i1_ty)],
+            i32_ty,
+            false,
+        );
+        let cond = f.param_value(0);
+        let e = f.new_block("entry");
+        let t = f.new_block("then");
+        let el = f.new_block("else");
+        let m = f.new_block("merge");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let b_slot = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let _sel = f.emit(
+            e,
+            ptr_ty,
+            Inst::Select {
+                cond,
+                then_val: a,
+                else_val: b_slot,
+            },
+        );
+        f.terminate(
+            e,
+            Term::CondBr {
+                cond,
+                then_bb: t,
+                else_bb: el,
+            },
+        );
+        f.terminate(t, Term::Br(m));
+        f.terminate(el, Term::Br(m));
+        let mp = f.emit(
+            m,
+            ptr_ty,
+            Inst::Phi {
+                incoming: vec![(t, a), (el, b_slot)],
+            },
+        );
+        let v = f.emit(
+            m,
+            i32_ty,
+            Inst::Load {
+                ptr: mp,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(m, Term::Ret(Some(v)));
+        b.finish_function(f);
+    }
+
+    // Volatile load/store.
+    {
+        let mut f = b.begin_function(
+            "volatile_access",
+            Linkage::External,
+            CallingConv::C,
+            vec![("v", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let v = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: a,
+                val: v,
+                align: 4,
+                volatile: true,
+                atomic: None,
+            },
+        );
+        let r = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: a,
+                ty: i32_ty,
+                align: 4,
+                volatile: true,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f);
+    }
+
+    // Atomic load/store.
+    {
+        let mut f = b.begin_function(
+            "atomic_access",
+            Linkage::External,
+            CallingConv::C,
+            vec![("v", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let v = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: a,
+                val: v,
+                align: 4,
+                volatile: false,
+                atomic: Some(AtomicOrdering::Release),
+            },
+        );
+        let r = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: a,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: Some(AtomicOrdering::Acquire),
+            },
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f);
+    }
+
+    // Mismatched load/store types.
+    {
+        let mut f = b.begin_function(
+            "mismatched_type",
+            Linkage::External,
+            CallingConv::C,
+            vec![("v", i32_ty)],
+            i16_ty,
+            false,
+        );
+        let v = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a1 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let a2 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: a1,
+                val: v,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let bad1 = f.emit(
+            e,
+            i16_ty,
+            Inst::Load {
+                ptr: a1,
+                ty: i16_ty,
+                align: 2,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let _bad2 = f.emit(
+            e,
+            f32_ty,
+            Inst::Load {
+                ptr: a2,
+                ty: f32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(bad1)));
+        b.finish_function(f);
+    }
+
+    // Dynamic alloca (count: Some(_)).
+    {
+        let mut f = b.begin_function(
+            "dynamic_alloca",
+            Linkage::External,
+            CallingConv::C,
+            vec![("n", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let n = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let a = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: Some(n),
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: a,
+                val: n,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let r = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: a,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f);
+    }
+
+    // Non-entry-block alloca inside a loop.
+    {
+        let mut f = b.begin_function(
+            "non_entry_alloca",
+            Linkage::External,
+            CallingConv::C,
+            vec![("cond", i1_ty), ("v", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let cond = f.param_value(0);
+        let v = f.param_value(1);
+        let e = f.new_block("entry");
+        let loop_bb = f.new_block("loop");
+        let exit_bb = f.new_block("exit");
+        f.set_entry(e);
+        f.terminate(e, Term::Br(loop_bb));
+        let a = f.emit(
+            loop_bb,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            loop_bb,
+            Inst::Store {
+                ptr: a,
+                val: v,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let _r = f.emit(
+            loop_bb,
+            i32_ty,
+            Inst::Load {
+                ptr: a,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(
+            loop_bb,
+            Term::CondBr {
+                cond,
+                then_bb: loop_bb,
+                else_bb: exit_bb,
+            },
+        );
+        f.terminate(exit_bb, Term::Ret(Some(v)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("mem2reg-02 module must verify");
+    let (opt, stats) = run_single_pass(Mem2RegPass, verified);
+    assert_eq!(
+        stats.changed_passes, 0,
+        "Mem2RegPass must refuse every unsafe alloca"
+    );
+    for name in [
+        "addr_call",
+        "addr_stored",
+        "addr_ptrtoint",
+        "addr_bitcast",
+        "addr_gep",
+        "addr_inline_asm",
+        "addr_phi_select",
+        "volatile_access",
+        "atomic_access",
+        "mismatched_type",
+        "dynamic_alloca",
+        "non_entry_alloca",
+    ] {
+        let func = find_fn(&opt, name);
+        assert!(
+            count_insts_matching(func, |i| matches!(i, Inst::Alloca { .. })) >= 1,
+            "{name} must preserve its Alloca"
+        );
+    }
+}
+
+// TEST-V2-W6-SROA-01
+#[test]
+fn test_v2_w6_sroa_01_flat_struct_and_safety_rejections() {
+    use utiny_ir::ssa::{GepIndex, Mem2RegPass, SroaPass};
+
+    let mut b = SsaModuleBuilder::new("sroa-01", X86_64);
+    let i8_ty = SsaTypeTable::I8;
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let f32_ty = SsaTypeTable::F32;
+    let f64_ty = SsaTypeTable::F64;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+
+    let point3_ty = b.intern_type(SsaType::Struct {
+        name: Some("Point3".to_owned()),
+        fields: vec![i32_ty, f64_ty, ptr_ty],
+        packed: false,
+    });
+    let big_ty = b.intern_type(SsaType::Struct {
+        name: Some("TooBig".to_owned()),
+        fields: vec![i32_ty; 17],
+        packed: false,
+    });
+    let inner_ty = b.intern_type(SsaType::Struct {
+        name: Some("Inner".to_owned()),
+        fields: vec![i32_ty, i32_ty],
+        packed: false,
+    });
+    let nested_ty = b.intern_type(SsaType::Struct {
+        name: Some("Nested".to_owned()),
+        fields: vec![inner_ty, i32_ty],
+        packed: false,
+    });
+    let sink_fn = b.declare_function(
+        "sink3_sroa",
+        CallingConv::C,
+        vec![i32_ty, f64_ty, ptr_ty],
+        i32_ty,
+        false,
+    );
+    let take_ptr = b.declare_function(
+        "take_ptr_sroa",
+        CallingConv::C,
+        vec![ptr_ty],
+        void_ty,
+        false,
+    );
+
+    // Eligible 1: Field(i) + Elem(0), Field(i) GEPs.
+    {
+        let mut f = b.begin_function(
+            "eligible_gep",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("d", f64_ty), ("p", ptr_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let d = f.param_value(1);
+        let p = f.param_value(2);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: point3_ty,
+                align: 8,
+                count: None,
+            },
+        );
+        let z64 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 0,
+            },
+        );
+        let g0 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: point3_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let g1 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: point3_ty,
+                indices: vec![GepIndex::Elem(z64), GepIndex::Field(1)],
+            },
+        );
+        let g2 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: point3_ty,
+                indices: vec![GepIndex::Field(2)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: g0,
+                val: a,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: g1,
+                val: d,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: g2,
+                val: p,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let l0 = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: g0,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let l1 = f.emit(
+            e,
+            f64_ty,
+            Inst::Load {
+                ptr: g1,
+                ty: f64_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let l2 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Load {
+                ptr: g2,
+                ty: ptr_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let res = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: sink_fn,
+                args: vec![l0, l1, l2],
+            },
+        );
+        f.terminate(e, Term::Ret(Some(res)));
+        b.finish_function(f);
+    }
+
+    // Eligible 2: full-struct zero Memset + whole-struct Store decomposed via ExtractValue.
+    {
+        let mut f = b.begin_function(
+            "eligible_memset_and_whole_store",
+            Linkage::External,
+            CallingConv::C,
+            vec![("val_s", point3_ty)],
+            i32_ty,
+            false,
+        );
+        let val_s = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: point3_ty,
+                align: 8,
+                count: None,
+            },
+        );
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 24,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: z8,
+                len: sz,
+                volatile: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: s,
+                val: val_s,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let g0 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: point3_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let l0 = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: g0,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(l0)));
+        b.finish_function(f);
+    }
+
+    // Eligible 3: full-struct zero Memset directly read back as typed zeros.
+    {
+        let mut f = b.begin_function(
+            "eligible_memset_zero_read",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: point3_ty,
+                align: 8,
+                count: None,
+            },
+        );
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 24,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: z8,
+                len: sz,
+                volatile: false,
+            },
+        );
+        let g0 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: point3_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let g1 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: point3_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        let g2 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: point3_ty,
+                indices: vec![GepIndex::Field(2)],
+            },
+        );
+        let l0 = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: g0,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let l1 = f.emit(
+            e,
+            f64_ty,
+            Inst::Load {
+                ptr: g1,
+                ty: f64_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let l2 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Load {
+                ptr: g2,
+                ty: ptr_ty,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let res = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: sink_fn,
+                args: vec![l0, l1, l2],
+            },
+        );
+        f.terminate(e, Term::Ret(Some(res)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("sroa-01 eligible module must verify");
+    let mut pm = PassManager::new().with_max_rounds(4);
+    pm.add_pass(SroaPass);
+    pm.add_pass(Mem2RegPass);
+    pm.add_pass(ConstPropPass);
+    pm.add_pass(DcePass);
+    let (opt, stats) = pm.run(verified).expect("sroa pipeline must verify");
+    assert!(stats.changed_passes > 0, "SroaPass pipeline must optimize");
+
+    for name in [
+        "eligible_gep",
+        "eligible_memset_and_whole_store",
+        "eligible_memset_zero_read",
+    ] {
+        let func = find_fn(&opt, name);
+        assert_eq!(
+            count_all_mem_ops(func),
+            0,
+            "{name} must eliminate all Alloca/Gep/Load/Store/Memset"
+        );
+    }
+
+    // Safety rejections module: SroaPass alone must return changed == false.
+    let mut rb = SsaModuleBuilder::new("sroa-reject", X86_64);
+    let r_point3 = rb.intern_type(SsaType::Struct {
+        name: Some("Point3".to_owned()),
+        fields: vec![i32_ty, f64_ty, ptr_ty],
+        packed: false,
+    });
+    let r_big = rb.intern_type(SsaType::Struct {
+        name: Some("TooBig".to_owned()),
+        fields: vec![i32_ty; 17],
+        packed: false,
+    });
+    let r_inner = rb.intern_type(SsaType::Struct {
+        name: Some("Inner".to_owned()),
+        fields: vec![i32_ty, i32_ty],
+        packed: false,
+    });
+    let r_nested = rb.intern_type(SsaType::Struct {
+        name: Some("Nested".to_owned()),
+        fields: vec![r_inner, i32_ty],
+        packed: false,
+    });
+    let _ = (big_ty, nested_ty, take_ptr);
+    let r_take_ptr =
+        rb.declare_function("take_ptr_r", CallingConv::C, vec![ptr_ty], void_ty, false);
+
+    // 1. Address taken.
+    {
+        let mut f = rb.begin_function(
+            "rej_addr_taken",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Call {
+                callee: r_take_ptr,
+                args: vec![s],
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        rb.finish_function(f);
+    }
+
+    // 2. Non-const Elem index.
+    {
+        let mut f = rb.begin_function(
+            "rej_non_const_elem",
+            Linkage::External,
+            CallingConv::C,
+            vec![("idx", i64_ty)],
+            i32_ty,
+            false,
+        );
+        let idx = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_point3,
+                indices: vec![GepIndex::Elem(idx), GepIndex::Field(0)],
+            },
+        );
+        let v = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(v)));
+        rb.finish_function(f);
+    }
+
+    // 3. Mismatched field access type (type-punning).
+    {
+        let mut f = rb.begin_function(
+            "rej_type_pun",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            f32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_point3,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let v = f.emit(
+            e,
+            f32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: f32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(v)));
+        rb.finish_function(f);
+    }
+
+    // 4. Volatile / atomic field access.
+    {
+        let mut f = rb.begin_function(
+            "rej_volatile_atomic",
+            Linkage::External,
+            CallingConv::C,
+            vec![("v", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let v = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_point3,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: gp,
+                val: v,
+                align: 4,
+                volatile: false,
+                atomic: Some(AtomicOrdering::Release),
+            },
+        );
+        let out = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: i32_ty,
+                align: 4,
+                volatile: true,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(out)));
+        rb.finish_function(f);
+    }
+
+    // 5. fields.len() > 16.
+    {
+        let mut f = rb.begin_function(
+            "rej_too_many_fields",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_big,
+                align: 4,
+                count: None,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_big,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let out = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(out)));
+        rb.finish_function(f);
+    }
+
+    // 6. Non-scalar nested field.
+    {
+        let mut f = rb.begin_function(
+            "rej_nested_struct",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_nested,
+                align: 4,
+                count: None,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_nested,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        let out = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(out)));
+        rb.finish_function(f);
+    }
+
+    // 7. Non-zero Memset.
+    {
+        let mut f = rb.begin_function(
+            "rej_nonzero_memset",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        let one = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 1,
+            },
+        );
+        let sz = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 24,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: one,
+                len: sz,
+                volatile: false,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_point3,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let out = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(out)));
+        rb.finish_function(f);
+    }
+
+    // 8. Partial-size Memset.
+    {
+        let mut f = rb.begin_function(
+            "rej_partial_memset",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let half = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 12,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: z8,
+                len: half,
+                volatile: false,
+            },
+        );
+        let gp = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_point3,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let out = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(out)));
+        rb.finish_function(f);
+    }
+
+    // 9. Whole-struct Load.
+    {
+        let mut f = rb.begin_function(
+            "rej_whole_load",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            r_point3,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.emit(
+            e,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        let out = f.emit(
+            e,
+            r_point3,
+            Inst::Load {
+                ptr: s,
+                ty: r_point3,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(out)));
+        rb.finish_function(f);
+    }
+
+    // 10. Non-entry-block struct Alloca.
+    {
+        let mut f = rb.begin_function(
+            "rej_non_entry",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        let b1 = f.new_block("body");
+        f.set_entry(e);
+        f.terminate(e, Term::Br(b1));
+        let s = f.emit(
+            b1,
+            ptr_ty,
+            Inst::Alloca {
+                ty: r_point3,
+                align: 8,
+                count: None,
+            },
+        );
+        let gp = f.emit(
+            b1,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: r_point3,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let out = f.emit(
+            b1,
+            i32_ty,
+            Inst::Load {
+                ptr: gp,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(b1, Term::Ret(Some(out)));
+        rb.finish_function(f);
+    }
+
+    let r_verified = verify_ssa(rb.finish()).expect("sroa-reject module must verify");
+    let (r_opt, r_stats) = run_single_pass(SroaPass, r_verified);
+    assert_eq!(
+        r_stats.changed_passes, 0,
+        "SroaPass must reject every unsafe struct alloca"
+    );
+    for name in [
+        "rej_addr_taken",
+        "rej_non_const_elem",
+        "rej_type_pun",
+        "rej_volatile_atomic",
+        "rej_too_many_fields",
+        "rej_nested_struct",
+        "rej_nonzero_memset",
+        "rej_partial_memset",
+        "rej_whole_load",
+        "rej_non_entry",
+    ] {
+        let func = find_fn(&r_opt, name);
+        assert_eq!(
+            count_insts_matching(func, |i| matches!(i, Inst::Alloca { .. })),
+            1,
+            "{name} must preserve its original struct Alloca"
+        );
+    }
+}
+
+// TEST-V2-W6-CFG-01
+#[test]
+fn test_v2_w6_cfg_01_linear_chain_batch_merge() {
+    let mut b = SsaModuleBuilder::new("cfg-chain", X86_64);
+    let i32_ty = SsaTypeTable::I32;
+    let mut f = b.begin_function(
+        "long_chain",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    let mut cur_val = f.param_value(0);
+    let mut blocks = Vec::with_capacity(200);
+    for i in 0..200 {
+        blocks.push(f.new_block(format!("b{i}")));
+    }
+    let exit = f.new_block("exit");
+    f.set_entry(blocks[0]);
+
+    for i in 0..199 {
+        let one = f.emit(
+            blocks[i],
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        cur_val = f.emit(
+            blocks[i],
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: cur_val,
+                rhs: one,
+            },
+        );
+        f.terminate(blocks[i], Term::Br(blocks[i + 1]));
+    }
+    f.terminate(blocks[199], Term::Br(exit));
+    let phi = f.emit(
+        exit,
+        i32_ty,
+        Inst::Phi {
+            incoming: vec![(blocks[199], cur_val)],
+        },
+    );
+    f.terminate(exit, Term::Ret(Some(phi)));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("200-block chain must verify");
+    let (opt, stats) = run_single_pass(SimplifyCfgPass, verified);
+    assert_eq!(stats.changed_passes, 1);
+    let lc = find_fn(&opt, "long_chain");
+    assert_eq!(
+        lc.blocks.len(),
+        2,
+        "200-block linear chain must collapse to entry + exit in a single pass"
+    );
+    let entry_id = lc.entry.unwrap();
+    let Term::Br(exit_id) = lc.blocks.get(entry_id.0).unwrap().term else {
+        panic!("merged entry must branch directly to exit");
+    };
+    let exit_blk = lc.blocks.get(exit_id.0).unwrap();
+    match &exit_blk.insts[0].inst {
+        Inst::Phi { incoming } => {
+            assert_eq!(incoming.len(), 1);
+            assert_eq!(incoming[0].0, entry_id, "exit Phi pred must rewrite to b0");
+        }
+        other => panic!("expected Phi in exit block, got {other:?}"),
+    }
+}

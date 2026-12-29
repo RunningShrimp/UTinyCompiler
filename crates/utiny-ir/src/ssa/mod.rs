@@ -24,7 +24,8 @@ pub use module::{
     SsaParam, SymbolAlias, SymbolVisibility, Unverified, ValueDef, ValueKind, Verified,
 };
 pub use passes::{
-    ConstPropPass, DcePass, PassManager, PassStats, SimplifyCfgPass, SsaPass, optimize_ssa,
+    ConstPropPass, DcePass, Mem2RegPass, PassManager, PassStats, SimplifyCfgPass, SroaPass,
+    SsaPass, optimize_ssa,
 };
 pub use text::dump_ssa_module;
 pub use types::{FloatKind, MAX_SSA_TYPE_DEPTH, SsaType, SsaTypeTable};

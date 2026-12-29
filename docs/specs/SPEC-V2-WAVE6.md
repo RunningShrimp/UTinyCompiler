@@ -146,3 +146,32 @@ Wave 5（`5A / 5D / 5E / 5B / 5C`）已合入 `main @ b4fcc06`，现行实测基
 
 **`AC-W6-02` 如实判定**：Linux 24-TU 空闲到空闲实测提速 **`1.25x`（`w=1`）/ `1.22x`（`w=4`）**，产物 24/24 `ELF64 REL x86-64` 且字节数严格一致（`183,248 B`），但**未达到 `>= 1.4x–2x` 预期目标**。原因是预处理/转换已大幅压缩后，剩余 `41.946s` 主要消耗在非预处理阶段（`sema`、`lower`、`drop`、`verify`/`opt`/`emit` 与下游 `clang -O2`）。
 
+## 8. Track 6A 实测记录（2026-12-29）
+
+### 8.1 实现与规模指标（`AC-W6-03`、`AC-W6-04`）
+
+新增/更新 `crates/utiny-ir/src/ssa/passes/`（零新增 `Inst` 变体，维持 `inst.rs` **`33/35`**；`use super::*; = 0`；`*_fn.rs = 0`）：
+
+| 文件 | LOC | `llvm-cov` LH/LF | `llvm-cov` DA |
+|---|---:|---:|---:|
+| `crates/utiny-ir/src/ssa/passes/sroa.rs` | `475` | `305/330`（`92.42%`） | `300/325`（`92.31%`） |
+| `crates/utiny-ir/src/ssa/passes/mem2reg.rs` | `389` | `243/268`（`90.67%`） | `240/265`（`90.57%`） |
+| `crates/utiny-ir/src/ssa/passes/simplify_cfg.rs` | `236` | `160/167`（`95.81%`） | `158/165`（`95.76%`） |
+| `crates/utiny-ir/src/ssa/passes/mod.rs` | `301` | `178/183`（`97.27%`） | `176/181`（`97.24%`） |
+
+- `PassManager::for_opt_level(>= 1)` 固定顺序：**`[SimplifyCfgPass, SroaPass, Mem2RegPass, ConstPropPass, DcePass]`**（`max_rounds = 4`，`opt_level == 0` 为空管线）。
+- 全工作区 `SRC_FILES`：`123 → 125`（`<= 150`）；`crates/*/src` 合计 **`95,730` LOC**；最大单文件 `crates/utiny-frontend-c/src/c_v2/parser.rs` = **`3,167` LOC**（`<= 3,200`）。
+- 实测说明：`SroaPass` 按规格严格匹配 `base_ty == struct_ty` 的 `[Field(i)]` / `[Elem(0), Field(i)]` GEP、整结构体 `Store`（`ExtractValue` 拆解）与整结构体零值 `Memset`；C11 前端对 `pt.x` / `pt.y` 发射直接首字段指针与 `getelementptr i8, ptr %v, i64 offset`，因此在 `TEST-V2-W6-OPT-E2E-01` 的 `compute_promoted` 中 5/6 局部标量 alloca 由 `Mem2RegPass` 直接提升（保留 `%Point`），`-O2` 消除 `dead_marker` 调用且产物与 `-O0` 字节一致。
+
+### 8.2 严格 TDD、门禁与实测语料验收（2026-12-29）
+
+- **TDD 红态**：`ssa_passes`（`EXIT_IR=101`：`test_v2_w6_mem2reg_01`、`test_v2_w6_sroa_01` 失败，安全拒绝与 200 块线性链通过）；`v2_w6_track6a`（`EXIT_E2E=101`：`dead_marker` 未消除）。
+- **TDD 绿态**：`utiny-ir --test ssa_passes` **`9/9 PASS`**（`0.01s`）；`--test v2_w6_track6a` **`1/1 PASS`**（`2.39s`，含 `--sanitize=undefined -O2`、指针双关与 `volatile` 安全验证）。
+- **格式与 Lint**：`cargo fmt --all -- --check` 通过；`CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` 通过（`/tmp/utiny-w6a-clippy.log`）。
+- **全量测试**：`133` suites / **`1,014` passed** / `0` failed / `0` ignored（`/tmp/utiny-w6a-tests.log`）。
+- **Nightly 插件**：`plugins/rustc_codegen_utiny`（`+nightly-2026-12-28`）**`17/17 PASS`**（`8.55s`，`/tmp/utiny-w6a-plugin.log`）。
+- **Linux v6.6.70 24-TU（release `utiny`，`--emit obj -O2`，`w=4`）**：**`24/24 PASS`**（`wall=12.171s`，`sum=46.190s`，`183,224 B`，全部 `ELF64 REL x86-64`，`/tmp/utiny-w6a-linux.log`；相对 6C 的 `183,248 B` 变化证明优化管线在内核 TU 上生效）。
+- **仓外 C 语料**：`scripts/acceptance/v2-native-corpus.sh cjson lz4 xxhash expat` → **`passed=4 failed=0`**（`/tmp/utiny-w6a-corpus.log`）。
+- **覆盖率**：`/tmp/utiny-w6a-lcov.info`（`target/llvm-cov-target` 已清理，仓内零残留）→ **`LH/LF = 60,790/70,429 (86.31%)`**、**`DA = 60,413/69,435 (87.01%)`**（相对 6C `86.18%` / `86.89%` 上升）。
+- **自检**：`bash scripts/self-check.sh` → **`4/4 PASS`**（`/tmp/utiny-w6a-selfcheck.log`）。
+- **硬约束棘轮**：`Cargo.toml`/`Cargo.lock`/`crates/utiny-ir/src/ssa/inst.rs`/`plugins/rustc_codegen_utiny/Cargo.toml` 相对 `main` 零修改；`rustup default` 维持 `stable 1.100.0`。

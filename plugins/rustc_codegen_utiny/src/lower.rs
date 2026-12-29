@@ -1067,11 +1067,12 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 PlaceElem::Field(field_idx, field_ty) => {
                     let off = cur.layout.fields.offset(field_idx.as_usize()).bytes();
                     let f_layout = self.layout_of(field_ty);
-                    let ptr = if off > 0
-                        && cur.layout.is_unsized()
-                        && f_layout.is_unsized()
-                        && let Some(meta) = cur.meta
-                    {
+                    let ptr = if off > 0 && cur.layout.is_unsized() && f_layout.is_unsized() {
+                        let meta = cur.meta.unwrap_or_else(|| {
+                            self.cx.tcx.dcx().fatal(
+                                "rustc_codegen_utiny: unsized field projection without metadata",
+                            )
+                        });
                         let (_, mut tail_align) = crate::intrinsics::compute_unsized_size_and_align(
                             self,
                             f_layout.ty,

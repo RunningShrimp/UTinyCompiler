@@ -64,13 +64,13 @@ fn plugin_so_path() -> PathBuf {
 
 fn run_rustc_stock(src: &Path, out: &Path, extra_args: &[&str]) -> Output {
     Command::new("rustc")
-        .args(["+nightly", "--edition=2024", "-C", "panic=abort"])
+        .args(["+nightly-2026-12-28", "--edition=2024", "-C", "panic=abort"])
         .args(extra_args)
         .arg(src)
         .arg("-o")
         .arg(out)
         .output()
-        .expect("spawn stock rustc +nightly")
+        .expect("spawn stock rustc +nightly-2026-12-28")
 }
 
 fn run_rustc_utiny(
@@ -81,7 +81,7 @@ fn run_rustc_utiny(
 ) -> Output {
     let so = plugin_so_path();
     let mut cmd = Command::new("rustc");
-    cmd.args(["+nightly", "--edition=2024", "-C", "panic=abort"])
+    cmd.args(["+nightly-2026-12-28", "--edition=2024", "-C", "panic=abort"])
         .arg(format!("-Zcodegen-backend={}", so.display()))
         .args(extra_args)
         .arg(src)
@@ -91,7 +91,7 @@ fn run_rustc_utiny(
         cmd.env("UTINY_CG_DUMP_IR_DIR", dir);
     }
     cmd.output()
-        .expect("spawn rustc +nightly with utiny backend")
+        .expect("spawn rustc +nightly-2026-12-28 with utiny backend")
 }
 
 #[test]
@@ -1637,6 +1637,26 @@ fn check_f64_math(x: f64, y: f64, z: f64) {
     );
 }
 
+fn check_f32_minmax(label: &str, x: f32, y: f32) {
+    let x = black_box(x);
+    let y = black_box(y);
+    println!(
+        "f32_mm_{label}: min={:08x} max={:08x}",
+        x.min(y).to_bits(),
+        x.max(y).to_bits(),
+    );
+}
+
+fn check_f64_minmax(label: &str, x: f64, y: f64) {
+    let x = black_box(x);
+    let y = black_box(y);
+    println!(
+        "f64_mm_{label}: min={:016x} max={:016x}",
+        x.min(y).to_bits(),
+        x.max(y).to_bits(),
+    );
+}
+
 fn main() {
     let mut num = black_box(7i32);
     let mut buf = black_box([10u8, 20, 30]);
@@ -1721,12 +1741,27 @@ fn main() {
     check_f64_math(-3.75, 2.5, 1.125);
     check_f64_math(0.0, -5.0, -0.0);
     check_f64_math(f64::NAN, 4.0, 2.0);
+
+    let snan32 = f32::from_bits(0x7f80_0001);
+    let qnan32 = f32::NAN;
+    check_f32_minmax("snan_one", snan32, 1.0);
+    check_f32_minmax("one_snan", 1.0, snan32);
+    check_f32_minmax("qnan_qnan", qnan32, qnan32);
+    check_f32_minmax("qnan_one", qnan32, 1.0);
+
+    let snan64 = f64::from_bits(0x7ff0_0000_0000_0001);
+    let qnan64 = f64::NAN;
+    check_f64_minmax("snan_one", snan64, 1.0);
+    check_f64_minmax("one_snan", 1.0, snan64);
+    check_f64_minmax("qnan_qnan", qnan64, qnan64);
+    check_f64_minmax("qnan_one", qnan64, 1.0);
 }
 "#,
     );
 
     let stock_bin = tmp.path("w4c_01_stock");
     let utiny_bin = tmp.path("w4c_01_utiny");
+    let ir_dir = tmp.path("ir");
 
     let stock_build = run_rustc_stock(&src, &stock_bin, &[]);
     assert!(
@@ -1734,12 +1769,34 @@ fn main() {
         "stock build failed:\n{}",
         String::from_utf8_lossy(&stock_build.stderr)
     );
-    let utiny_build = run_rustc_utiny(&src, &utiny_bin, &[], None);
+    let utiny_build = run_rustc_utiny(&src, &utiny_bin, &[], Some(&ir_dir));
     assert!(
         utiny_build.status.success(),
         "utiny build failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&utiny_build.stdout),
         String::from_utf8_lossy(&utiny_build.stderr)
+    );
+
+    let mut ir = String::new();
+    for entry in fs::read_dir(&ir_dir).expect("read ir dir") {
+        let path = entry.expect("ir dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("ll") {
+            ir.push_str(&fs::read_to_string(&path).expect("read dumped llvm ir"));
+        }
+    }
+    assert!(
+        ir.contains("declare float @llvm.minnum.f32(float, float)")
+            && ir.contains("declare float @llvm.maxnum.f32(float, float)")
+            && ir.contains("declare double @llvm.minnum.f64(double, double)")
+            && ir.contains("declare double @llvm.maxnum.f64(double, double)"),
+        "expected llvm.minnum/maxnum intrinsic declarations without dso_local in dumped IR"
+    );
+    assert!(
+        !ir.contains("@fminf(")
+            && !ir.contains("@fmaxf(")
+            && !ir.contains("@fmin(")
+            && !ir.contains("@fmax("),
+        "unexpected libm fmin/fmax call in dumped IR"
     );
 
     let stock_run = Command::new(&stock_bin).output().expect("run stock");

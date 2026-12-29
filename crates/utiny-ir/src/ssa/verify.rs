@@ -803,6 +803,19 @@ fn verify_function(
     check_no_orphan_defs(func, &seen_defs, bag);
 
     let cfg = SsaCfg::build(func);
+    let entry_preds: BTreeSet<BlockId> =
+        cfg.predecessors[entry.0 as usize].iter().copied().collect();
+    for pred in entry_preds {
+        err(
+            bag,
+            "E-SSA-ENTRY-PRED",
+            format!(
+                "func `{}`: entry block b{} has incoming predecessor b{}",
+                func.name, entry.0, pred.0
+            ),
+            "do not branch to the entry block; insert a separate header block",
+        );
+    }
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
         let reach_preds: BTreeSet<BlockId> = cfg.predecessors[raw_bb as usize]
@@ -926,6 +939,17 @@ fn verify_phi(
             "E-SSA-TYPE",
             format!("func `{}` b{}: Phi requires sized type", func.name, bb.0),
             "use a sized non-void type for Phi",
+        );
+    }
+    if incoming.is_empty() {
+        err(
+            bag,
+            "E-SSA-PHI-EMPTY",
+            format!(
+                "func `{}` b{}: Phi has no incoming operands",
+                func.name, bb.0
+            ),
+            "provide at least one incoming (predecessor, value) pair for Phi",
         );
     }
     let mut seen_preds = BTreeSet::new();

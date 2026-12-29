@@ -1773,3 +1773,397 @@ fn test_v2_w5_pass_03_simplify_cfg() {
     assert_eq!(unchanged.functions().len(), opt.functions().len());
     let _ = optimize_ssa(opt, 2).expect("O2 optimize_ssa re-verifies cleanly");
 }
+
+// TEST-V2-W5-PASS-05
+#[test]
+fn test_v2_w5_pass_05_reject_entry_pred_and_empty_phi() {
+    let i32_ty = SsaTypeTable::I32;
+
+    let codes = |bag: &utiny_base::diagnostic_bag::DiagnosticBag| -> Vec<String> {
+        bag.items().iter().map(|d| d.code.clone()).collect()
+    };
+
+    // 1. Reachable block branches back to entry.
+    {
+        let mut b = SsaModuleBuilder::new("entry-pred-reach", X86_64);
+        let mut f = b.begin_function(
+            "loop_to_entry",
+            Linkage::External,
+            CallingConv::C,
+            vec![("c", SsaTypeTable::I1)],
+            i32_ty,
+            false,
+        );
+        let c = f.param_value(0);
+        let entry = f.new_block("entry");
+        let loop_bb = f.new_block("loop_bb");
+        let exit = f.new_block("exit");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: c,
+                then_bb: loop_bb,
+                else_bb: exit,
+            },
+        );
+        f.terminate(loop_bb, Term::Br(entry));
+        let z = f.emit(
+            exit,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(z)));
+        b.finish_function(f);
+
+        let err = verify_ssa(b.finish()).expect_err("reachable pred to entry must fail verify_ssa");
+        assert!(
+            codes(&err).iter().any(|c| c == "E-SSA-ENTRY-PRED"),
+            "expected E-SSA-ENTRY-PRED, got {:?}",
+            codes(&err)
+        );
+    }
+
+    // 2. Unreachable block branches back to entry.
+    {
+        let mut b = SsaModuleBuilder::new("entry-pred-dead", X86_64);
+        let mut f = b.begin_function(
+            "dead_to_entry",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        let dead = f.new_block("dead");
+        f.set_entry(entry);
+        let z = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(z)));
+        f.terminate(dead, Term::Br(entry));
+        b.finish_function(f);
+
+        let err =
+            verify_ssa(b.finish()).expect_err("unreachable pred to entry must fail verify_ssa");
+        assert!(
+            codes(&err).iter().any(|c| c == "E-SSA-ENTRY-PRED"),
+            "expected E-SSA-ENTRY-PRED, got {:?}",
+            codes(&err)
+        );
+    }
+
+    // 3. Entry block self-loops back to itself.
+    {
+        let mut b = SsaModuleBuilder::new("entry-self-loop", X86_64);
+        let mut f = b.begin_function(
+            "self_entry",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        f.terminate(entry, Term::Br(entry));
+        b.finish_function(f);
+
+        let err = verify_ssa(b.finish()).expect_err("entry self-loop must fail verify_ssa");
+        assert!(
+            codes(&err).iter().any(|c| c == "E-SSA-ENTRY-PRED"),
+            "expected E-SSA-ENTRY-PRED, got {:?}",
+            codes(&err)
+        );
+    }
+
+    // 4. Empty Phi in reachable entry block.
+    {
+        let mut b = SsaModuleBuilder::new("empty-phi-entry", X86_64);
+        let mut f = b.begin_function(
+            "empty_phi_entry",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let phi = f.emit(entry, i32_ty, Inst::Phi { incoming: vec![] });
+        f.terminate(entry, Term::Ret(Some(phi)));
+        b.finish_function(f);
+
+        let err = verify_ssa(b.finish()).expect_err("empty Phi in entry must fail verify_ssa");
+        assert!(
+            codes(&err).iter().any(|c| c == "E-SSA-PHI-EMPTY"),
+            "expected E-SSA-PHI-EMPTY, got {:?}",
+            codes(&err)
+        );
+    }
+
+    // 5. Empty Phi in unreachable block.
+    {
+        let mut b = SsaModuleBuilder::new("empty-phi-dead", X86_64);
+        let mut f = b.begin_function(
+            "empty_phi_dead",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        let dead = f.new_block("dead");
+        f.set_entry(entry);
+        let z = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(z)));
+        let _phi = f.emit(dead, i32_ty, Inst::Phi { incoming: vec![] });
+        f.terminate(dead, Term::Unreachable);
+        b.finish_function(f);
+
+        let err = verify_ssa(b.finish()).expect_err("empty Phi in dead block must fail verify_ssa");
+        assert!(
+            codes(&err).iter().any(|c| c == "E-SSA-PHI-EMPTY"),
+            "expected E-SSA-PHI-EMPTY, got {:?}",
+            codes(&err)
+        );
+    }
+}
+
+// TEST-V2-W5-PASS-06
+#[test]
+fn test_v2_w5_pass_06_edge_cases() {
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+
+    let mut b = SsaModuleBuilder::new("w5e-edge-cases", X86_64);
+    let sink = b.declare_function("escape_sink", CallingConv::C, vec![i64_ty], void_ty, false);
+
+    // 1. SimplifyCfg: CallBr with normal == indirect merges cleanly when b has CallBr and c has Phi referencing b.
+    {
+        let mut f = b.begin_function(
+            "callbr_same_target_merge",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let entry = f.new_block("entry");
+        let b_blk = f.new_block("b");
+        let c_blk = f.new_block("c");
+        f.set_entry(entry);
+        f.terminate(entry, Term::Br(b_blk));
+        let callbr_res = f.alloc_value(
+            void_ty,
+            utiny_ir::ssa::ValueKind::CallBrResult { block: b_blk },
+        );
+        f.terminate(
+            b_blk,
+            Term::CallBr {
+                asm: InlineAsmPayload {
+                    template: "nop".to_owned(),
+                    constraints: String::new(),
+                    args: vec![],
+                    arg_types: vec![],
+                    arg_elem_types: vec![],
+                    side_effects: true,
+                    align_stack: false,
+                    dialect: AsmDialect::Att,
+                },
+                ret_ty: void_ty,
+                result: callbr_res,
+                normal: c_blk,
+                indirect: vec![c_blk],
+            },
+        );
+        let phi = f.emit(
+            c_blk,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(b_blk, x)],
+            },
+        );
+        f.terminate(c_blk, Term::Ret(Some(phi)));
+        b.finish_function(f);
+    }
+
+    // 2. DcePass: escaping fixed Alloca { count: None } via Gep -> PtrToInt -> Call survives; unused one is dropped.
+    {
+        let mut f = b.begin_function(
+            "escaping_alloca",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let _dead = f.alloca(entry, i32_ty, 4);
+        let live_slot = f.alloca(entry, i32_ty, 4);
+        let idx = f.emit(
+            entry,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 0,
+            },
+        );
+        let gep = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Gep {
+                base: live_slot,
+                base_ty: i32_ty,
+                indices: vec![utiny_ir::ssa::GepIndex::Elem(idx)],
+            },
+        );
+        let as_int = f.emit(
+            entry,
+            i64_ty,
+            Inst::PtrToInt {
+                val: gep,
+                to: i64_ty,
+            },
+        );
+        let _ = f.emit(
+            entry,
+            void_ty,
+            Inst::Call {
+                callee: sink,
+                args: vec![as_int],
+            },
+        );
+        f.terminate(entry, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 3. ConstPropPass: BinOp::Or and BinOp::Xor constant folding.
+    {
+        let mut f = b.begin_function(
+            "or_xor_fold",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let lhs = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0b1010,
+            },
+        );
+        let rhs = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0b1100,
+            },
+        );
+        let or_v = f.emit(
+            entry,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+            },
+        );
+        let xor_v = f.emit(
+            entry,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Xor,
+                lhs: or_v,
+                rhs: lhs,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(xor_v)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("edge-case module valid");
+    let (opt, _) = run_single_pass(SimplifyCfgPass, verified);
+
+    let cb = find_fn(&opt, "callbr_same_target_merge");
+    assert_eq!(cb.blocks.len(), 2, "entry and b must merge cleanly");
+    let entry_id = cb.entry.unwrap();
+    match &cb.blocks.get(entry_id.0).unwrap().term {
+        Term::CallBr {
+            normal, indirect, ..
+        } => {
+            assert_eq!(indirect, &vec![*normal]);
+            let c_blk = cb.blocks.get(normal.0).unwrap();
+            assert_eq!(
+                c_blk.insts[0].inst,
+                Inst::Phi {
+                    incoming: vec![(entry_id, cb.params[0].value)],
+                }
+            );
+        }
+        other => panic!("expected CallBr on merged entry block, got {other:?}"),
+    }
+
+    let (opt, _) = run_single_pass(DcePass, opt);
+    let ea = find_fn(&opt, "escaping_alloca");
+    let ea_insts = &ea.blocks.get(ea.entry.unwrap().0).unwrap().insts;
+    let alloca_count = ea_insts
+        .iter()
+        .filter(|n| matches!(n.inst, Inst::Alloca { count: None, .. }))
+        .count();
+    assert_eq!(alloca_count, 1, "only escaping fixed Alloca must survive");
+    assert!(ea_insts.iter().any(|n| matches!(n.inst, Inst::Gep { .. })));
+    assert!(
+        ea_insts
+            .iter()
+            .any(|n| matches!(n.inst, Inst::PtrToInt { .. }))
+    );
+    assert!(ea_insts.iter().any(|n| matches!(n.inst, Inst::Call { .. })));
+
+    let (opt, _) = run_single_pass(ConstPropPass, opt);
+    let ox = find_fn(&opt, "or_xor_fold");
+    let ox_insts = &ox.blocks.get(ox.entry.unwrap().0).unwrap().insts;
+    assert_eq!(
+        ox_insts[2].inst,
+        Inst::ConstInt {
+            ty: i32_ty,
+            value: 0b1110,
+        },
+        "BinOp::Or 0b1010 | 0b1100 must fold to 0b1110"
+    );
+    assert_eq!(
+        ox_insts[3].inst,
+        Inst::ConstInt {
+            ty: i32_ty,
+            value: 0b0100,
+        },
+        "BinOp::Xor 0b1110 ^ 0b1010 must fold to 0b0100"
+    );
+}

@@ -115,7 +115,7 @@ pub fn optimize_ssa(
 
 fn resolve_replacement(val: ValueId, replacements: &BTreeMap<ValueId, ValueId>) -> ValueId {
     let mut cur = val;
-    let mut visited = Vec::new();
+    let mut visited = BTreeSet::new();
     let max_steps = replacements.len();
     for _ in 0..max_steps {
         let Some(&next) = replacements.get(&cur) else {
@@ -127,7 +127,7 @@ fn resolve_replacement(val: ValueId, replacements: &BTreeMap<ValueId, ValueId>) 
         if visited.contains(&next) {
             return val;
         }
-        visited.push(cur);
+        visited.insert(cur);
         cur = next;
     }
     if replacements.contains_key(&cur) {
@@ -252,5 +252,44 @@ pub(super) fn compact_function(func: &mut SsaFunction, kept_blocks: Option<&BTre
     }
     for (_, block) in func.blocks.iter_mut() {
         rewrite_block(&mut rewriter, block);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::ssa::arena::ValueId;
+    use crate::ssa::passes::resolve_replacement;
+
+    #[test]
+    fn resolve_replacement_handles_cycles_and_chains() {
+        let mut map = BTreeMap::new();
+        assert_eq!(resolve_replacement(ValueId(0), &map), ValueId(0));
+
+        // Self-loop returns itself immediately.
+        map.insert(ValueId(0), ValueId(0));
+        assert_eq!(resolve_replacement(ValueId(0), &map), ValueId(0));
+
+        // 2-cycle falls back to original value.
+        map.clear();
+        map.insert(ValueId(1), ValueId(2));
+        map.insert(ValueId(2), ValueId(1));
+        assert_eq!(resolve_replacement(ValueId(1), &map), ValueId(1));
+
+        // Tail entering a cycle falls back to original value (bounded by map.len()).
+        map.clear();
+        map.insert(ValueId(1), ValueId(2));
+        map.insert(ValueId(2), ValueId(3));
+        map.insert(ValueId(3), ValueId(2));
+        assert_eq!(resolve_replacement(ValueId(1), &map), ValueId(1));
+
+        // Acyclic chain of length map.len() resolves completely to terminal value.
+        map.clear();
+        map.insert(ValueId(1), ValueId(2));
+        map.insert(ValueId(2), ValueId(3));
+        map.insert(ValueId(3), ValueId(4));
+        assert_eq!(resolve_replacement(ValueId(1), &map), ValueId(4));
+        assert_eq!(resolve_replacement(ValueId(9), &map), ValueId(9));
     }
 }

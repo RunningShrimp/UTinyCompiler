@@ -14,7 +14,7 @@ use crate::ast_bridge::node_tag;
 
 use super::{
     AotLowerer, ERR_OVERFLOW, ERR_VALUE, ERR_ZERO_DIV, FnDef, ScalarTy, const_i64,
-    is_nonneg_numeric_lit, is_nonzero_numeric_lit, is_safe_int_divisor_lit,
+    is_nonneg_numeric_lit, is_nonzero_numeric_lit, is_safe_floor_ceil_lit, is_safe_int_divisor_lit,
 };
 
 pub(super) struct FuncEmitCtx<'a, 'b> {
@@ -1973,6 +1973,62 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                         args: vec![fv],
                     },
                 );
+                if !is_safe_floor_ceil_lit(&args[0]) {
+                    let is_nan = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::FCmp {
+                            pred: FCmpPred::Uno,
+                            lhs: rounded,
+                            rhs: rounded,
+                        },
+                    );
+                    self.emit_guard_err(is_nan, ERR_VALUE);
+                    let min_i64 = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::F64,
+                        Inst::ConstFloat {
+                            ty: SsaTypeTable::F64,
+                            bits: (-9223372036854775808.0_f64).to_bits() as u128,
+                        },
+                    );
+                    let max_excl = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::F64,
+                        Inst::ConstFloat {
+                            ty: SsaTypeTable::F64,
+                            bits: (9223372036854775808.0_f64).to_bits() as u128,
+                        },
+                    );
+                    let below = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::FCmp {
+                            pred: FCmpPred::Olt,
+                            lhs: rounded,
+                            rhs: min_i64,
+                        },
+                    );
+                    let above_eq = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::FCmp {
+                            pred: FCmpPred::Oge,
+                            lhs: rounded,
+                            rhs: max_excl,
+                        },
+                    );
+                    let out_of_range = self.fb.emit(
+                        self.cur,
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::Or,
+                            lhs: below,
+                            rhs: above_eq,
+                        },
+                    );
+                    self.emit_guard_err(out_of_range, ERR_OVERFLOW);
+                }
                 let iv = self.fb.emit(
                     self.cur,
                     SsaTypeTable::I64,

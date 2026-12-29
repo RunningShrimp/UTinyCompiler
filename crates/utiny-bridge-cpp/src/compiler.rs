@@ -375,11 +375,13 @@ fn make_ir_artifact(unit_id: &str, llvm_major: u32, ir_text: String, lto: bool) 
 #[derive(Debug, Clone)]
 struct ParsedDefineHeader {
     symbol: String,
+    linkage_prefix: Vec<String>,
     calling_conv: Option<String>,
     ret_attrs: Vec<String>,
     ret_ty: String,
     params_raw: String,
     suffix: String,
+    comdat_suffix: Option<String>,
     internal_prefix_extras: Vec<String>,
 }
 
@@ -619,6 +621,7 @@ fn parse_define_header(line: &str) -> Option<ParsedDefineHeader> {
     let suffix = before_brace[close_paren + 1..].trim().to_owned();
 
     let prefix_toks = tokenize_ir_segment(&before_brace[..at_idx]);
+    let mut linkage_prefix = Vec::new();
     let mut calling_conv = None;
     let mut ret_attrs = Vec::new();
     let mut ret_ty_toks = Vec::new();
@@ -628,6 +631,7 @@ fn parse_define_header(line: &str) -> Option<ParsedDefineHeader> {
     while i < prefix_toks.len() {
         let tok = &prefix_toks[i];
         if !saw_ret_ty && is_linkage_or_vis_tok(tok) {
+            linkage_prefix.push(tok.clone());
             i += 1;
             continue;
         }
@@ -668,15 +672,39 @@ fn parse_define_header(line: &str) -> Option<ParsedDefineHeader> {
     if ret_ty_toks.is_empty() {
         return None;
     }
+    let comdat_suffix = extract_comdat_suffix(&suffix);
     Some(ParsedDefineHeader {
         symbol,
+        linkage_prefix,
         calling_conv,
         ret_attrs,
         ret_ty: ret_ty_toks.join(" "),
         params_raw,
         suffix,
+        comdat_suffix,
         internal_prefix_extras,
     })
+}
+
+fn extract_comdat_suffix(suffix: &str) -> Option<String> {
+    let toks = tokenize_ir_segment(suffix);
+    let mut i = 0;
+    while i < toks.len() {
+        let t = &toks[i];
+        if t == "comdat" {
+            if let Some(next) = toks.get(i + 1) {
+                if next.starts_with('(') && next.ends_with(')') {
+                    return Some(format!("comdat{next}"));
+                }
+            }
+            return Some("comdat".to_owned());
+        }
+        if t.starts_with("comdat(") {
+            return Some(t.clone());
+        }
+        i += 1;
+    }
+    None
 }
 
 fn suffix_is_nounwind(suffix: &str, nounwind_groups: &BTreeSet<String>) -> bool {
@@ -695,7 +723,14 @@ fn strip_external_suffix_attrs(suffix: &str) -> String {
     while i < toks.len() {
         let t = &toks[i];
         if t == "comdat" {
-            i += 1;
+            i += if toks
+                .get(i + 1)
+                .is_some_and(|n| n.starts_with('(') && n.ends_with(')'))
+            {
+                2
+            } else {
+                1
+            };
             continue;
         }
         if t.starts_with("comdat(") {
@@ -794,6 +829,16 @@ fn build_terminate_wrapper(header: &ParsedDefineHeader, target_sym: &str) -> Opt
         .map(|(ty, nm)| format!("{ty} {nm}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let linkage_part = if header.linkage_prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", header.linkage_prefix.join(" "))
+    };
+    let comdat_part = header
+        .comdat_suffix
+        .as_deref()
+        .map(|c| format!("{c} "))
+        .unwrap_or_default();
     let cc_prefix = header
         .calling_conv
         .as_deref()
@@ -809,7 +854,7 @@ fn build_terminate_wrapper(header: &ParsedDefineHeader, target_sym: &str) -> Opt
     let target_name = format_ir_symbol(target_sym);
     if header.ret_ty == "void" {
         Some(format!(
-            "define dso_local {cc_prefix}void {wrap_name}({wrap_params}) personality ptr @__gxx_personality_v0 {{\n\
+            "define {linkage_part}{cc_prefix}void {wrap_name}({wrap_params}) {comdat_part}personality ptr @__gxx_personality_v0 {{\n\
 entry:\n\
   invoke {cc_prefix}void {target_name}({invoke_args})\n\
           to label %__utiny_ok unwind label %__utiny_lpad\n\
@@ -826,7 +871,7 @@ __utiny_lpad:\n\
         ))
     } else {
         Some(format!(
-            "define dso_local {cc_prefix}{ret_spec} {wrap_name}({wrap_params}) personality ptr @__gxx_personality_v0 {{\n\
+            "define {linkage_part}{cc_prefix}{ret_spec} {wrap_name}({wrap_params}) {comdat_part}personality ptr @__gxx_personality_v0 {{\n\
 entry:\n\
   %__utiny_ret = invoke {cc_prefix}{ret_spec} {target_name}({invoke_args})\n\
           to label %__utiny_ok unwind label %__utiny_lpad\n\
@@ -842,6 +887,36 @@ __utiny_lpad:\n\
 }}\n",
             header.ret_ty
         ))
+    }
+}
+
+fn split_alias_rhs(rhs: &str) -> Option<(&str, &str)> {
+    if let Some(tail) = rhs.strip_prefix("alias ") {
+        Some(("", tail))
+    } else {
+        rhs.split_once(" alias ")
+    }
+}
+
+fn rewrite_alias_to_internal(impl_alias: &str, alias_prefix: &str, alias_tail: &str) -> String {
+    let kept: Vec<String> = tokenize_ir_segment(alias_prefix)
+        .into_iter()
+        .filter(|t| {
+            !is_linkage_or_vis_tok(t)
+                && !matches!(t.as_str(), "unnamed_addr" | "local_unnamed_addr")
+        })
+        .collect();
+    if kept.is_empty() {
+        format!(
+            "{} = internal alias {alias_tail}",
+            format_ir_symbol(impl_alias)
+        )
+    } else {
+        format!(
+            "{} = internal {} alias {alias_tail}",
+            format_ir_symbol(impl_alias),
+            kept.join(" ")
+        )
     }
 }
 
@@ -945,34 +1020,26 @@ fn inject_abi_cc10_unwind_guards(ir_text: &str, exports: &[BridgeAbiFunc]) -> (S
         if suffix_is_nounwind(&target_hdr.suffix, &nounwind_groups) {
             continue;
         }
+        let Some((_, rhs)) = line.split_once(" = ") else {
+            continue;
+        };
+        let Some((alias_prefix, alias_tail)) = split_alias_rhs(rhs) else {
+            continue;
+        };
         let mut alias_hdr = target_hdr.clone();
         alias_hdr.symbol = alias_sym.clone();
+        alias_hdr.linkage_prefix = tokenize_ir_segment(alias_prefix)
+            .into_iter()
+            .filter(|t| is_linkage_or_vis_tok(t))
+            .collect();
+        alias_hdr.comdat_suffix = None;
         let impl_alias = alloc_unique_impl_sym(&mut existing_syms, &alias_sym);
         let target_ref = wrapped_targets
             .get(&aliasee)
             .cloned()
             .unwrap_or_else(|| aliasee.clone());
         if let Some(wrapper) = build_terminate_wrapper(&alias_hdr, &target_ref) {
-            let rewritten_rhs = line
-                .split_once(" = ")
-                .map(|(_, rhs)| rhs)
-                .unwrap_or_default();
-            *line = format!(
-                "{} = internal {rewritten_rhs}",
-                format_ir_symbol(&impl_alias)
-            );
-            if let Some(pos) = line.find("internal internal ") {
-                line.replace_range(pos..pos + "internal ".len(), "");
-            }
-            for vis in [
-                "dso_local ",
-                "weak ",
-                "linkonce_odr ",
-                "hidden ",
-                "protected ",
-            ] {
-                *line = line.replace(&format!("= internal {vis}"), "= internal ");
-            }
+            *line = rewrite_alias_to_internal(&impl_alias, alias_prefix, alias_tail);
             wrappers.push(wrapper);
             wrapped_count += 1;
         }
@@ -1912,6 +1979,10 @@ mod tests {
             source: None,
         };
         let ir = r#"
+%struct.Big = type { i64, i64, i64, i64 }
+$foo = comdat any
+$wexp_grp = comdat any
+$lprot = comdat any
 define dso_local i32 @__utiny_cc10_impl_foo() #0 {
   ret i32 0
 }
@@ -1920,6 +1991,15 @@ define dso_local signext i8 @foo(ptr noundef byval(%struct.Big) align 8 %0, i16 
 }
 define dso_local void @bar(ptr dead_on_unwind noalias writable sret(%struct.Big) align 8 %0) #0 {
   ret void
+}
+define weak_odr hidden dllexport i32 @wexp() #0 comdat($wexp_grp) {
+  ret i32 2
+}
+define linkonce_odr dso_preemptable protected i32 @lprot() #0 comdat {
+  ret i32 3
+}
+define i32 @plain_ext() #0 {
+  ret i32 4
 }
 define dso_local i32 @ok_nounwind() #1 {
   ret i32 7
@@ -1931,29 +2011,55 @@ define dso_local i32 @hidden_exp() #0 {
   ret i32 9
 }
 @aliased_foo = dso_local alias i8 (ptr, i16), ptr @foo
+@bad_alias = weak_odr dso_local default unnamed_addr alias void (ptr), ptr @bar
+@bad_alias2 = linkonce dso_preemptable protected local_unnamed_addr alias void (ptr), ptr @bar
+@bad_alias3 = dllexport alias void (ptr), ptr @bar
 attributes #0 = { mustprogress uwtable }
 attributes #1 = { mustprogress nounwind uwtable }
 "#;
         let exports = vec![
             exp("foo", false),
             exp("bar", false),
+            exp("wexp", false),
+            exp("lprot", false),
+            exp("plain_ext", false),
             exp("ok_nounwind", false),
             exp("inline_nw", false),
             exp("hidden_exp", true),
             exp("aliased_foo", false),
+            exp("bad_alias", false),
+            exp("bad_alias2", false),
+            exp("bad_alias3", false),
         ];
         let (out, count) = inject_abi_cc10_unwind_guards(ir, &exports);
-        assert_eq!(count, 3, "expected foo + bar + aliased_foo wrapped:\n{out}");
-        assert!(out.contains("define internal signext i8 @__utiny_cc10_impl_foo_1("));
-        assert!(out.contains("define dso_local signext i8 @foo(ptr noundef byval(%struct.Big) align 8 %__utiny_p0, i16 noundef zeroext %__utiny_p1) personality ptr @__gxx_personality_v0"));
+        assert_eq!(count, 9, "expected 5 funcs + 4 aliases wrapped:\n{out}");
+        assert!(out.contains("define internal signext i8 @__utiny_cc10_impl_foo_1(ptr noundef byval(%struct.Big) align 8 %0, i16 noundef zeroext %1) #0 {"));
+        assert!(out.contains("define dso_local signext i8 @foo(ptr noundef byval(%struct.Big) align 8 %__utiny_p0, i16 noundef zeroext %__utiny_p1) comdat personality ptr @__gxx_personality_v0"));
         assert!(out.contains("ret i8 %__utiny_ret"));
         assert!(out.contains("define internal void @__utiny_cc10_impl_bar("));
-        assert!(out.contains("@__utiny_cc10_impl_aliased_foo = internal alias"));
+        assert!(out.contains("define internal i32 @__utiny_cc10_impl_wexp() #0 {"));
+        assert!(out.contains("define weak_odr hidden dllexport i32 @wexp() comdat($wexp_grp) personality ptr @__gxx_personality_v0"));
+        assert!(out.contains("define internal i32 @__utiny_cc10_impl_lprot() #0 {"));
+        assert!(out.contains("define linkonce_odr dso_preemptable protected i32 @lprot() comdat personality ptr @__gxx_personality_v0"));
+        assert!(out.contains("define internal i32 @__utiny_cc10_impl_plain_ext() #0 {"));
+        assert!(out.contains("define i32 @plain_ext() personality ptr @__gxx_personality_v0"));
+        assert!(
+            out.contains("@__utiny_cc10_impl_aliased_foo = internal alias i8 (ptr, i16), ptr @foo")
+        );
         assert!(out.contains("define dso_local signext i8 @aliased_foo("));
+        assert!(out.contains("@__utiny_cc10_impl_bad_alias = internal alias void (ptr), ptr @bar"));
+        assert!(out.contains("define weak_odr dso_local default void @bad_alias("));
+        assert!(
+            out.contains("@__utiny_cc10_impl_bad_alias2 = internal alias void (ptr), ptr @bar")
+        );
+        assert!(out.contains("define linkonce dso_preemptable protected void @bad_alias2("));
+        assert!(
+            out.contains("@__utiny_cc10_impl_bad_alias3 = internal alias void (ptr), ptr @bar")
+        );
+        assert!(out.contains("define dllexport void @bad_alias3("));
         assert!(out.contains("define dso_local i32 @ok_nounwind() #1"));
         assert!(out.contains("define dso_local i32 @inline_nw() nounwind"));
         assert!(out.contains("define dso_local i32 @hidden_exp() #0"));
-        assert!(!out.contains("comdat"));
         assert_eq!(
             out.matches("declare i32 @__gxx_personality_v0(...)")
                 .count(),
@@ -1964,5 +2070,24 @@ attributes #1 = { mustprogress nounwind uwtable }
             1
         );
         assert_eq!(out.matches("declare void @_ZSt9terminatev()").count(), 1);
+
+        // Compile the rewritten IR with clang++-18 (strip dllexport only for ELF target check).
+        let elf_ir = out.replace("dllexport ", "");
+        let tmp_dir = utiny_bridge_kit::TempDirGuard::new("cc10-alias-check").expect("temp dir");
+        let ll_path = tmp_dir.path().join("guarded.ll");
+        let obj_path = tmp_dir.path().join("guarded.o");
+        std::fs::write(&ll_path, elf_ir).expect("write guarded.ll");
+        let status = std::process::Command::new("clang++-18")
+            .args(["-x", "ir", "-c", "-O2", "-Wno-override-module"])
+            .arg(&ll_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .expect("run clang++-18 on guarded IR");
+        assert!(
+            status.status.success(),
+            "clang++-18 failed to compile guarded IR:\nstderr={}\nIR:\n{out}",
+            String::from_utf8_lossy(&status.stderr)
+        );
     }
 }

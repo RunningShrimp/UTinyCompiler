@@ -1485,6 +1485,15 @@ def math_bundle(x: float, y: float) -> float:
 def math_floor_ceil(x: float) -> int:
     return math.floor(x) + math.ceil(x)
 
+def math_floor_only(x: float) -> int:
+    return math.floor(x)
+
+def math_ceil_only(x: float) -> int:
+    return math.ceil(x)
+
+def math_floor_const_oob() -> int:
+    return math.floor(1e20)
+
 def math_floor_int(n: int) -> int:
     return math.floor(n) + math.ceil(n)
 
@@ -1513,6 +1522,9 @@ def pow_flt_fn(a: float, b: float) -> float:
         "define ",
         "@math_bundle",
         "@math_floor_ceil",
+        "@math_floor_only",
+        "@math_ceil_only",
+        "@math_floor_const_oob",
         "@math_sqrt_checked",
         "@pow_int_fn",
         "@pow_flt_fn",
@@ -1559,6 +1571,30 @@ for x in [-3.7, -3.0, -0.0, 0.0, 0.1, 2.3, 4.0]:
     g = nat.math_floor_ceil(x)
     e = ref.math_floor_ceil(x)
     assert type(g) is int and g == e, (x, type(g), g, e)
+
+assert nat.math_floor_only(-9223372036854775808.0) == -9223372036854775808
+assert nat.math_ceil_only(-9223372036854775808.0) == -9223372036854775808
+assert nat.math_floor_only(9223372036854774784.0) == 9223372036854774784
+assert nat.math_ceil_only(9223372036854774784.0) == 9223372036854774784
+
+for fn in (nat.math_floor_only, nat.math_ceil_only):
+    try:
+        fn(float("nan"))
+        raise AssertionError(f"{fn} on NaN must raise ValueError")
+    except ValueError:
+        pass
+    for bad in (float("inf"), float("-inf"), 1e20, -1e20, 9223372036854775808.0, -9223372036854777856.0):
+        try:
+            fn(bad)
+            raise AssertionError(f"{fn}({bad}) must raise OverflowError")
+        except OverflowError:
+            pass
+
+try:
+    nat.math_floor_const_oob()
+    raise AssertionError("math.floor(1e20) must raise OverflowError")
+except OverflowError:
+    pass
 
 assert nat.math_floor_int(-7) == ref.math_floor_int(-7) == -14
 assert math.isclose(nat.math_sqrt_checked(0.0), 0.0)

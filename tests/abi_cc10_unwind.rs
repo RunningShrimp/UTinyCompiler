@@ -6,8 +6,9 @@
 //! whole-program link time (link face). The compiler's own rethrow tail for
 //! unmatched catch types is NOT statically decidable at the IR level (the
 //! thrown payload type is erased into the exception box), so a bare rethrow
-//! inside an active handler stays accepted and is pinned by test 04; the
-//! unmatched-catch escape remains on the SPEC runtime-guard TODO path.
+//! inside an active handler stays accepted by the static check (pinned by
+//! test 04), while the runtime `std::terminate()` guard is now implemented
+//! in `utiny-bridge-cpp` for C++ `extern "C"` exports (verified below).
 
 use std::fs;
 use std::path::PathBuf;
@@ -180,12 +181,13 @@ fn test_abi_cc10_03_internal_throw_with_clean_export_links() {
 fn test_abi_cc10_04_unmatched_catch_rethrow_tail_is_conservative_gap() {
     // The rethrow tail for an unmatched catch is emitted inside an active
     // handler (depth >= 1), and catch-match reachability is not statically
-    // decidable at the IR level. Pinned: the static check accepts it and the
-    // runtime guard remains the SPEC TODO.
+    // decidable at the IR level. Pinned: the static IR check remains
+    // conservative and accepts it, while the runtime std::terminate() guard
+    // is implemented in utiny-bridge-cpp for C++ extern "C" exports.
     let out = check_workspace("04", IMPL_UNMATCHED_CATCH);
     assert!(
         out.ok,
-        "the conservative static gap must stay accepted until the runtime guard lands: {:?}",
+        "the conservative static IR check must stay accepted for unmatched catches inside try: {:?}",
         out.diagnostics
     );
 }
@@ -613,5 +615,198 @@ int main() {
         let bld = Session::new().build_native_artifact(&input, &exe, &req);
         assert!(bld.is_err() && !exe.exists());
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn test_v2_w4_unwind_02_weak_override_and_dual_tu_inline_linkage() {
+    use std::os::unix::process::ExitStatusExt;
+    use utiny_backend_llvm::spi::EmitKind;
+    use utiny_driver::artifact_io::NativeBuildRequest;
+
+    // 1. Weak C++ export overridden by a strong C definition must link cleanly and call override (99).
+    let weak_cpp = r#"extern "C" __attribute__((weak)) int wf(void) { return 1; }
+extern "C" int call_wf(void) { return wf(); }
+"#;
+    let strong_main_c = r#"extern int wf(void);
+extern int call_wf(void);
+int wf(void) { return 99; }
+int main(void) {
+    return (wf() == 99 && call_wf() == 99) ? 0 : 1;
+}
+"#;
+    for opt in [0, 2] {
+        let out = build_and_run_cc10(
+            &format!("w4-weak-o{opt}"),
+            strong_main_c,
+            weak_cpp,
+            opt,
+            false,
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "weak C++ export overridden by strong C must return 99 (O{opt}): stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. Same `extern "C" inline` throwing function (via unmatched catch so it passes static
+    // ABI-CC-10 check; bare throw is intentionally rejected by test_abi_cc10_01) compiled in
+    // TWO separate C++ TUs must link cleanly without duplicate symbols, return 42 on normal
+    // path, and trap SIGABRT on throw.
+    let inline_tu1 = r#"extern "C" inline __attribute__((noinline, used)) int inl_add(int x) {
+    try {
+        if (x < 0) throw x;
+    } catch (long) {
+        return -99;
+    }
+    return x + 1;
+}
+extern "C" int call_tu1(int x) { return inl_add(x); }
+"#;
+    let inline_tu2 = r#"extern "C" inline __attribute__((noinline, used)) int inl_add(int x) {
+    try {
+        if (x < 0) throw x;
+    } catch (long) {
+        return -99;
+    }
+    return x + 1;
+}
+extern "C" int call_tu2(int x) { return inl_add(x); }
+"#;
+    let inline_main_c = r#"#include <string.h>
+extern int inl_add(int x);
+extern int call_tu1(int x);
+extern int call_tu2(int x);
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "throw") == 0) {
+        return inl_add(-1);
+    }
+    if (call_tu1(41) != 42 || call_tu2(41) != 42 || inl_add(41) != 42) {
+        return 1;
+    }
+    return 0;
+}
+"#;
+    for opt in [0, 2] {
+        let proj1 = TempProject::new(&format!("w4-inl1-o{opt}"), inline_tu1);
+        let proj2 = TempProject::new(&format!("w4-inl2-o{opt}"), inline_tu2);
+        for (p, fname) in [(&proj1, "src/impl.cpp"), (&proj2, "src/impl.cpp")] {
+            let manifest = format!(
+                r#"{{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"cpp20/0.1","target":"native","target_triple":"{HOST_TRIPLE}","entry_module":"plugin","stdlib":true,"modules":[{{"id":"plugin","language_profile":"cpp20/0.1","files":["{fname}"]}}]}}"#
+            );
+            fs::write(p.0.join("project.json"), manifest).expect("write single-TU manifest");
+        }
+        let ll1 = proj1.0.join("tu1.ll");
+        let ll2 = proj2.0.join("tu2.ll");
+        for (p, ll) in [(&proj1, &ll1), (&proj2, &ll2)] {
+            let req = NativeBuildRequest {
+                emit: EmitKind::LlvmIr,
+                target_triple: Some(HOST_TRIPLE.to_owned()),
+                opt_level: opt,
+                lto: false,
+                cache_dir: Some(p.0.join(".cache")),
+                ..NativeBuildRequest::default()
+            };
+            Session::new()
+                .build_native_artifact(&p.load(), ll, &req)
+                .unwrap_or_else(|e| panic!("emit inline TU failed (O{opt}): {e:?}"));
+        }
+        let ir1 = fs::read_to_string(&ll1).expect("read tu1.ll");
+        let ir2 = fs::read_to_string(&ll2).expect("read tu2.ll");
+        for (label, ir) in [("tu1", &ir1), ("tu2", &ir2)] {
+            assert!(
+                ir.contains("define internal i32 @__utiny_cc10_impl_inl_add("),
+                "expected internal impl in {label} (O{opt}):\n{ir}"
+            );
+            let impl_line = ir
+                .lines()
+                .find(|l| l.contains("define internal i32 @__utiny_cc10_impl_inl_add("))
+                .expect("impl line");
+            assert!(
+                !impl_line.contains("comdat") && !impl_line.contains("linkonce_odr"),
+                "impl must be strictly internal without comdat/linkonce_odr in {label}:\n{impl_line}"
+            );
+            assert!(
+                ir.lines().any(|l| {
+                    l.starts_with("define linkonce_odr ")
+                        && l.contains("@inl_add(")
+                        && l.contains("comdat")
+                        && l.contains("personality ptr @__gxx_personality_v0")
+                }),
+                "wrapper must preserve linkonce_odr + comdat in {label} (O{opt}):\n{ir}"
+            );
+        }
+        let main_c = proj1.0.join("main.c");
+        fs::write(&main_c, inline_main_c).expect("write main.c");
+        let obj1 = proj1.0.join("tu1.o");
+        let obj2 = proj2.0.join("tu2.o");
+        let main_o = proj1.0.join("main.o");
+        for (ll, obj) in [(&ll1, &obj1), (&ll2, &obj2)] {
+            let c_out = std::process::Command::new("clang++-18")
+                .args([
+                    "-x",
+                    "ir",
+                    "-c",
+                    "-Wno-override-module",
+                    &format!("-O{opt}"),
+                ])
+                .arg(ll)
+                .arg("-o")
+                .arg(obj)
+                .output()
+                .expect("compile inline TU .ll");
+            assert!(
+                c_out.status.success(),
+                "compile .ll failed (O{opt}): {}",
+                String::from_utf8_lossy(&c_out.stderr)
+            );
+        }
+        let mc_out = std::process::Command::new("clang-18")
+            .args(["-c", "-std=c11"])
+            .arg(&main_c)
+            .arg("-o")
+            .arg(&main_o)
+            .output()
+            .expect("compile main.c");
+        assert!(
+            mc_out.status.success(),
+            "compile main.c failed: {}",
+            String::from_utf8_lossy(&mc_out.stderr)
+        );
+        let exe = proj1.0.join("inl.bin");
+        let link = std::process::Command::new("clang++-18")
+            .arg(&main_o)
+            .arg(&obj1)
+            .arg(&obj2)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("link dual-TU inline objs");
+        assert!(
+            link.status.success(),
+            "dual-TU inline link failed (O{opt}): {}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        let ok_out = std::process::Command::new(&exe)
+            .output()
+            .expect("run inl.bin ok");
+        assert_eq!(
+            ok_out.status.code(),
+            Some(0),
+            "inl.bin normal path (O{opt})"
+        );
+        let trap_out = std::process::Command::new(&exe)
+            .arg("throw")
+            .output()
+            .expect("run inl.bin throw");
+        assert_eq!(
+            trap_out.status.signal(),
+            Some(6),
+            "inl_add(-1) must abort with SIGABRT via std::terminate() (O{opt}): {:?}",
+            trap_out.status
+        );
     }
 }

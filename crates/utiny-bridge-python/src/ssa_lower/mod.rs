@@ -931,14 +931,27 @@ fn scan_value_fallible(
                         node_tag(base) == "Name"
                             && base.get("id").and_then(Value::as_str) == Some("math")
                     })
-                    && func.get("attr").and_then(Value::as_str) == Some("sqrt")
                 {
-                    let nonneg = v
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .is_some_and(|args| args.len() == 1 && is_nonneg_numeric_lit(&args[0]));
-                    if !nonneg {
-                        out.direct_fallible = true;
+                    match func.get("attr").and_then(Value::as_str) {
+                        Some("sqrt") => {
+                            let nonneg =
+                                v.get("args").and_then(Value::as_array).is_some_and(|args| {
+                                    args.len() == 1 && is_nonneg_numeric_lit(&args[0])
+                                });
+                            if !nonneg {
+                                out.direct_fallible = true;
+                            }
+                        }
+                        Some("floor" | "ceil") => {
+                            let safe =
+                                v.get("args").and_then(Value::as_array).is_some_and(|args| {
+                                    args.len() == 1 && is_safe_floor_ceil_lit(&args[0])
+                                });
+                            if !safe {
+                                out.direct_fallible = true;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -997,6 +1010,13 @@ pub(super) fn is_nonzero_numeric_lit(v: &Value) -> bool {
 
 pub(super) fn is_nonneg_numeric_lit(v: &Value) -> bool {
     const_i64(v).is_some_and(|n| n >= 0) || const_f64(v).is_some_and(|f| f >= 0.0)
+}
+
+pub(super) fn is_safe_floor_ceil_lit(v: &Value) -> bool {
+    const_i64(v).is_some()
+        || const_f64(v).is_some_and(|f| {
+            f.is_finite() && (-9223372036854775808.0..9223372036854775808.0).contains(&f)
+        })
 }
 
 pub(super) fn is_safe_int_divisor_lit(v: &Value) -> bool {

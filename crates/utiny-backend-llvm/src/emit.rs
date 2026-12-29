@@ -148,6 +148,9 @@ pub fn emit_ssa_module(
         va_arg_fp_helper: false,
         va_arg_gp_off_helper: false,
         va_arg_fp_off_helper: false,
+        va_arg_aapcs64_gp_helper: false,
+        va_arg_aapcs64_fp_helper: false,
+        va_arg_aapcs64_hfa_helper: false,
         scratch_seq: 0,
     };
 
@@ -335,6 +338,9 @@ struct ModuleEmitter<'a> {
     va_arg_fp_helper: bool,
     va_arg_gp_off_helper: bool,
     va_arg_fp_off_helper: bool,
+    va_arg_aapcs64_gp_helper: bool,
+    va_arg_aapcs64_fp_helper: bool,
+    va_arg_aapcs64_hfa_helper: bool,
     scratch_seq: u32,
 }
 
@@ -993,6 +999,125 @@ from_ovf:\n\
   %ovf_next = getelementptr i8, ptr %ovf_src, i64 %step\n\
   store ptr %ovf_next, ptr %ovf_p, align 8\n\
   call void @llvm.memcpy.p0.p0.i64(ptr align 1 %out, ptr align 1 %ovf_src, i64 %sz, i1 false)\n\
+  ret void\n\
+}\n\n",
+            );
+        }
+        if self.va_arg_aapcs64_gp_helper {
+            out.push_str(
+                "define private ptr @__utiny_va_arg_aapcs64_gp(ptr %ap, i64 %sz, i64 %align) {\n\
+entry:\n\
+  %step_a = add i64 %sz, 7\n\
+  %step = and i64 %step_a, -8\n\
+  %gr_offs_p = getelementptr i8, ptr %ap, i64 24\n\
+  %gr_offs = load i32, ptr %gr_offs_p, align 4\n\
+  %has_reg = icmp slt i32 %gr_offs, 0\n\
+  br i1 %has_reg, label %check_reg, label %from_stack\n\
+check_reg:\n\
+  %al32 = trunc i64 %align to i32\n\
+  %al32_m1 = add i32 %al32, -1\n\
+  %neg_al32 = sub i32 0, %al32\n\
+  %gr_a = add i32 %gr_offs, %al32_m1\n\
+  %gr_al = and i32 %gr_a, %neg_al32\n\
+  %step32 = trunc i64 %step to i32\n\
+  %gr_next = add i32 %gr_al, %step32\n\
+  store i32 %gr_next, ptr %gr_offs_p, align 4\n\
+  %fits = icmp sle i32 %gr_next, 0\n\
+  br i1 %fits, label %from_reg, label %from_stack\n\
+from_reg:\n\
+  %gr_top_p = getelementptr i8, ptr %ap, i64 8\n\
+  %gr_top = load ptr, ptr %gr_top_p, align 8\n\
+  %gr_ext = sext i32 %gr_al to i64\n\
+  %reg_src = getelementptr i8, ptr %gr_top, i64 %gr_ext\n\
+  ret ptr %reg_src\n\
+from_stack:\n\
+  %ovf_raw = load ptr, ptr %ap, align 8\n\
+  %ovf_i = ptrtoint ptr %ovf_raw to i64\n\
+  %al_m1 = add i64 %align, -1\n\
+  %ovf_a = add i64 %ovf_i, %al_m1\n\
+  %neg_al = sub i64 0, %align\n\
+  %ovf_m = and i64 %ovf_a, %neg_al\n\
+  %ovf_src = inttoptr i64 %ovf_m to ptr\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 %step\n\
+  store ptr %ovf_next, ptr %ap, align 8\n\
+  ret ptr %ovf_src\n\
+}\n\n",
+            );
+        }
+        if self.va_arg_aapcs64_fp_helper {
+            out.push_str(
+                "define private ptr @__utiny_va_arg_aapcs64_fp(ptr %ap, i64 %align) {\n\
+entry:\n\
+  %vr_offs_p = getelementptr i8, ptr %ap, i64 28\n\
+  %vr_offs = load i32, ptr %vr_offs_p, align 4\n\
+  %has_reg = icmp slt i32 %vr_offs, 0\n\
+  br i1 %has_reg, label %check_reg, label %from_stack\n\
+check_reg:\n\
+  %vr_next = add i32 %vr_offs, 16\n\
+  store i32 %vr_next, ptr %vr_offs_p, align 4\n\
+  %fits = icmp sle i32 %vr_next, 0\n\
+  br i1 %fits, label %from_reg, label %from_stack\n\
+from_reg:\n\
+  %vr_top_p = getelementptr i8, ptr %ap, i64 16\n\
+  %vr_top = load ptr, ptr %vr_top_p, align 8\n\
+  %vr_ext = sext i32 %vr_offs to i64\n\
+  %reg_src = getelementptr i8, ptr %vr_top, i64 %vr_ext\n\
+  ret ptr %reg_src\n\
+from_stack:\n\
+  %ovf_raw = load ptr, ptr %ap, align 8\n\
+  %ovf_i = ptrtoint ptr %ovf_raw to i64\n\
+  %al_m1 = add i64 %align, -1\n\
+  %ovf_a = add i64 %ovf_i, %al_m1\n\
+  %neg_al = sub i64 0, %align\n\
+  %ovf_m = and i64 %ovf_a, %neg_al\n\
+  %ovf_src = inttoptr i64 %ovf_m to ptr\n\
+  %ovf_next = getelementptr i8, ptr %ovf_src, i64 %align\n\
+  store ptr %ovf_next, ptr %ap, align 8\n\
+  ret ptr %ovf_src\n\
+}\n\n",
+            );
+        }
+        if self.va_arg_aapcs64_hfa_helper {
+            out.push_str(
+                "define private void @__utiny_va_arg_aapcs64_hfa(ptr %ap, ptr %out, i64 %elem_sz, i64 %count) {\n\
+entry:\n\
+  %vr_offs_p = getelementptr i8, ptr %ap, i64 28\n\
+  %vr_offs = load i32, ptr %vr_offs_p, align 4\n\
+  %has_reg = icmp slt i32 %vr_offs, 0\n\
+  br i1 %has_reg, label %check_reg, label %from_stack\n\
+check_reg:\n\
+  %n_i32 = trunc i64 %count to i32\n\
+  %vr_sz = mul i32 %n_i32, 16\n\
+  %vr_next = add i32 %vr_offs, %vr_sz\n\
+  store i32 %vr_next, ptr %vr_offs_p, align 4\n\
+  %fits = icmp sle i32 %vr_next, 0\n\
+  br i1 %fits, label %from_reg, label %from_stack\n\
+from_reg:\n\
+  %vr_top_p = getelementptr i8, ptr %ap, i64 16\n\
+  %vr_top = load ptr, ptr %vr_top_p, align 8\n\
+  %vr_ext = sext i32 %vr_offs to i64\n\
+  %base = getelementptr i8, ptr %vr_top, i64 %vr_ext\n\
+  br label %loop\n\
+loop:\n\
+  %idx = phi i64 [ 0, %from_reg ], [ %idx_next, %loop ]\n\
+  %src_off = mul i64 %idx, 16\n\
+  %dst_off = mul i64 %idx, %elem_sz\n\
+  %sp = getelementptr i8, ptr %base, i64 %src_off\n\
+  %dp = getelementptr i8, ptr %out, i64 %dst_off\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %dp, ptr align 1 %sp, i64 %elem_sz, i1 false)\n\
+  %idx_next = add i64 %idx, 1\n\
+  %more = icmp ult i64 %idx_next, %count\n\
+  br i1 %more, label %loop, label %done\n\
+done:\n\
+  ret void\n\
+from_stack:\n\
+  %raw_sz = mul i64 %elem_sz, %count\n\
+  %step_a = add i64 %raw_sz, 7\n\
+  %step = and i64 %step_a, -8\n\
+  %ovf = load ptr, ptr %ap, align 8\n\
+  %ovf_next = getelementptr i8, ptr %ovf, i64 %step\n\
+  store ptr %ovf_next, ptr %ap, align 8\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %out, ptr align 1 %ovf, i64 %raw_sz, i1 false)\n\
   ret void\n\
 }\n\n",
             );
@@ -2321,8 +2446,41 @@ from_ovf:\n\
                 let ap_v = self.val_str(vals, *ap);
                 let arg_ty = self.ty_str(*ty);
                 let sysv_x64 = self.target.cc_id == CcId::Sysv64;
+                let aapcs64_linux = self.target.cc_id == CcId::Aapcs64 && self.target.is_linux();
                 if !is_aggregate(&self.data.types, *ty) {
-                    if sysv_x64 {
+                    if aapcs64_linux {
+                        let vp = self.next_tmp();
+                        let load_al = match self.data.types.get(*ty) {
+                            Some(SsaType::Float(_)) => {
+                                self.va_arg_aapcs64_fp_helper = true;
+                                let _ = writeln!(
+                                    out,
+                                    "  {vp} = call ptr @__utiny_va_arg_aapcs64_fp(ptr {ap_v}, i64 8){dbg}"
+                                );
+                                1
+                            }
+                            Some(SsaType::Int { bits: 128 }) => {
+                                self.va_arg_aapcs64_gp_helper = true;
+                                let _ = writeln!(
+                                    out,
+                                    "  {vp} = call ptr @__utiny_va_arg_aapcs64_gp(ptr {ap_v}, i64 16, i64 16){dbg}"
+                                );
+                                8
+                            }
+                            _ => {
+                                self.va_arg_aapcs64_gp_helper = true;
+                                let _ = writeln!(
+                                    out,
+                                    "  {vp} = call ptr @__utiny_va_arg_aapcs64_gp(ptr {ap_v}, i64 8, i64 8){dbg}"
+                                );
+                                1
+                            }
+                        };
+                        let _ = writeln!(
+                            out,
+                            "  {res} = load {arg_ty}, ptr {vp}, align {load_al}{dbg}"
+                        );
+                    } else if sysv_x64 {
                         match self.data.types.get(*ty) {
                             Some(SsaType::Float(FloatKind::F80)) => {
                                 let ovf_p = self.next_tmp();
@@ -2413,6 +2571,87 @@ from_ovf:\n\
                         );
                         let _ =
                             writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");
+                    } else if aapcs64_linux {
+                        let layout_opt = flatten_ssa_layout(
+                            &self.data.types,
+                            &self.data.abi_layouts,
+                            &self.target,
+                            *ty,
+                        );
+                        let mode = layout_opt
+                            .as_ref()
+                            .and_then(|layout| classify_aggregate(&self.target, layout).ok())
+                            .map(|plan| plan.mode)
+                            .unwrap_or(ArgPassMode::Indirect);
+                        match mode {
+                            ArgPassMode::Hfa { elem, count } => {
+                                self.intrinsics.insert(
+                                    "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"
+                                        .to_owned(),
+                                );
+                                self.va_arg_aapcs64_hfa_helper = true;
+                                let elem_sz = if elem == ScalarAbiKind::Float(32) {
+                                    4
+                                } else {
+                                    8
+                                };
+                                let slot = self.next_tmp();
+                                let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @__utiny_va_arg_aapcs64_hfa(ptr {ap_v}, ptr {slot}, i64 {elem_sz}, i64 {count}){dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}"
+                                );
+                            }
+                            ArgPassMode::Direct(_) => {
+                                self.intrinsics.insert(
+                                    "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"
+                                        .to_owned(),
+                                );
+                                self.va_arg_aapcs64_gp_helper = true;
+                                let unadj_al = if layout_opt.as_ref().is_some_and(|l| {
+                                    l.fields
+                                        .iter()
+                                        .any(|f| matches!(f.kind, ScalarAbiKind::Int(128)))
+                                }) {
+                                    16
+                                } else {
+                                    8
+                                };
+                                let vp = self.next_tmp();
+                                let slot = self.next_tmp();
+                                let _ = writeln!(allocas, "  {slot} = alloca {arg_ty}, align {al}");
+                                let _ = writeln!(
+                                    out,
+                                    "  {vp} = call ptr @__utiny_va_arg_aapcs64_gp(ptr {ap_v}, i64 {sz}, i64 {unadj_al}){dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @llvm.memcpy.p0.p0.i64(ptr align 1 {slot}, ptr align 1 {vp}, i64 {sz}, i1 false){dbg}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}"
+                                );
+                            }
+                            _ => {
+                                self.va_arg_aapcs64_gp_helper = true;
+                                let vp = self.next_tmp();
+                                let ind = self.next_tmp();
+                                let _ = writeln!(
+                                    out,
+                                    "  {vp} = call ptr @__utiny_va_arg_aapcs64_gp(ptr {ap_v}, i64 8, i64 8){dbg}"
+                                );
+                                let _ = writeln!(out, "  {ind} = load ptr, ptr {vp}, align 8{dbg}");
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = load {arg_ty}, ptr {ind}, align {al}{dbg}"
+                                );
+                            }
+                        }
                     } else if sysv_x64 {
                         let eff_al = al.max(8);
                         let layout_opt = flatten_ssa_layout(

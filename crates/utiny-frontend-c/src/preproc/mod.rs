@@ -292,7 +292,7 @@ pub fn compiler_builtin_include_dir() -> Option<String> {
 pub fn default_sysroot_include_dirs(target: &TargetSpec, sysroot: Option<&str>) -> Vec<String> {
     let base = sysroot.map(|s| s.trim_end_matches('/')).unwrap_or("");
     let mut dirs = Vec::new();
-    if sysroot.is_none() && (target.is_linux() || target.is_apple()) {
+    if target.is_linux() || target.is_apple() {
         if let Some(builtin) = compiler_builtin_include_dir() {
             dirs.push(builtin);
         }
@@ -310,6 +310,12 @@ pub fn default_sysroot_include_dirs(target: &TargetSpec, sysroot: Option<&str>) 
             }
         }
         dirs.push(normalize_path(&format!("{base}/usr/include")));
+        if sysroot.is_some() {
+            let cross_inc = format!("{base}/include");
+            if Path::new(&cross_inc).is_dir() {
+                dirs.push(normalize_path(&cross_inc));
+            }
+        }
     } else if target.is_apple() {
         dirs.push(normalize_path(&format!("{base}/usr/include")));
     }

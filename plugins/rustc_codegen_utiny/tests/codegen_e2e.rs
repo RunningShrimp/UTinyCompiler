@@ -2070,3 +2070,584 @@ fn main() {
         String::from_utf8_lossy(&utiny_run.stdout)
     );
 }
+
+#[test]
+fn test_cg_w5c_01_external_crate_anyhow_serde_core_differential() {
+    let corpus_dir = std::env::var_os("UTINY_CORPUS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/utiny-corpus"));
+    let anyhow_dir = corpus_dir.join("rust/anyhow");
+    let serde_core_dir = corpus_dir.join("rust/serde/serde_core");
+    if !anyhow_dir.join("Cargo.toml").is_file() || !serde_core_dir.join("Cargo.toml").is_file() {
+        eprintln!(
+            "SKIP TEST-V2-W5-RUSTCG-01: missing external corpus crates under {}",
+            corpus_dir.display()
+        );
+        return;
+    }
+
+    let tmp = TempDir::new("w5c-ext-crates");
+    let cargo_toml = format!(
+        r#"[package]
+name = "w5c_ext_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = {{ path = "{}" }}
+serde_core = {{ path = "{}", features = ["std"] }}
+"#,
+        anyhow_dir.display(),
+        serde_core_dir.display()
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r#"use anyhow::{Context, Result, anyhow, bail};
+use core::fmt;
+use serde_core::ser::{self, Serialize, SerializeMap, SerializeSeq, Serializer};
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+struct DomainErr {
+    code: i32,
+}
+
+impl fmt::Display for DomainErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "domain:{}", self.code)
+    }
+}
+
+impl std::error::Error for DomainErr {}
+
+fn compute_anyhow(v: i32) -> Result<i32> {
+    if v == 0 {
+        bail!("zero");
+    }
+    if v < 0 {
+        return Err(anyhow!(DomainErr { code: v })).with_context(|| format!("neg_input:{v}"));
+    }
+    Ok(v * 2)
+}
+
+struct MiniErr(String);
+impl fmt::Display for MiniErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl fmt::Debug for MiniErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for MiniErr {}
+impl ser::Error for MiniErr {
+    fn custom<T: fmt::Display>(msg: T) -> Self {
+        MiniErr(msg.to_string())
+    }
+}
+
+struct JsonSer {
+    out: String,
+}
+
+impl<'a> Serializer for &'a mut JsonSer {
+    type Ok = ();
+    type Error = MiniErr;
+    type SerializeSeq = SeqSer<'a>;
+    type SerializeTuple = SeqSer<'a>;
+    type SerializeTupleStruct = SeqSer<'a>;
+    type SerializeTupleVariant = SeqSer<'a>;
+    type SerializeMap = MapSer<'a>;
+    type SerializeStruct = MapSer<'a>;
+    type SerializeStructVariant = MapSer<'a>;
+
+    fn serialize_bool(self, v: bool) -> core::result::Result<(), MiniErr> {
+        self.out.push_str(if v { "true" } else { "false" });
+        Ok(())
+    }
+    fn serialize_i8(self, v: i8) -> core::result::Result<(), MiniErr> { self.serialize_i64(v as i64) }
+    fn serialize_i16(self, v: i16) -> core::result::Result<(), MiniErr> { self.serialize_i64(v as i64) }
+    fn serialize_i32(self, v: i32) -> core::result::Result<(), MiniErr> { self.serialize_i64(v as i64) }
+    fn serialize_i64(self, v: i64) -> core::result::Result<(), MiniErr> {
+        self.out.push_str(&v.to_string());
+        Ok(())
+    }
+    fn serialize_u8(self, v: u8) -> core::result::Result<(), MiniErr> { self.serialize_u64(v as u64) }
+    fn serialize_u16(self, v: u16) -> core::result::Result<(), MiniErr> { self.serialize_u64(v as u64) }
+    fn serialize_u32(self, v: u32) -> core::result::Result<(), MiniErr> { self.serialize_u64(v as u64) }
+    fn serialize_u64(self, v: u64) -> core::result::Result<(), MiniErr> {
+        self.out.push_str(&v.to_string());
+        Ok(())
+    }
+    fn serialize_f32(self, v: f32) -> core::result::Result<(), MiniErr> { self.serialize_f64(v as f64) }
+    fn serialize_f64(self, v: f64) -> core::result::Result<(), MiniErr> {
+        self.out.push_str(&format!("{v:.2}"));
+        Ok(())
+    }
+    fn serialize_char(self, v: char) -> core::result::Result<(), MiniErr> {
+        self.out.push(v);
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> core::result::Result<(), MiniErr> {
+        self.out.push('"');
+        self.out.push_str(v);
+        self.out.push('"');
+        Ok(())
+    }
+    fn serialize_bytes(self, v: &[u8]) -> core::result::Result<(), MiniErr> {
+        let mut s = self.serialize_seq(Some(v.len()))?;
+        for b in v {
+            s.serialize_element(b)?;
+        }
+        s.end()
+    }
+    fn serialize_none(self) -> core::result::Result<(), MiniErr> {
+        self.out.push_str("null");
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> core::result::Result<(), MiniErr> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> core::result::Result<(), MiniErr> {
+        self.out.push_str("null");
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _n: &'static str) -> core::result::Result<(), MiniErr> {
+        self.serialize_unit()
+    }
+    fn serialize_unit_variant(
+        self,
+        _n: &'static str,
+        _i: u32,
+        v: &'static str,
+    ) -> core::result::Result<(), MiniErr> {
+        self.serialize_str(v)
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _n: &'static str,
+        v: &T,
+    ) -> core::result::Result<(), MiniErr> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _n: &'static str,
+        _i: u32,
+        _v: &'static str,
+        val: &T,
+    ) -> core::result::Result<(), MiniErr> {
+        val.serialize(self)
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> core::result::Result<SeqSer<'a>, MiniErr> {
+        self.out.push('[');
+        Ok(SeqSer { s: self, first: true })
+    }
+    fn serialize_tuple(self, len: usize) -> core::result::Result<SeqSer<'a>, MiniErr> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _n: &'static str,
+        len: usize,
+    ) -> core::result::Result<SeqSer<'a>, MiniErr> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _n: &'static str,
+        _i: u32,
+        _v: &'static str,
+        len: usize,
+    ) -> core::result::Result<SeqSer<'a>, MiniErr> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_map(self, _len: Option<usize>) -> core::result::Result<MapSer<'a>, MiniErr> {
+        self.out.push('{');
+        Ok(MapSer { s: self, first: true })
+    }
+    fn serialize_struct(
+        self,
+        _n: &'static str,
+        len: usize,
+    ) -> core::result::Result<MapSer<'a>, MiniErr> {
+        self.serialize_map(Some(len))
+    }
+    fn serialize_struct_variant(
+        self,
+        _n: &'static str,
+        _i: u32,
+        _v: &'static str,
+        len: usize,
+    ) -> core::result::Result<MapSer<'a>, MiniErr> {
+        self.serialize_map(Some(len))
+    }
+}
+
+struct SeqSer<'a> { s: &'a mut JsonSer, first: bool }
+impl<'a> SerializeSeq for SeqSer<'a> {
+    type Ok = ();
+    type Error = MiniErr;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> core::result::Result<(), MiniErr> {
+        if !self.first { self.s.out.push(','); }
+        self.first = false;
+        v.serialize(&mut *self.s)
+    }
+    fn end(self) -> core::result::Result<(), MiniErr> { self.s.out.push(']'); Ok(()) }
+}
+impl<'a> ser::SerializeTuple for SeqSer<'a> {
+    type Ok = ();
+    type Error = MiniErr;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> core::result::Result<(), MiniErr> {
+        SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> core::result::Result<(), MiniErr> { SerializeSeq::end(self) }
+}
+impl<'a> ser::SerializeTupleStruct for SeqSer<'a> {
+    type Ok = ();
+    type Error = MiniErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> core::result::Result<(), MiniErr> {
+        SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> core::result::Result<(), MiniErr> { SerializeSeq::end(self) }
+}
+impl<'a> ser::SerializeTupleVariant for SeqSer<'a> {
+    type Ok = ();
+    type Error = MiniErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> core::result::Result<(), MiniErr> {
+        SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> core::result::Result<(), MiniErr> { SerializeSeq::end(self) }
+}
+
+struct MapSer<'a> { s: &'a mut JsonSer, first: bool }
+impl<'a> SerializeMap for MapSer<'a> {
+    type Ok = ();
+    type Error = MiniErr;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, k: &T) -> core::result::Result<(), MiniErr> {
+        if !self.first { self.s.out.push(','); }
+        self.first = false;
+        k.serialize(&mut *self.s)
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> core::result::Result<(), MiniErr> {
+        self.s.out.push(':');
+        v.serialize(&mut *self.s)
+    }
+    fn end(self) -> core::result::Result<(), MiniErr> { self.s.out.push('}'); Ok(()) }
+}
+impl<'a> ser::SerializeStruct for MapSer<'a> {
+    type Ok = ();
+    type Error = MiniErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> core::result::Result<(), MiniErr> {
+        SerializeMap::serialize_key(self, k)?;
+        SerializeMap::serialize_value(self, v)
+    }
+    fn end(self) -> core::result::Result<(), MiniErr> { SerializeMap::end(self) }
+}
+impl<'a> ser::SerializeStructVariant for MapSer<'a> {
+    type Ok = ();
+    type Error = MiniErr;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> core::result::Result<(), MiniErr> {
+        SerializeMap::serialize_key(self, k)?;
+        SerializeMap::serialize_value(self, v)
+    }
+    fn end(self) -> core::result::Result<(), MiniErr> { SerializeMap::end(self) }
+}
+
+struct Record<'a> {
+    name: &'a str,
+    score: Option<u32>,
+    ok: bool,
+    vals: &'a [i32],
+}
+
+impl Serialize for Record<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
+        use serde_core::ser::SerializeStruct;
+        let mut st = serializer.serialize_struct("Record", 4)?;
+        st.serialize_field("name", self.name)?;
+        st.serialize_field("score", &self.score)?;
+        st.serialize_field("ok", &self.ok)?;
+        st.serialize_field("vals", self.vals)?;
+        st.end()
+    }
+}
+
+fn main() {
+    println!("anyhow_ok={}", compute_anyhow(21).unwrap());
+    let z = compute_anyhow(0).unwrap_err();
+    println!("anyhow_zero={z}");
+    let err = compute_anyhow(-7).unwrap_err();
+    let chain = err
+        .chain()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let code = err.downcast_ref::<DomainErr>().map(|d| d.code);
+    println!("anyhow_disp={err}");
+    println!("anyhow_dbg={err:?}");
+    println!("anyhow_chain={chain}");
+    println!("anyhow_downcast={code:?}");
+
+    let mut map: BTreeMap<&str, Record<'_>> = BTreeMap::new();
+    map.insert(
+        "first",
+        Record { name: "utiny", score: Some(99), ok: true, vals: &[1, 2, 3] },
+    );
+    map.insert(
+        "second",
+        Record { name: "w5c", score: None, ok: false, vals: &[4, 5] },
+    );
+    let mut ser = JsonSer { out: String::new() };
+    (map, 3.25f64).serialize(&mut ser).unwrap();
+    println!("serde_json={}", ser.out);
+}
+"#,
+    );
+
+    let ws_root = &tmp.0;
+    let stock_target = tmp.path("target_stock");
+    let utiny_target = tmp.path("target_utiny");
+    let ir_dir = tmp.path("utiny_ir");
+    fs::create_dir_all(&ir_dir).expect("create ir dir");
+    let so = plugin_so_path();
+
+    let stock_build = Command::new("cargo")
+        .current_dir(ws_root)
+        .args([
+            NIGHTLY_TOOLCHAIN,
+            "build",
+            "--target",
+            HOST_TRIPLE,
+            "--target-dir",
+        ])
+        .arg(&stock_target)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_INCREMENTAL", "0")
+        .env(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "-Cpanic=abort",
+        )
+        .output()
+        .expect("spawn stock cargo build");
+    assert!(
+        stock_build.status.success(),
+        "stock cargo build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_build.stdout),
+        String::from_utf8_lossy(&stock_build.stderr)
+    );
+
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+    let utiny_build = Command::new("cargo")
+        .current_dir(ws_root)
+        .args([
+            NIGHTLY_TOOLCHAIN,
+            "build",
+            "--target",
+            HOST_TRIPLE,
+            "--target-dir",
+        ])
+        .arg(&utiny_target)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_INCREMENTAL", "0")
+        .env(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            utiny_rustflags,
+        )
+        .env("UTINY_CG_DUMP_IR_DIR", &ir_dir)
+        .output()
+        .expect("spawn utiny cargo build");
+    assert!(
+        utiny_build.status.success(),
+        "utiny cargo build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&utiny_build.stdout),
+        String::from_utf8_lossy(&utiny_build.stderr)
+    );
+
+    let dumped_ll: Vec<String> = fs::read_dir(&ir_dir)
+        .expect("read ir dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".ll"))
+        .collect();
+    for krate in ["anyhow", "serde_core", "w5c_ext_app"] {
+        assert!(
+            dumped_ll.iter().any(|n| n.contains(krate)),
+            "expected rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+        );
+    }
+
+    let stock_bin = stock_target.join(HOST_TRIPLE).join("debug/w5c_ext_app");
+    let utiny_bin = utiny_target.join(HOST_TRIPLE).join("debug/w5c_ext_app");
+    let stock_run = Command::new(&stock_bin).output().expect("run stock bin");
+    let utiny_run = Command::new(&utiny_bin).output().expect("run utiny bin");
+    assert_eq!(stock_run.status.code(), Some(0));
+    assert_eq!(utiny_run.status.code(), Some(0));
+    assert_eq!(
+        utiny_run.stdout,
+        stock_run.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&stock_run.stdout),
+        String::from_utf8_lossy(&utiny_run.stdout)
+    );
+}
+
+#[test]
+fn test_cg_w5c_02_c11_rust_utiny_llvm18_cross_lto() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("plugin should live at plugins/rustc_codegen_utiny");
+    let utiny_cli = repo_root.join("target/debug/utiny");
+    if !utiny_cli.is_file() {
+        let build = Command::new("cargo")
+            .current_dir(repo_root)
+            .args(["+stable", "build", "--locked", "-p", "utiny-cli"])
+            .env("CARGO_INCREMENTAL", "0")
+            .output()
+            .expect("build utiny-cli");
+        assert!(
+            build.status.success(),
+            "failed to build utiny-cli:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+
+    let tmp = TempDir::new("w5c-c11-rust-lto");
+    tmp.write(
+        "c_side.c",
+        r#"#include <stdio.h>
+
+extern int rust_compute(int x, int y);
+
+int c_offset(int z) {
+    return z * 2 + 1;
+}
+
+int main(void) {
+    int v = rust_compute(10, 4);
+    printf("cross_lto=%d\n", v);
+    return 0;
+}
+"#,
+    );
+    tmp.write(
+        "project.json",
+        r#"{"language_profile":"c11/0.3","target":"native","std":"c11","files":["c_side.c"],"stdlib":true}"#,
+    );
+    let c_ll_path = tmp.path("c_side.ll");
+    let c_build = Command::new(&utiny_cli)
+        .current_dir(&tmp.0)
+        .args([
+            "build",
+            "--manifest",
+            "project.json",
+            "--target",
+            "native",
+            "--emit",
+            "llvm-ir",
+            "--opt-level",
+            "2",
+            "--out",
+            c_ll_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run utiny build --emit llvm-ir");
+    assert!(
+        c_build.status.success(),
+        "utiny C11 llvm-ir build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&c_build.stdout),
+        String::from_utf8_lossy(&c_build.stderr)
+    );
+    let c_ll = fs::read_to_string(&c_ll_path).expect("read c_side.ll");
+
+    let rust_src = tmp.write(
+        "rust_side.rs",
+        r#"#![no_std]
+
+unsafe extern "C" {
+    fn c_offset(z: i32) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_compute(x: i32, y: i32) -> i32 {
+    x * y + unsafe { c_offset(1) }
+}
+"#,
+    );
+    let ir_dir = tmp.path("rust_ir");
+    fs::create_dir_all(&ir_dir).expect("create rust ir dir");
+    let rust_obj = tmp.path("rust_side.o");
+    let rust_build = run_rustc_utiny(
+        &rust_src,
+        &rust_obj,
+        &["--crate-type=lib", "--emit=obj", "-O"],
+        Some(&ir_dir),
+    );
+    assert!(
+        rust_build.status.success(),
+        "rustc_codegen_utiny build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&rust_build.stdout),
+        String::from_utf8_lossy(&rust_build.stderr)
+    );
+    let rust_ll_path = fs::read_dir(&ir_dir)
+        .expect("read rust ir dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.extension().and_then(|s| s.to_str()) == Some("ll"))
+        .expect("expected dumped Rust .ll file");
+    let rust_ll = fs::read_to_string(&rust_ll_path).expect("read rust .ll");
+
+    let tc = HostToolchain::discover(
+        ToolchainConfig {
+            target_triple: Some(HOST_TRIPLE.to_owned()),
+            ..ToolchainConfig::default()
+        },
+        Arc::new(ProcessToolchainPort),
+    )
+    .expect("discover LLVM 18 toolchain");
+
+    let opt_ir = tc
+        .link_and_optimize_llvm_ir(&[&c_ll, &rust_ll], 2)
+        .expect("LLVM-18 C11+Rust cross-language LTO");
+    let main_slice = opt_ir
+        .split("define ")
+        .find(|chunk| chunk.contains("@main("))
+        .expect("optimized IR must contain @main");
+    let main_body = main_slice.split('}').next().unwrap_or(main_slice);
+    assert!(
+        !main_body.contains("call i32 @rust_compute"),
+        "expected @rust_compute to be inlined into @main:\n{main_body}"
+    );
+    assert!(
+        !main_body.contains("call i32 @c_offset"),
+        "expected @c_offset to be inlined into @main:\n{main_body}"
+    );
+    assert!(
+        main_body.contains("43"),
+        "expected folded constant 43 in @main:\n{main_body}"
+    );
+
+    let obj = tc
+        .compile_ir_to_object(
+            &opt_ir,
+            &CompileObjectOpts {
+                opt_level: 2,
+                pic: true,
+                ..CompileObjectOpts::default()
+            },
+        )
+        .expect("compile post-LTO IR to object");
+    let exe = tmp.path("c11_rust_cross_lto");
+    tc.link_executable(&[obj], &exe, &LinkOpts::default())
+        .expect("link post-LTO executable");
+    let run = Command::new(&exe).output().expect("run post-LTO binary");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "cross_lto=43\n");
+}

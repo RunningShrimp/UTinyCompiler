@@ -1246,8 +1246,11 @@ fn ensure_executable(path: &Path) -> DiagnosticResult<()> {
     Ok(())
 }
 
+const MAX_PROBE_CACHE_ENTRIES: usize = 128;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ProbeFileKey {
+    invoked_path: String,
     canonical_path: String,
     file_size: u64,
     mtime_secs: i64,
@@ -1270,6 +1273,19 @@ fn probe_cache_l1() -> &'static Mutex<BTreeMap<ProbeFileKey, CachedProbeEntry>> 
     PROBE_CACHE_L1.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+fn insert_probe_cache_entry(
+    map: &mut BTreeMap<ProbeFileKey, CachedProbeEntry>,
+    key: ProbeFileKey,
+    entry: CachedProbeEntry,
+) {
+    if !map.contains_key(&key) {
+        while map.len() >= MAX_PROBE_CACHE_ENTRIES {
+            let _ = map.pop_first();
+        }
+    }
+    map.insert(key, entry);
+}
+
 #[cfg(test)]
 fn clear_probe_cache_l1() {
     if let Ok(mut guard) = probe_cache_l1().lock() {
@@ -1277,17 +1293,52 @@ fn clear_probe_cache_l1() {
     }
 }
 
+fn normalize_invoked_path(path: &Path) -> Option<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir().ok()?.join(path)
+    };
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                let can_pop = matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                );
+                if can_pop {
+                    out.pop();
+                } else if !matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::RootDir)
+                ) {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Some(out)
+}
+
 fn probe_file_key(path: &Path) -> Option<ProbeFileKey> {
+    let invoked = normalize_invoked_path(path)?;
     let canonical = std::fs::canonicalize(path).ok()?;
     let meta = std::fs::metadata(&canonical).ok()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let mtime_nanos = u32::try_from(meta.mtime_nsec())
+            .ok()
+            .filter(|&n| n < 1_000_000_000)?;
         Some(ProbeFileKey {
+            invoked_path: invoked.to_string_lossy().into_owned(),
             canonical_path: canonical.to_string_lossy().into_owned(),
             file_size: meta.size(),
             mtime_secs: meta.mtime(),
-            mtime_nanos: meta.mtime_nsec() as u32,
+            mtime_nanos,
             dev: meta.dev(),
             ino: meta.ino(),
         })
@@ -1303,6 +1354,7 @@ fn probe_file_key(path: &Path) -> Option<ProbeFileKey> {
                 }
             };
         Some(ProbeFileKey {
+            invoked_path: invoked.to_string_lossy().into_owned(),
             canonical_path: canonical.to_string_lossy().into_owned(),
             file_size: meta.len(),
             mtime_secs,
@@ -1311,21 +1363,109 @@ fn probe_file_key(path: &Path) -> Option<ProbeFileKey> {
     }
 }
 
-fn probe_cache_dir() -> PathBuf {
-    if let Some(dir) = env::var_os("UTINY_TOOLCHAIN_CACHE_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
+#[cfg(unix)]
+fn cache_owner_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            return rest.split_whitespace().nth(1)?.parse::<u32>().ok();
+        }
     }
-    if let Some(xdg) = env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("utiny");
-    }
-    env::temp_dir().join("utiny-toolchain-probe-v1")
+    None
 }
 
-fn load_probe_cache_l2(cache_file: &Path) -> BTreeMap<ProbeFileKey, CachedProbeEntry> {
-    let Ok(text) = std::fs::read_to_string(cache_file) else {
-        return BTreeMap::new();
+#[cfg(not(unix))]
+fn cache_owner_uid() -> Option<u32> {
+    Some(0)
+}
+
+#[cfg(unix)]
+fn is_safe_private_meta(meta: &std::fs::Metadata, expected_uid: u32, expect_dir: bool) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    let kind_ok = if expect_dir {
+        meta.is_dir()
+    } else {
+        meta.is_file()
     };
-    parse_probe_cache_json(&text).unwrap_or_default()
+    kind_ok && meta.uid() == expected_uid && (meta.mode() & 0o077) == 0
+}
+
+#[cfg(not(unix))]
+fn is_safe_private_meta(meta: &std::fs::Metadata, _expected_uid: u32, expect_dir: bool) -> bool {
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    if expect_dir {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    }
+}
+
+fn validate_cache_path(
+    path: &Path,
+    expected_uid: u32,
+    expect_dir: bool,
+    allow_missing: bool,
+) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => is_safe_private_meta(&meta, expected_uid, expect_dir),
+        Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+fn probe_cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("UTINY_TOOLCHAIN_CACHE_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(xdg) = env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("utiny"));
+    }
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home).join(".cache").join("utiny"));
+    }
+    #[cfg(unix)]
+    {
+        let euid = cache_owner_uid()?;
+        Some(env::temp_dir().join(format!("utiny-toolchain-probe-v1-{euid}")))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(env::temp_dir().join("utiny-toolchain-probe-v1"))
+    }
+}
+
+fn load_probe_cache_l2(
+    cache_dir: &Path,
+    cache_file: &Path,
+) -> Option<BTreeMap<ProbeFileKey, CachedProbeEntry>> {
+    let expected_uid = cache_owner_uid()?;
+    match std::fs::symlink_metadata(cache_dir) {
+        Ok(meta) => {
+            if !is_safe_private_meta(&meta, expected_uid, true) {
+                return None;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        Err(_) => return None,
+    }
+    match std::fs::symlink_metadata(cache_file) {
+        Ok(meta) => {
+            if !is_safe_private_meta(&meta, expected_uid, false) {
+                return None;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        Err(_) => return None,
+    }
+    let Ok(text) = std::fs::read_to_string(cache_file) else {
+        return Some(BTreeMap::new());
+    };
+    Some(parse_probe_cache_json(&text).unwrap_or_default())
 }
 
 fn save_probe_cache_l2(
@@ -1333,24 +1473,40 @@ fn save_probe_cache_l2(
     cache_file: &Path,
     entries: &BTreeMap<ProbeFileKey, CachedProbeEntry>,
 ) {
-    let created = if cache_dir.is_dir() {
-        true
-    } else {
+    let Some(expected_uid) = cache_owner_uid() else {
+        return;
+    };
+    if !validate_cache_path(cache_dir, expected_uid, true, true) {
+        return;
+    }
+    if matches!(
+        std::fs::symlink_metadata(cache_dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    ) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
+            let res = std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(cache_dir)
-                .is_ok()
+                .create(cache_dir);
+            if let Err(e) = res {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return;
+                }
+            }
         }
         #[cfg(not(unix))]
         {
-            std::fs::create_dir_all(cache_dir).is_ok()
+            if std::fs::create_dir_all(cache_dir).is_err() {
+                return;
+            }
         }
-    };
-    if !created {
+    }
+    if !validate_cache_path(cache_dir, expected_uid, true, false) {
+        return;
+    }
+    if !validate_cache_path(cache_file, expected_uid, false, true) {
         return;
     }
     let payload = encode_probe_cache_json(entries);
@@ -1407,9 +1563,16 @@ fn probe_toolchain_cached(
         }
     }
 
-    let cache_dir = probe_cache_dir();
-    let cache_file = cache_dir.join("probes.json");
-    let mut disk = load_probe_cache_l2(&cache_file);
+    let (l2_target, mut disk) = match probe_cache_dir() {
+        Some(cache_dir) => {
+            let cache_file = cache_dir.join("probes.json");
+            match load_probe_cache_l2(&cache_dir, &cache_file) {
+                Some(entries) => (Some((cache_dir, cache_file)), entries),
+                None => (None, BTreeMap::new()),
+            }
+        }
+        None => (None, BTreeMap::new()),
+    };
     let mut dirty = false;
     let mut entry = if let Some(hit) = disk.get(&key).cloned() {
         hit
@@ -1425,11 +1588,13 @@ fn probe_toolchain_cached(
         dirty = true;
     }
     if let Ok(mut guard) = probe_cache_l1().lock() {
-        guard.insert(key.clone(), entry.clone());
+        insert_probe_cache_entry(&mut guard, key.clone(), entry.clone());
     }
     if dirty {
-        disk.insert(key, entry.clone());
-        save_probe_cache_l2(&cache_dir, &cache_file, &disk);
+        if let Some((cache_dir, cache_file)) = l2_target {
+            insert_probe_cache_entry(&mut disk, key, entry.clone());
+            save_probe_cache_l2(&cache_dir, &cache_file, &disk);
+        }
     }
     Ok((entry.cc_version, entry.default_triple))
 }
@@ -1458,7 +1623,9 @@ fn encode_probe_cache_json(entries: &BTreeMap<ProbeFileKey, CachedProbeEntry>) -
         if idx > 0 {
             out.push(',');
         }
-        out.push_str("{\"path\":");
+        out.push_str("{\"invoked_path\":");
+        push_json_str(&mut out, &k.invoked_path);
+        out.push_str(",\"path\":");
         push_json_str(&mut out, &k.canonical_path);
         out.push_str(&format!(
             ",\"size\":{},\"mtime_secs\":{},\"mtime_nanos\":{}",
@@ -1480,22 +1647,29 @@ fn encode_probe_cache_json(entries: &BTreeMap<ProbeFileKey, CachedProbeEntry>) -
 }
 
 struct JsonCursor<'a> {
-    bytes: &'a [u8],
+    src: &'a str,
     pos: usize,
 }
 
 impl<'a> JsonCursor<'a> {
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
     fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
-        {
+        let bytes = self.src.as_bytes();
+        while self.pos < bytes.len() && matches!(bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n') {
             self.pos += 1;
         }
     }
 
-    fn eat(&mut self, expected: u8) -> Option<()> {
+    fn peek_byte(&mut self) -> Option<u8> {
         self.skip_ws();
-        if self.bytes.get(self.pos) == Some(&expected) {
+        self.src.as_bytes().get(self.pos).copied()
+    }
+
+    fn eat(&mut self, expected: u8) -> Option<()> {
+        if self.peek_byte() == Some(expected) {
             self.pos += 1;
             Some(())
         } else {
@@ -1506,13 +1680,19 @@ impl<'a> JsonCursor<'a> {
     fn parse_str(&mut self) -> Option<String> {
         self.eat(b'"')?;
         let mut s = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            self.pos += 1;
-            match b {
-                b'"' => return Some(s),
+        let mut chunk_start = self.pos;
+        let bytes = self.src.as_bytes();
+        while self.pos < bytes.len() {
+            match bytes[self.pos] {
+                b'"' => {
+                    s.push_str(&self.src[chunk_start..self.pos]);
+                    self.pos += 1;
+                    return Some(s);
+                }
                 b'\\' => {
-                    let esc = *self.bytes.get(self.pos)?;
+                    s.push_str(&self.src[chunk_start..self.pos]);
+                    self.pos += 1;
+                    let esc = *bytes.get(self.pos)?;
                     self.pos += 1;
                     match esc {
                         b'"' => s.push('"'),
@@ -1524,20 +1704,22 @@ impl<'a> JsonCursor<'a> {
                         b'b' => s.push('\x08'),
                         b'f' => s.push('\x0c'),
                         b'u' => {
-                            let hex = std::str::from_utf8(self.bytes.get(self.pos..self.pos + 4)?)
-                                .ok()?;
+                            let end = self.pos.checked_add(4)?;
+                            let hex = self.src.get(self.pos..end)?;
+                            if !hex.bytes().all(|h| h.is_ascii_hexdigit()) {
+                                return None;
+                            }
                             let code = u32::from_str_radix(hex, 16).ok()?;
-                            self.pos += 4;
+                            self.pos = end;
                             s.push(char::from_u32(code)?);
                         }
                         _ => return None,
                     }
+                    chunk_start = self.pos;
                 }
+                0x00..=0x1f => return None,
                 _ => {
-                    let rest = std::str::from_utf8(&self.bytes[self.pos - 1..]).ok()?;
-                    let ch = rest.chars().next()?;
-                    self.pos += ch.len_utf8() - 1;
-                    s.push(ch);
+                    self.pos += 1;
                 }
             }
         }
@@ -1546,41 +1728,37 @@ impl<'a> JsonCursor<'a> {
 
     fn parse_i64(&mut self) -> Option<i64> {
         self.skip_ws();
+        let bytes = self.src.as_bytes();
         let start = self.pos;
-        if self.bytes.get(self.pos) == Some(&b'-') {
+        if bytes.get(self.pos) == Some(&b'-') {
             self.pos += 1;
         }
         let digit_start = self.pos;
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+        while self.pos < bytes.len() && bytes[self.pos].is_ascii_digit() {
             self.pos += 1;
         }
         if self.pos == digit_start {
             return None;
         }
-        std::str::from_utf8(&self.bytes[start..self.pos])
-            .ok()?
-            .parse()
-            .ok()
+        self.src[start..self.pos].parse().ok()
     }
 
     fn parse_u64(&mut self) -> Option<u64> {
         self.skip_ws();
+        let bytes = self.src.as_bytes();
         let start = self.pos;
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+        while self.pos < bytes.len() && bytes[self.pos].is_ascii_digit() {
             self.pos += 1;
         }
         if self.pos == start {
             return None;
         }
-        std::str::from_utf8(&self.bytes[start..self.pos])
-            .ok()?
-            .parse()
-            .ok()
+        self.src[start..self.pos].parse().ok()
     }
 
     fn parse_opt_str(&mut self) -> Option<Option<String>> {
         self.skip_ws();
-        if self.bytes[self.pos..].starts_with(b"null") {
+        if self.rest().starts_with("null") {
             self.pos += 4;
             Some(None)
         } else {
@@ -1590,26 +1768,32 @@ impl<'a> JsonCursor<'a> {
 }
 
 fn parse_probe_cache_json(text: &str) -> Option<BTreeMap<ProbeFileKey, CachedProbeEntry>> {
-    let mut cur = JsonCursor {
-        bytes: text.as_bytes(),
-        pos: 0,
-    };
+    let mut cur = JsonCursor { src: text, pos: 0 };
     let mut out = BTreeMap::new();
     let mut version = None;
+    let mut saw_entries = false;
     cur.eat(b'{')?;
-    cur.skip_ws();
-    if cur.bytes.get(cur.pos) != Some(&b'}') {
+    if cur.peek_byte() != Some(b'}') {
         loop {
             let key = cur.parse_str()?;
             cur.eat(b':')?;
             match key.as_str() {
-                "version" => version = Some(cur.parse_u64()?),
+                "version" => {
+                    if version.is_some() {
+                        return None;
+                    }
+                    version = Some(cur.parse_u64()?);
+                }
                 "entries" => {
+                    if saw_entries {
+                        return None;
+                    }
+                    saw_entries = true;
                     cur.eat(b'[')?;
-                    cur.skip_ws();
-                    if cur.bytes.get(cur.pos) != Some(&b']') {
+                    if cur.peek_byte() != Some(b']') {
                         loop {
                             cur.eat(b'{')?;
+                            let mut invoked_path = None;
                             let mut path = None;
                             let mut size = None;
                             let mut mtime_secs = None;
@@ -1621,32 +1805,75 @@ fn parse_probe_cache_json(text: &str) -> Option<BTreeMap<ProbeFileKey, CachedPro
                             let mut cc_version = None;
                             let mut default_triple = None;
                             let mut saw_triple = false;
-                            cur.skip_ws();
-                            if cur.bytes.get(cur.pos) != Some(&b'}') {
+                            if cur.peek_byte() != Some(b'}') {
                                 loop {
                                     let f = cur.parse_str()?;
                                     cur.eat(b':')?;
                                     match f.as_str() {
-                                        "path" => path = Some(cur.parse_str()?),
-                                        "size" => size = Some(cur.parse_u64()?),
-                                        "mtime_secs" => mtime_secs = Some(cur.parse_i64()?),
+                                        "invoked_path" => {
+                                            if invoked_path.is_some() {
+                                                return None;
+                                            }
+                                            invoked_path = Some(cur.parse_str()?);
+                                        }
+                                        "path" => {
+                                            if path.is_some() {
+                                                return None;
+                                            }
+                                            path = Some(cur.parse_str()?);
+                                        }
+                                        "size" => {
+                                            if size.is_some() {
+                                                return None;
+                                            }
+                                            size = Some(cur.parse_u64()?);
+                                        }
+                                        "mtime_secs" => {
+                                            if mtime_secs.is_some() {
+                                                return None;
+                                            }
+                                            mtime_secs = Some(cur.parse_i64()?);
+                                        }
                                         "mtime_nanos" => {
-                                            mtime_nanos =
-                                                Some(u32::try_from(cur.parse_u64()?).ok()?)
+                                            if mtime_nanos.is_some() {
+                                                return None;
+                                            }
+                                            let nanos = cur.parse_u64()?;
+                                            if nanos >= 1_000_000_000 {
+                                                return None;
+                                            }
+                                            mtime_nanos = Some(nanos as u32);
                                         }
                                         #[cfg(unix)]
-                                        "dev" => dev = Some(cur.parse_u64()?),
+                                        "dev" => {
+                                            if dev.is_some() {
+                                                return None;
+                                            }
+                                            dev = Some(cur.parse_u64()?);
+                                        }
                                         #[cfg(unix)]
-                                        "ino" => ino = Some(cur.parse_u64()?),
-                                        "cc_version" => cc_version = Some(cur.parse_str()?),
+                                        "ino" => {
+                                            if ino.is_some() {
+                                                return None;
+                                            }
+                                            ino = Some(cur.parse_u64()?);
+                                        }
+                                        "cc_version" => {
+                                            if cc_version.is_some() {
+                                                return None;
+                                            }
+                                            cc_version = Some(cur.parse_str()?);
+                                        }
                                         "default_triple" => {
+                                            if saw_triple {
+                                                return None;
+                                            }
                                             default_triple = cur.parse_opt_str()?;
                                             saw_triple = true;
                                         }
                                         _ => return None,
                                     }
-                                    cur.skip_ws();
-                                    if cur.bytes.get(cur.pos) == Some(&b',') {
+                                    if cur.peek_byte() == Some(b',') {
                                         cur.pos += 1;
                                     } else {
                                         break;
@@ -1658,6 +1885,7 @@ fn parse_probe_cache_json(text: &str) -> Option<BTreeMap<ProbeFileKey, CachedPro
                                 return None;
                             }
                             let key = ProbeFileKey {
+                                invoked_path: invoked_path?,
                                 canonical_path: path?,
                                 file_size: size?,
                                 mtime_secs: mtime_secs?,
@@ -1667,15 +1895,15 @@ fn parse_probe_cache_json(text: &str) -> Option<BTreeMap<ProbeFileKey, CachedPro
                                 #[cfg(unix)]
                                 ino: ino?,
                             };
-                            out.insert(
+                            insert_probe_cache_entry(
+                                &mut out,
                                 key,
                                 CachedProbeEntry {
                                     cc_version: cc_version?,
                                     default_triple,
                                 },
                             );
-                            cur.skip_ws();
-                            if cur.bytes.get(cur.pos) == Some(&b',') {
+                            if cur.peek_byte() == Some(b',') {
                                 cur.pos += 1;
                             } else {
                                 break;
@@ -1686,8 +1914,7 @@ fn parse_probe_cache_json(text: &str) -> Option<BTreeMap<ProbeFileKey, CachedPro
                 }
                 _ => return None,
             }
-            cur.skip_ws();
-            if cur.bytes.get(cur.pos) == Some(&b',') {
+            if cur.peek_byte() == Some(b',') {
                 cur.pos += 1;
             } else {
                 break;
@@ -1696,7 +1923,7 @@ fn parse_probe_cache_json(text: &str) -> Option<BTreeMap<ProbeFileKey, CachedPro
     }
     cur.eat(b'}')?;
     cur.skip_ws();
-    if cur.pos != cur.bytes.len() || version != Some(1) {
+    if cur.pos != cur.src.len() || version != Some(1) || !saw_entries {
         return None;
     }
     Some(out)
@@ -1932,6 +2159,29 @@ mod tests {
         }
     }
 
+    struct TestTempDir(PathBuf);
+
+    impl TestTempDir {
+        fn new(prefix: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create test temp dir");
+            Self(path)
+        }
+
+        fn join<P: AsRef<std::path::Path>>(&self, rel: P) -> PathBuf {
+            self.0.join(rel)
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn test_v2_w5_perf_01_fake_port_always_runs_discover_probes() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1953,9 +2203,7 @@ mod tests {
         }
 
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("utiny-w5b-fake-port-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestTempDir::new("utiny-w5b-fake-port");
         let cc = dir.join("fake-cc");
         write_exec_script(&cc, "#!/bin/sh\nexit 0\n");
         let cache_dir = dir.join("cache");
@@ -1973,7 +2221,6 @@ mod tests {
         let _ = HostToolchain::discover(cfg.clone(), port.clone()).expect("first discover");
         let _ = HostToolchain::discover(cfg, port.clone()).expect("second discover");
         let calls = port.0.load(Ordering::SeqCst);
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             calls, 4,
             "fake port must invoke --version and -dumpmachine on every discover"
@@ -1987,9 +2234,7 @@ mod tests {
     #[test]
     fn test_v2_w5_perf_01_process_port_l1_l2_invalidation_corrupt_and_bypass() {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("utiny-w5b-proc-cache-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestTempDir::new("utiny-w5b-proc-cache");
         let cc = dir.join("mock-clang");
         let counter = dir.join("count.log");
         let cache_dir = dir.join("cache");
@@ -2032,8 +2277,18 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&cache_dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700, "L2 cache dir must be private 0o700");
+            let dir_mode = std::fs::symlink_metadata(&cache_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "L2 cache dir must be private 0o700");
+            let file_mode = std::fs::symlink_metadata(&probes_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600, "L2 probes.json must be private 0o600");
         }
 
         // 2. Warm L1 hit spawns zero subprocesses.
@@ -2082,6 +2337,336 @@ mod tests {
             !bypass_dir.join("probes.json").exists(),
             "UTINY_NO_TOOLCHAIN_CACHE=1 must not create probes.json"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_v2_w5_perf_01_unsafe_cache_dir_and_symlink_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TestTempDir::new("utiny-w5b-unsafe-cache");
+        let cc = dir.join("real-clang");
+        write_exec_script(
+            &cc,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 'real clang version 18.1.3'\nelse\n  echo 'x86_64-unknown-linux-gnu'\nfi\n",
+        );
+        let key = crate::toolchain::probe_file_key(&cc).expect("key");
+        let mut spoof = std::collections::BTreeMap::new();
+        spoof.insert(
+            key,
+            crate::toolchain::CachedProbeEntry {
+                cc_version: "SPOOFED clang 99.0.0".to_owned(),
+                default_triple: Some("aarch64-apple-darwin".to_owned()),
+            },
+        );
+        let spoof_json = crate::toolchain::encode_probe_cache_json(&spoof);
+
+        // 1. World/group-accessible cache dir (0o755) must be skipped for both L2 read and write.
+        let public_dir = dir.join("public-cache");
+        std::fs::create_dir_all(&public_dir).unwrap();
+        std::fs::set_permissions(&public_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let public_probes = public_dir.join("probes.json");
+        std::fs::write(&public_probes, &spoof_json).unwrap();
+        std::fs::set_permissions(&public_probes, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let _env1 = EnvGuard::set(&[
+            ("UTINY_TOOLCHAIN_CACHE_DIR", Some(public_dir.as_os_str())),
+            ("UTINY_NO_TOOLCHAIN_CACHE", None),
+        ]);
+        crate::toolchain::clear_probe_cache_l1();
+        let port = Arc::new(crate::toolchain::ProcessToolchainPort);
+        let cfg = crate::toolchain::ToolchainConfig {
+            cc_override: Some(cc.clone()),
+            ..Default::default()
+        };
+        let tc1 = HostToolchain::discover(cfg.clone(), port.clone()).expect("discover real");
+        assert_eq!(tc1.cc_version(), "real clang version 18.1.3");
+        assert_eq!(tc1.target().triple, "x86_64-unknown-linux-gnu");
+        assert_eq!(
+            std::fs::read_to_string(&public_probes).unwrap(),
+            spoof_json,
+            "unsafe 0o755 cache dir must not be overwritten"
+        );
+        drop(_env1);
+
+        // 2. Symlink probes.json inside private 0o700 dir must be skipped for read and write.
+        let sym_cache_dir = dir.join("sym-cache");
+        std::fs::create_dir_all(&sym_cache_dir).unwrap();
+        std::fs::set_permissions(&sym_cache_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let spoof_target = dir.join("spoof-target.json");
+        std::fs::write(&spoof_target, &spoof_json).unwrap();
+        std::fs::set_permissions(&spoof_target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let sym_probes = sym_cache_dir.join("probes.json");
+        std::os::unix::fs::symlink(&spoof_target, &sym_probes).unwrap();
+
+        let _env2 = EnvGuard::set(&[
+            ("UTINY_TOOLCHAIN_CACHE_DIR", Some(sym_cache_dir.as_os_str())),
+            ("UTINY_NO_TOOLCHAIN_CACHE", None),
+        ]);
+        crate::toolchain::clear_probe_cache_l1();
+        let tc2 =
+            HostToolchain::discover(cfg.clone(), port.clone()).expect("discover past symlink");
+        assert_eq!(tc2.cc_version(), "real clang version 18.1.3");
+        assert_eq!(tc2.target().triple, "x86_64-unknown-linux-gnu");
+        assert!(
+            std::fs::symlink_metadata(&sym_probes)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "symlink probes.json must not be replaced"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&spoof_target).unwrap(),
+            spoof_json,
+            "symlink target must not be overwritten"
+        );
+        drop(_env2);
+
+        // 3. Symlink cache_dir pointing at a 0o700 dir must be skipped for read and write.
+        let real_priv = dir.join("real-priv-cache");
+        std::fs::create_dir_all(&real_priv).unwrap();
+        std::fs::set_permissions(&real_priv, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let real_priv_probes = real_priv.join("probes.json");
+        std::fs::write(&real_priv_probes, &spoof_json).unwrap();
+        std::fs::set_permissions(&real_priv_probes, std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let sym_dir = dir.join("sym-dir-cache");
+        std::os::unix::fs::symlink(&real_priv, &sym_dir).unwrap();
+
+        let _env3 = EnvGuard::set(&[
+            ("UTINY_TOOLCHAIN_CACHE_DIR", Some(sym_dir.as_os_str())),
+            ("UTINY_NO_TOOLCHAIN_CACHE", None),
+        ]);
+        crate::toolchain::clear_probe_cache_l1();
+        let tc3 =
+            HostToolchain::discover(cfg.clone(), port.clone()).expect("discover past sym dir");
+        assert_eq!(tc3.cc_version(), "real clang version 18.1.3");
+        assert_eq!(
+            std::fs::read_to_string(&real_priv_probes).unwrap(),
+            spoof_json,
+            "symlink cache_dir target must not be overwritten"
+        );
+        drop(_env3);
+
+        // 4. World-readable probes.json (0o644) inside private 0o700 dir must be skipped.
+        let loose_dir = dir.join("loose-file-cache");
+        std::fs::create_dir_all(&loose_dir).unwrap();
+        std::fs::set_permissions(&loose_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let loose_probes = loose_dir.join("probes.json");
+        std::fs::write(&loose_probes, &spoof_json).unwrap();
+        std::fs::set_permissions(&loose_probes, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let _env4 = EnvGuard::set(&[
+            ("UTINY_TOOLCHAIN_CACHE_DIR", Some(loose_dir.as_os_str())),
+            ("UTINY_NO_TOOLCHAIN_CACHE", None),
+        ]);
+        crate::toolchain::clear_probe_cache_l1();
+        let tc4 = HostToolchain::discover(cfg, port).expect("discover past 0o644 probes.json");
+        assert_eq!(tc4.cc_version(), "real clang version 18.1.3");
+        assert_eq!(
+            std::fs::read_to_string(&loose_probes).unwrap(),
+            spoof_json,
+            "unsafe 0o644 probes.json must not be overwritten"
+        );
+    }
+
+    #[test]
+    fn test_v2_w5_perf_01_cache_dir_fallback_priority() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TestTempDir::new("utiny-w5b-cache-prio");
+        let explicit = dir.join("explicit");
+        let xdg = dir.join("xdg");
+        let home = dir.join("home");
+
+        {
+            let _env = EnvGuard::set(&[
+                ("UTINY_TOOLCHAIN_CACHE_DIR", Some(explicit.as_os_str())),
+                ("XDG_CACHE_HOME", Some(xdg.as_os_str())),
+                ("HOME", Some(home.as_os_str())),
+            ]);
+            assert_eq!(crate::toolchain::probe_cache_dir(), Some(explicit));
+        }
+        {
+            let _env = EnvGuard::set(&[
+                ("UTINY_TOOLCHAIN_CACHE_DIR", None),
+                ("XDG_CACHE_HOME", Some(xdg.as_os_str())),
+                ("HOME", Some(home.as_os_str())),
+            ]);
+            assert_eq!(crate::toolchain::probe_cache_dir(), Some(xdg.join("utiny")));
+        }
+        {
+            let _env = EnvGuard::set(&[
+                ("UTINY_TOOLCHAIN_CACHE_DIR", None),
+                ("XDG_CACHE_HOME", None),
+                ("HOME", Some(home.as_os_str())),
+            ]);
+            assert_eq!(
+                crate::toolchain::probe_cache_dir(),
+                Some(home.join(".cache").join("utiny"))
+            );
+        }
+        {
+            let tmp = dir.join("tmp");
+            let _env = EnvGuard::set(&[
+                ("UTINY_TOOLCHAIN_CACHE_DIR", None),
+                ("XDG_CACHE_HOME", None),
+                ("HOME", None),
+                ("TMPDIR", Some(tmp.as_os_str())),
+            ]);
+            let got = crate::toolchain::probe_cache_dir().expect("fallback cache dir");
+            #[cfg(unix)]
+            {
+                let name = got.file_name().unwrap().to_string_lossy();
+                let suffix = name
+                    .strip_prefix("utiny-toolchain-probe-v1-")
+                    .expect("fallback dir must be UID-scoped");
+                assert!(
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()),
+                    "expected numeric euid suffix, got {got:?}"
+                );
+                assert_eq!(got.parent(), Some(tmp.as_path()));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_v2_w5_perf_01_symlink_invoked_names_do_not_collide() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TestTempDir::new("utiny-w5b-symlink-key");
+        let wrapper = dir.join("multicall-cc");
+        write_exec_script(
+            &wrapper,
+            "#!/bin/sh\ncase \"$0\" in\n  *symlink-a)\n    if [ \"$1\" = \"--version\" ]; then echo 'clang-a version 18.1.0'; else echo 'x86_64-unknown-linux-gnu'; fi ;;\n  *symlink-b)\n    if [ \"$1\" = \"--version\" ]; then echo 'clang-b version 19.2.0'; else echo 'aarch64-unknown-linux-gnu'; fi ;;\n  *) exit 2 ;;\nesac\n",
+        );
+        let sym_a = dir.join("symlink-a");
+        let sym_b = dir.join("symlink-b");
+        std::os::unix::fs::symlink(&wrapper, &sym_a).unwrap();
+        std::os::unix::fs::symlink(&wrapper, &sym_b).unwrap();
+
+        let cache_dir = dir.join("cache");
+        let _env = EnvGuard::set(&[
+            ("UTINY_TOOLCHAIN_CACHE_DIR", Some(cache_dir.as_os_str())),
+            ("UTINY_NO_TOOLCHAIN_CACHE", None),
+        ]);
+        crate::toolchain::clear_probe_cache_l1();
+        let port = Arc::new(crate::toolchain::ProcessToolchainPort);
+        let cfg_a = crate::toolchain::ToolchainConfig {
+            cc_override: Some(sym_a),
+            ..Default::default()
+        };
+        let cfg_b = crate::toolchain::ToolchainConfig {
+            cc_override: Some(sym_b),
+            ..Default::default()
+        };
+
+        let tc_a1 = HostToolchain::discover(cfg_a.clone(), port.clone()).expect("discover A");
+        let tc_b1 = HostToolchain::discover(cfg_b.clone(), port.clone()).expect("discover B (L1)");
+        assert_eq!(tc_a1.cc_version(), "clang-a version 18.1.0");
+        assert_eq!(tc_a1.target().triple, "x86_64-unknown-linux-gnu");
+        assert_eq!(tc_b1.cc_version(), "clang-b version 19.2.0");
+        assert_eq!(tc_b1.target().triple, "aarch64-unknown-linux-gnu");
+
+        crate::toolchain::clear_probe_cache_l1();
+        let tc_a2 = HostToolchain::discover(cfg_a, port.clone()).expect("discover A (L2)");
+        let tc_b2 = HostToolchain::discover(cfg_b, port).expect("discover B (L2)");
+        assert_eq!(tc_a2.cc_version(), "clang-a version 18.1.0");
+        assert_eq!(tc_a2.target().triple, "x86_64-unknown-linux-gnu");
+        assert_eq!(tc_b2.cc_version(), "clang-b version 19.2.0");
+        assert_eq!(tc_b2.target().triple, "aarch64-unknown-linux-gnu");
+    }
+
+    #[test]
+    fn test_v2_w5_perf_01_json_codec_roundtrip_and_strict_rejections() {
+        let dir = TestTempDir::new("utiny-w5b-json");
+        let cc = dir.join("cc");
+        std::fs::write(&cc, "stub").unwrap();
+        let key = crate::toolchain::probe_file_key(&cc).expect("key");
+        let tricky_ver = "clang \"18\" \\ path\tline\n\r\x01\x1f — 日本語 🚀";
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            key.clone(),
+            crate::toolchain::CachedProbeEntry {
+                cc_version: tricky_ver.to_owned(),
+                default_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+            },
+        );
+        let encoded = crate::toolchain::encode_probe_cache_json(&map);
+        let decoded = crate::toolchain::parse_probe_cache_json(&encoded)
+            .expect("round-trip must parse tricky strings");
+        assert_eq!(decoded, map);
+
+        // Unescaped control char < 0x20 inside string must be rejected.
+        let unescaped = encoded.replace("18", "18\x07");
+        assert!(
+            crate::toolchain::parse_probe_cache_json(&unescaped).is_none(),
+            "unescaped control char < 0x20 must be rejected"
+        );
+
+        // Invalid unicode escape must be rejected.
+        let bad_u = encoded.replace("18", "\\u+041");
+        assert!(
+            crate::toolchain::parse_probe_cache_json(&bad_u).is_none(),
+            "non-hex \\u escape must be rejected"
+        );
+
+        // mtime_nanos >= 1_000_000_000 must be rejected.
+        let bad_nanos = encoded.replace(
+            &format!("\"mtime_nanos\":{}", key.mtime_nanos),
+            "\"mtime_nanos\":1000000000",
+        );
+        assert!(
+            crate::toolchain::parse_probe_cache_json(&bad_nanos).is_none(),
+            "mtime_nanos >= 1_000_000_000 must be rejected"
+        );
+
+        // Duplicate top-level keys must be rejected.
+        assert!(
+            crate::toolchain::parse_probe_cache_json(
+                "{\"version\":2,\"version\":1,\"entries\":[]}"
+            )
+            .is_none(),
+            "duplicate top-level keys must be rejected"
+        );
+
+        // Duplicate entry keys must be rejected.
+        let dup_entry = encoded.replace("\"size\":", "\"cc_version\":\"dup\",\"size\":");
+        assert!(
+            crate::toolchain::parse_probe_cache_json(&dup_entry).is_none(),
+            "duplicate entry keys must be rejected"
+        );
+
+        // Missing invoked_path (legacy schema) must be rejected.
+        let missing_invoked =
+            encoded.replace(&format!("\"invoked_path\":\"{}\",", key.invoked_path), "");
+        assert!(
+            crate::toolchain::parse_probe_cache_json(&missing_invoked).is_none(),
+            "entry missing invoked_path must be rejected"
+        );
+
+        // Cache cap must bound map size to MAX_PROBE_CACHE_ENTRIES (128).
+        let mut capped = std::collections::BTreeMap::new();
+        for i in 0..(crate::toolchain::MAX_PROBE_CACHE_ENTRIES + 12) {
+            let mut k = key.clone();
+            k.invoked_path = format!("/fake/bin/clang-{i:04}");
+            crate::toolchain::insert_probe_cache_entry(
+                &mut capped,
+                k,
+                crate::toolchain::CachedProbeEntry {
+                    cc_version: format!("v{i}"),
+                    default_triple: None,
+                },
+            );
+        }
+        assert_eq!(capped.len(), crate::toolchain::MAX_PROBE_CACHE_ENTRIES);
+        let roundtrip_capped = crate::toolchain::parse_probe_cache_json(
+            &crate::toolchain::encode_probe_cache_json(&capped),
+        )
+        .expect("capped map must round-trip");
+        assert_eq!(
+            roundtrip_capped.len(),
+            crate::toolchain::MAX_PROBE_CACHE_ENTRIES
+        );
     }
 }

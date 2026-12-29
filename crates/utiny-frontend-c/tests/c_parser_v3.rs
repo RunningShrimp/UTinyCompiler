@@ -1854,6 +1854,23 @@ typedef __SVBool_t t_svbool;
             "lower_ref_fn",
             "extern __Float32x4_t ext(__Float32x4_t); void *f(void) { return (void *)&ext; }",
         ),
+        (
+            "ptr_sub",
+            "long sub(__Float32x4_t *p, __Float32x4_t *q) { return p - q; }",
+        ),
+        (
+            "ptr_add",
+            "__Float32x4_t *add(__Float32x4_t *p) { return p + 1; }",
+        ),
+        ("ptr_index", "void idx(__Float32x4_t *p) { (void)p[0]; }"),
+        (
+            "const_sizeof",
+            "int f(void) { typedef const __Float32x4_t C; return (int)sizeof(C); }",
+        ),
+        (
+            "typeof_sizeof",
+            "int g(void) { typedef __typeof__(__SVFloat32_t) T; return (int)sizeof(T); }",
+        ),
     ];
     for (label, src) in cases {
         let parsed = parse_c_source("neg.c", src, aarch64, CStandard::Gnu11);

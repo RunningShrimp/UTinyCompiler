@@ -1115,27 +1115,58 @@ impl<'a> Sema<'a> {
                     ));
                     CTypeArena::ERROR
                 } else if self.types.is_ptr(lt) {
-                    lt
+                    if self.reject_opaque_builtin_pointee(lt, "pointer arithmetic", &lhs.span) {
+                        CTypeArena::ERROR
+                    } else {
+                        lt
+                    }
                 } else if self.types.is_ptr(rt) {
-                    rt
+                    if self.reject_opaque_builtin_pointee(rt, "pointer arithmetic", &rhs.span) {
+                        CTypeArena::ERROR
+                    } else {
+                        rt
+                    }
                 } else {
                     self.types.usual_arith(lt, rt)
                 }
             }
             BinaryOp::Sub => {
                 if self.types.is_ptr(lt) && self.types.is_ptr(rt) {
-                    if self.config.target.pointer_width >= 8 {
+                    if self.reject_opaque_builtin_pointee(lt, "pointer subtraction", &lhs.span)
+                        || self.reject_opaque_builtin_pointee(rt, "pointer subtraction", &rhs.span)
+                    {
+                        CTypeArena::ERROR
+                    } else if self.config.target.pointer_width >= 8 {
                         CTypeArena::LONG
                     } else {
                         CTypeArena::INT
                     }
                 } else if self.types.is_ptr(lt) {
-                    lt
+                    if self.reject_opaque_builtin_pointee(lt, "pointer arithmetic", &lhs.span) {
+                        CTypeArena::ERROR
+                    } else {
+                        lt
+                    }
                 } else {
                     self.types.usual_arith(lt, rt)
                 }
             }
             _ => self.types.usual_arith(lt, rt),
+        }
+    }
+
+    fn reject_opaque_builtin_pointee(
+        &mut self,
+        ty: TypeId,
+        context: &str,
+        span: &SourceSpan,
+    ) -> bool {
+        let unq = self.types.unqual(ty);
+        match self.types.get(unq).kind {
+            CTypeKind::Ptr(inner) | CTypeKind::Array { elem: inner, .. } => {
+                self.reject_opaque_builtin(inner, context, span)
+            }
+            _ => false,
         }
     }
 

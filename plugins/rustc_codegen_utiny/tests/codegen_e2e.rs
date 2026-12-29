@@ -3493,6 +3493,11 @@ fn main() {
     assert_eq!(m.revision, 0);
     assert_eq!(m.note.as_deref(), Some("present"));
     println!("partial_meta={} rev={} note={:?}", m.name, m.revision, m.note);
+
+    let noop_json = to_json(&Action::Noop).expect("serialize Action::Noop");
+    let roundtrip_noop: Action = from_json(&noop_json).expect("deserialize Action::Noop");
+    assert_eq!(roundtrip_noop, Action::Noop, "Action::Noop roundtrip mismatch");
+    println!("noop_json={noop_json}");
 }
 "##,
     );
@@ -3551,6 +3556,8 @@ fn main() {
         Some(&ir_release_dir),
     );
 
+    // Note: total_allocas reflects combined `rustc --release` MIR optimizations
+    // and Track 6A `optimize_ssa(..., 3)` (not isolated to Track 6A alone).
     let count_allocas = |dir: &Path| -> usize {
         fs::read_dir(dir)
             .expect("read ir dir")

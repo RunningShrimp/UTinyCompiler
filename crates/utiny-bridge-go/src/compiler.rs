@@ -188,9 +188,10 @@ fn pkg_dir_for_files(files: &[String]) -> String {
     let mut dirs: Vec<String> = Vec::new();
     for f in files {
         if f.ends_with(".go") {
-            let parent = Path::new(f)
+            let norm = f.replace('\\', "/");
+            let parent = Path::new(&norm)
                 .parent()
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let clean = parent.trim_matches('/');
             let dir = if clean.is_empty() || clean == "." {
@@ -1160,6 +1161,32 @@ mod tests {
                 "pkg/api/facade.go".to_owned(),
             ]),
             "pkg/api"
+        );
+        assert_eq!(pkg_dir_for_files(&["internal/a.go".to_owned()]), "internal");
+        assert_eq!(
+            pkg_dir_for_files(&[
+                "a/internal/helper.go".to_owned(),
+                "pkg/facade.go".to_owned()
+            ]),
+            "pkg"
+        );
+        assert_eq!(
+            pkg_dir_for_files(&[
+                "a/internal/b/helper.go".to_owned(),
+                "pkg/facade.go".to_owned(),
+            ]),
+            "pkg"
+        );
+        assert_eq!(
+            pkg_dir_for_files(&["internal_foo/a.go".to_owned(), "zpkg/b.go".to_owned()]),
+            "internal_foo"
+        );
+        assert_eq!(
+            pkg_dir_for_files(&[
+                "internal\\model\\m.go".to_owned(),
+                "pkg\\facade.go".to_owned(),
+            ]),
+            "pkg"
         );
     }
 }

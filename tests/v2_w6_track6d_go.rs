@@ -577,7 +577,9 @@ func main() {{
     let header_str = String::from_utf8_lossy(&h1.stdout);
     assert!(header_str.contains("AnalyzeValidSample"));
     assert!(header_str.contains("AnalyzeTypeErrors"));
+    assert!(!header_str.contains("Inspect"));
     assert!(!header_str.contains("ValidSamples"));
+    assert!(!header_str.contains("IllTypedSamples"));
     assert!(!header_str.contains("SortReport"));
 
     let c1 = run_cmd(

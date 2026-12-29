@@ -437,6 +437,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         CTypeKind::Array { elem, .. } => elem,
                         _ => CTypeArena::CHAR,
                     };
+                    if self.ml.checked.types.opaque_builtin_name(elem_c).is_some() {
+                        let _ = self.ml.lower_type(elem_c);
+                    }
                     let elem_sz = self.ml.c_sizeof(elem_c).max(1);
                     if elem_sz > 1 {
                         let sz_v = self.emit_const_int(diff_ty, u128::from(elem_sz), Some(span));

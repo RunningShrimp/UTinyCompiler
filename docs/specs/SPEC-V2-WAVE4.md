@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE4 · UTinyCompiler Wave 4 主计划规格（`4A → 4D → 4B → 4C`）
 
-- **状态**：已批准；Wave 4 四轨（`4A / 4D / 4B / 4C`）均已在 `feat/v2-wave4` 完成（尚未合入 `main`），2026-12-29
+- **状态**：已批准；Wave 4 四轨（`4A / 4D / 4B / 4C` + P2 收尾）均已完成（已 fast-forward 合入 `main` @ `01a9e35`），2026-12-29
 - **基线提交**：`main` @ `d2b72f13cffb3627943a8af46472b8f9d0674de2`（工作分支：`feat/v2-wave4`）
 - **上游规格**：[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)
 - **执行原则**：宪法 **C11「每一行代码都是负担」**（subtraction-first）、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准的第三方依赖变更（R5）。

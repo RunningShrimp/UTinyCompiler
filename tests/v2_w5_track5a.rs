@@ -134,7 +134,7 @@ static volatile unsigned int v_uzero = 0u;
 static volatile struct S *v_null_s = (struct S *)0;
 static volatile struct SA *v_null_sa = (struct SA *)0;
 static volatile int *v_null_i = (int *)0;
-static volatile unsigned char v_buf[64];
+_Alignas(8) static volatile unsigned char v_buf[64];
 
 int parse_case(const char *s) {
     int n = 0;
@@ -193,6 +193,11 @@ int main(int argc, char **argv) {
         dst = *src;
         return dst.a;
     }
+    case 33: {
+        struct S *src = (struct S *)v_null_s;
+        struct S dst = *src;
+        return dst.a;
+    }
     /* Zero false-positive case: must exit 0 with empty stderr. */
     case 0: {
         unsigned int wrap = v_umax + v_uone;
@@ -208,7 +213,8 @@ int main(int argc, char **argv) {
         struct S *sp = &s;
         struct S *sp2 = &s2;
         *sp2 = *sp;
-        int acc = s.a + sp2->b;
+        struct S s3 = *sp;
+        int acc = s.a + sp2->b + s3.a + s3.b;
         struct SA sa = { 7, { 5, 6, 0, 0, 0, 0, 0, 0 } };
         struct SA *sap = &sa;
         sap->arr[0] = 9;
@@ -226,10 +232,17 @@ int main(int argc, char **argv) {
         p2p->wide = p2.wide + 1L;
         p2p->arr[0] = 35;
         int p2_ok = (p2p->val == 89 && p2p->wide == 405L && p2p->arr[0] == 35);
+        struct P2 *p2p_mis = (struct P2 *)((char *)v_buf + 32);
+        p2p_mis->val = p2.val + 2;
+        p2p_mis->wide = p2.wide + 2L;
+        p2p_mis->arr[1] = 46;
+        int p2_mis_ok = (((uintptr_t)&p2p_mis->val % 4u) == 2u
+                && ((uintptr_t)&p2p_mis->wide % 8u) == 6u
+                && p2p_mis->val == 90 && p2p_mis->wide == 406L && p2p_mis->arr[1] == 46);
         return (wrap == 0u && off == sizeof(int) && arr_off == offsetof(struct SA, arr)
                 && sz == sizeof(struct S) && ok_sh == (1 << 30) && ok_ush == (1u << 31)
-                && ok_z == 0 && ok_r == 4 && acc == 7
-                && sa_ok && p1_ok && p2_ok) ? 0 : 1;
+                && ok_z == 0 && ok_r == 4 && acc == 14
+                && sa_ok && p1_ok && p2_ok && p2_mis_ok) ? 0 : 1;
     }
     default:
         return 2;
@@ -270,6 +283,7 @@ int main(int argc, char **argv) {
         (30, "null pointer array member store p->arr[0] = 1"),
         (31, "null dst struct copy *dst = src"),
         (32, "null src struct copy dst = *src"),
+        (33, "null src local struct copy init"),
     ];
 
     for opt in ["0", "2"] {

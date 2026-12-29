@@ -449,3 +449,260 @@ fn write_member(out: &mut Vec<u8>, name: &str, body: &[u8]) {
         out.push(b'\n');
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use object::archive::MAGIC;
+    use object::write::{Object, Symbol, SymbolSection};
+    use object::{
+        Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+    };
+    use utiny_abi::TargetSpec;
+
+    use crate::archive::{
+        ArchiveMemberInput, build_static_archive, inspect_object, read_archive_symbols,
+        write_member,
+    };
+
+    fn build_obj(
+        format: BinaryFormat,
+        arch: Architecture,
+        sym_name: &str,
+        odd_data: bool,
+    ) -> Vec<u8> {
+        let mut obj = Object::new(format, arch, Endianness::Little);
+        let text = obj.section_id(object::write::StandardSection::Text);
+        let code = if odd_data {
+            vec![0x90_u8; 5]
+        } else {
+            vec![0x90_u8; 8]
+        };
+        let offset = obj.append_section_data(text, &code, 1);
+        obj.add_symbol(Symbol {
+            name: b"src.c".to_vec(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::File,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: SymbolSection::None,
+            flags: SymbolFlags::None,
+        });
+        obj.add_symbol(Symbol {
+            name: Vec::new(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Section,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        obj.add_symbol(Symbol {
+            name: sym_name.as_bytes().to_vec(),
+            value: offset,
+            size: code.len() as u64,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        let data_sec = obj.add_section(Vec::new(), b".utiny_t".to_vec(), SectionKind::Data);
+        obj.append_section_data(data_sec, &[1, 2, 3], 1);
+        obj.write().expect("write synthetic object")
+    }
+
+    #[test]
+    fn test_v2_w5_5d_archive_01_gnu_bsd_wasm_and_errors() {
+        let empty = build_static_archive(&[], None).expect("empty archive");
+        assert_eq!(empty, MAGIC);
+
+        let err = inspect_object(b"not-an-object").expect_err("malformed object must fail");
+        assert_eq!(err.code, "E-NATIVE-LINKER-FAILED");
+
+        let elf_a = build_obj(BinaryFormat::Elf, Architecture::X86_64, "sym_alpha", true);
+        let elf_b = build_obj(BinaryFormat::Elf, Architecture::X86_64, "sym_beta", false);
+        let summary = inspect_object(&elf_a).expect("inspect ELF");
+        assert_eq!(summary.format, BinaryFormat::Elf);
+        assert_eq!(summary.defined_globals, vec!["sym_alpha".to_owned()]);
+        assert!(!summary.sections.is_empty());
+
+        let long_elf_name = "very_long_archive_member_name_exceeding_sixteen_bytes.o";
+        let gnu_ar = build_static_archive(
+            &[
+                ArchiveMemberInput {
+                    name: "short.o",
+                    bytes: &elf_a,
+                },
+                ArchiveMemberInput {
+                    name: long_elf_name,
+                    bytes: &elf_b,
+                },
+            ],
+            None,
+        )
+        .expect("build GNU archive");
+        let gnu_syms = read_archive_symbols(&gnu_ar).expect("read GNU archive symbols");
+        assert_eq!(
+            gnu_syms,
+            vec![
+                ("sym_alpha".to_owned(), "short.o".to_owned()),
+                ("sym_beta".to_owned(), long_elf_name.to_owned()),
+            ]
+        );
+
+        let slash_err = build_static_archive(
+            &[ArchiveMemberInput {
+                name: "sub/member.o",
+                bytes: &elf_a,
+            }],
+            None,
+        )
+        .expect_err("GNU member with slash must fail");
+        assert_eq!(slash_err.code, "E-NATIVE-LINKER-FAILED");
+
+        for bad_name in ["", "bad\0name.o", "bad\nname.o"] {
+            let bad = build_static_archive(
+                &[ArchiveMemberInput {
+                    name: bad_name,
+                    bytes: &elf_a,
+                }],
+                None,
+            )
+            .expect_err("invalid member name must fail");
+            assert_eq!(bad.code, "E-NATIVE-LINKER-FAILED");
+        }
+
+        let macho_a = build_obj(
+            BinaryFormat::MachO,
+            Architecture::Aarch64,
+            "z_macho_sym",
+            true,
+        );
+        let macho_b = build_obj(
+            BinaryFormat::MachO,
+            Architecture::Aarch64,
+            "a_macho_sym",
+            false,
+        );
+        let long_macho_name = "macho member with spaces and long name.o";
+        let bsd_ar = build_static_archive(
+            &[
+                ArchiveMemberInput {
+                    name: "m1.o",
+                    bytes: &macho_a,
+                },
+                ArchiveMemberInput {
+                    name: long_macho_name,
+                    bytes: &macho_b,
+                },
+            ],
+            None,
+        )
+        .expect("build BSD archive");
+        let bsd_syms = read_archive_symbols(&bsd_ar).expect("read BSD archive symbols");
+        assert_eq!(
+            bsd_syms,
+            vec![
+                ("_a_macho_sym".to_owned(), long_macho_name.to_owned()),
+                ("_z_macho_sym".to_owned(), "m1.o".to_owned()),
+            ]
+        );
+
+        // Two 14-byte Mach-O symbols (_sym_align_aaa) + NUL = 30 -> pad to 32 bytes;
+        // payload_start = 8 + 60 + 16 + 4 + 16 + 4 + 32 + 60 = 200 (0 mod 8).
+        let macho_al1 = build_obj(
+            BinaryFormat::MachO,
+            Architecture::Aarch64,
+            "sym_align_aaa",
+            false,
+        );
+        let macho_al2 = build_obj(
+            BinaryFormat::MachO,
+            Architecture::Aarch64,
+            "sym_align_bbb",
+            false,
+        );
+        let bsd_aligned = build_static_archive(
+            &[
+                ArchiveMemberInput {
+                    name: "s1.o",
+                    bytes: &macho_al1,
+                },
+                ArchiveMemberInput {
+                    name: "s2.o",
+                    bytes: &macho_al2,
+                },
+            ],
+            None,
+        )
+        .expect("build aligned BSD archive");
+        let bsd_al_syms = read_archive_symbols(&bsd_aligned).expect("read aligned BSD symbols");
+        assert_eq!(
+            bsd_al_syms,
+            vec![
+                ("_sym_align_aaa".to_owned(), "s1.o".to_owned()),
+                ("_sym_align_bbb".to_owned(), "s2.o".to_owned()),
+            ]
+        );
+
+        let mixed = build_static_archive(
+            &[
+                ArchiveMemberInput {
+                    name: "a.o",
+                    bytes: &elf_a,
+                },
+                ArchiveMemberInput {
+                    name: "b.o",
+                    bytes: &macho_a,
+                },
+            ],
+            None,
+        )
+        .expect_err("mixed ELF+Mach-O must fail");
+        assert_eq!(mixed.code, "E-NATIVE-LINKER-FAILED");
+
+        let wasm_bytes = b"\0asm\x01\x00\x00\x00";
+        let wasm_ar = build_static_archive(
+            &[ArchiveMemberInput {
+                name: "mod.wasm",
+                bytes: wasm_bytes,
+            }],
+            TargetSpec::from_triple("wasm32-unknown-unknown"),
+        )
+        .expect("build wasm archive");
+        assert!(
+            read_archive_symbols(&wasm_ar)
+                .expect("read wasm syms")
+                .is_empty()
+        );
+
+        let bad_ar = read_archive_symbols(b"not-an-archive").expect_err("bad archive must fail");
+        assert_eq!(bad_ar.code, "E-NATIVE-LINKER-FAILED");
+
+        let mut no_symtab = MAGIC.to_vec();
+        write_member(&mut no_symtab, "plain.o/", &elf_a);
+        assert!(
+            read_archive_symbols(&no_symtab)
+                .expect("archive without symtab")
+                .is_empty()
+        );
+
+        let mut bad_offset_ar = MAGIC.to_vec();
+        let mut symtab_body = Vec::new();
+        symtab_body.extend_from_slice(&1_u32.to_be_bytes());
+        symtab_body.extend_from_slice(&0x7fff_u32.to_be_bytes());
+        symtab_body.extend_from_slice(b"ghost\0");
+        write_member(&mut bad_offset_ar, "/", &symtab_body);
+        let bad_off_err =
+            read_archive_symbols(&bad_offset_ar).expect_err("bad member offset must fail");
+        assert_eq!(bad_off_err.code, "E-NATIVE-LINKER-FAILED");
+
+        let mut bad_symtab_ar = MAGIC.to_vec();
+        write_member(&mut bad_symtab_ar, "/", &[0, 0, 0]);
+        let bad_sym_err =
+            read_archive_symbols(&bad_symtab_ar).expect_err("truncated symtab must fail");
+        assert_eq!(bad_sym_err.code, "E-NATIVE-LINKER-FAILED");
+    }
+}

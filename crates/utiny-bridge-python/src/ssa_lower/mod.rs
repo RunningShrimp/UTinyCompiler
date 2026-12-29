@@ -1233,8 +1233,7 @@ fn scan_value_fallible(
                 if node_tag(target) == "Name" {
                     if let Some(nm) = target.get("id").and_then(Value::as_str) {
                         if known_tys.get(nm) == Some(&ScalarTy::Int)
-                            && !is_safe_floor_ceil_lit(rhs)
-                            && expr_may_be_float(rhs, sigs, known_tys)
+                            && (op == "Div" || expr_may_be_float(rhs, sigs, known_tys))
                         {
                             out.direct_fallible = true;
                         }

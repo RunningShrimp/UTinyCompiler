@@ -1549,6 +1549,16 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             (_, Initializer::Expr(e)) => {
                 if self.ml.c_is_record(c_ty).is_some() {
                     if let Some(src_lv) = self.try_lower_lvalue(e) {
+                        if self.ml.config.ubsan {
+                            self.ubsan_check_lvalue_bases(&src_lv.member_bases, &e.span);
+                            self.ubsan_check_type_mismatch(
+                                src_lv.ptr,
+                                src_lv.c_ty,
+                                src_lv.align,
+                                false,
+                                &e.span,
+                            );
+                        }
                         let sz = self.ml.c_sizeof(c_ty);
                         if sz > 0 {
                             let len_v = self.emit_const_int(

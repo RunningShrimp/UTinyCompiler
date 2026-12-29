@@ -1702,6 +1702,18 @@ def f_for(x: float) -> int:
     for i in range(1):
         i = x
     return 0
+
+def f_aug_lit(a: int) -> int:
+    a += 1.0
+    return a
+
+def f_aug_div(a: int) -> int:
+    a /= 2
+    return a
+
+def f_aug_div_one(a: int) -> int:
+    a /= 1
+    return a
 "#;
     p.write("int_guard.py", src);
     let input = load_input(&p, &py_manifest(&["int_guard.py"]));
@@ -1756,13 +1768,18 @@ for bad_call in (
     lambda: mod.f_aug(1e20),
     lambda: mod.f_rebind(1e20),
     lambda: mod.f_for(1e20),
+    lambda: mod.f_aug_lit(9223372036854775807),
+    lambda: mod.f_aug_div_one(9223372036854775807),
 ):
     try:
         bad_call()
-        raise AssertionError("expected OverflowError on 1e20")
+        raise AssertionError("expected OverflowError")
     except OverflowError:
         pass
 assert mod.f_aug(3.9) == 3
+assert mod.f_aug_lit(41) == 42
+assert mod.f_aug_div(5) == 2
+assert mod.f_aug_div_one(7) == 7
 assert mod.f_rebind(3.5) == 0
 assert mod.f_for(3.5) == 0
 
@@ -1779,5 +1796,246 @@ print("W5_PY_INT_OK")
         "int(float) guard check failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_v2_w5_5d_pyast_01_match_call_sig_annotations_and_stmts() {
+    let sess = Session::new();
+    let p = TempProject::new("w5d-pyast");
+
+    let good_src = r#"from __future__ import annotations
+from typing import Optional, Union, Callable, TYPE_CHECKING, overload
+import json as _json_alias
+from math import sqrt as _sqrt
+
+__all__ = ["matcher", "use_features", "stub_pass", "stub_ellipsis", "stub_nie"]
+
+type Pair[T] = tuple[T, T]
+
+if TYPE_CHECKING:
+    import nonexistent_tc_only
+
+class Box:
+    def __init__(self, x: int, y: str = "ok") -> None:
+        self.x = x
+        self.y = y
+
+def matcher(obj: object, lst: list[int], d: dict[str, int], s: set[str], t: tuple[int, str], b: bytes, cb: Callable[[int], int]) -> int:
+    _ = (lst, d, s, t, b, cb, _json_alias, _sqrt)
+    res: int = 0
+    match obj:
+        case [first, *rest] if first > 0:
+            res = first + len(rest)
+        case {"k": val, **extra}:
+            res = val + len(extra)
+        case Box(bx, y=by):
+            res = bx + len(by)
+        case 1 | 2 as num:
+            res = num
+        case other:
+            res = 0 if other is None else 1
+    return res
+
+def sig_target(a: int, /, b: str, c: float = 1.0, *, d: bool, e: Optional[int] = None) -> Union[int, str]:
+    _ = (a, b, c, d, e)
+    return 1
+
+@overload
+def ov(x: int) -> int: ...
+@overload
+def ov(x: str) -> str: ...
+def ov(x: int | str) -> int | str:
+    return x
+
+def use_features(items: list[int], flag: bool) -> int | str | None:
+    g_holder: int | None = None
+    assert flag, "flag must hold"
+    p: Pair[int] = (1, 2)
+    _ = p
+    opt: Optional[int] = None
+    uni: Union[int, str] = "hi"
+    _ = (g_holder, opt, uni)
+    x: int = 1
+    if (w := len(items)) > 0:
+        x += w
+    comp = [i + j for i in items for j in (1, 2) if i > 0]
+    scomp = {i for i in items}
+    dcomp = {str(i): i for i in items}
+    gexp = sum(i for i in items)
+    lam = lambda a, b=1, *va, c=2, **kw: a + b + c + len(va) + len(kw)
+    _ = (comp, scomp, dcomp, gexp, lam(1), ov(1))
+    def outer(n: int) -> int:
+        acc = n
+        def inner() -> int:
+            nonlocal acc
+            acc += 1
+            return acc
+        return inner()
+    x += outer(1)
+    for k in items:
+        x += k
+    else:
+        x += 0
+    while False:
+        x += 1
+    if True:
+        x += 1
+    try:
+        z = 1 / 0
+        _ = z
+    except ZeroDivisionError as exc:
+        _ = exc
+    else:
+        x += 0
+    finally:
+        x += 0
+    try:
+        raise ValueError("boom") from None
+    except ValueError:
+        pass
+    del x
+    with open(__file__) as fh:
+        _ = fh
+    sig_target(1, "ok", 2.0, d=True)
+    return 1
+
+def stub_pass() -> None:
+    """doc"""
+    pass
+
+def stub_ellipsis() -> None:
+    """doc"""
+    ...
+
+def stub_nie() -> None:
+    """doc"""
+    raise NotImplementedError("todo")
+
+def stub_nie_bare() -> None:
+    raise NotImplementedError
+"#;
+    p.write("good.py", good_src);
+    let good_input = load_input(&p, &py_manifest(&["good.py"]));
+    let good_rep = sess.check(&good_input);
+    let good_codes: BTreeSet<String> = good_rep
+        .diagnostics
+        .iter()
+        .map(|d| d.code.clone())
+        .collect();
+    assert!(
+        good_codes.contains("W-PY-CONST-CONDITION"),
+        "expected W-PY-CONST-CONDITION, got {good_codes:?}"
+    );
+    assert!(
+        !good_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-PY-CONST-DIV-ZERO"),
+        "division by zero inside except ZeroDivisionError must be suppressed"
+    );
+
+    let bad_src = r#"import no_such_pkg_xyz as nsp
+from no_such_other_pkg import item
+from .missing_rel import helper
+
+def take(a: int, /, b: str, *, d: bool, e: int = 1) -> int:
+    return a
+
+def bad_calls() -> int:
+    _ = (nsp, item, helper)
+    take(1, "x", "extra", "more", d=True)
+    take(a=1, b=123, d=True)
+    take(1, "x", unknown_kw=5, d=True)
+    take(1, "x", b="dup", d=True)
+    take(1, d=True)
+    take(1, "x")
+    take("wrong", "x", d=True)
+    return "nope"
+
+def bad_misc(flag: bool) -> int:
+    nonlocal ghost_nl
+    bad_ann: int = "str"
+    _ = (bad_ann, flag)
+    x = 1
+    x /= 0
+    _ = 1 / 0
+    def_mut = []
+    _ = def_mut
+    local_var = 1
+    _ = local_var
+    if flag:
+        return
+    return local_vr
+
+def bad_async_and_trystar() -> None:
+    async def inner(items):
+        async for it in items:
+            async with it as ctx:
+                _ = ctx
+    try:
+        raise ExceptionGroup("eg", [ValueError("v")])
+    except* ValueError as eg:
+        _ = eg
+    _ = inner
+
+GLOBAL_COUNTER = 0
+
+def bad_types_and_scopes(a: list, b: dict, c: set, d: tuple) -> int | str:
+    from math import *
+    global GLOBAL_COUNTER
+    GLOBAL_COUNTER += 1
+    _ = (a, b, c, d, sin(0.0))
+    t_bytes: int = b"abc"
+    t_list: dict = [1, 2]
+    t_dict: set = {"k": 1}
+    t_set: tuple = {1, 2}
+    t_tuple: list = (1, 2)
+    t_none: int = None
+    t_str: bytes = "hi"
+    _ = (t_bytes, t_list, t_dict, t_set, t_tuple, t_none, t_str)
+    def with_mut(x: list[int] = []):
+        return x
+    _ = with_mut()
+    return b"bad"
+
+class Base:
+    pass
+
+def dec(cls):
+    return cls
+
+@dec
+class Child(Base):
+    def m(self) -> int:
+        return 1
+"#;
+    p.write("bad.py", bad_src);
+    let bad_input = load_input(&p, &py_manifest(&["bad.py"]));
+    let bad_rep = sess.check(&bad_input);
+    let bad_codes: BTreeSet<String> = bad_rep.diagnostics.iter().map(|d| d.code.clone()).collect();
+    for expected in [
+        "E-PY-IMPORT-NOT-FOUND",
+        "E-PY-CALL-ARGS",
+        "E-PY-NONLOCAL",
+        "E-PY-TYPE",
+        "E-PY-RETURN-TYPE",
+        "E-PY-CONST-DIV-ZERO",
+        "E-PY-BIND",
+    ] {
+        assert!(
+            bad_codes.contains(expected),
+            "missing {expected} in {bad_codes:?}"
+        );
+    }
+
+    // Multi-file workspace import (valid + cycle) to cover extra_imports / import graph DFS.
+    p.write("cyc_a.py", "from cyc_b import B_VAL\nA_VAL = B_VAL + 1\n");
+    p.write("cyc_b.py", "from cyc_a import A_VAL\nB_VAL = A_VAL + 1\n");
+    let cyc_input = load_input(&p, &py_manifest(&["cyc_a.py", "cyc_b.py"]));
+    let cyc_rep = sess.check(&cyc_input);
+    assert!(
+        !cyc_rep.diagnostics.is_empty(),
+        "cyclic workspace imports should emit diagnostics"
     );
 }

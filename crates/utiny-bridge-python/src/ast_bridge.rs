@@ -2653,7 +2653,7 @@ mod tests {
     use utiny_base::diagnostic::DiagnosticLimits;
     use utiny_base::diagnostic_bag::DiagnosticBag;
 
-    use crate::ast_bridge::parse_allowlisted_embed_ldflags;
+    use crate::ast_bridge::{parse_allowlisted_embed_ldflags, parse_and_analyze_module};
 
     #[test]
     fn p1_7_embed_ldflags_rejects_smuggling_and_accepts_clean_flags() {
@@ -2673,6 +2673,9 @@ mod tests {
             "-L/ok\x07dir",
             "-L/ok\x1bdir",
             "-Wl,-rpath,/ok\x00bad",
+            "-L/ok;rm",
+            "-Wl,-rpath,/ok$(id)",
+            "-unknown-flag",
         ] {
             let mut bag = DiagnosticBag::new(limits);
             let res = parse_allowlisted_embed_ldflags(bad, &mut bag);
@@ -2695,6 +2698,28 @@ mod tests {
                 "-L/opt/pyenv/versions/3.12.16/lib",
                 "-Wl,-rpath,/opt/pyenv/versions/3.12.16/lib",
             ]
+        );
+    }
+
+    #[test]
+    fn test_v2_w5_5d_pyast_01_empty_and_extra_imports() {
+        let limits = DiagnosticLimits::default();
+        let mut empty_bag = DiagnosticBag::new(limits);
+        let empty = parse_and_analyze_module(&[], &[], &mut empty_bag).expect("empty module");
+        assert!(empty.file_asts.is_empty());
+        assert!(!empty_bag.has_errors());
+
+        let mut ws_bag = DiagnosticBag::new(limits);
+        let a = ("a.py".to_owned(), "import b\n".to_owned());
+        let b = ("b.py".to_owned(), "import a\n".to_owned());
+        let parsed =
+            parse_and_analyze_module(std::slice::from_ref(&a), &[a.clone(), b], &mut ws_bag)
+                .expect("parse with ws_extra");
+        assert_eq!(parsed.file_asts.len(), 1);
+        assert!(
+            ws_bag.items().iter().any(|d| d.code == "E-PY-IMPORT-CYCLE"),
+            "expected import cycle diagnostic via ws_extra, got {:?}",
+            ws_bag.items()
         );
     }
 }

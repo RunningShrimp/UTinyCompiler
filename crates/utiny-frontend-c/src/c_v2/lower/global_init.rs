@@ -912,6 +912,14 @@ impl<'a> ModuleLowerer<'a> {
                         return self.finalize_global_bytes_with_relocs(buf, relocs);
                     }
                 }
+                if matches!(&items[*idx].init, Initializer::Expr(_))
+                    && !Self::is_compound_literal_init(&items[*idx].init)
+                {
+                    let mut buf = vec![0u8; rec.size as usize];
+                    let mut relocs: BTreeMap<usize, GlobalInit> = BTreeMap::new();
+                    self.fill_global_bytes_from_slice(c_ty, 0, items, idx, &mut buf, &mut relocs);
+                    return self.finalize_global_bytes_with_relocs(buf, relocs);
+                }
                 let res = self.lower_global_init(c_ty, ssa_ty, &items[*idx].init);
                 *idx += 1;
                 res
@@ -1166,6 +1174,101 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn fill_global_bytes_from_slice(
+        &mut self,
+        c_ty: CTypeId,
+        base_off: usize,
+        items: &[InitItem],
+        idx: &mut usize,
+        buf: &mut Vec<u8>,
+        relocs: &mut BTreeMap<usize, GlobalInit>,
+    ) {
+        if *idx >= items.len() {
+            return;
+        }
+        let kind = self.checked.types.get(c_ty).kind.clone();
+        match kind {
+            CTypeKind::Array { elem, len } => {
+                let elem_kind = self.checked.types.get(elem).kind.clone();
+                if matches!(
+                    elem_kind,
+                    CTypeKind::Char
+                        | CTypeKind::SChar
+                        | CTypeKind::UChar
+                        | CTypeKind::Short
+                        | CTypeKind::UShort
+                        | CTypeKind::Int
+                        | CTypeKind::UInt
+                ) && Self::try_unwrap_global_str_init(&items[*idx].init).is_some()
+                {
+                    self.fill_global_array_bytes(
+                        elem,
+                        len,
+                        base_off,
+                        &items[*idx].init,
+                        buf,
+                        relocs,
+                    );
+                    *idx += 1;
+                    return;
+                }
+                let elem_sz = self.c_sizeof(elem) as usize;
+                let n = len.unwrap_or(0) as usize;
+                let elem_is_agg = matches!(
+                    self.checked.types.get(elem).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Record(_)
+                );
+                for k in 0..n {
+                    if *idx >= items.len() || !items[*idx].designators.is_empty() {
+                        break;
+                    }
+                    let off = base_off + k.saturating_mul(elem_sz);
+                    if elem_is_agg
+                        && matches!(&items[*idx].init, Initializer::Expr(_))
+                        && !Self::is_compound_literal_init(&items[*idx].init)
+                    {
+                        self.fill_global_bytes_from_slice(elem, off, items, idx, buf, relocs);
+                    } else {
+                        self.fill_global_value_bytes(elem, off, &items[*idx].init, buf, relocs);
+                        *idx += 1;
+                    }
+                }
+            }
+            CTypeKind::Record(rid) => {
+                let rec = self.checked.types.record(rid).clone();
+                for f in &rec.fields {
+                    if *idx >= items.len() || !items[*idx].designators.is_empty() {
+                        break;
+                    }
+                    if rec.kind == RecordKind::Union && *idx > 0 && f.byte_offset != 0 {
+                        break;
+                    }
+                    let off = base_off + f.byte_offset as usize;
+                    let f_is_agg = matches!(
+                        self.checked.types.get(f.ty).kind,
+                        CTypeKind::Array { .. } | CTypeKind::Record(_)
+                    );
+                    if f_is_agg
+                        && matches!(&items[*idx].init, Initializer::Expr(_))
+                        && !Self::is_compound_literal_init(&items[*idx].init)
+                    {
+                        self.fill_global_bytes_from_slice(f.ty, off, items, idx, buf, relocs);
+                    } else {
+                        self.fill_global_field_bytes(f, off, &items[*idx].init, buf, relocs);
+                        *idx += 1;
+                    }
+                    if rec.kind == RecordKind::Union {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                self.fill_global_value_bytes(c_ty, base_off, &items[*idx].init, buf, relocs);
+                *idx += 1;
+            }
+        }
+    }
+
     fn fill_global_record_bytes(
         &mut self,
         rid: RecordId,
@@ -1176,7 +1279,9 @@ impl<'a> ModuleLowerer<'a> {
     ) {
         let rec = self.checked.types.record(rid).clone();
         let mut cursor = 0usize;
-        for item in items {
+        let mut i = 0usize;
+        while i < items.len() {
+            let item = &items[i];
             if let Some(Designator::Field(fname, _)) = item.designators.first() {
                 if let Some(pos) = rec
                     .fields
@@ -1209,11 +1314,16 @@ impl<'a> ModuleLowerer<'a> {
                     if let Some(&first_idx) = fl.path.first() {
                         cursor = first_idx + 1;
                     }
+                    i += 1;
                     continue;
                 }
             }
             if let Some(f) = rec.fields.get(cursor) {
                 let off = base_off + f.byte_offset as usize;
+                let f_is_agg = matches!(
+                    self.checked.types.get(f.ty).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Record(_)
+                );
                 if item.designators.len() > 1 {
                     self.fill_global_designator_bytes(
                         f.ty,
@@ -1223,9 +1333,19 @@ impl<'a> ModuleLowerer<'a> {
                         buf,
                         relocs,
                     );
+                    i += 1;
+                } else if item.designators.is_empty()
+                    && f_is_agg
+                    && matches!(&item.init, Initializer::Expr(_))
+                    && !Self::is_compound_literal_init(&item.init)
+                {
+                    self.fill_global_bytes_from_slice(f.ty, off, items, &mut i, buf, relocs);
                 } else {
                     self.fill_global_field_bytes(f, off, &item.init, buf, relocs);
+                    i += 1;
                 }
+            } else {
+                i += 1;
             }
             cursor += 1;
         }
@@ -1296,14 +1416,38 @@ impl<'a> ModuleLowerer<'a> {
                 return;
             }
         }
+        let elem_is_agg = matches!(
+            self.checked.types.get(elem).kind,
+            CTypeKind::Array { .. } | CTypeKind::Record(_)
+        );
         let mut cursor = 0usize;
-        for item in items {
+        let mut i = 0usize;
+        while i < items.len() {
+            let item = &items[i];
             let (start, end) = if !item.designators.is_empty() {
                 self.eval_array_designator_range(item, cursor, n)
             } else {
                 (cursor, cursor)
             };
             let end_excl = end.saturating_add(1).min(n);
+            if item.designators.is_empty()
+                && elem_is_agg
+                && matches!(&item.init, Initializer::Expr(_))
+                && !Self::is_compound_literal_init(&item.init)
+            {
+                if cursor < n {
+                    let off = base_off + cursor * elem_sz;
+                    if off < buf.len() {
+                        self.fill_global_bytes_from_slice(elem, off, items, &mut i, buf, relocs);
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+                cursor = cursor.saturating_add(1);
+                continue;
+            }
             for k in start..end_excl {
                 let off = base_off + k * elem_sz;
                 if off >= buf.len() {
@@ -1323,6 +1467,7 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
             cursor = end.saturating_add(1);
+            i += 1;
         }
     }
 

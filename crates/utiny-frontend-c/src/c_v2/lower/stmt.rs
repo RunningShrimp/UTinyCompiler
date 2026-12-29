@@ -1417,7 +1417,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             (CTypeKind::Array { elem, len }, Initializer::List(items, _)) => {
                 let n = len.unwrap_or(items.len() as u64) as usize;
                 let elem_sz = self.ml.c_sizeof(elem);
-                let elem_align = self.ml.c_alignof(elem);
+                let elem_align = self.ml.c_alignof(elem).min(align).max(1);
                 let mut cursor = 0usize;
                 let mut i = 0usize;
                 while i < items.len() {
@@ -1487,7 +1487,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                     }
                                 }
                             } else {
-                                let fa = self.ml.c_alignof(found.ty);
+                                let fa = self.effective_member_align(
+                                    rid,
+                                    align,
+                                    found.ty,
+                                    found.byte_offset,
+                                );
                                 self.apply_local_designators(
                                     fptr,
                                     found.ty,
@@ -1523,7 +1528,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             }
                             i += 1;
                         } else {
-                            let fa = self.ml.c_alignof(f.ty);
+                            let fa = self.effective_member_align(rid, align, f.ty, f.byte_offset);
                             let f_is_agg = matches!(
                                 self.ml.checked.types.get(f.ty).kind,
                                 CTypeKind::Array { .. } | CTypeKind::Record(_)
@@ -1619,7 +1624,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     self.apply_local_designators(
                         ep,
                         elem,
-                        self.ml.c_alignof(elem),
+                        self.ml.c_alignof(elem).min(align).max(1),
                         rest,
                         init,
                         span,
@@ -1640,7 +1645,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 let n = len.unwrap_or(hi as u64 + 1) as usize;
                 if lo <= hi {
                     let esz = self.ml.c_sizeof(elem);
-                    let ea = self.ml.c_alignof(elem);
+                    let ea = self.ml.c_alignof(elem).min(align).max(1);
                     for idx in lo..=hi.min(n.saturating_sub(1)) {
                         let ep =
                             self.emit_byte_gep(slot, (idx as u64).saturating_mul(esz), Some(span));
@@ -1668,7 +1673,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         self.apply_local_designators(
                             fptr,
                             found.ty,
-                            self.ml.c_alignof(found.ty),
+                            self.effective_member_align(rid, align, found.ty, found.byte_offset),
                             rest,
                             init,
                             span,
@@ -1713,7 +1718,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
                 let n = len.unwrap_or(0) as usize;
                 let esz = self.ml.c_sizeof(elem);
-                let ea = self.ml.c_alignof(elem);
+                let ea = self.ml.c_alignof(elem).min(align).max(1);
                 let elem_is_agg = matches!(
                     self.ml.checked.types.get(elem).kind,
                     CTypeKind::Array { .. } | CTypeKind::Record(_)
@@ -1755,7 +1760,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         }
                         *idx += 1;
                     } else {
-                        let fa = self.ml.c_alignof(f.ty);
+                        let fa = self.effective_member_align(rid, align, f.ty, f.byte_offset);
                         let f_is_agg = matches!(
                             self.ml.checked.types.get(f.ty).kind,
                             CTypeKind::Array { .. } | CTypeKind::Record(_)

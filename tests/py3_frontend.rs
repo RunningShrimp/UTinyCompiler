@@ -1684,6 +1684,24 @@ def to_int_ret(x: float) -> int:
 def to_int_ann(x: float) -> int:
     y: int = x
     return y
+
+def f_boolop(flag: bool, x: float) -> int:
+    return flag or x
+
+def f_aug(x: float) -> int:
+    a: int = 0
+    a += x
+    return a
+
+def f_rebind(x: float) -> int:
+    y = 1
+    y = x
+    return 0
+
+def f_for(x: float) -> int:
+    for i in range(1):
+        i = x
+    return 0
 "#;
     p.write("int_guard.py", src);
     let input = load_input(&p, &py_manifest(&["int_guard.py"]));
@@ -1719,6 +1737,34 @@ for fn_name in ("to_int", "to_int_ret", "to_int_ann"):
     assert fn(9223372036854774784.0) == 9223372036854774784
     assert fn(-3.9) == -3
     assert fn(3.9) == 3
+
+assert mod.f_boolop(False, 3.9) == 3
+assert mod.f_boolop(True, 3.9) == 1
+for bad_call in (
+    lambda: mod.f_boolop(False, float("nan")),
+    lambda: mod.f_aug(float("nan")),
+    lambda: mod.f_rebind(float("nan")),
+    lambda: mod.f_for(float("nan")),
+):
+    try:
+        bad_call()
+        raise AssertionError("expected ValueError on nan")
+    except ValueError:
+        pass
+for bad_call in (
+    lambda: mod.f_boolop(False, 1e20),
+    lambda: mod.f_aug(1e20),
+    lambda: mod.f_rebind(1e20),
+    lambda: mod.f_for(1e20),
+):
+    try:
+        bad_call()
+        raise AssertionError("expected OverflowError on 1e20")
+    except OverflowError:
+        pass
+assert mod.f_aug(3.9) == 3
+assert mod.f_rebind(3.5) == 0
+assert mod.f_for(3.5) == 0
 
 print("W5_PY_INT_OK")
 "#;

@@ -348,7 +348,7 @@ pub fn lower_python_module(
         for (pname, pty) in &f.params {
             known_tys.insert(pname.clone(), *pty);
         }
-        collect_local_tys(f.body, &fn_sigs, &mut known_tys);
+        collect_local_tys(f.body, &fn_sigs, math_ok, pow_builtin_ok, &mut known_tys);
         scan_stmts_fallible(
             f.body,
             &fn_sigs,
@@ -863,9 +863,136 @@ struct BodyScan {
     callees: BTreeSet<String>,
 }
 
+pub(super) fn promote_pair(a: ScalarTy, b: ScalarTy) -> ScalarTy {
+    if a == ScalarTy::Float || b == ScalarTy::Float {
+        ScalarTy::Float
+    } else if a == ScalarTy::Int || b == ScalarTy::Int {
+        ScalarTy::Int
+    } else {
+        a
+    }
+}
+
+pub(super) fn infer_scalar_ty_with(
+    expr: &Value,
+    sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    math_ok: bool,
+    pow_builtin_ok: bool,
+    var_ty: &impl Fn(&str) -> Option<ScalarTy>,
+) -> Option<ScalarTy> {
+    match node_tag(expr) {
+        "Constant" => match expr.pointer("/value/_c").and_then(Value::as_str)? {
+            "int" => Some(ScalarTy::Int),
+            "float" => Some(ScalarTy::Float),
+            "bool" => Some(ScalarTy::Bool),
+            "none" => Some(ScalarTy::Void),
+            _ => None,
+        },
+        "Name" => var_ty(expr.get("id").and_then(Value::as_str)?),
+        "UnaryOp" => {
+            if expr.get("op").map(node_tag) == Some("Not") {
+                Some(ScalarTy::Bool)
+            } else {
+                infer_scalar_ty_with(expr.get("operand")?, sigs, math_ok, pow_builtin_ok, var_ty)
+            }
+        }
+        "BinOp" => {
+            let op = expr.get("op").map(node_tag)?;
+            let l = infer_scalar_ty_with(expr.get("left")?, sigs, math_ok, pow_builtin_ok, var_ty)?;
+            let r =
+                infer_scalar_ty_with(expr.get("right")?, sigs, math_ok, pow_builtin_ok, var_ty)?;
+            if op == "Div"
+                || (op == "Pow" && const_i64(expr.get("right")?).is_some_and(|n| n < 0))
+                || l == ScalarTy::Float
+                || r == ScalarTy::Float
+            {
+                Some(ScalarTy::Float)
+            } else {
+                Some(ScalarTy::Int)
+            }
+        }
+        "Compare" => Some(ScalarTy::Bool),
+        "BoolOp" => {
+            let vs = expr.get("values").and_then(Value::as_array)?;
+            let mut acc = infer_scalar_ty_with(vs.first()?, sigs, math_ok, pow_builtin_ok, var_ty)?;
+            for v in vs.iter().skip(1) {
+                let vt = infer_scalar_ty_with(v, sigs, math_ok, pow_builtin_ok, var_ty)?;
+                acc = promote_pair(acc, vt);
+            }
+            Some(acc)
+        }
+        "IfExp" => {
+            let t = infer_scalar_ty_with(expr.get("body")?, sigs, math_ok, pow_builtin_ok, var_ty)?;
+            let e =
+                infer_scalar_ty_with(expr.get("orelse")?, sigs, math_ok, pow_builtin_ok, var_ty)?;
+            Some(promote_pair(t, e))
+        }
+        "Call" => {
+            let func = expr.get("func")?;
+            if node_tag(func) == "Attribute" {
+                if math_ok
+                    && func.get("value").is_some_and(|b| {
+                        node_tag(b) == "Name" && b.get("id").and_then(Value::as_str) == Some("math")
+                    })
+                {
+                    return match func.get("attr").and_then(Value::as_str)? {
+                        "sqrt" | "fabs" | "sin" | "cos" => Some(ScalarTy::Float),
+                        "floor" | "ceil" => Some(ScalarTy::Int),
+                        _ => None,
+                    };
+                }
+                return None;
+            }
+            let nm = func.get("id")?.as_str()?;
+            match nm {
+                "int" => Some(ScalarTy::Int),
+                "float" => Some(ScalarTy::Float),
+                "bool" => Some(ScalarTy::Bool),
+                "abs" => infer_scalar_ty_with(
+                    expr.get("args")?.as_array()?.first()?,
+                    sigs,
+                    math_ok,
+                    pow_builtin_ok,
+                    var_ty,
+                ),
+                "pow" if pow_builtin_ok => {
+                    let args = expr.get("args")?.as_array()?;
+                    if args.len() != 2 {
+                        return None;
+                    }
+                    let l = infer_scalar_ty_with(&args[0], sigs, math_ok, pow_builtin_ok, var_ty)?;
+                    let r = infer_scalar_ty_with(&args[1], sigs, math_ok, pow_builtin_ok, var_ty)?;
+                    if const_i64(&args[1]).is_some_and(|n| n < 0)
+                        || l == ScalarTy::Float
+                        || r == ScalarTy::Float
+                    {
+                        Some(ScalarTy::Float)
+                    } else {
+                        Some(ScalarTy::Int)
+                    }
+                }
+                "min" | "max" => {
+                    let args = expr.get("args")?.as_array()?;
+                    let mut acc =
+                        infer_scalar_ty_with(args.first()?, sigs, math_ok, pow_builtin_ok, var_ty)?;
+                    for a in args.iter().skip(1) {
+                        let at = infer_scalar_ty_with(a, sigs, math_ok, pow_builtin_ok, var_ty)?;
+                        acc = promote_pair(acc, at);
+                    }
+                    Some(acc)
+                }
+                other => sigs.get(other).map(|(_, r)| *r),
+            }
+        }
+        _ => None,
+    }
+}
+
 fn collect_local_tys(
     stmts: &[Value],
     sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    math_ok: bool,
+    pow_builtin_ok: bool,
     known_tys: &mut BTreeMap<String, ScalarTy>,
 ) {
     for stmt in stmts {
@@ -877,7 +1004,7 @@ fn collect_local_tys(
                             target.get("id").and_then(Value::as_str),
                             ScalarTy::parse_ann(ann).filter(|t| *t != ScalarTy::Void),
                         ) {
-                            known_tys.insert(nm.to_owned(), ty);
+                            known_tys.entry(nm.to_owned()).or_insert(ty);
                         }
                     }
                 }
@@ -889,19 +1016,46 @@ fn collect_local_tys(
                 ) {
                     if ts.len() == 1 && node_tag(&ts[0]) == "Name" {
                         if let Some(nm) = ts[0].get("id").and_then(Value::as_str) {
-                            if !known_tys.contains_key(nm)
-                                && expr_may_be_float(val, sigs, known_tys)
-                            {
-                                known_tys.insert(nm.to_owned(), ScalarTy::Float);
+                            if !known_tys.contains_key(nm) {
+                                if let Some(ty) = infer_scalar_ty_with(
+                                    val,
+                                    sigs,
+                                    math_ok,
+                                    pow_builtin_ok,
+                                    &|id| known_tys.get(id).copied(),
+                                )
+                                .filter(|t| *t != ScalarTy::Void)
+                                {
+                                    known_tys.insert(nm.to_owned(), ty);
+                                } else if expr_may_be_float(val, sigs, known_tys) {
+                                    known_tys.insert(nm.to_owned(), ScalarTy::Float);
+                                }
                             }
                         }
                     }
                 }
             }
-            "If" | "While" | "For" => {
+            "For" => {
+                if let Some(nm) = stmt
+                    .get("target")
+                    .filter(|t| node_tag(t) == "Name")
+                    .and_then(|t| t.get("id"))
+                    .and_then(Value::as_str)
+                {
+                    if nm != "_" {
+                        known_tys.entry(nm.to_owned()).or_insert(ScalarTy::Int);
+                    }
+                }
                 for key in ["body", "orelse"] {
                     if let Some(arr) = stmt.get(key).and_then(Value::as_array) {
-                        collect_local_tys(arr, sigs, known_tys);
+                        collect_local_tys(arr, sigs, math_ok, pow_builtin_ok, known_tys);
+                    }
+                }
+            }
+            "If" | "While" => {
+                for key in ["body", "orelse"] {
+                    if let Some(arr) = stmt.get(key).and_then(Value::as_array) {
+                        collect_local_tys(arr, sigs, math_ok, pow_builtin_ok, known_tys);
                     }
                 }
             }
@@ -935,6 +1089,13 @@ fn expr_may_be_float(
                 || v.get("right")
                     .is_some_and(|r| expr_may_be_float(r, sigs, known_tys))
         }
+        "BoolOp" => v
+            .get("values")
+            .and_then(Value::as_array)
+            .is_some_and(|vals| {
+                vals.iter()
+                    .any(|item| expr_may_be_float(item, sigs, known_tys))
+            }),
         "IfExp" => {
             v.get("body")
                 .is_some_and(|b| expr_may_be_float(b, sigs, known_tys))
@@ -1067,6 +1228,18 @@ fn scan_value_fallible(
                     out.direct_fallible = true;
                 }
                 _ => {}
+            }
+            if let (Some(target), Some(rhs)) = (v.get("target"), rhs) {
+                if node_tag(target) == "Name" {
+                    if let Some(nm) = target.get("id").and_then(Value::as_str) {
+                        if known_tys.get(nm) == Some(&ScalarTy::Int)
+                            && !is_safe_floor_ceil_lit(rhs)
+                            && expr_may_be_float(rhs, sigs, known_tys)
+                        {
+                            out.direct_fallible = true;
+                        }
+                    }
+                }
             }
         }
         "Call" => {

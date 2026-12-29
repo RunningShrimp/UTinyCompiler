@@ -567,16 +567,22 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 })
             }
             ExprKind::Index(base, idx) => {
-                let raw_base_rv = self.lower_expr_rvalue(base);
-                let raw_idx_rv = self.lower_expr_rvalue(idx);
-                let (base_rv, idx_rv, base_span, idx_span) = if matches!(
-                    self.ml.checked.types.get(raw_base_rv.c_ty).kind,
+                let bty = self.ml.checked.expr_type(base.expr_id);
+                let base_is_ptr_or_arr = matches!(
+                    self.ml.checked.types.get(bty).kind,
                     CTypeKind::Ptr(_) | CTypeKind::Array { .. }
-                ) {
-                    (raw_base_rv, raw_idx_rv, &base.span, &idx.span)
-                } else {
-                    (raw_idx_rv, raw_base_rv, &idx.span, &base.span)
-                };
+                );
+                let (base_rv, idx_rv, base_span, idx_span, member_bases, arr_align) =
+                    if base_is_ptr_or_arr {
+                        let (brv, mb, al) = self.lower_index_base(base, bty);
+                        let irv = self.lower_expr_rvalue(idx);
+                        (brv, irv, &base.span, &idx.span, mb, al)
+                    } else {
+                        let irv = self.lower_expr_rvalue(base);
+                        let ity = self.ml.checked.expr_type(idx.expr_id);
+                        let (brv, mb, al) = self.lower_index_base(idx, ity);
+                        (brv, irv, &idx.span, &base.span, mb, al)
+                    };
                 let elem_c_ty = match self.ml.checked.types.get(base_rv.c_ty).kind {
                     CTypeKind::Ptr(p) => p,
                     CTypeKind::Array { elem, .. } => elem,
@@ -644,14 +650,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     }
                     p
                 };
+                let elem_align = match arr_align {
+                    Some(a) => self.ml.c_alignof(elem_c_ty).min(a).max(1),
+                    None => self.ml.c_alignof(elem_c_ty),
+                };
                 Some(LValue {
                     ptr: elem_ptr,
                     c_ty: elem_c_ty,
-                    align: self.ml.c_alignof(elem_c_ty),
+                    align: elem_align,
                     is_volatile: self.ml.checked.types.get(elem_c_ty).is_volatile,
                     is_atomic: self.ml.checked.types.get(elem_c_ty).is_atomic,
                     bitfield: None,
-                    member_bases: Vec::new(),
+                    member_bases,
                 })
             }
             ExprKind::Member(base, field) => {
@@ -742,6 +752,46 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn lower_index_base(
+        &mut self,
+        expr: &Expr,
+        ty: CTypeId,
+    ) -> (RValue, Vec<(ValueId, CTypeId, u32)>, Option<u32>) {
+        if matches!(self.ml.checked.types.get(ty).kind, CTypeKind::Array { .. }) {
+            if let Some(lv) = self.try_lower_lvalue(expr) {
+                return (
+                    RValue {
+                        val: lv.ptr,
+                        c_ty: lv.c_ty,
+                        ssa_ty: SsaTypeTable::PTR,
+                    },
+                    lv.member_bases,
+                    Some(lv.align),
+                );
+            }
+        }
+        (self.lower_expr_rvalue(expr), Vec::new(), None)
+    }
+
+    pub(super) fn effective_member_align(
+        &self,
+        rid: crate::c_v2::types::RecordId,
+        base_align: u32,
+        field_ty: CTypeId,
+        byte_offset: u64,
+    ) -> u32 {
+        if self.ml.checked.types.record(rid).packed {
+            1
+        } else {
+            let mut a = self.ml.c_alignof(field_ty).min(base_align);
+            if byte_offset != 0 {
+                let off_align = 1u64 << byte_offset.trailing_zeros();
+                a = a.min(off_align.min(u32::MAX as u64) as u32);
+            }
+            a.max(1)
+        }
+    }
+
     fn lower_member_from_ptr(
         &mut self,
         base_lv: &LValue,
@@ -762,14 +812,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         if self.ml.config.ubsan && !self.entry_allocas.contains(&base_lv.ptr) {
             member_bases.push((base_lv.ptr, rec_c_ty, base_lv.align));
         }
+        let align = if bitfield.is_some() {
+            1
+        } else {
+            self.effective_member_align(rid, base_lv.align, found.ty, found.byte_offset)
+        };
         Some(LValue {
             ptr: fptr,
             c_ty: found.ty,
-            align: if bitfield.is_some() {
-                1
-            } else {
-                self.ml.c_alignof(found.ty)
-            },
+            align,
             is_volatile: base_lv.is_volatile || self.ml.checked.types.get(found.ty).is_volatile,
             is_atomic: self.ml.checked.types.get(found.ty).is_atomic,
             bitfield,
@@ -2087,6 +2138,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     if self.ml.config.ubsan {
                         self.ubsan_check_lvalue_bases(&lv.member_bases, span);
                         self.ubsan_check_lvalue_bases(&src_lv.member_bases, span);
+                        self.ubsan_check_type_mismatch(lv.ptr, lv.c_ty, lv.align, true, span);
+                        self.ubsan_check_type_mismatch(
+                            src_lv.ptr,
+                            src_lv.c_ty,
+                            src_lv.align,
+                            false,
+                            span,
+                        );
                     }
                     let sz = self.ml.c_sizeof(lv.c_ty);
                     if sz > 0 {
@@ -2104,7 +2163,28 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             Some(span),
                         );
                     }
-                    return self.load_from_lvalue(&lv, span);
+                    let ssa_ty = self.ml.lower_value_type(lv.c_ty);
+                    let atomic = if lv.is_atomic {
+                        Some(AtomicOrdering::SeqCst)
+                    } else {
+                        None
+                    };
+                    let val = self.emit(
+                        ssa_ty,
+                        Inst::Load {
+                            ptr: lv.ptr,
+                            ty: ssa_ty,
+                            align: lv.align,
+                            volatile: lv.is_volatile,
+                            atomic,
+                        },
+                        Some(span),
+                    );
+                    return RValue {
+                        val,
+                        c_ty: lv.c_ty,
+                        ssa_ty,
+                    };
                 }
             }
             let rv = self.lower_expr_rvalue(rhs);

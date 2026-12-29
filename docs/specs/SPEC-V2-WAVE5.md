@@ -67,7 +67,7 @@ Wave 4（`4A / 4D / 4B / 4C`）已合入 `main @ 8e741d9`，现行实测基线�
 | `AC-W5-01` | 5A | WHEN 使用 `--sanitize=undefined` 编译并运行含 UB 的 C11 程序, THEN SHALL 触发真实 `libubsan` 运行时诊断且 `inst.rs` 维持 `33/35`。 | `TEST-V2-W5-UBSAN-01` |
 | `AC-W5-02` | 5A | WHEN Python 调用 `int(float)` 传入 `NaN`/`Inf`/越界值, THEN SHALL 触发范围/NaN 守卫而非未定义转换。 | `TEST-V2-W5-PY-INT-01` |
 | `AC-W5-03` | 5A | WHEN 对 Go `c-archive` 路径启用 `--lto`, THEN SHALL fail-closed 返回诊断错误且不发布产物。 | `TEST-V2-W5-GO-LTO-01` |
-| `AC-W5-04` | 5A | WHEN C++ `parse_define_header` 解析含引号转义的宏定义且拉取 Linux 语料, THEN 引号转义解析 SHALL 与基准一致且 `fetch-corpus.sh` SHALL 精确锁定 `1acb10106df3062d221af9b3124de4d968ee34d2`。 | `TEST-V2-W5-CPP-QUOTE-01` + 脚本校验 |
+| `AC-W5-04` | 5A | WHEN C++ `parse_define_header` 解析含引号转义的 LLVM IR define 函数头且拉取 Linux 语料, THEN 引号转义解析 SHALL 与基准一致且 `fetch-corpus.sh` SHALL 精确锁定 `1acb10106df3062d221af9b3124de4d968ee34d2`。 | `TEST-V2-W5-CPP-QUOTE-01` + 脚本校验 |
 | `AC-W5-05` | 5D | WHEN 拆分 `crates/utiny-frontend-c/src/c_v2/lower/expr.rs`, THEN 仓库单文件 SHALL `<= 4,000` LOC，`use super::*;` 与 `*_fn.rs` 均保持 `0`，且 `SRC_FILES <= 150`。 | `TEST-V2-W5-5D-*` + `wc -l` / `crate_file_layout` |
 | `AC-W5-06` | 5D | WHEN 运行 `cargo llvm-cov` 覆检上述 5 个低覆盖模块, THEN 工作区总行覆盖率 SHALL `>= 86%` 且仓内零覆盖率残留文件。 | `TEST-V2-W5-5D-*` + `/tmp/utiny-w5d-lcov.info` |
 | `AC-W5-07` | 5E | WHEN 在 `-O1+` 运行 `utiny-ir` `PassManager`（`ConstProp`/`Fold`、`DCE`、`SimplifyCFG`）, THEN 签名 SHALL 维持 `SsaModule<Verified> -> SsaModule<Verified>`、经 `verify_ssa()` 复验通过、语义等价且 `inst.rs` 维持 `33/35`。 | `TEST-V2-W5-PASS-*` |

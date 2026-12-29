@@ -14,7 +14,8 @@ use crate::ast_bridge::node_tag;
 
 use super::{
     AotLowerer, ERR_OVERFLOW, ERR_VALUE, ERR_ZERO_DIV, FnDef, ScalarTy, const_i64,
-    is_nonneg_numeric_lit, is_nonzero_numeric_lit, is_safe_floor_ceil_lit, is_safe_int_divisor_lit,
+    infer_scalar_ty_with, is_nonneg_numeric_lit, is_nonzero_numeric_lit, is_safe_floor_ceil_lit,
+    is_safe_int_divisor_lit, promote_pair,
 };
 
 pub(super) struct FuncEmitCtx<'a, 'b> {
@@ -421,108 +422,15 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
     }
 
     fn infer_scalar_ty(&self, expr: &Value) -> Option<ScalarTy> {
-        match node_tag(expr) {
-            "Constant" => match expr.pointer("/value/_c").and_then(Value::as_str)? {
-                "int" => Some(ScalarTy::Int),
-                "float" => Some(ScalarTy::Float),
-                "bool" => Some(ScalarTy::Bool),
-                "none" => Some(ScalarTy::Void),
-                _ => None,
-            },
-            "Name" => {
-                let id = expr.get("id").and_then(Value::as_str)?;
-                self.vars.get(id).map(|(_, t)| *t)
-            }
-            "UnaryOp" => {
-                if expr.get("op").map(node_tag) == Some("Not") {
-                    Some(ScalarTy::Bool)
-                } else {
-                    self.infer_scalar_ty(expr.get("operand")?)
-                }
-            }
-            "BinOp" => {
-                let op = expr.get("op").map(node_tag)?;
-                let l = self.infer_scalar_ty(expr.get("left")?)?;
-                let r = self.infer_scalar_ty(expr.get("right")?)?;
-                if op == "Div"
-                    || (op == "Pow" && const_i64(expr.get("right")?).is_some_and(|n| n < 0))
-                    || l == ScalarTy::Float
-                    || r == ScalarTy::Float
-                {
-                    Some(ScalarTy::Float)
-                } else {
-                    Some(ScalarTy::Int)
-                }
-            }
-            "Compare" => Some(ScalarTy::Bool),
-            "BoolOp" => {
-                let vs = expr.get("values").and_then(Value::as_array)?;
-                let mut acc = self.infer_scalar_ty(vs.first()?)?;
-                for v in vs.iter().skip(1) {
-                    acc = promote_pair(acc, self.infer_scalar_ty(v)?);
-                }
-                Some(acc)
-            }
-            "IfExp" => {
-                let t = self.infer_scalar_ty(expr.get("body")?)?;
-                let e = self.infer_scalar_ty(expr.get("orelse")?)?;
-                Some(promote_pair(t, e))
-            }
-            "Call" => {
-                let func = expr.get("func")?;
-                if node_tag(func) == "Attribute" {
-                    if self.is_unshadowed_math()
-                        && func.get("value").is_some_and(|b| {
-                            node_tag(b) == "Name"
-                                && b.get("id").and_then(Value::as_str) == Some("math")
-                        })
-                    {
-                        return match func.get("attr").and_then(Value::as_str)? {
-                            "sqrt" | "fabs" | "sin" | "cos" => Some(ScalarTy::Float),
-                            "floor" | "ceil" => Some(ScalarTy::Int),
-                            _ => None,
-                        };
-                    }
-                    return None;
-                }
-                let nm = func.get("id")?.as_str()?;
-                match nm {
-                    "int" => Some(ScalarTy::Int),
-                    "float" => Some(ScalarTy::Float),
-                    "bool" => Some(ScalarTy::Bool),
-                    "abs" => self.infer_scalar_ty(expr.get("args")?.as_array()?.first()?),
-                    "pow"
-                        if !self.lowerer.fn_sigs.contains_key("pow")
-                            && !self.vars.contains_key("pow") =>
-                    {
-                        let args = expr.get("args")?.as_array()?;
-                        if args.len() != 2 {
-                            return None;
-                        }
-                        let l = self.infer_scalar_ty(&args[0])?;
-                        let r = self.infer_scalar_ty(&args[1])?;
-                        if const_i64(&args[1]).is_some_and(|n| n < 0)
-                            || l == ScalarTy::Float
-                            || r == ScalarTy::Float
-                        {
-                            Some(ScalarTy::Float)
-                        } else {
-                            Some(ScalarTy::Int)
-                        }
-                    }
-                    "min" | "max" => {
-                        let args = expr.get("args")?.as_array()?;
-                        let mut acc = self.infer_scalar_ty(args.first()?)?;
-                        for a in args.iter().skip(1) {
-                            acc = promote_pair(acc, self.infer_scalar_ty(a)?);
-                        }
-                        Some(acc)
-                    }
-                    other => self.lowerer.fn_sigs.get(other).map(|(_, r)| *r),
-                }
-            }
-            _ => None,
-        }
+        let pow_builtin_ok =
+            !self.lowerer.fn_sigs.contains_key("pow") && !self.vars.contains_key("pow");
+        infer_scalar_ty_with(
+            expr,
+            &self.lowerer.fn_sigs,
+            self.is_unshadowed_math(),
+            pow_builtin_ok,
+            &|id| self.vars.get(id).map(|(_, t)| *t),
+        )
     }
 
     fn require_int_like(&mut self, val: ValueId, ty: ScalarTy, ctx: &str) -> Option<ValueId> {
@@ -2377,15 +2285,5 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                 atomic: None,
             },
         )
-    }
-}
-
-fn promote_pair(a: ScalarTy, b: ScalarTy) -> ScalarTy {
-    if a == ScalarTy::Float || b == ScalarTy::Float {
-        ScalarTy::Float
-    } else if a == ScalarTy::Int || b == ScalarTy::Int {
-        ScalarTy::Int
-    } else {
-        a
     }
 }

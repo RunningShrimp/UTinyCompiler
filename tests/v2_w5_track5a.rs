@@ -49,11 +49,17 @@ impl Drop for TempProject {
 }
 
 fn build_ubsan(p: &TempProject, src: &str, opt_level: &str) -> PathBuf {
-    p.write("main.c", src);
-    p.write(
-        "project.json",
+    build_ubsan_manifest(
+        p,
+        src,
         r#"{"language_profile":"c11/0.3","target":"native","files":["main.c"]}"#,
-    );
+        opt_level,
+    )
+}
+
+fn build_ubsan_manifest(p: &TempProject, src: &str, manifest: &str, opt_level: &str) -> PathBuf {
+    p.write("main.c", src);
+    p.write("project.json", manifest);
     let out = p.path("app");
     let mut args = vec![
         "build",
@@ -99,6 +105,13 @@ fn test_v2_w5_ubsan_01_runtime_checks_and_no_false_positives() {
 #include <stdint.h>
 
 struct S { int a; int b; };
+struct SA { int x; char arr[8]; };
+#pragma pack(push, 1)
+struct P1 { char tag; int val; long wide; int arr[2]; };
+#pragma pack(pop)
+#pragma pack(push, 2)
+struct P2 { char tag; int val; long wide; int arr[2]; };
+#pragma pack(pop)
 
 static volatile int v_imax = INT_MAX;
 static volatile int v_imin = INT_MIN;
@@ -119,8 +132,9 @@ static volatile unsigned int v_umax = UINT_MAX;
 static volatile unsigned int v_uone = 1u;
 static volatile unsigned int v_uzero = 0u;
 static volatile struct S *v_null_s = (struct S *)0;
+static volatile struct SA *v_null_sa = (struct SA *)0;
 static volatile int *v_null_i = (int *)0;
-static volatile unsigned char v_buf[16];
+static volatile unsigned char v_buf[64];
 
 int parse_case(const char *s) {
     int n = 0;
@@ -165,21 +179,57 @@ int main(int argc, char **argv) {
         int *p = (int *)((char *)v_buf + 1);
         return *p;
     }
+    case 29: { struct SA *p = (struct SA *)v_null_sa; return p->arr[0]; }
+    case 30: { struct SA *p = (struct SA *)v_null_sa; p->arr[0] = 1; return 0; }
+    case 31: {
+        struct S src = { 1, 2 };
+        struct S *dst = (struct S *)v_null_s;
+        *dst = src;
+        return 0;
+    }
+    case 32: {
+        struct S dst = { 0, 0 };
+        struct S *src = (struct S *)v_null_s;
+        dst = *src;
+        return dst.a;
+    }
     /* Zero false-positive case: must exit 0 with empty stderr. */
     case 0: {
         unsigned int wrap = v_umax + v_uone;
         size_t off = (size_t)&((struct S *)0)->b;
+        uintptr_t arr_off = (uintptr_t)&((struct SA *)0)->arr[0];
         size_t sz = sizeof(*v_null_s);
         int ok_sh = v_one << v_sh30;
         unsigned int ok_ush = v_uone << v_sh31;
         int ok_z = v_zero << v_sh31;
         int ok_r = (v_one + 15) >> v_two;
         struct S s = { 3, 4 };
+        struct S s2 = { 0, 0 };
         struct S *sp = &s;
-        int acc = s.a + sp->b;
-        return (wrap == 0u && off == sizeof(int) && sz == sizeof(struct S)
-                && ok_sh == (1 << 30) && ok_ush == (1u << 31)
-                && ok_z == 0 && ok_r == 4 && acc == 7) ? 0 : 1;
+        struct S *sp2 = &s2;
+        *sp2 = *sp;
+        int acc = s.a + sp2->b;
+        struct SA sa = { 7, { 5, 6, 0, 0, 0, 0, 0, 0 } };
+        struct SA *sap = &sa;
+        sap->arr[0] = 9;
+        int sa_ok = (sap->arr[0] == 9 && sap->arr[1] == 6);
+        struct P1 p1 = { 3, 77, 303L, { 11, 22 } };
+        struct P1 *p1p = (struct P1 *)((char *)v_buf + 1);
+        p1p->tag = 9;
+        p1p->val = p1.val + 1;
+        p1p->wide = p1.wide + 1L;
+        p1p->arr[1] = 23;
+        int p1_ok = (p1p->tag == 9 && p1p->val == 78 && p1p->wide == 304L && p1p->arr[1] == 23);
+        struct P2 p2 = { 4, 88, 404L, { 33, 44 } };
+        struct P2 *p2p = (struct P2 *)((char *)v_buf + 34);
+        p2p->val = p2.val + 1;
+        p2p->wide = p2.wide + 1L;
+        p2p->arr[0] = 35;
+        int p2_ok = (p2p->val == 89 && p2p->wide == 405L && p2p->arr[0] == 35);
+        return (wrap == 0u && off == sizeof(int) && arr_off == offsetof(struct SA, arr)
+                && sz == sizeof(struct S) && ok_sh == (1 << 30) && ok_ush == (1u << 31)
+                && ok_z == 0 && ok_r == 4 && acc == 7
+                && sa_ok && p1_ok && p2_ok) ? 0 : 1;
     }
     default:
         return 2;
@@ -216,6 +266,10 @@ int main(int argc, char **argv) {
         (26, "null pointer member load p->b"),
         (27, "null pointer store *p = 1"),
         (28, "misaligned int pointer load"),
+        (29, "null pointer array member load p->arr[0]"),
+        (30, "null pointer array member store p->arr[0] = 1"),
+        (31, "null dst struct copy *dst = src"),
+        (32, "null src struct copy dst = *src"),
     ];
 
     for opt in ["0", "2"] {
@@ -250,6 +304,48 @@ int main(int argc, char **argv) {
             failures.is_empty(),
             "UBSan missed cases at -O{opt}:\n{}",
             failures.join("\n")
+        );
+    }
+}
+
+// TEST-V2-W5-UBSAN-01 (P1-1): __attribute__((packed)) under gnu11 (so glibc
+// sys/cdefs.h preserves __attribute__) must never trigger false-positive misalignment.
+#[test]
+fn test_v2_w5_ubsan_01_gnu11_packed_struct_no_false_positives() {
+    let src = r#"
+struct __attribute__((packed)) P { char tag; int val; long wide; int arr[2]; };
+static unsigned char v_buf[64];
+
+int main(void) {
+    struct P pk = { 1, 42, 100L, { 11, 22 } };
+    pk.val = 43;
+    pk.wide = 101L;
+    pk.arr[1] = 23;
+    struct P *pkp = (struct P *)(v_buf + 1);
+    pkp->tag = 2;
+    pkp->val = 55;
+    pkp->wide = 202L;
+    pkp->arr[0] = 33;
+    return (pk.val == 43 && pk.wide == 101L && pk.arr[1] == 23
+            && pkp->tag == 2 && pkp->val == 55 && pkp->wide == 202L
+            && pkp->arr[0] == 33) ? 0 : 1;
+}
+"#;
+    let manifest = r#"{"language_profile":"c","std":"gnu11","target":"native","files":["main.c"]}"#;
+    for opt in ["0", "2"] {
+        let p = TempProject::new(&format!("ubsan-packed-o{opt}"));
+        let bin = build_ubsan_manifest(&p, src, manifest, opt);
+        let out = run_ubsan(&bin, "0");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "O{opt} packed struct failed: code={:?}, stderr={stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.is_empty(),
+            "O{opt} packed struct produced unexpected stderr: {stderr}"
         );
     }
 }

@@ -1248,7 +1248,7 @@ fn test_v2_bridge_go_12_flow_precision_and_export_guards() {
 }
 
 // TEST-V2-W5-GO-LTO-01: Go bridge must fail closed with E-NATIVE-TOOLCHAIN-FAILED under --lto
-// without publishing an artifact, while `check --lto` and non-LTO builds continue to succeed.
+// without publishing an artifact, while `check` and non-LTO builds continue to succeed.
 #[test]
 fn test_v2_w5_go_lto_01_fail_closed() {
     let p = TempProject::new("w5-go-lto");

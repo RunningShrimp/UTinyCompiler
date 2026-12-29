@@ -252,23 +252,17 @@ impl<'a> ExpandState<'a> {
         out
     }
 
-    /// Expands `tokens` directly into `out`, avoiding an intermediate output buffer allocation.
+    /// Expands `tokens` directly into `out`, recording `_Pragma` token positions starting from `pragma_base`.
     pub fn expand_tokens_into(
         &mut self,
         tokens: Vec<PpToken>,
         out: &mut Vec<PpToken>,
         pragma_base: usize,
     ) {
-        let base_out = out.len();
         out.reserve(tokens.len());
         let mut pending = tokens;
         pending.reverse();
-        self.expand_pending(
-            &mut pending,
-            out,
-            pragma_base.saturating_sub(base_out),
-            false,
-        );
+        self.expand_pending(&mut pending, out, pragma_base, false);
     }
 
     /// Expands macros for `#if` / `#elif`, keeping any `defined(NAME)` / `defined NAME`
@@ -288,6 +282,7 @@ impl<'a> ExpandState<'a> {
         pragma_base: usize,
         preserve_defined: bool,
     ) {
+        let base_out = out.len();
         let mut steps = 0usize;
         let macros: &'a MacroTable = self.macros;
         while let Some(tok) = pending.pop() {
@@ -325,8 +320,11 @@ impl<'a> ExpandState<'a> {
                     {
                         let new_len = pending.len().saturating_sub(consumed);
                         pending.truncate(new_len);
-                        self.pragmas
-                            .push((pragma_base + out.len(), pragma_text, tok.loc));
+                        self.pragmas.push((
+                            pragma_base + (out.len() - base_out),
+                            pragma_text,
+                            tok.loc,
+                        ));
                         continue;
                     }
                 }
@@ -339,7 +337,7 @@ impl<'a> ExpandState<'a> {
                     }
                     if let Some((def, single_hide)) = macros.get_entry(text_ref) {
                         if matches!(def.kind, MacroKind::Object) {
-                            if def.body.is_empty() {
+                            if def.body.is_empty() && self.depth < MAX_EXPAND_DEPTH {
                                 steps += 1;
                                 if steps <= MAX_EXPAND_STEPS {
                                     continue;
@@ -379,7 +377,7 @@ impl<'a> ExpandState<'a> {
                             single_hide,
                             &tok,
                             pending,
-                            pragma_base + out.len(),
+                            pragma_base + (out.len() - base_out),
                         ) {
                             steps += 1;
                             if steps > MAX_EXPAND_STEPS {
@@ -1197,4 +1195,116 @@ fn destringize_c_string(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use utiny_base::diagnostic_bag::DiagnosticBag;
+
+    use crate::preproc::lexer::{PpLocation, PpToken, PpTokenKind, lex_pp_tokens};
+    use crate::preproc::macro_expand::{ExpandState, MacroTable};
+
+    #[test]
+    fn test_v2_w6_6c_02_union_hide_arc_cow_and_expand_into_offset() {
+        let mut table = MacroTable::new();
+        table.define_builtin_object("M_COW", "1");
+        let (_, single_hide) = table.get_entry("M_COW").expect("M_COW entry");
+        let single_hide_clone = Arc::clone(single_hide);
+        let (_, other_hide) = {
+            let mut other_table = MacroTable::new();
+            other_table.define_builtin_object("M_OTHER", "2");
+            let (_, h) = other_table.get_entry("M_OTHER").expect("M_OTHER entry");
+            ((), Arc::clone(h))
+        };
+
+        let mut tok = PpToken {
+            kind: PpTokenKind::Ident,
+            text: Arc::from("x"),
+            loc: PpLocation {
+                file: Arc::from("t.c"),
+                line: 1,
+                col: 1,
+                byte_start: 0,
+                byte_end: 1,
+                expansion_from: None,
+            },
+            leading_space: false,
+            at_bol: false,
+            hide_set: None,
+            placemarker: false,
+        };
+
+        // union_hide_arc shares the MacroTable single_hide Arc without cloning.
+        tok.union_hide_arc(&single_hide_clone);
+        assert!(Arc::ptr_eq(
+            tok.hide_set.as_ref().expect("shared hide_set"),
+            &single_hide_clone
+        ));
+
+        // Self-union is a no-op and preserves pointer identity.
+        tok.union_hide_arc(&single_hide_clone);
+        assert!(Arc::ptr_eq(
+            tok.hide_set.as_ref().expect("still shared"),
+            &single_hide_clone
+        ));
+
+        // Mutating via union_hide_arc with another Arc must CoW-clone and leave single_hide untouched.
+        tok.union_hide_arc(&other_hide);
+        assert!(tok.has_hide("M_COW"));
+        assert!(tok.has_hide("M_OTHER"));
+        assert_eq!(single_hide_clone.len(), 1);
+        assert_eq!(single_hide_clone[0].as_ref(), "M_COW");
+        assert!(!Arc::ptr_eq(
+            tok.hide_set.as_ref().expect("cow hide_set"),
+            &single_hide_clone
+        ));
+
+        // Direct expand_tokens_into on a non-empty out buffer records exact pragma indices.
+        let mut diag = DiagnosticBag::default();
+        let mut counter = 0u64;
+        let mut pragmas = Vec::new();
+        let mut out = lex_pp_tokens(&Arc::from("t.c"), "int pre = 0;", &mut diag);
+        let pre_len = out.len();
+        let chunk = lex_pp_tokens(
+            &Arc::from("t.c"),
+            "int mid = 1; _Pragma(\"pack(push, 1)\") int post = 2;",
+            &mut diag,
+        );
+        let mut ex = ExpandState {
+            macros: &table,
+            counter: &mut counter,
+            include_level: 0,
+            base_file: "t.c",
+            virtual_file: None,
+            line_offset: 0,
+            diagnostics: &mut diag,
+            pragmas: &mut pragmas,
+            depth: 0,
+        };
+        ex.expand_tokens_into(chunk, &mut out, pre_len);
+        assert_eq!(pragmas.len(), 1);
+        assert_eq!(pragmas[0].0, pre_len + 5);
+        assert_eq!(out[pragmas[0].0].text.as_ref(), "int");
+        assert_eq!(out[pragmas[0].0 + 1].text.as_ref(), "post");
+
+        // Passing pragma_base = 0 with non-empty out yields chunk-relative index (2).
+        pragmas.clear();
+        let chunk2 = lex_pp_tokens(&Arc::from("t.c"), "a b _Pragma(\"once\") c", &mut diag);
+        let mut ex2 = ExpandState {
+            macros: &table,
+            counter: &mut counter,
+            include_level: 0,
+            base_file: "t.c",
+            virtual_file: None,
+            line_offset: 0,
+            diagnostics: &mut diag,
+            pragmas: &mut pragmas,
+            depth: 0,
+        };
+        ex2.expand_tokens_into(chunk2, &mut out, 0);
+        assert_eq!(pragmas.len(), 1);
+        assert_eq!(pragmas[0].0, 2);
+    }
 }

@@ -1536,3 +1536,123 @@ SELF(9)
     assert!(!rec.diagnostics.has_errors());
     assert_eq!(joined(&rec.tokens), "(1 + (2 + A))SELF(9) + 1");
 }
+
+#[test]
+fn test_v2_w6_6c_02_pragma_index_after_prior_flush_and_empty_depth() {
+    // P1-1: tokens flushed BEFORE `#define FOO 3` make `base_len > 0` for the next chunk.
+    // `_Pragma` token indices must land strictly before `struct B` / `struct C` / `struct E`
+    // / `struct G` rather than being shifted by `+base_len` past `tokens.len()`.
+    let src = r#"
+int prior_tokens = 1; int x = 2;
+#define FOO 3
+struct A { char a; int b; };
+_Pragma("pack(push, 1)")
+struct B { char a; int b; };
+_Pragma("pack(pop)")
+struct C { char a; int b; };
+#define APPLY(a, b) a b
+APPLY(struct D { char a; };, _Pragma("pack(push, 2)"))
+struct E { char a; int b; };
+_Pragma("pack(pop)")
+struct F { char a; int b; };
+#define PACK_PUSH_4 _Pragma("pack(push, 4)")
+PACK_PUSH_4
+struct G { char a; int b; };
+_Pragma("pack(pop)")
+struct H { char a; int b; };
+"#;
+    let c = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    let out = pp_mem(src, &[], &c);
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        out.diagnostics.items()
+    );
+    let toks = texts(&out.tokens);
+    let pos_struct = |name: &str| {
+        toks.iter()
+            .position(|t| *t == name)
+            .unwrap_or_else(|| panic!("missing struct {name}"))
+            - 1
+    };
+    let pos_b = pos_struct("B");
+    let pos_c = pos_struct("C");
+    let pos_e = pos_struct("E");
+    let pos_f = pos_struct("F");
+    let pos_g = pos_struct("G");
+    let pos_h = pos_struct("H");
+    assert_eq!(out.pragma_packs.len(), 6);
+    assert_eq!(out.pragma_packs[0].action, PackAction::Push(None, Some(1)));
+    assert_eq!(
+        out.pragma_packs[0].token_index,
+        pos_b,
+        "_Pragma(pack(push, 1)) after prior flush must sit at struct B (got {}, expected {pos_b}, len={})",
+        out.pragma_packs[0].token_index,
+        out.tokens.len()
+    );
+    assert_eq!(out.pragma_packs[1].action, PackAction::Pop(None));
+    assert_eq!(
+        out.pragma_packs[1].token_index,
+        pos_c,
+        "_Pragma(pack(pop)) after prior flush must sit at struct C (got {}, expected {pos_c}, len={})",
+        out.pragma_packs[1].token_index,
+        out.tokens.len()
+    );
+    assert_eq!(out.pragma_packs[2].action, PackAction::Push(None, Some(2)));
+    assert_eq!(
+        out.pragma_packs[2].token_index,
+        pos_e,
+        "_Pragma(pack(push, 2)) inside macro arg after prior flush must sit at struct E (got {}, expected {pos_e}, len={})",
+        out.pragma_packs[2].token_index,
+        out.tokens.len()
+    );
+    assert_eq!(out.pragma_packs[3].action, PackAction::Pop(None));
+    assert_eq!(out.pragma_packs[3].token_index, pos_f);
+    assert_eq!(out.pragma_packs[4].action, PackAction::Push(None, Some(4)));
+    assert_eq!(out.pragma_packs[4].token_index, pos_g);
+    assert_eq!(out.pragma_packs[5].action, PackAction::Pop(None));
+    assert_eq!(out.pragma_packs[5].token_index, pos_h);
+
+    // P2-4 (end-to-end): mutating tokens originating from a single-token object macro
+    // sharing MacroTable's `single_hide` Arc must not pollute subsequent expansions.
+    let cow_src = r#"
+#define SH_A SH_B
+#define SH_B SH_C
+#define SH_C 42
+int v1 = SH_A;
+int v2 = SH_A;
+"#;
+    let cow = pp_mem(cow_src, &[], &c);
+    assert!(!cow.diagnostics.has_errors());
+    assert_eq!(
+        texts(&cow.tokens),
+        vec!["int", "v1", "=", "42", ";", "int", "v2", "=", "42", ";"]
+    );
+
+    // P2-1: empty-body object macro at MAX_EXPAND_DEPTH (256) must emit depth-limit diagnostic.
+    let mut depth_src = String::from("#define W(x) x\n#define EMPTY\n");
+    for _ in 0..256 {
+        depth_src.push_str("W(");
+    }
+    depth_src.push_str("EMPTY");
+    for _ in 0..256 {
+        depth_src.push(')');
+    }
+    depth_src.push('\n');
+    let depth_out = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || pp_mem(&depth_src, &[], &c))
+        .expect("spawn depth test thread")
+        .join()
+        .expect("join depth test thread");
+    assert!(
+        depth_out.diagnostics.has_errors()
+            && depth_out
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.message.contains("depth limit") && d.message.contains("EMPTY")),
+        "expected macro expansion depth limit diagnostic for EMPTY at depth 256, got: {:?}",
+        depth_out.diagnostics.items()
+    );
+}

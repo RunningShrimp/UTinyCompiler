@@ -485,9 +485,9 @@ impl<'a> Preprocessor<'a> {
             };
             ex.expand_tokens_into(chunk, &mut self.output, base_len);
         }
-        for (offset, ptext, ploc) in pragmas {
+        for (tok_idx, ptext, ploc) in pragmas {
             let target_file = ploc.file.as_ref();
-            let tok_idx = (base_len + offset).min(self.output.len());
+            let tok_idx = tok_idx.min(self.output.len());
             self.dispatch_pragma_string(&ptext, tok_idx, target_file, Some(&ploc));
         }
     }

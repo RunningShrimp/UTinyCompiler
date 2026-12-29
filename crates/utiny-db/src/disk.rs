@@ -154,3 +154,157 @@ impl DiskCache {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use utiny_base::diagnostic::Diagnostic;
+    use utiny_base::source::SourceSpan;
+
+    use crate::disk::{DISK_ENVELOPE_SCHEMA_VERSION, DiskCache, DiskEnvelope};
+    use crate::queries::TrackedOutput;
+
+    struct TempCacheDir(PathBuf);
+    impl TempCacheDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!(
+                "utiny-db-disk-{tag}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+    impl Drop for TempCacheDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_output(bytes: Vec<u8>, digest: u8, warn_msg: &str) -> TrackedOutput<Vec<u8>> {
+        let diag = *Diagnostic::warning_with_span(
+            "W-TEST",
+            "check",
+            warn_msg,
+            SourceSpan {
+                file: "unit.c".to_owned(),
+                start: 0,
+                end: 1,
+            },
+            "help",
+        );
+        TrackedOutput {
+            value: Some(bytes),
+            diagnostics: vec![diag],
+            interface_digest: [digest; 32],
+        }
+    }
+
+    #[test]
+    fn test_v2_w5_p2_disk_cache_roundtrip_overwrite_and_segments() {
+        let tmp = TempCacheDir::new("roundtrip");
+        let cache = DiskCache::new(tmp.0.clone(), 4096);
+        assert_eq!(cache.root(), tmp.0.as_path());
+
+        // Missing directory + miss returns None.
+        assert!(cache.load::<Vec<u8>>("ns", "missing").is_none());
+
+        // Invalid namespace or key segments rejected cleanly.
+        let sample = make_output(b"ok".to_vec(), 1, "warn1");
+        for bad in ["", "..", ".hidden", "a/b", "a\\b"] {
+            assert!(cache.load::<Vec<u8>>(bad, "key1").is_none());
+            assert!(cache.load::<Vec<u8>>("ns", bad).is_none());
+            assert!(cache.store(bad, "key1", &sample).is_err());
+            assert!(cache.store("ns", bad, &sample).is_err());
+        }
+
+        // Auto-creates missing directory and roundtrips payload + warning + digest.
+        cache.store("ns", "unit1", &sample).expect("store unit1");
+        let loaded: TrackedOutput<Vec<u8>> = cache.load("ns", "unit1").expect("load unit1");
+        assert_eq!(loaded, sample);
+        assert_eq!(loaded.diagnostics.len(), 1);
+        assert!(loaded.diagnostics[0].is_warning());
+
+        // Overwrite replaces previous entry deterministically.
+        let updated = make_output(b"updated".to_vec(), 2, "warn2");
+        cache
+            .store("ns", "unit1", &updated)
+            .expect("overwrite unit1");
+        assert_eq!(cache.load::<Vec<u8>>("ns", "unit1"), Some(updated));
+    }
+
+    #[test]
+    fn test_v2_w5_p2_disk_cache_corrupt_recovery_and_eviction() {
+        let tmp = TempCacheDir::new("corrupt-trim");
+        let cache = DiskCache::new(tmp.0.clone(), 1024);
+        let ns_dir = tmp.0.join("ns");
+        fs::create_dir_all(&ns_dir).expect("mkdir ns");
+
+        // Corrupt JSON returns None.
+        fs::write(ns_dir.join("bad_json.utenv"), b"{not json").expect("write bad json");
+        assert!(cache.load::<Vec<u8>>("ns", "bad_json").is_none());
+
+        // Wrong schema version returns None.
+        let wrong_ver = DiskEnvelope {
+            schema_version: DISK_ENVELOPE_SCHEMA_VERSION + 99,
+            key: "wrong_ver".to_owned(),
+            payload: make_output(b"x".to_vec(), 3, "w"),
+        };
+        fs::write(
+            ns_dir.join("wrong_ver.utenv"),
+            serde_json::to_vec(&wrong_ver).expect("ser wrong_ver"),
+        )
+        .expect("write wrong_ver");
+        assert!(cache.load::<Vec<u8>>("ns", "wrong_ver").is_none());
+
+        // Mismatched key returns None.
+        let wrong_key = DiskEnvelope {
+            schema_version: DISK_ENVELOPE_SCHEMA_VERSION,
+            key: "other".to_owned(),
+            payload: make_output(b"x".to_vec(), 4, "w"),
+        };
+        fs::write(
+            ns_dir.join("mismatch.utenv"),
+            serde_json::to_vec(&wrong_key).expect("ser mismatch"),
+        )
+        .expect("write mismatch");
+        assert!(cache.load::<Vec<u8>>("ns", "mismatch").is_none());
+
+        // Non-.utenv sibling file must be ignored and preserved during trim.
+        let sidecar = ns_dir.join("keep.txt");
+        fs::write(&sidecar, b"preserve").expect("write sidecar");
+
+        // Store entries exceeding max_bytes (1024) to exercise trim_dir eviction.
+        for i in 0..4_u8 {
+            let payload = make_output(vec![i; 450], i, "trim");
+            cache
+                .store("ns", &format!("evict_{i}"), &payload)
+                .expect("store evict entry");
+        }
+        assert_eq!(fs::read(&sidecar).expect("read sidecar"), b"preserve");
+        let remaining_bytes: u64 = fs::read_dir(&ns_dir)
+            .expect("readdir")
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("utenv"))
+            .map(|e| e.metadata().expect("meta").len())
+            .sum();
+        assert!(
+            remaining_bytes <= 1024,
+            "expected trim_dir to cap .utenv bytes <= 1024, got {remaining_bytes}"
+        );
+
+        // Namespace pointing to a regular file fails cleanly on store.
+        let file_ns = tmp.0.join("notadir");
+        fs::write(&file_ns, b"blocker").expect("write file_ns");
+        assert!(
+            cache
+                .store("notadir", "k1", &make_output(b"v".to_vec(), 9, "w"))
+                .is_err()
+        );
+    }
+}

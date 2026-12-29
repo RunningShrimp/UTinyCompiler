@@ -2505,19 +2505,27 @@ fn test_cg_w5c_02_c11_rust_utiny_llvm18_cross_lto() {
         .and_then(|p| p.parent())
         .expect("plugin should live at plugins/rustc_codegen_utiny");
     let utiny_cli = repo_root.join("target/debug/utiny");
-    if !utiny_cli.is_file() {
-        let build = Command::new("cargo")
-            .current_dir(repo_root)
-            .args(["+stable", "build", "--locked", "-p", "utiny-cli"])
-            .env("CARGO_INCREMENTAL", "0")
-            .output()
-            .expect("build utiny-cli");
-        assert!(
-            build.status.success(),
-            "failed to build utiny-cli:\n{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-    }
+    let build = Command::new("cargo")
+        .current_dir(repo_root)
+        .args([
+            "+stable",
+            "build",
+            "--locked",
+            "-p",
+            "utiny-cli",
+            "--bin",
+            "utiny",
+        ])
+        .env("CARGO_INCREMENTAL", "0")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .output()
+        .expect("build utiny-cli");
+    assert!(
+        build.status.success(),
+        "failed to build utiny-cli:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
 
     let tmp = TempDir::new("w5c-c11-rust-lto");
     tmp.write(

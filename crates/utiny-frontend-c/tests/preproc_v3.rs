@@ -1157,3 +1157,302 @@ int r3 = V(10, 20, 30);
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn test_v2_w5_5c_default_sysroot_include_dirs_cross() {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use utiny_frontend_c::preproc::compiler_builtin_include_dir;
+
+    struct TempSysroot(PathBuf);
+    impl TempSysroot {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!(
+                "utiny-pp-sysroot-{tag}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp sysroot");
+            Self(dir)
+        }
+    }
+    impl Drop for TempSysroot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let full = TempSysroot::new("full");
+    let base = full.0.to_string_lossy().replace('\\', "/");
+    let base_trimmed = base.trim_end_matches('/');
+    for rel in [
+        "include",
+        "usr/include",
+        "usr/include/aarch64-linux-gnu",
+        "usr/include/x86_64-linux-gnu",
+    ] {
+        std::fs::create_dir_all(full.0.join(rel)).expect("create synthetic include dir");
+    }
+
+    let no_top_inc = TempSysroot::new("no-inc");
+    let no_inc_base = no_top_inc.0.to_string_lossy().replace('\\', "/");
+    let no_inc_trimmed = no_inc_base.trim_end_matches('/');
+    std::fs::create_dir_all(no_top_inc.0.join("usr/include")).expect("create usr/include");
+
+    let builtin = compiler_builtin_include_dir();
+    let with_slash = format!("{base_trimmed}/");
+
+    for (triple, multiarch) in [
+        ("aarch64-unknown-linux-gnu", "aarch64-linux-gnu"),
+        ("x86_64-unknown-linux-gnu", "x86_64-linux-gnu"),
+    ] {
+        let target = TargetSpec::from_triple(triple).expect("linux target");
+        let dirs = default_sysroot_include_dirs(&target, Some(&with_slash));
+        let mut expected = Vec::new();
+        if let Some(ref b) = builtin {
+            expected.push(b.clone());
+            assert_eq!(
+                dirs.first(),
+                Some(b),
+                "builtin must precede sysroot dirs on {triple}"
+            );
+        }
+        expected.push(format!("{base_trimmed}/usr/include/{multiarch}"));
+        expected.push(format!("{base_trimmed}/usr/include"));
+        expected.push(format!("{base_trimmed}/include"));
+        assert_eq!(dirs, expected, "unexpected cross-sysroot dirs for {triple}");
+
+        // Without {base}/include, it must be omitted cleanly.
+        let dirs_no_inc = default_sysroot_include_dirs(&target, Some(no_inc_trimmed));
+        assert!(
+            !dirs_no_inc.contains(&format!("{no_inc_trimmed}/include")),
+            "absent {{base}}/include must not be added for {triple}: {dirs_no_inc:?}"
+        );
+        assert!(
+            dirs_no_inc.contains(&format!("{no_inc_trimmed}/usr/include")),
+            "usr/include must be present for {triple}: {dirs_no_inc:?}"
+        );
+
+        // Host default (None) must include /usr/include and lead with clang builtin when present.
+        let host_dirs = default_sysroot_include_dirs(&target, None);
+        if let Some(ref b) = builtin {
+            assert_eq!(host_dirs.first(), Some(b));
+        }
+        assert!(
+            host_dirs.contains(&"/usr/include".to_owned()),
+            "expected /usr/include in host dirs for {triple}: {host_dirs:?}"
+        );
+    }
+
+    let darwin = TargetSpec::from_triple("aarch64-apple-darwin").expect("darwin target");
+    let darwin_cross = default_sysroot_include_dirs(&darwin, Some(&with_slash));
+    let mut darwin_expected = Vec::new();
+    if let Some(ref b) = builtin {
+        darwin_expected.push(b.clone());
+        assert_eq!(darwin_cross.first(), Some(b));
+    }
+    darwin_expected.push(format!("{base_trimmed}/usr/include"));
+    assert_eq!(darwin_cross, darwin_expected);
+    assert!(!darwin_cross.contains(&format!("{base_trimmed}/include")));
+
+    let darwin_host = default_sysroot_include_dirs(&darwin, None);
+    if let Some(ref b) = builtin {
+        assert_eq!(darwin_host.first(), Some(b));
+    }
+    assert!(darwin_host.contains(&"/usr/include".to_owned()));
+
+    let wasm = TargetSpec::from_triple("wasm32-unknown-unknown").expect("wasm32 target");
+    assert!(
+        default_sysroot_include_dirs(&wasm, Some(&with_slash)).is_empty(),
+        "wasm32 must omit host and sysroot system dirs"
+    );
+    assert!(
+        default_sysroot_include_dirs(&wasm, None).is_empty(),
+        "wasm32 must omit host system dirs when sysroot is None"
+    );
+}
+
+#[test]
+fn test_v2_w5_p2_preproc_if_eval_and_helpers() {
+    use utiny_frontend_c::preproc::if_eval::{PpVal, parse_pp_char, parse_pp_int};
+    use utiny_frontend_c::preproc::{
+        CachedHeaderProvider, HeaderProvider, normalize_path, parent_dir,
+    };
+
+    // CachedHeaderProvider read_header + read_lexed_header cache hit/miss.
+    let mut hmap = BTreeMap::new();
+    hmap.insert("inc/sub.h".to_owned(), "#define SUB_VAL 42\n".to_owned());
+    let cached = CachedHeaderProvider::new(MemoryHeaderProvider::new(hmap));
+    assert_eq!(
+        cached.read_header("inc/./sub.h").as_deref(),
+        Some("#define SUB_VAL 42\n")
+    );
+    assert!(cached.read_header("inc/missing.h").is_none());
+    let first_lex = cached.read_lexed_header("inc/sub.h").expect("first load");
+    let second_lex = cached.read_lexed_header("inc/./sub.h").expect("cache hit");
+    assert!(std::sync::Arc::ptr_eq(&first_lex, &second_lex));
+    assert!(cached.read_lexed_header("inc/absent.h").is_none());
+
+    // Path normalization & parent_dir edge cases.
+    assert_eq!(normalize_path("a/b/../c"), "a/c");
+    assert_eq!(normalize_path("../a/../../b"), "../../b");
+    assert_eq!(normalize_path("/../a/./b/"), "/a/b");
+    assert_eq!(parent_dir("/top"), "/");
+    assert_eq!(parent_dir("a/b/c.h"), "a/b");
+    assert_eq!(parent_dir("bare.h"), "");
+
+    // Direct PpVal / parse_pp_int / parse_pp_char edge cases.
+    assert_eq!(
+        PpVal::unsigned(7),
+        PpVal {
+            bits: 7,
+            signed: false
+        }
+    );
+    assert_eq!(parse_pp_int("0x1fULL"), PpVal::unsigned(0x1f));
+    assert_eq!(parse_pp_int("0b1010"), PpVal::signed(10));
+    assert_eq!(parse_pp_int("077"), PpVal::signed(63));
+    assert_eq!(parse_pp_int("12g"), PpVal::signed(12));
+    assert_eq!(parse_pp_int("0'1'0"), PpVal::signed(8));
+    assert_eq!(parse_pp_char("''", false), PpVal::signed(0));
+    assert_eq!(parse_pp_char("L'A'", false), PpVal::signed(65));
+    assert_eq!(parse_pp_char("u8'B'", false), PpVal::signed(66));
+    assert_eq!(parse_pp_char("u'C'", false), PpVal::signed(67));
+    assert_eq!(parse_pp_char("U'D'", false), PpVal::signed(68));
+    assert_eq!(parse_pp_char("'\\a'", false), PpVal::signed(0x07));
+    assert_eq!(parse_pp_char("'\\b'", false), PpVal::signed(0x08));
+    assert_eq!(parse_pp_char("'\\f'", false), PpVal::signed(0x0c));
+    assert_eq!(parse_pp_char("'\\n'", false), PpVal::signed(0x0a));
+    assert_eq!(parse_pp_char("'\\r'", false), PpVal::signed(0x0d));
+    assert_eq!(parse_pp_char("'\\t'", false), PpVal::signed(0x09));
+    assert_eq!(parse_pp_char("'\\v'", false), PpVal::signed(0x0b));
+    assert_eq!(parse_pp_char("'\\\\'", false), PpVal::signed(b'\\' as i64));
+    assert_eq!(parse_pp_char("'\\''", false), PpVal::signed(b'\'' as i64));
+    assert_eq!(parse_pp_char("'\\\"'", false), PpVal::signed(b'"' as i64));
+    assert_eq!(parse_pp_char("'\\?'", false), PpVal::signed(b'?' as i64));
+    assert_eq!(parse_pp_char("'\\0'", false), PpVal::signed(0));
+    assert_eq!(parse_pp_char("'\\x41'", false), PpVal::signed(0x41));
+    assert_eq!(parse_pp_char("'\\u0042'", false), PpVal::signed(0x42));
+    assert_eq!(parse_pp_char("'\\U00000043'", false), PpVal::signed(0x43));
+    assert_eq!(parse_pp_char("'\\q'", false), PpVal::signed(b'q' as i64));
+    assert_eq!(parse_pp_char("'\\'", false), PpVal::signed(0));
+    assert_eq!(parse_pp_char("'\\xff'", false), PpVal::signed(-1));
+    assert_eq!(parse_pp_char("'\\xff'", true), PpVal::signed(255));
+
+    // Arithmetic, shifts, unsigned/signed promotion, bitwise, unary, comma, ternary,
+    // __has_c_attribute, __has_feature, __has_include (angle, macro quote/angle, nested parens),
+    // and C23 keyword checks via __is_identifier.
+    let mut c23_cfg = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu23);
+    c23_cfg.include_dirs = vec!["inc".to_owned()];
+    let headers = [("inc/a.h", "int a;\n"), ("inc/sub/b.h", "int b;\n")];
+    let ok_src = r#"
+#define HDR_Q "a.h"
+#define HDR_A <sub/b.h>
+#define ONE 1
+#define EXP_DEF defined(ONE)
+#if (1, 2) == 2 && (+5 == 5) && (-(-3) == 3) && (~0 == -1) && (!0 == 1)
+OK_UNARY_COMMA
+#endif
+#if (1U < 2U) && (2U <= 2U) && (3U > 2U) && (2U >= 2U) && ((-1U) > 1)
+OK_UNSIGNED_REL
+#endif
+#if (-8 >> 1) == -4 && (16U >> 2) == 4 && (6U * 7U) == 42U
+OK_SHIFT_MUL
+#endif
+#if (10U / 3U) == 3U && (10U % 3U) == 1U && (-7 % 3) == -1 && (7 / -2) == -3
+OK_DIV_MOD
+#endif
+#if ((3 & 6) == 2) && ((3 | 4) == 7) && ((3 ^ 5) == 6)
+OK_BITWISE
+#endif
+#if (0 ? 1 : 2 ? 3 : 4) == 3
+OK_TERNARY_CHAIN
+#endif
+#if 1 && EXP_DEF
+OK_EXPANDED_DEF
+#endif
+#if __has_c_attribute(deprecated) == 202311 && __has_c_attribute(no_such_attr) == 0
+OK_C_ATTR
+#endif
+#if __has_feature(c_atomic) && !__has_feature(no_such_feature)
+OK_FEATURE
+#endif
+#if __has_builtin((__builtin_clz)) && !__has_builtin
+OK_BUILTIN_NESTED
+#endif
+#if __has_include(<a.h>) && __has_include(<sub/b.h>) && __has_include(HDR_Q) && __has_include(HDR_A)
+OK_HAS_INCLUDE_FORMS
+#endif
+#if !__is_identifier(nullptr) && !__is_identifier(constexpr) && __is_identifier(user_sym)
+OK_C23_IDENT
+#endif
+#if '\x41' == 65 && '\101' == 65 && '\0' == 0 && L'A' == 65 && u'B' == 66 && U'C' == 67 && u8'D' == 68
+OK_CHAR_VARIANTS
+#endif
+#if 0x10 == 16 && 010 == 8 && 0b1100 == 12 && 0x2A == 42
+OK_RADIX_VARIANTS
+#endif
+"#;
+    let out = pp_mem(ok_src, &headers, &c23_cfg);
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected preproc errors: {:?}",
+        out.diagnostics.items()
+    );
+    assert_eq!(
+        texts(&out.tokens),
+        vec![
+            "OK_UNARY_COMMA",
+            "OK_UNSIGNED_REL",
+            "OK_SHIFT_MUL",
+            "OK_DIV_MOD",
+            "OK_BITWISE",
+            "OK_TERNARY_CHAIN",
+            "OK_EXPANDED_DEF",
+            "OK_C_ATTR",
+            "OK_FEATURE",
+            "OK_BUILTIN_NESTED",
+            "OK_HAS_INCLUDE_FORMS",
+            "OK_C23_IDENT",
+            "OK_CHAR_VARIANTS",
+            "OK_RADIX_VARIANTS",
+        ]
+    );
+
+    // Truncated `defined(` and non-ident `defined 123` currently evaluate to false.
+    for falsy in [
+        "#if defined(\nBAD\n#else\nOK\n#endif\n",
+        "#if defined 123\nBAD\n#else\nOK\n#endif\n",
+    ] {
+        let res = pp_mem(falsy, &[], &c23_cfg);
+        assert_eq!(texts(&res.tokens), vec!["OK"], "for {falsy:?}");
+    }
+
+    // Malformed #if expressions & arithmetic errors must all emit diagnostics.
+    let bad_cases = [
+        "#if\n#endif\n",
+        "#define EMPTY\n#if EMPTY\n#endif\n",
+        "#if 1 2\n#endif\n",
+        "#if defined\n#endif\n",
+        "#if defined(FOO\n#endif\n",
+        "#if 1 ? 2\n#endif\n",
+        "#if 1 / 0\n#endif\n",
+        "#if 1 % 0\n#endif\n",
+        "#if 1 +\n#endif\n",
+        "#if (1 + 2\n#endif\n",
+        "#if 1e5\n#endif\n",
+        "#if 0x1.0p2\n#endif\n",
+        "#if \"str\"\n#endif\n",
+        "#if __has_include()\n#endif\n",
+        "#define HDR_BAD 123\n#if __has_include(HDR_BAD)\n#endif\n",
+    ];
+    for src in bad_cases {
+        let bad = pp_mem(src, &[], &c23_cfg);
+        assert!(
+            bad.diagnostics.has_errors(),
+            "expected E-C-PREPROC diagnostic for malformed #if: {src:?}"
+        );
+    }
+}

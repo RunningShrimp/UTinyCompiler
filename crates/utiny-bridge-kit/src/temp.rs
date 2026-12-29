@@ -303,3 +303,159 @@ pub fn stage_file(
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use crate::temp::{
+        TempDirGuard, create_unique_private_dir, current_effective_uid, ensure_base_dir,
+        ensure_private_dir, ensure_private_dir_for_uid, ensure_private_subdir, stage_file,
+        validate_private_dir,
+    };
+
+    #[test]
+    fn test_v2_w5_p2_temp_guard_lifecycle_and_uid() {
+        let guard = TempDirGuard::new("w5-p2-guard").expect("create temp guard");
+        let root = guard.path().to_path_buf();
+        assert!(root.is_dir());
+        assert_eq!(guard.join("sub.c"), root.join("sub.c"));
+
+        #[cfg(unix)]
+        {
+            let mode = fs::symlink_metadata(&root)
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+            assert!(current_effective_uid().is_some());
+        }
+
+        let nested_guard = TempDirGuard::new_in(&root, "nested").expect("nested guard");
+        let nested_path = nested_guard.path().to_path_buf();
+        assert!(nested_path.is_dir());
+        drop(nested_guard);
+        assert!(!nested_path.exists());
+
+        let missing_parent = root.join("does-not-exist/child");
+        assert!(create_unique_private_dir(&missing_parent, "fail").is_err());
+
+        drop(guard);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn test_v2_w5_p2_private_dir_and_subdir_validation() {
+        let guard = TempDirGuard::new("w5-p2-priv").expect("temp guard");
+        let root = guard.path();
+
+        // Missing path rejected.
+        assert!(validate_private_dir(&root.join("missing"), None).is_err());
+
+        // Regular file rejected as base or private dir.
+        let regular = root.join("file.txt");
+        fs::write(&regular, b"x").expect("write file");
+        assert!(validate_private_dir(&regular, None).is_err());
+        assert!(ensure_base_dir(&regular, None).is_err());
+        assert!(ensure_base_dir(&regular.join("child"), None).is_err());
+        assert!(ensure_private_dir_for_uid(&regular.join("child"), None).is_err());
+
+        // ensure_base_dir creates missing dir and accepts a shared 0o755 directory.
+        let shared = root.join("shared");
+        ensure_base_dir(&shared, None).expect("create shared base");
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+            ensure_base_dir(&shared, current_effective_uid()).expect("0o755 base allowed");
+            let wrong_uid = current_effective_uid().map(|u| u.wrapping_add(1));
+            assert!(ensure_base_dir(&shared, wrong_uid).is_err());
+            assert!(validate_private_dir(&shared, None).is_err());
+        }
+
+        // ensure_private_dir & ensure_private_subdir enforce single-component names and 0o700.
+        let priv_dir = root.join("private");
+        ensure_private_dir(&priv_dir).expect("create private dir");
+        validate_private_dir(&priv_dir, current_effective_uid()).expect("validate private dir");
+
+        for bad_name in ["", ".", "..", "a/b", "a\\b"] {
+            assert!(
+                ensure_private_subdir(root, bad_name, None).is_err(),
+                "expected subdir rejection for {bad_name:?}"
+            );
+        }
+        let sub = ensure_private_subdir(root, "cache-v1", current_effective_uid())
+            .expect("create valid subdir");
+        assert!(sub.is_dir());
+        #[cfg(unix)]
+        {
+            let mode = fs::symlink_metadata(&sub)
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+            let wrong_uid = current_effective_uid().map(|u| u.wrapping_add(1));
+            assert!(validate_private_dir(&sub, wrong_uid).is_err());
+
+            let link = root.join("link-dir");
+            symlink(&sub, &link).expect("create symlink");
+            assert!(validate_private_dir(&link, None).is_err());
+            assert!(ensure_base_dir(&link, None).is_err());
+            assert!(ensure_private_subdir(root, "link-dir", None).is_err());
+        }
+    }
+
+    #[test]
+    fn test_v2_w5_p2_stage_file_security_and_errors() {
+        let guard = TempDirGuard::new("w5-p2-stage").expect("temp guard");
+        let root = guard.path();
+
+        // Happy path creates intermediate directories and writes bytes.
+        stage_file(
+            root,
+            "src/nested/main.c",
+            b"int main(void){return 0;}\n",
+            "E-STAGE",
+            "help",
+        )
+        .expect("stage nested file");
+        assert_eq!(
+            fs::read(root.join("src/nested/main.c")).expect("read staged"),
+            b"int main(void){return 0;}\n"
+        );
+
+        // Path traversal and absolute path rejected.
+        for bad in ["../escape.c", "/etc/passwd", "a/../../escape.c"] {
+            assert!(
+                stage_file(root, bad, b"x", "E-STAGE", "help").is_err(),
+                "expected stage_file rejection for {bad:?}"
+            );
+        }
+
+        // File occupying intermediate directory slot rejected.
+        fs::write(root.join("blocker"), b"x").expect("write blocker");
+        assert!(stage_file(root, "blocker/file.c", b"x", "E-STAGE", "help").is_err());
+
+        // Writing over an existing directory fails cleanly.
+        fs::create_dir(root.join("adir")).expect("mkdir adir");
+        assert!(stage_file(root, "adir", b"x", "E-STAGE", "help").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = TempDirGuard::new("w5-p2-outside").expect("outside guard");
+            let sym_dir = root.join("symdir");
+            symlink(outside.path(), &sym_dir).expect("symlink dir");
+            assert!(stage_file(root, "symdir/evil.c", b"x", "E-STAGE", "help").is_err());
+
+            let target_file = outside.path().join("victim.c");
+            fs::write(&target_file, b"keep").expect("write victim");
+            let sym_file = root.join("sym.c");
+            symlink(&target_file, &sym_file).expect("symlink file");
+            assert!(stage_file(root, "sym.c", b"overwrite", "E-STAGE", "help").is_err());
+            assert_eq!(fs::read(&target_file).expect("read victim"), b"keep");
+        }
+    }
+}

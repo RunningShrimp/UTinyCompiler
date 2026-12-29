@@ -384,3 +384,134 @@ fn test_cross_matrix_04_rt_core_free_fixture_full_cross_equivalence() {
         "wasm magic header"
     );
 }
+
+#[test]
+fn test_v2_w4_aarch64_01_aapcs64_hfa_and_elf64_object() {
+    let p = TempProject::new("w4b1-aarch64");
+    let src = r#"
+struct Vec2 { float x, y; };
+struct Pair { struct Vec2 a, b; };
+union FUnion { float a, b; };
+struct __attribute__((aligned(16))) D2 { double a, b; };
+struct Big { int a[5]; };
+
+struct Vec2 g_vec2(struct Vec2 v) { return v; }
+struct Pair g_pair(struct Pair v) { return v; }
+union FUnion g_funion(union FUnion v) { return v; }
+struct D2 g_d2(struct D2 v) { return v; }
+struct Big g_big(struct Big v) { return v; }
+"#;
+    p.write("aarch64_abi.c", src);
+    p.write(
+        "project.json",
+        "{\"language_profile\":\"c\",\"std\":\"gnu11\",\"target\":\"native\",\"files\":[\"aarch64_abi.c\"],\"stdlib\":false}\n",
+    );
+
+    let out_ll = p.0.join("aarch64_abi.ll");
+    let ll_out = p.command(&[
+        "build",
+        "--target",
+        "native",
+        "--target-triple",
+        "aarch64-unknown-linux-gnu",
+        "--emit",
+        "llvm-ir",
+        "--out",
+        out_ll.to_str().unwrap(),
+    ]);
+    assert!(
+        ll_out.status.success(),
+        "aarch64 llvm-ir emit failed:\n{}",
+        stderr_of(&ll_out)
+    );
+    let ir = fs::read_to_string(&out_ll).expect("read aarch64 llvm ir");
+    for needle in [
+        "target triple = \"aarch64-unknown-linux-gnu\"",
+        "[2 x float]",
+        "[4 x float]",
+        "[1 x float]",
+        "[2 x double]",
+        "sret(",
+    ] {
+        assert!(
+            ir.contains(needle),
+            "missing AAPCS64 ABI pattern `{needle}` in IR:\n{ir}"
+        );
+    }
+
+    // Cross-check clang-18 --target=aarch64-unknown-linux-gnu agrees on HFA + indirect sret.
+    let clang_ir = Command::new("clang-18")
+        .args([
+            "-O2",
+            "-S",
+            "-emit-llvm",
+            "--target=aarch64-unknown-linux-gnu",
+            p.0.join("aarch64_abi.c").to_str().unwrap(),
+            "-o",
+            "-",
+        ])
+        .output()
+        .expect("clang-18 aarch64 ir");
+    assert!(
+        clang_ir.status.success(),
+        "clang-18 aarch64 ir failed:\n{}",
+        String::from_utf8_lossy(&clang_ir.stderr)
+    );
+    let ref_ir = String::from_utf8_lossy(&clang_ir.stdout);
+    for needle in [
+        "[2 x float]",
+        "[4 x float]",
+        "[1 x float]",
+        "[2 x double]",
+        "sret(",
+    ] {
+        assert!(
+            ref_ir.contains(needle),
+            "clang-18 reference IR unexpectedly missing `{needle}`:\n{ref_ir}"
+        );
+    }
+
+    let out_obj = p.0.join("aarch64_abi.o");
+    let obj_out = p.command(&[
+        "build",
+        "--target",
+        "native",
+        "--target-triple",
+        "aarch64-unknown-linux-gnu",
+        "--emit",
+        "obj",
+        "--out",
+        out_obj.to_str().unwrap(),
+    ]);
+    assert!(
+        obj_out.status.success(),
+        "aarch64 obj emit failed:\n{}",
+        stderr_of(&obj_out)
+    );
+    let bytes = fs::read(&out_obj).expect("read aarch64 .o");
+    assert!(bytes.len() >= 64, "ELF64 header truncated");
+    assert_eq!(&bytes[..4], b"\x7fELF", "not an ELF object");
+    assert_eq!(bytes[4], 2, "expected ELFCLASS64");
+    assert_eq!(bytes[5], 1, "expected ELFDATA2LSB");
+    let e_type = u16::from_le_bytes([bytes[16], bytes[17]]);
+    let e_machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    assert_eq!(e_type, 1, "expected ET_REL (1), got {e_type}");
+    assert_eq!(e_machine, 183, "expected EM_AARCH64 (183), got {e_machine}");
+
+    let nm = Command::new("llvm-nm")
+        .args(["--defined-only", out_obj.to_str().unwrap()])
+        .output()
+        .expect("llvm-nm aarch64 obj");
+    assert!(
+        nm.status.success(),
+        "llvm-nm failed:\n{}",
+        String::from_utf8_lossy(&nm.stderr)
+    );
+    let syms = String::from_utf8_lossy(&nm.stdout);
+    for expected in ["g_vec2", "g_pair", "g_funion", "g_d2", "g_big"] {
+        assert!(
+            syms.lines().any(|l| l.ends_with(&format!(" {expected}"))),
+            "missing defined symbol `{expected}` in llvm-nm output:\n{syms}"
+        );
+    }
+}

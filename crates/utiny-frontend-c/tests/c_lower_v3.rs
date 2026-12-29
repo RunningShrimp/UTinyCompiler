@@ -5020,3 +5020,118 @@ void * __attribute__((noreturn)) real_panic(void) {
         "real_panic itself is noreturn and must stay is_noreturn == true"
     );
 }
+
+#[test]
+fn test_v2_w4_vla_2d_01_multidim_indexing_sizeof_params_and_loop_reclaim() {
+    let src = r#"
+void my_cleanup(int *p);
+int sum_mat(int m, int n, int a[m][n]);
+
+int sum_mat(int m, int n, int a[m][n]) {
+    int total = 0;
+    for (int i = 0; i < m; i++) {
+        for (int j = 0; j < n; j++) {
+            total += a[i][j];
+        }
+    }
+    return total;
+}
+
+int test_all(int m, int n, int x, int y, int z) {
+    int a[m][n];
+    int b[4][n];
+    int c[n][4];
+    int d[x][y][z];
+    a[1][2] = 7;
+    b[3][0] = 8;
+    c[0][3] = 9;
+    d[0][1][2] = 10;
+    int (*p)[n] = a;
+    int (*p2)[n] = p + 1;
+    int diff = (int)(p2 - p);
+    int sz = (int)(sizeof(d) + sizeof(d[0]) + sizeof(d[0][0]) + sizeof(a[0]));
+    int acc = sum_mat(m, n, a) + p[0][0] + (p + 1)[0][1] + diff + sz;
+    for (int iter = 0; iter < 100; iter++) {
+        int guard __attribute__((cleanup(my_cleanup))) = iter;
+        int buf[n];
+        buf[0] = guard;
+        if (iter == 5) {
+            continue;
+        }
+        if (iter == 10) {
+            break;
+        }
+        if (iter == 12) {
+            goto out;
+        }
+        acc += buf[0];
+    }
+out:
+    return acc + b[3][0] + c[0][3] + d[0][1][2];
+}
+"#;
+    let m = lower_src("test-w4b1-vla-2d", "vla_2d.c", src, CStandard::Gnu11);
+    let dumped = dump_ssa_module(m.data());
+    assert!(
+        dumped.contains("llvm.stacksave.p0"),
+        "expected llvm.stacksave.p0 in lowered SSA:\n{dumped}"
+    );
+    assert!(
+        dumped.contains("llvm.stackrestore.p0"),
+        "expected llvm.stackrestore.p0 in lowered SSA:\n{dumped}"
+    );
+    // Ensure `b[4][n]` emitted a dynamic `Alloca { count: Some(...) }`.
+    let f = find_func(&m, "test_all");
+    let dynamic_allocas = f
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.insts.iter())
+        .filter(|n| matches!(n.inst, Inst::Alloca { count: Some(_), .. }))
+        .count();
+    assert!(
+        dynamic_allocas >= 5,
+        "expected >= 5 dynamic VLA allocas (a, b, c, d, buf), got {dynamic_allocas}:\n{dumped}"
+    );
+    // Verify `my_cleanup` is called before `llvm.stackrestore.p0` on at least one exit block.
+    let cleanup_fid = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "my_cleanup")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("my_cleanup decl");
+    let restore_fid = m
+        .functions()
+        .iter()
+        .find(|(_, f)| f.name == "llvm.stackrestore.p0")
+        .map(|(id, _)| utiny_ir::ssa::FuncId(id))
+        .expect("stackrestore decl");
+    let mut saw_cleanup_before_restore = false;
+    for (_, b) in f.blocks.iter() {
+        let mut last_cleanup = None;
+        for (idx, node) in b.insts.iter().enumerate() {
+            if let Inst::Call { callee, .. } = &node.inst {
+                if *callee == cleanup_fid {
+                    last_cleanup = Some(idx);
+                }
+                if *callee == restore_fid && last_cleanup.is_some() {
+                    saw_cleanup_before_restore = true;
+                }
+            }
+        }
+        if last_cleanup.is_some() {
+            if let Term::CondBr { then_bb, .. } = b.term {
+                if let Some(tb) = f.blocks.get(then_bb.0) {
+                    if tb.insts.iter().any(
+                        |n| matches!(n.inst, Inst::Call { callee, .. } if callee == restore_fid),
+                    ) {
+                        saw_cleanup_before_restore = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        saw_cleanup_before_restore,
+        "expected my_cleanup to execute before llvm.stackrestore.p0:\n{dumped}"
+    );
+}

@@ -433,7 +433,11 @@ impl<'a> Sema<'a> {
                 }
                 DerivedDecl::Array(arr) => {
                     let len = if let Some(sz_expr) = &arr.size {
-                        self.eval_const_expr(sz_expr).and_then(|v| v.as_u64())
+                        let cv = self.eval_const_expr(sz_expr).and_then(|v| v.as_u64());
+                        if cv.is_none() {
+                            let _ = self.check_expr_decayed(sz_expr);
+                        }
+                        cv
                     } else {
                         None
                     };
@@ -476,12 +480,45 @@ impl<'a> Sema<'a> {
             self.leave_depth();
             return self.types.func_type(ret, Vec::new(), false);
         }
+        self.sym_scopes.push();
         let mut param_tys = Vec::with_capacity(plist.params.len());
         for p in &plist.params {
             let (pbase, _) = self.resolve_decl_specs(&p.specs, false);
             let pty = self.resolve_declarator_type(pbase, p.declarator.as_ref(), true);
             param_tys.push(pty);
+            if let Some(pname) = p.declarator.as_ref().and_then(|d| d.name.as_deref()) {
+                let pid = self.alloc_symbol(SymbolInfo {
+                    id: SymbolId(0),
+                    name: pname.to_owned(),
+                    kind: SymbolKind::Param,
+                    ty: pty,
+                    storage: SymbolStorage::Auto,
+                    is_file_scope: false,
+                    is_defined: false,
+                    is_tentative: false,
+                    is_inline: false,
+                    is_gnu_inline: false,
+                    is_noreturn: false,
+                    is_thread_local: false,
+                    is_weak: false,
+                    is_used: false,
+                    is_unused: true,
+                    is_constructor: false,
+                    is_destructor: false,
+                    visibility: Visibility::Default,
+                    section: None,
+                    alias_target: None,
+                    cleanup_fn: None,
+                    asm_label: None,
+                    min_align: 0,
+                    const_val: None,
+                    referenced: true,
+                    span: p.span.clone(),
+                });
+                self.sym_scopes.define(pname.to_owned(), pid);
+            }
         }
+        self.sym_scopes.pop();
         self.leave_depth();
         self.types.func_type(ret, param_tys, plist.variadic)
     }

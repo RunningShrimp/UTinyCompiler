@@ -216,10 +216,46 @@ pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, 
     verify_aliases(&data, &mut bag);
     verify_used_symbols(&data, &mut bag);
     verify_symbol_visibilities(&data, &mut bag);
+    verify_abi_layouts(&data, &target, &mut bag);
     if bag.has_errors() {
         Err(bag)
     } else {
         Ok(SsaModule::from_verified_data(data))
+    }
+}
+
+fn verify_abi_layouts(data: &SsaModuleData, target: &TargetSpec, bag: &mut DiagnosticBag) {
+    for (&tid, layout) in &data.abi_layouts {
+        if data.types.get(tid).is_none() {
+            err(
+                bag,
+                "E-SSA-TYPE",
+                format!("abi_layouts references unknown type t{}", tid.0),
+                "only attach ABI layouts to interned TypeId entries in data.types",
+            );
+            continue;
+        }
+        if layout.align == 0 {
+            err(
+                bag,
+                "E-SSA-TYPE",
+                format!("abi_layouts entry for t{} has zero alignment", tid.0),
+                "set TypeLayout::align to a positive power of two",
+            );
+        }
+        if let Some(sz) = data.types.size_of(target, tid) {
+            if sz != layout.size {
+                err(
+                    bag,
+                    "E-SSA-TYPE",
+                    format!(
+                        "abi_layouts entry for t{} has size {} but SSA type size is {sz}",
+                        tid.0, layout.size
+                    ),
+                    "keep TypeLayout::size synchronized with the backing SSA type byte size",
+                );
+            }
+        }
     }
 }
 

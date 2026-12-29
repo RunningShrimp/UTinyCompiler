@@ -156,6 +156,8 @@ pub struct SsaModuleData {
     pub alias_visibilities: BTreeMap<String, SymbolVisibility>,
     #[serde(default)]
     pub module_asm: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub abi_layouts: BTreeMap<TypeId, utiny_abi::TypeLayout>,
 }
 
 impl SsaModuleData {
@@ -172,6 +174,7 @@ impl SsaModuleData {
             symbol_visibilities: Vec::new(),
             alias_visibilities: BTreeMap::new(),
             module_asm: Vec::new(),
+            abi_layouts: BTreeMap::new(),
         }
     }
 

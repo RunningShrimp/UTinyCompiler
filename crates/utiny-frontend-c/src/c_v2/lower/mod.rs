@@ -16,9 +16,10 @@ use utiny_base::diagnostic::{DiagnosticLimits, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::TargetSpec;
 use utiny_ir::ssa::{
-    CallingConv, DebugLoc, DebugSubprogram, FuncBuilder, FuncId, GlobalData, GlobalId, GlobalInit,
-    Inst, Linkage, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable, SymbolRef, SymbolVisibility,
-    Term, TypeId as SsaTypeId, ValueId, Verified, verify_ssa,
+    CallingConv, DebugLoc, DebugSubprogram, FieldLayout, FuncBuilder, FuncId, GlobalData, GlobalId,
+    GlobalInit, Inst, Linkage, ScalarAbiKind, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable,
+    SymbolRef, SymbolVisibility, Term, TypeId as SsaTypeId, TypeLayout, ValueId, Verified,
+    verify_ssa,
 };
 
 use crate::c_v2::sema::{CheckedUnit, SymbolId, SymbolKind, SymbolStorage, Visibility};
@@ -107,6 +108,8 @@ struct CleanupScope {
     is_switch: bool,
     /// `(ptr_to_var, cleanup_fn_name)` executed in LIFO order.
     items: Vec<(ValueId, String)>,
+    /// Optional entry-block `ptr` slot holding `@llvm.stacksave.p0()` for VLAs in this scope.
+    stack_save_slot: Option<ValueId>,
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +209,7 @@ struct ModuleLowerer<'a> {
     next_str_id: u32,
     next_static_id: u32,
     record_ssa_types: BTreeMap<RecordId, SsaTypeId>,
+    abi_layouts: BTreeMap<SsaTypeId, TypeLayout>,
     /// Pending `GlobalData` updates collected before finishing module.
     pending_global_inits: Vec<(GlobalId, SsaTypeId, GlobalInit)>,
     /// Diagnostics emitted during lowering (e.g. non-static global initializer offsets).
@@ -248,6 +252,7 @@ impl<'a> ModuleLowerer<'a> {
             next_str_id: 0,
             next_static_id: 0,
             record_ssa_types: BTreeMap::new(),
+            abi_layouts: BTreeMap::new(),
             pending_global_inits: Vec::new(),
             diagnostics: DiagnosticBag::new(DiagnosticLimits::default()),
         }
@@ -288,6 +293,29 @@ impl<'a> ModuleLowerer<'a> {
         match self.checked.types.get(c_ty).kind {
             CTypeKind::Record(rid) => Some(rid),
             _ => None,
+        }
+    }
+
+    fn type_has_runtime_array_dim(&self, mut c_ty: CTypeId) -> bool {
+        loop {
+            match self.checked.types.get(c_ty).kind {
+                CTypeKind::Array { elem, len } => {
+                    if len.is_none() {
+                        return true;
+                    }
+                    c_ty = elem;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn innermost_array_elem_ty(&self, mut c_ty: CTypeId) -> CTypeId {
+        loop {
+            match self.checked.types.get(c_ty).kind {
+                CTypeKind::Array { elem, .. } => c_ty = elem,
+                _ => return c_ty,
+            }
         }
     }
 
@@ -451,13 +479,274 @@ impl<'a> ModuleLowerer<'a> {
             };
             self.intern_type(ty)
         } else {
-            self.intern_type(SsaType::Array {
+            let mut fields = Vec::new();
+            if rec.size <= 32 && !self.flatten_record_layout(rid, 0, &mut fields) {
+                fields.clear();
+            }
+            let layout = TypeLayout {
+                size: rec.size,
+                align: rec.align.max(1),
+                fields,
+            };
+            let byte_arr = self.intern_type(SsaType::Array {
                 elem: SsaTypeTable::I8,
                 len: rec.size,
-            })
+            });
+            let ssa_ty = self.intern_type(SsaType::Struct {
+                name: Some(canonical_abi_rec_name(&layout)),
+                fields: vec![byte_arr],
+                packed: true,
+            });
+            self.abi_layouts.insert(ssa_ty, layout);
+            ssa_ty
         };
         self.record_ssa_types.insert(rid, res);
         res
+    }
+
+    fn contains_abi_layout(&self, ty: SsaTypeId) -> bool {
+        if self.abi_layouts.contains_key(&ty) {
+            return true;
+        }
+        match self.type_cache.get(ty) {
+            Some(SsaType::Array { elem, .. }) => self.contains_abi_layout(*elem),
+            Some(SsaType::Struct { fields, .. }) => {
+                fields.iter().any(|&f| self.contains_abi_layout(f))
+            }
+            _ => false,
+        }
+    }
+
+    fn flatten_c_type_layout(
+        &self,
+        c_ty: CTypeId,
+        base_offset: u64,
+        out: &mut Vec<FieldLayout>,
+    ) -> bool {
+        if out.len() > 128 {
+            return false;
+        }
+        let kind = self.checked.types.get(c_ty).kind.clone();
+        match kind {
+            CTypeKind::Void | CTypeKind::Func { .. } | CTypeKind::Error => true,
+            CTypeKind::Bool | CTypeKind::Char | CTypeKind::SChar | CTypeKind::UChar => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 1,
+                    kind: ScalarAbiKind::Int(8),
+                });
+                true
+            }
+            CTypeKind::Short | CTypeKind::UShort => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 2,
+                    kind: ScalarAbiKind::Int(16),
+                });
+                true
+            }
+            CTypeKind::Int | CTypeKind::UInt => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 4,
+                    kind: ScalarAbiKind::Int(32),
+                });
+                true
+            }
+            CTypeKind::Long | CTypeKind::ULong => {
+                let sz = u64::from(self.config.target.pointer_width).clamp(4, 8);
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: sz,
+                    kind: ScalarAbiKind::Int((sz * 8) as u16),
+                });
+                true
+            }
+            CTypeKind::LLong | CTypeKind::ULLong => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 8,
+                    kind: ScalarAbiKind::Int(64),
+                });
+                true
+            }
+            CTypeKind::Int128 | CTypeKind::UInt128 => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 16,
+                    kind: ScalarAbiKind::Int(128),
+                });
+                true
+            }
+            CTypeKind::BitInt { bits, .. } => {
+                let sz = self.c_sizeof(c_ty).max(1);
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: sz,
+                    kind: ScalarAbiKind::Int(bits.clamp(1, 128) as u16),
+                });
+                true
+            }
+            CTypeKind::Float => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                });
+                true
+            }
+            CTypeKind::Double => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 8,
+                    kind: ScalarAbiKind::Float(64),
+                });
+                true
+            }
+            CTypeKind::LongDouble => {
+                let sz = self.c_sizeof(c_ty);
+                let bits = if self.uses_f80() {
+                    80
+                } else if sz >= 16 {
+                    128
+                } else {
+                    64
+                };
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: sz.max(8),
+                    kind: ScalarAbiKind::Float(bits),
+                });
+                true
+            }
+            CTypeKind::Float128 => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 16,
+                    kind: ScalarAbiKind::Float(128),
+                });
+                true
+            }
+            CTypeKind::ComplexFloat => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                });
+                out.push(FieldLayout {
+                    offset: base_offset + 4,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                });
+                true
+            }
+            CTypeKind::ComplexDouble => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: 8,
+                    kind: ScalarAbiKind::Float(64),
+                });
+                out.push(FieldLayout {
+                    offset: base_offset + 8,
+                    size: 8,
+                    kind: ScalarAbiKind::Float(64),
+                });
+                true
+            }
+            CTypeKind::ComplexLongDouble => {
+                let elem_sz = self.c_sizeof(CTypeArena::LONG_DOUBLE).max(8);
+                let bits = if self.uses_f80() {
+                    80
+                } else if elem_sz >= 16 {
+                    128
+                } else {
+                    64
+                };
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: elem_sz,
+                    kind: ScalarAbiKind::Float(bits),
+                });
+                out.push(FieldLayout {
+                    offset: base_offset + elem_sz,
+                    size: elem_sz,
+                    kind: ScalarAbiKind::Float(bits),
+                });
+                true
+            }
+            CTypeKind::Ptr(_) => {
+                out.push(FieldLayout {
+                    offset: base_offset,
+                    size: u64::from(self.config.target.pointer_width),
+                    kind: ScalarAbiKind::Pointer,
+                });
+                true
+            }
+            CTypeKind::Enum(eid) => {
+                let u = self.checked.types.enum_info(eid).underlying;
+                self.flatten_c_type_layout(u, base_offset, out)
+            }
+            CTypeKind::VaList => false,
+            CTypeKind::Array { elem, len } => {
+                let Some(n) = len else {
+                    return false;
+                };
+                if n == 0 {
+                    return true;
+                }
+                let stride = self.c_sizeof(elem);
+                if stride == 0 {
+                    return true;
+                }
+                if n > 64 {
+                    return false;
+                }
+                for i in 0..n {
+                    if !self.flatten_c_type_layout(elem, base_offset + i * stride, out) {
+                        return false;
+                    }
+                }
+                true
+            }
+            CTypeKind::Record(rid) => self.flatten_record_layout(rid, base_offset, out),
+        }
+    }
+
+    fn flatten_record_layout(
+        &self,
+        rid: RecordId,
+        base_offset: u64,
+        out: &mut Vec<FieldLayout>,
+    ) -> bool {
+        let rec = self.checked.types.record(rid);
+        if !rec.complete || rec.size == 0 {
+            return true;
+        }
+        for f in &rec.fields {
+            let f_off = if rec.kind == RecordKind::Union {
+                base_offset
+            } else {
+                base_offset + f.byte_offset
+            };
+            if let Some(bw) = f.bit_width {
+                if bw == 0 {
+                    continue;
+                }
+                let su = f
+                    .storage_unit_bytes
+                    .unwrap_or_else(|| self.c_sizeof(f.ty).max(1))
+                    .max(1);
+                let bits = (su.saturating_mul(8)).clamp(8, 128) as u16;
+                out.push(FieldLayout {
+                    offset: f_off,
+                    size: su,
+                    kind: ScalarAbiKind::Int(bits),
+                });
+            } else if !self.flatten_c_type_layout(f.ty, f_off, out) {
+                return false;
+            }
+        }
+        true
     }
 
     fn can_lower_natural_struct(
@@ -479,7 +768,7 @@ impl<'a> ModuleLowerer<'a> {
                 return false;
             }
             let ft = self.lower_value_type(f.ty);
-            if !self.type_cache.is_sized(ft) {
+            if !self.type_cache.is_sized(ft) || self.contains_abi_layout(ft) {
                 return false;
             }
             ssa_fields.push(ft);
@@ -1343,6 +1632,7 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
         }
+        module.data_mut().abi_layouts = self.abi_layouts;
         (module, self.diagnostics)
     }
 
@@ -1432,6 +1722,8 @@ impl<'a> ModuleLowerer<'a> {
             loop_stack: Vec::new(),
             switch_stack: Vec::new(),
             decayed_va_list_params: BTreeSet::new(),
+            sym_vla_dims: BTreeMap::new(),
+            val_vla_dims: BTreeMap::new(),
             next_bb_id: 0,
             next_label_tag: 1,
         };
@@ -1439,6 +1731,10 @@ impl<'a> ModuleLowerer<'a> {
         // Pre-scan labels so forward `goto` and `asm goto` have valid BlockIds immediately.
         fl.prescan_labels(&fdef.body);
 
+        let fn_params_ast = fdef.declarator.derived.iter().find_map(|d| match d {
+            crate::c_v2::DerivedDecl::Func(plist) => Some(&plist.params),
+            _ => None,
+        });
         let decay_va = fl.ml.va_list_decays_to_ptr();
         // Allocate entry-block slots for all parameters and store incoming values.
         for (i, &sid) in param_syms.iter().enumerate() {
@@ -1497,6 +1793,23 @@ impl<'a> ModuleLowerer<'a> {
                     is_atomic: fl.ml.checked.types.get(sym.ty).is_atomic,
                 },
             );
+            if let Some(CTypeKind::Ptr(pointee)) =
+                Some(fl.ml.checked.types.get(param_c_ty).kind.clone())
+            {
+                if fl.ml.type_has_runtime_array_dim(pointee) {
+                    if let Some(derived) = fn_params_ast
+                        .and_then(|ps| ps.get(i))
+                        .and_then(|p| p.declarator.as_ref())
+                        .map(|d| d.derived.as_slice())
+                    {
+                        let dims = fl.lower_vla_pointee_dims(derived, pointee, true, &sym.span);
+                        if !dims.is_empty() {
+                            fl.sym_vla_dims.insert(sid, dims.clone());
+                            fl.val_vla_dims.insert(slot, dims);
+                        }
+                    }
+                }
+            }
         }
 
         // Lower the body statement.
@@ -1547,6 +1860,8 @@ struct FuncLower<'a, 'b> {
     loop_stack: Vec<LoopTargets>,
     switch_stack: Vec<SwitchCtx>,
     decayed_va_list_params: BTreeSet<SymbolId>,
+    sym_vla_dims: BTreeMap<SymbolId, Vec<ValueId>>,
+    val_vla_dims: BTreeMap<ValueId, Vec<ValueId>>,
     next_bb_id: u32,
     next_label_tag: u64,
 }
@@ -1653,6 +1968,187 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 span,
             )
         }
+    }
+
+    pub(super) fn alloc_vla_save_slot(&mut self) -> ValueId {
+        let ptr_align = self.ml.c_alignof(CTypeArena::VOID_PTR);
+        let slot = self.emit_entry_alloca(SsaTypeTable::PTR, ptr_align);
+        let null_v = self
+            .fb
+            .emit(self.entry_bb, SsaTypeTable::PTR, Inst::ConstNull);
+        self.fb.emit(
+            self.entry_bb,
+            SsaTypeTable::VOID,
+            Inst::Store {
+                ptr: slot,
+                val: null_v,
+                align: ptr_align,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        slot
+    }
+
+    pub(super) fn lower_vla_array_dims(
+        &mut self,
+        derived: &[crate::c_v2::DerivedDecl],
+        mut cur_c_ty: CTypeId,
+        span: &SourceSpan,
+    ) -> Vec<ValueId> {
+        let mut dims = Vec::new();
+        for step in derived {
+            let crate::c_v2::DerivedDecl::Array(arr) = step else {
+                break;
+            };
+            let const_len = match self.ml.checked.types.get(cur_c_ty).kind {
+                CTypeKind::Array { elem, len } => {
+                    cur_c_ty = elem;
+                    len
+                }
+                _ => None,
+            };
+            let dim_v = if let Some(c) = const_len {
+                self.emit_const_int(SsaTypeTable::I64, u128::from(c), Some(span))
+            } else if let Some(sz_expr) = &arr.size {
+                if let Some(cv) = self.ml.eval_const_expr(sz_expr).and_then(|v| v.as_u64()) {
+                    self.emit_const_int(SsaTypeTable::I64, u128::from(cv), Some(&sz_expr.span))
+                } else {
+                    let rv = self.lower_expr_rvalue(sz_expr);
+                    self.cast_int(
+                        rv.val,
+                        rv.ssa_ty,
+                        SsaTypeTable::I64,
+                        self.ml.c_is_signed(rv.c_ty),
+                        Some(&sz_expr.span),
+                    )
+                }
+            } else {
+                self.emit_const_int(SsaTypeTable::I64, 0, Some(span))
+            };
+            dims.push(dim_v);
+        }
+        dims
+    }
+
+    pub(super) fn lower_vla_pointee_dims(
+        &mut self,
+        derived: &[crate::c_v2::DerivedDecl],
+        pointee_c_ty: CTypeId,
+        is_param: bool,
+        span: &SourceSpan,
+    ) -> Vec<ValueId> {
+        let start = if is_param {
+            match derived.first() {
+                Some(crate::c_v2::DerivedDecl::Array(_)) => 1,
+                Some(crate::c_v2::DerivedDecl::Pointer(..)) => derived
+                    .iter()
+                    .position(|s| matches!(s, crate::c_v2::DerivedDecl::Array(_)))
+                    .unwrap_or(derived.len()),
+                _ => derived.len(),
+            }
+        } else {
+            derived
+                .iter()
+                .position(|s| matches!(s, crate::c_v2::DerivedDecl::Array(_)))
+                .unwrap_or(derived.len())
+        };
+        self.lower_vla_array_dims(&derived[start..], pointee_c_ty, span)
+    }
+
+    pub(super) fn emit_vla_product(
+        &mut self,
+        dims: &[ValueId],
+        span: Option<&SourceSpan>,
+    ) -> ValueId {
+        if dims.is_empty() {
+            return self.emit_const_int(SsaTypeTable::I64, 1, span);
+        }
+        let mut acc = dims[0];
+        for &d in &dims[1..] {
+            acc = self.emit(
+                SsaTypeTable::I64,
+                utiny_ir::ssa::Inst::BinOp {
+                    op: utiny_ir::ssa::BinOp::Mul,
+                    lhs: acc,
+                    rhs: d,
+                },
+                span,
+            );
+        }
+        acc
+    }
+
+    pub(super) fn emit_vla_elem_stride(
+        &mut self,
+        c_ty: CTypeId,
+        ptr_val: ValueId,
+        span: Option<&SourceSpan>,
+    ) -> Option<(ValueId, Vec<ValueId>)> {
+        let dims = self.val_vla_dims.get(&ptr_val)?.clone();
+        let (stride_dims, rem_dims, innermost_c_ty) = match self.ml.checked.types.get(c_ty).kind {
+            CTypeKind::Array { .. } => {
+                let tail = if dims.len() > 1 { &dims[1..] } else { &[] };
+                (tail, tail, self.ml.innermost_array_elem_ty(c_ty))
+            }
+            CTypeKind::Ptr(pointee) => {
+                if !matches!(
+                    self.ml.checked.types.get(pointee).kind,
+                    CTypeKind::Array { .. }
+                ) {
+                    return None;
+                }
+                (
+                    dims.as_slice(),
+                    dims.as_slice(),
+                    self.ml.innermost_array_elem_ty(pointee),
+                )
+            }
+            _ => return None,
+        };
+        let elem_sz = self.ml.c_sizeof(innermost_c_ty).max(1);
+        let mut stride = self.emit_const_int(SsaTypeTable::I64, u128::from(elem_sz), span);
+        if !stride_dims.is_empty() {
+            let prod = self.emit_vla_product(stride_dims, span);
+            stride = self.emit(
+                SsaTypeTable::I64,
+                utiny_ir::ssa::Inst::BinOp {
+                    op: utiny_ir::ssa::BinOp::Mul,
+                    lhs: stride,
+                    rhs: prod,
+                },
+                span,
+            );
+        }
+        Some((stride, rem_dims.to_vec()))
+    }
+
+    pub(super) fn emit_vla_sizeof_dims(
+        &mut self,
+        c_ty: CTypeId,
+        dims: &[ValueId],
+        span: Option<&SourceSpan>,
+    ) -> ValueId {
+        let innermost = self.ml.innermost_array_elem_ty(c_ty);
+        let elem_sz = self.ml.c_sizeof(innermost).max(1);
+        let prod = self.emit_vla_product(dims, span);
+        let elem_v = self.emit_const_int(SsaTypeTable::I64, u128::from(elem_sz), span);
+        let total_i64 = self.emit(
+            SsaTypeTable::I64,
+            utiny_ir::ssa::Inst::BinOp {
+                op: utiny_ir::ssa::BinOp::Mul,
+                lhs: prod,
+                rhs: elem_v,
+            },
+            span,
+        );
+        self.cast_int(
+            total_i64,
+            SsaTypeTable::I64,
+            self.ml.ptr_int_ty,
+            false,
+            span,
+        )
     }
 }
 
@@ -1768,4 +2264,31 @@ fn encode_c_string_bytes(
             }
         }
     }
+}
+
+fn canonical_abi_rec_name(layout: &TypeLayout) -> String {
+    let mut buf = Vec::with_capacity(24 + layout.fields.len() * 19);
+    buf.extend_from_slice(&layout.size.to_le_bytes());
+    buf.extend_from_slice(&layout.align.to_le_bytes());
+    buf.extend_from_slice(&(layout.fields.len() as u64).to_le_bytes());
+    for f in &layout.fields {
+        buf.extend_from_slice(&f.offset.to_le_bytes());
+        buf.extend_from_slice(&f.size.to_le_bytes());
+        match f.kind {
+            ScalarAbiKind::Int(b) => {
+                buf.push(1);
+                buf.extend_from_slice(&b.to_le_bytes());
+            }
+            ScalarAbiKind::Float(b) => {
+                buf.push(2);
+                buf.extend_from_slice(&b.to_le_bytes());
+            }
+            ScalarAbiKind::Pointer => {
+                buf.push(3);
+                buf.extend_from_slice(&0u16.to_le_bytes());
+            }
+        }
+    }
+    let hex = utiny_base::hash::blake3_hex(&buf);
+    format!("__utiny_abi_{}", &hex[..16])
 }

@@ -966,20 +966,21 @@ from_ovf:\n\
         rem_gpr: &mut usize,
         rem_xmm: &mut usize,
     ) -> DiagnosticResult<ParamAbi> {
-        let layout = flatten_ssa_layout(&self.data.types, &self.target, ty).ok_or_else(|| {
-            backend_codegen_error(
-                "E-ABI-CC-UNSUPPORTED",
-                format!("cannot compute ABI layout for aggregate t{}", ty.0),
-                "pass large or unsupported aggregates by pointer",
-            )
-        })?;
+        let layout = flatten_ssa_layout(&self.data.types, &self.data.abi_layouts, &self.target, ty)
+            .ok_or_else(|| {
+                backend_codegen_error(
+                    "E-ABI-CC-UNSUPPORTED",
+                    format!("cannot compute ABI layout for aggregate t{}", ty.0),
+                    "pass large or unsupported aggregates by pointer",
+                )
+            })?;
         let agg_llvm = self.ty_str(ty);
         let default_min_align = if self.target.is_wasm() { 4 } else { 8 };
         let byval_align = layout
             .align
             .max(u64::from(explicit_align.unwrap_or(0)))
             .max(default_min_align);
-        if explicit_align.is_some_and(|a| a > 16) {
+        if layout.align > 16 || explicit_align.is_some_and(|a| a > 16) {
             return Ok(ParamAbi::Indirect {
                 agg_llvm,
                 byval: !matches!(self.target.cc_id, CcId::Aapcs64),
@@ -1064,13 +1065,21 @@ from_ovf:\n\
     }
 
     fn classify_ret_agg(&self, ty: TypeId) -> DiagnosticResult<RetAbi> {
-        let layout = flatten_ssa_layout(&self.data.types, &self.target, ty).ok_or_else(|| {
-            backend_codegen_error(
-                "E-ABI-CC-UNSUPPORTED",
-                format!("cannot compute ABI layout for aggregate return t{}", ty.0),
-                "return large or unsupported aggregates via out-pointer",
-            )
-        })?;
+        let layout = flatten_ssa_layout(&self.data.types, &self.data.abi_layouts, &self.target, ty)
+            .ok_or_else(|| {
+                backend_codegen_error(
+                    "E-ABI-CC-UNSUPPORTED",
+                    format!("cannot compute ABI layout for aggregate return t{}", ty.0),
+                    "return large or unsupported aggregates via out-pointer",
+                )
+            })?;
+        let agg_llvm = self.ty_str(ty);
+        if layout.align > 16 {
+            return Ok(RetAbi::Indirect {
+                agg_llvm,
+                align: layout.align.max(1),
+            });
+        }
         let plan = classify_aggregate(&self.target, &layout).map_err(|e| {
             backend_codegen_error(
                 "E-ABI-CC-UNSUPPORTED",
@@ -1078,7 +1087,6 @@ from_ovf:\n\
                 "return over-aligned aggregates via out-pointer",
             )
         })?;
-        let agg_llvm = self.ty_str(ty);
         Ok(match plan.mode {
             ArgPassMode::Empty => RetAbi::Empty,
             ArgPassMode::DirectScalar(k) => RetAbi::DirectScalar {
@@ -1230,6 +1238,16 @@ from_ovf:\n\
     ) -> DiagnosticResult<()> {
         if func.name == "llvm.returnaddress" || func.name == "llvm.frameaddress.p0" {
             let _ = writeln!(out, "declare ptr @{}(i32 immarg)", func.name);
+            let _ = writeln!(out);
+            return Ok(());
+        }
+        if func.name == "llvm.stacksave.p0" {
+            let _ = writeln!(out, "declare ptr @llvm.stacksave.p0()");
+            let _ = writeln!(out);
+            return Ok(());
+        }
+        if func.name == "llvm.stackrestore.p0" {
+            let _ = writeln!(out, "declare void @llvm.stackrestore.p0(ptr)");
             let _ = writeln!(out);
             return Ok(());
         }
@@ -2303,10 +2321,15 @@ from_ovf:\n\
                             writeln!(out, "  {res} = load {arg_ty}, ptr {slot}, align {al}{dbg}");
                     } else if sysv_x64 {
                         let eff_al = al.max(8);
-                        let mode = flatten_ssa_layout(&self.data.types, &self.target, *ty)
-                            .and_then(|layout| classify_aggregate(&self.target, &layout).ok())
-                            .map(|plan| plan.mode)
-                            .unwrap_or(ArgPassMode::Indirect);
+                        let mode = flatten_ssa_layout(
+                            &self.data.types,
+                            &self.data.abi_layouts,
+                            &self.target,
+                            *ty,
+                        )
+                        .and_then(|layout| classify_aggregate(&self.target, &layout).ok())
+                        .map(|plan| plan.mode)
+                        .unwrap_or(ArgPassMode::Indirect);
                         match mode {
                             ArgPassMode::Direct(classes) if classes == [AbiClass::Integer] => {
                                 self.intrinsics.insert(
@@ -3181,7 +3204,15 @@ fn scalar_bit_width(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Optio
     }
 }
 
-fn flatten_ssa_layout(tt: &SsaTypeTable, target: &TargetSpec, ty: TypeId) -> Option<TypeLayout> {
+fn flatten_ssa_layout(
+    tt: &SsaTypeTable,
+    abi_layouts: &BTreeMap<TypeId, TypeLayout>,
+    target: &TargetSpec,
+    ty: TypeId,
+) -> Option<TypeLayout> {
+    if let Some(layout) = abi_layouts.get(&ty) {
+        return Some(layout.clone());
+    }
     let size = tt.size_of(target, ty)?;
     let align = tt.align_of(target, ty)?;
     if size > 32 {

@@ -24,6 +24,7 @@ pub use module::{
 };
 pub use text::dump_ssa_module;
 pub use types::{FloatKind, MAX_SSA_TYPE_DEPTH, SsaType, SsaTypeTable};
+pub use utiny_abi::{FieldLayout, ScalarAbiKind, TypeLayout};
 pub use verify::{SsaCfg, verify_ssa};
 pub use visitor::{
     IrRewriter, IrVisitor, rewrite_block, rewrite_function, rewrite_global, rewrite_global_init,

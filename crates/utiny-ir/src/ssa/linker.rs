@@ -95,6 +95,15 @@ pub fn link_ssa_modules(
         out.module_asm.extend(m.module_asm().iter().cloned());
         type_maps.push(merge_types(&mut out.types, m.types()));
     }
+    for (mod_idx, m) in modules.iter().enumerate() {
+        let tmap = &type_maps[mod_idx];
+        for (&tid, layout) in &m.data().abi_layouts {
+            let dst_tid = tmap[tid.0 as usize];
+            out.abi_layouts
+                .entry(dst_tid)
+                .or_insert_with(|| layout.clone());
+        }
+    }
 
     // Reserve every non-internal name upfront across globals, functions, and aliases
     // (they share a single LLVM `@name` namespace) so alpha-renamed Internal symbols never collide.

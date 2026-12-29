@@ -1762,3 +1762,380 @@ int main(void) {
     let run = Command::new(&exe).output().expect("run ret_addr");
     assert_eq!(run.status.code(), Some(0), "ret_addr failed: {run:?}");
 }
+
+#[test]
+fn test_v2_w4_abi_flatten_01_sysv64_unions_bitfields_aligned_cross_clang() {
+    let p = TempProject::new("w4b1-abi-sysv64");
+    let shared_types = r#"
+union FloatUnion { float f; double d; };
+union MixedUnion { double d; int i; };
+struct NestedUnion { float a; union { float b; double c; } u; };
+struct __attribute__((aligned(16))) AlignedPair { float x, y; };
+struct BitfieldFloat { unsigned flags : 3; double d; };
+struct ExplicitAlignedField { float a; float b __attribute__((aligned(8))); };
+struct __attribute__((aligned(32))) OverAligned { int x; int y; };
+
+union FloatUnion clang_fu(union FloatUnion v);
+union MixedUnion clang_mu(union MixedUnion v);
+struct NestedUnion clang_nu(struct NestedUnion v);
+struct AlignedPair clang_ap(struct AlignedPair v);
+struct BitfieldFloat clang_bf(struct BitfieldFloat v);
+struct ExplicitAlignedField clang_eaf(struct ExplicitAlignedField v);
+struct OverAligned clang_oa(struct OverAligned v);
+
+union FloatUnion utiny_fu(union FloatUnion v);
+union MixedUnion utiny_mu(union MixedUnion v);
+struct NestedUnion utiny_nu(struct NestedUnion v);
+struct AlignedPair utiny_ap(struct AlignedPair v);
+struct BitfieldFloat utiny_bf(struct BitfieldFloat v);
+struct ExplicitAlignedField utiny_eaf(struct ExplicitAlignedField v);
+struct OverAligned utiny_oa(struct OverAligned v);
+"#;
+
+    let clang_src = format!(
+        r#"{shared_types}
+union FloatUnion clang_fu(union FloatUnion v) {{
+    v.d += 2.5;
+    return v;
+}}
+union MixedUnion clang_mu(union MixedUnion v) {{
+    v.i += 17;
+    return v;
+}}
+struct NestedUnion clang_nu(struct NestedUnion v) {{
+    struct NestedUnion r;
+    r.a = v.a + 1.5f;
+    r.u.c = v.u.c * 2.0 + 0.25;
+    return r;
+}}
+struct AlignedPair clang_ap(struct AlignedPair v) {{
+    struct AlignedPair r;
+    r.x = v.x + 10.0f;
+    r.y = v.y - 3.5f;
+    return r;
+}}
+struct BitfieldFloat clang_bf(struct BitfieldFloat v) {{
+    struct BitfieldFloat r;
+    r.flags = (v.flags + 2u) & 7u;
+    r.d = v.d + 4.5;
+    return r;
+}}
+struct ExplicitAlignedField clang_eaf(struct ExplicitAlignedField v) {{
+    struct ExplicitAlignedField r;
+    r.a = v.a * 3.0f;
+    r.b = v.b + 7.25f;
+    return r;
+}}
+struct OverAligned clang_oa(struct OverAligned v) {{
+    struct OverAligned r;
+    r.x = v.x + 100;
+    r.y = v.y - 50;
+    return r;
+}}
+
+int main(void) {{
+    union FloatUnion fu; fu.d = 3.25;
+    union FloatUnion r_fu = utiny_fu(fu);
+    if (r_fu.d != 5.75) return 11;
+
+    union MixedUnion mu; mu.i = 25;
+    union MixedUnion r_mu = utiny_mu(mu);
+    if (r_mu.i != 42) return 12;
+
+    struct NestedUnion nu; nu.a = 2.0f; nu.u.c = 5.5;
+    struct NestedUnion r_nu = utiny_nu(nu);
+    if (r_nu.a != 3.5f || r_nu.u.c != 11.25) return 13;
+
+    struct AlignedPair ap; ap.x = 1.25f; ap.y = 8.0f;
+    struct AlignedPair r_ap = utiny_ap(ap);
+    if (r_ap.x != 11.25f || r_ap.y != 4.5f) return 14;
+
+    struct BitfieldFloat bf; bf.flags = 5u; bf.d = 12.25;
+    struct BitfieldFloat r_bf = utiny_bf(bf);
+    if (r_bf.flags != 7u || r_bf.d != 16.75) return 15;
+
+    struct ExplicitAlignedField eaf; eaf.a = 2.5f; eaf.b = 1.75f;
+    struct ExplicitAlignedField r_eaf = utiny_eaf(eaf);
+    if (r_eaf.a != 7.5f || r_eaf.b != 9.0f) return 16;
+
+    struct OverAligned oa; oa.x = 23; oa.y = 99;
+    struct OverAligned r_oa = utiny_oa(oa);
+    if (r_oa.x != 123 || r_oa.y != 49) return 17;
+
+    extern int utiny_call_clang_all(void);
+    int rc = utiny_call_clang_all();
+    if (rc != 0) return 20 + rc;
+    return 0;
+}}
+"#
+    );
+
+    let utiny_src = format!(
+        r#"{shared_types}
+union FloatUnion utiny_fu(union FloatUnion v) {{
+    v.d += 2.5;
+    return v;
+}}
+union MixedUnion utiny_mu(union MixedUnion v) {{
+    v.i += 17;
+    return v;
+}}
+struct NestedUnion utiny_nu(struct NestedUnion v) {{
+    struct NestedUnion r;
+    r.a = v.a + 1.5f;
+    r.u.c = v.u.c * 2.0 + 0.25;
+    return r;
+}}
+struct AlignedPair utiny_ap(struct AlignedPair v) {{
+    struct AlignedPair r;
+    r.x = v.x + 10.0f;
+    r.y = v.y - 3.5f;
+    return r;
+}}
+struct BitfieldFloat utiny_bf(struct BitfieldFloat v) {{
+    struct BitfieldFloat r;
+    r.flags = (v.flags + 2u) & 7u;
+    r.d = v.d + 4.5;
+    return r;
+}}
+struct ExplicitAlignedField utiny_eaf(struct ExplicitAlignedField v) {{
+    struct ExplicitAlignedField r;
+    r.a = v.a * 3.0f;
+    r.b = v.b + 7.25f;
+    return r;
+}}
+struct OverAligned utiny_oa(struct OverAligned v) {{
+    struct OverAligned r;
+    r.x = v.x + 100;
+    r.y = v.y - 50;
+    return r;
+}}
+
+int utiny_call_clang_all(void) {{
+    union FloatUnion fu; fu.d = 3.25;
+    union FloatUnion r_fu = clang_fu(fu);
+    if (r_fu.d != 5.75) return 1;
+
+    union MixedUnion mu; mu.i = 25;
+    union MixedUnion r_mu = clang_mu(mu);
+    if (r_mu.i != 42) return 2;
+
+    struct NestedUnion nu; nu.a = 2.0f; nu.u.c = 5.5;
+    struct NestedUnion r_nu = clang_nu(nu);
+    if (r_nu.a != 3.5f || r_nu.u.c != 11.25) return 3;
+
+    struct AlignedPair ap; ap.x = 1.25f; ap.y = 8.0f;
+    struct AlignedPair r_ap = clang_ap(ap);
+    if (r_ap.x != 11.25f || r_ap.y != 4.5f) return 4;
+
+    struct BitfieldFloat bf; bf.flags = 5u; bf.d = 12.25;
+    struct BitfieldFloat r_bf = clang_bf(bf);
+    if (r_bf.flags != 7u || r_bf.d != 16.75) return 5;
+
+    struct ExplicitAlignedField eaf; eaf.a = 2.5f; eaf.b = 1.75f;
+    struct ExplicitAlignedField r_eaf = clang_eaf(eaf);
+    if (r_eaf.a != 7.5f || r_eaf.b != 9.0f) return 6;
+
+    struct OverAligned oa; oa.x = 23; oa.y = 99;
+    struct OverAligned r_oa = clang_oa(oa);
+    if (r_oa.x != 123 || r_oa.y != 49) return 7;
+
+    return 0;
+}}
+"#
+    );
+
+    p.write("clang_side.c", &clang_src);
+    p.write("utiny_side.c", &utiny_src);
+
+    let ir = emit_c_gnu11_llvm_ir(&p, "utiny_side.c", 2, None);
+    assert!(
+        ir.contains("define dso_local double @utiny_fu(double")
+            || ir.contains("define double @utiny_fu(double"),
+        "expected double in xmm0 for FloatUnion:\n{ir}"
+    );
+    assert!(
+        ir.contains("define dso_local i64 @utiny_mu(i64")
+            || ir.contains("define i64 @utiny_mu(i64"),
+        "expected i64 in rdi for MixedUnion:\n{ir}"
+    );
+    assert!(
+        ir.contains("sret(") && ir.contains("byval(") && ir.contains("align 32"),
+        "expected sret/byval align 32 for OverAligned:\n{ir}"
+    );
+    verify_and_compile_ir_o2(&p, "utiny_side", &ir);
+
+    let clang_obj = p.0.join("clang_side.o");
+    let utiny_obj = p.0.join("utiny_side.o");
+    let exe = p.0.join("cross_abi.bin");
+    let c_compile = Command::new("clang-18")
+        .args([
+            "-O2",
+            "-c",
+            p.0.join("clang_side.c").to_str().unwrap(),
+            "-o",
+            clang_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang-18 compile clang_side.c");
+    assert!(
+        c_compile.status.success(),
+        "clang-18 compile failed:\n{}",
+        String::from_utf8_lossy(&c_compile.stderr)
+    );
+    let link = Command::new("clang-18")
+        .args([
+            clang_obj.to_str().unwrap(),
+            utiny_obj.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link cross_abi");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run cross_abi");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "cross-TU ABI interop failed: exit={:?} stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn test_v2_w4_vla_2d_01_multidim_native_diff_and_loop_reclaim() {
+    let p = TempProject::new("w4b1-vla-2d");
+    let src = r#"
+static int g_cleanup_seen = 0;
+
+static void record_cleanup(int *p) {
+    g_cleanup_seen += *p;
+}
+
+__attribute__((noinline))
+static int sum_mat(int m, int n, int a[m][n]) {
+    int total = 0;
+    for (int i = 0; i < m; i++) {
+        for (int j = 0; j < n; j++) {
+            total += a[i][j] * (i + 1) + j;
+        }
+    }
+    return total;
+}
+
+__attribute__((noinline))
+static int run_vla_tests(int m, int n, int x, int y, int z, int buf_n) {
+    int a[m][n];
+    for (int i = 0; i < m; i++) {
+        for (int j = 0; j < n; j++) {
+            a[i][j] = i * 10 + j + 1;
+        }
+    }
+    int s1 = sum_mat(m, n, a);
+
+    int (*p)[n] = a;
+    int s2 = p[m - 1][n - 1] + (p + 1)[0][1] + (int)((p + m) - p);
+
+    int b[4][n];
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < n; j++) {
+            b[i][j] = i + j * 2;
+        }
+    }
+    int c[n][4];
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < 4; j++) {
+            c[i][j] = i * 3 + j;
+        }
+    }
+    int s3 = b[3][n - 1] + c[n - 1][3];
+
+    int d[x][y][z];
+    for (int i = 0; i < x; i++) {
+        for (int j = 0; j < y; j++) {
+            for (int k = 0; k < z; k++) {
+                d[i][j][k] = i * 100 + j * 10 + k;
+            }
+        }
+    }
+    int s4 = d[x - 1][y - 1][z - 1]
+           + (int)sizeof(d)
+           + (int)sizeof(d[0])
+           + (int)sizeof(d[0][0])
+           + (int)sizeof(a)
+           + (int)sizeof(a[0]);
+
+    int acc = 0;
+    for (int iter = 0; iter < 50000; iter++) {
+        int buf[buf_n];
+        buf[iter % buf_n] = iter & 15;
+        if (iter == 100) {
+            int guard __attribute__((cleanup(record_cleanup))) = 7;
+            int inner[buf_n];
+            inner[0] = guard;
+            acc += inner[0];
+            continue;
+        }
+        acc += buf[iter % buf_n];
+    }
+    for (int iter = 0; iter < 250; iter++) {
+        if (iter == 200) {
+            int inner2[buf_n];
+            inner2[0] = 5;
+            acc += inner2[0];
+            goto after_vla;
+        }
+    }
+after_vla:
+    return (s1 + s2 + s3 + s4 + acc + g_cleanup_seen) & 0x7f;
+}
+
+int main(void) {
+    return run_vla_tests(3, 5, 2, 3, 4, 1024);
+}
+"#;
+    p.write("vla_2d.c", src);
+    let ir = emit_c_gnu11_llvm_ir(&p, "vla_2d.c", 2, None);
+    assert!(
+        ir.contains("@llvm.stacksave.p0") && ir.contains("@llvm.stackrestore.p0"),
+        "expected @llvm.stacksave.p0 and @llvm.stackrestore.p0 in IR:\n{ir}"
+    );
+    if let (Some(cl_pos), Some(sr_pos)) = (
+        ir.find("call void @record_cleanup"),
+        ir.find("call void @llvm.stackrestore.p0"),
+    ) {
+        let between_or_after = ir[cl_pos..].contains("call void @llvm.stackrestore.p0");
+        assert!(
+            between_or_after || sr_pos > cl_pos,
+            "expected record_cleanup to execute before stackrestore:\n{ir}"
+        );
+    } else {
+        panic!("expected both record_cleanup and stackrestore calls in IR:\n{ir}");
+    }
+    verify_and_compile_ir_o2(&p, "vla_2d", &ir);
+    let obj = p.0.join("vla_2d.o");
+    let exe = p.0.join("vla_2d.bin");
+    let link = Command::new("clang-18")
+        .args([obj.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("link vla_2d");
+    assert!(
+        link.status.success(),
+        "link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let utiny_run = Command::new(&exe).output().expect("run vla_2d");
+    let clang_ref = clang_reference_run(&p, &["vla_2d.c"], "gnu11");
+    assert_eq!(
+        utiny_run.status.code(),
+        Some(clang_ref.exit_code),
+        "VLA 2D+ differential mismatch: utiny={:?} clang={}",
+        utiny_run.status.code(),
+        clang_ref.exit_code
+    );
+}

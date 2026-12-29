@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::ssa::{
-    AsmDialect, AtomicOrdering, BinOp, GepIndex, GlobalData, GlobalInit, InlineAsmPayload, Inst,
+    AsmDialect, AtomicOrdering, GepIndex, GlobalData, GlobalInit, ICmpPred, InlineAsmPayload, Inst,
     Linkage, SsaType, SsaTypeTable, SymbolRef, Term, TrapCode, TypeId as SsaTypeId, ValueId,
     ValueKind,
 };
@@ -317,20 +317,140 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.emit(ret_ty, Inst::Call { callee: fid, args }, span);
     }
 
-    pub(super) fn emit_cleanups_in_scope(
-        &mut self,
-        items: &[(ValueId, String)],
-        span: Option<&SourceSpan>,
-    ) {
-        for (ptr, fn_name) in items.iter().rev() {
+    pub(super) fn compound_has_direct_vla(&self, items: &[BlockItem]) -> bool {
+        for item in items {
+            let BlockItem::Decl(decl) = item else {
+                continue;
+            };
+            for (idx, init_decl) in decl.declarators.iter().enumerate() {
+                if init_decl.init.is_some() {
+                    continue;
+                }
+                let Some(sym_id) = self.ml.checked.init_decl_symbol(decl.decl_id as u32, idx)
+                else {
+                    continue;
+                };
+                let sym = &self.ml.checked.symbols[sym_id.0 as usize];
+                if !matches!(sym.kind, SymbolKind::Var | SymbolKind::Param)
+                    || matches!(sym.storage, SymbolStorage::Extern | SymbolStorage::Static)
+                {
+                    continue;
+                }
+                if self.ml.type_has_runtime_array_dim(sym.ty) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn emit_stack_save_into(&mut self, slot: ValueId, span: Option<&SourceSpan>) {
+        if self.terminated {
+            return;
+        }
+        let save_fid =
+            self.ml
+                .get_or_declare_func("llvm.stacksave.p0", vec![], SsaTypeTable::PTR, false);
+        let sp = self.emit(
+            SsaTypeTable::PTR,
+            Inst::Call {
+                callee: save_fid,
+                args: Vec::new(),
+            },
+            span,
+        );
+        let ptr_align = self.ml.c_alignof(CTypeArena::VOID_PTR);
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Store {
+                ptr: slot,
+                val: sp,
+                align: ptr_align,
+                volatile: false,
+                atomic: None,
+            },
+            span,
+        );
+    }
+
+    pub(super) fn emit_stack_restore(&mut self, slot: ValueId, span: Option<&SourceSpan>) {
+        if self.terminated {
+            return;
+        }
+        let ptr_align = self.ml.c_alignof(CTypeArena::VOID_PTR);
+        let sp = self.emit(
+            SsaTypeTable::PTR,
+            Inst::Load {
+                ptr: slot,
+                ty: SsaTypeTable::PTR,
+                align: ptr_align,
+                volatile: false,
+                atomic: None,
+            },
+            span,
+        );
+        let null_v = self.emit(SsaTypeTable::PTR, Inst::ConstNull, span);
+        let has_sp = self.emit(
+            SsaTypeTable::I1,
+            Inst::ICmp {
+                pred: ICmpPred::Ne,
+                lhs: sp,
+                rhs: null_v,
+            },
+            span,
+        );
+        let restore_bb = self.new_block("vla.restore");
+        let after_bb = self.new_block("vla.after");
+        self.terminate(Term::CondBr {
+            cond: has_sp,
+            then_bb: restore_bb,
+            else_bb: after_bb,
+        });
+        self.switch_to_block(restore_bb);
+        let restore_fid = self.ml.get_or_declare_func(
+            "llvm.stackrestore.p0",
+            vec![SsaTypeTable::PTR],
+            SsaTypeTable::VOID,
+            false,
+        );
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Call {
+                callee: restore_fid,
+                args: vec![sp],
+            },
+            span,
+        );
+        let null_reset = self.emit(SsaTypeTable::PTR, Inst::ConstNull, span);
+        self.emit(
+            SsaTypeTable::VOID,
+            Inst::Store {
+                ptr: slot,
+                val: null_reset,
+                align: ptr_align,
+                volatile: false,
+                atomic: None,
+            },
+            span,
+        );
+        self.terminate(Term::Br(after_bb));
+        self.switch_to_block(after_bb);
+    }
+
+    pub(super) fn emit_cleanup_scope(&mut self, scope: &CleanupScope, span: Option<&SourceSpan>) {
+        // Execute `__attribute__((cleanup))` callbacks FIRST in LIFO order, then restore stack.
+        for (ptr, fn_name) in scope.items.iter().rev() {
             self.emit_cleanup_call(*ptr, fn_name, span);
+        }
+        if let Some(slot) = scope.stack_save_slot {
+            self.emit_stack_restore(slot, span);
         }
     }
 
     fn emit_all_cleanups(&mut self, span: Option<&SourceSpan>) {
         let scopes = self.cleanup_stack.clone();
         for scope in scopes.iter().rev() {
-            self.emit_cleanups_in_scope(&scope.items, span);
+            self.emit_cleanup_scope(scope, span);
         }
     }
 
@@ -340,14 +460,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
         let scopes: Vec<CleanupScope> = self.cleanup_stack[target_depth..].to_vec();
         for scope in scopes.iter().rev() {
-            self.emit_cleanups_in_scope(&scope.items, span);
+            self.emit_cleanup_scope(scope, span);
         }
     }
 
     fn emit_cleanups_for_break(&mut self, span: Option<&SourceSpan>) {
         let scopes = self.cleanup_stack.clone();
         for scope in scopes.iter().rev() {
-            self.emit_cleanups_in_scope(&scope.items, span);
+            self.emit_cleanup_scope(scope, span);
             if scope.is_loop || scope.is_switch {
                 break;
             }
@@ -357,7 +477,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     fn emit_cleanups_for_continue(&mut self, span: Option<&SourceSpan>) {
         let scopes = self.cleanup_stack.clone();
         for scope in scopes.iter().rev() {
-            self.emit_cleanups_in_scope(&scope.items, span);
+            self.emit_cleanup_scope(scope, span);
             if scope.is_loop {
                 break;
             }
@@ -419,10 +539,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 self.lower_local_static_decl(sym_id, &sym, init_decl);
                 continue;
             }
-            if matches!(
-                self.ml.checked.types.get(sym.ty).kind,
-                CTypeKind::Array { len: None, .. }
-            ) {
+            if self.ml.type_has_runtime_array_dim(sym.ty) {
                 continue;
             }
             let ssa_ty = self.ml.lower_value_type(sym.ty);
@@ -446,10 +563,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Compound(items, span) => {
+                let stack_save_slot = if self.compound_has_direct_vla(items) {
+                    let slot = self.alloc_vla_save_slot();
+                    self.emit_stack_save_into(slot, Some(span));
+                    Some(slot)
+                } else {
+                    None
+                };
                 self.cleanup_stack.push(CleanupScope {
                     is_loop: false,
                     is_switch: false,
                     items: Vec::new(),
+                    stack_save_slot,
                 });
                 let pushed_lbls = self.push_local_labels(items);
                 for (idx, item) in items.iter().enumerate() {
@@ -478,7 +603,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
                 if let Some(scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
-                        self.emit_cleanups_in_scope(&scope.items, Some(span));
+                        self.emit_cleanup_scope(&scope, Some(span));
                     }
                 }
             }
@@ -608,12 +733,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: true,
                     is_switch: false,
                     items: Vec::new(),
+                    stack_save_slot: None,
                 });
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
                 if let Some(scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
-                        self.emit_cleanups_in_scope(&scope.items, None);
+                        self.emit_cleanup_scope(&scope, None);
                     }
                 }
                 if !self.terminated {
@@ -637,12 +763,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: true,
                     is_switch: false,
                     items: Vec::new(),
+                    stack_save_slot: None,
                 });
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
                 if let Some(scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
-                        self.emit_cleanups_in_scope(&scope.items, None);
+                        self.emit_cleanup_scope(&scope, None);
                     }
                 }
                 if !self.terminated {
@@ -671,6 +798,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: false,
                     is_switch: false,
                     items: Vec::new(),
+                    stack_save_slot: None,
                 });
                 if let Some(fi) = init {
                     match fi.as_ref() {
@@ -685,7 +813,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 {
                     if let Some(init_scope) = self.cleanup_stack.pop() {
                         if !self.terminated {
-                            self.emit_cleanups_in_scope(&init_scope.items, None);
+                            self.emit_cleanup_scope(&init_scope, None);
                         }
                     }
                     return;
@@ -716,12 +844,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: true,
                     is_switch: false,
                     items: Vec::new(),
+                    stack_save_slot: None,
                 });
                 self.switch_to_block(body_bb);
                 self.lower_stmt(body);
                 if let Some(body_scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
-                        self.emit_cleanups_in_scope(&body_scope.items, None);
+                        self.emit_cleanup_scope(&body_scope, None);
                     }
                 }
                 if !self.terminated {
@@ -737,7 +866,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
                 self.switch_to_block(end_bb);
                 if let Some(init_scope) = self.cleanup_stack.pop() {
-                    self.emit_cleanups_in_scope(&init_scope.items, None);
+                    self.emit_cleanup_scope(&init_scope, None);
                 }
             }
             Stmt::Switch { cond, body, span } => {
@@ -774,6 +903,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_loop: false,
                     is_switch: true,
                     items: Vec::new(),
+                    stack_save_slot: None,
                 });
 
                 let body_dead = self.new_block("switch.body");
@@ -781,7 +911,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 self.lower_stmt(body);
                 if let Some(scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
-                        self.emit_cleanups_in_scope(&scope.items, Some(span));
+                        self.emit_cleanup_scope(&scope, Some(span));
                     }
                 }
                 if !self.terminated {
@@ -975,79 +1105,60 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 continue;
             }
 
-            // Check if this is a VLA (array with non-constant runtime size expression(s)).
+            // Check if this is a VLA (array with non-constant runtime size expression in ANY dimension).
             let c_kind = self.ml.checked.types.get(sym.ty).kind.clone();
-            if let CTypeKind::Array { elem, len: None } = c_kind {
-                if init_decl.init.is_none() {
-                    let mut cur_elem = elem;
-                    let mut dim_exprs: Vec<&Expr> = Vec::new();
-                    for step in &init_decl.declarator.derived {
-                        if let crate::c_v2::DerivedDecl::Array(arr) = step {
-                            if let Some(sz_expr) = &arr.size {
-                                dim_exprs.push(sz_expr.as_ref());
-                            }
-                            if let CTypeKind::Array { elem: next_e, .. } =
-                                self.ml.checked.types.get(cur_elem).kind
-                            {
-                                cur_elem = next_e;
-                            }
-                        } else {
-                            break;
-                        }
+            if init_decl.init.is_none()
+                && matches!(c_kind, CTypeKind::Array { .. })
+                && self.ml.type_has_runtime_array_dim(sym.ty)
+            {
+                if self
+                    .cleanup_stack
+                    .last()
+                    .is_some_and(|s| s.stack_save_slot.is_none())
+                {
+                    let slot = self.alloc_vla_save_slot();
+                    self.emit_stack_save_into(slot, Some(&init_decl.span));
+                    if let Some(scope) = self.cleanup_stack.last_mut() {
+                        scope.stack_save_slot = Some(slot);
                     }
-                    // Innermost element type for 1D `int a[n];` is `elem` (`int`).
-                    let alloc_elem = if dim_exprs.len() <= 1 { elem } else { cur_elem };
-                    let count_val = if dim_exprs.is_empty() {
-                        self.emit_const_int(SsaTypeTable::I64, 0, Some(&init_decl.span))
-                    } else {
-                        let mut prod: Option<ValueId> = None;
-                        for de in dim_exprs {
-                            let rv = self.lower_expr_rvalue(de);
-                            let d64 = self.cast_int(
-                                rv.val,
-                                rv.ssa_ty,
-                                SsaTypeTable::I64,
-                                self.ml.c_is_signed(rv.c_ty),
-                                Some(&de.span),
-                            );
-                            prod = Some(match prod {
-                                None => d64,
-                                Some(acc) => self.emit(
-                                    SsaTypeTable::I64,
-                                    Inst::BinOp {
-                                        op: BinOp::Mul,
-                                        lhs: acc,
-                                        rhs: d64,
-                                    },
-                                    Some(&de.span),
-                                ),
-                            });
-                        }
-                        prod.unwrap()
-                    };
-                    let elem_ty = self.ml.lower_value_type(alloc_elem);
-                    let align = self.ml.c_alignof(alloc_elem);
-                    let vla_ptr = self.emit(
-                        SsaTypeTable::PTR,
-                        Inst::Alloca {
-                            ty: elem_ty,
-                            align,
-                            count: Some(count_val),
-                        },
-                        Some(&init_decl.span),
-                    );
-                    self.locals.insert(
-                        sym_id,
-                        LocalVar {
-                            ptr: vla_ptr,
-                            c_ty: sym.ty,
-                            align,
-                            is_volatile: false,
-                            is_atomic: false,
-                        },
-                    );
-                    continue;
                 }
+                let dim_vals = self.lower_vla_array_dims(
+                    &init_decl.declarator.derived,
+                    sym.ty,
+                    &init_decl.span,
+                );
+                let count_val = if dim_vals.is_empty() {
+                    self.emit_const_int(SsaTypeTable::I64, 0, Some(&init_decl.span))
+                } else {
+                    self.emit_vla_product(&dim_vals, Some(&init_decl.span))
+                };
+                let alloc_elem = self.ml.innermost_array_elem_ty(sym.ty);
+                let elem_ty = self.ml.lower_value_type(alloc_elem);
+                let align = (sym.min_align as u32)
+                    .max(self.ml.c_alignof(alloc_elem))
+                    .next_power_of_two();
+                let vla_ptr = self.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Alloca {
+                        ty: elem_ty,
+                        align,
+                        count: Some(count_val),
+                    },
+                    Some(&init_decl.span),
+                );
+                self.sym_vla_dims.insert(sym_id, dim_vals.clone());
+                self.val_vla_dims.insert(vla_ptr, dim_vals);
+                self.locals.insert(
+                    sym_id,
+                    LocalVar {
+                        ptr: vla_ptr,
+                        c_ty: sym.ty,
+                        align,
+                        is_volatile: false,
+                        is_atomic: false,
+                    },
+                );
+                continue;
             }
 
             let ssa_ty = self.ml.lower_value_type(sym.ty);
@@ -1055,6 +1166,20 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 .max(self.ml.c_alignof(sym.ty))
                 .next_power_of_two();
             let slot = self.emit_entry_alloca(ssa_ty, align);
+            if let CTypeKind::Ptr(pointee) = c_kind {
+                if self.ml.type_has_runtime_array_dim(pointee) {
+                    let dims = self.lower_vla_pointee_dims(
+                        &init_decl.declarator.derived,
+                        pointee,
+                        false,
+                        &init_decl.span,
+                    );
+                    if !dims.is_empty() {
+                        self.sym_vla_dims.insert(sym_id, dims.clone());
+                        self.val_vla_dims.insert(slot, dims);
+                    }
+                }
+            }
             let lv = LocalVar {
                 ptr: slot,
                 c_ty: sym.ty,

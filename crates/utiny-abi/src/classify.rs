@@ -149,9 +149,14 @@ fn classify_sysv64(layout: &TypeLayout) -> ArgPassMode {
             }
         }
     }
-    for i in 0..n_chunks {
+    let mut active_chunks = n_chunks;
+    while active_chunks > 1 && !has_any[active_chunks - 1] {
+        active_chunks -= 1;
+    }
+    classes.truncate(active_chunks);
+    for (i, cls) in classes.iter_mut().enumerate() {
         if has_any[i] && !has_int[i] {
-            classes[i] = AbiClass::Float;
+            *cls = AbiClass::Float;
         }
     }
     ArgPassMode::Direct(classes)
@@ -169,7 +174,7 @@ fn classify_aapcs64(layout: &TypeLayout) -> ArgPassMode {
 }
 
 fn detect_hfa(layout: &TypeLayout) -> Option<(ScalarAbiKind, u8)> {
-    if layout.fields.is_empty() || layout.fields.len() > 4 || layout.size > 32 {
+    if layout.fields.is_empty() || layout.size == 0 || layout.size > 32 {
         return None;
     }
     let first = match layout.fields[0].kind {
@@ -177,19 +182,28 @@ fn detect_hfa(layout: &TypeLayout) -> Option<(ScalarAbiKind, u8)> {
         _ => return None,
     };
     let elem_size = layout.fields[0].size;
-    if elem_size == 0
-        || layout.align < elem_size
-        || layout.size != elem_size * (layout.fields.len() as u64)
-    {
+    if elem_size == 0 || layout.align < elem_size || layout.size % elem_size != 0 {
         return None;
     }
-    for (idx, field) in layout.fields.iter().enumerate() {
-        if field.kind != first || field.size != elem_size || field.offset != elem_size * idx as u64
-        {
+    let count = layout.size / elem_size;
+    if count == 0 || count > 4 {
+        return None;
+    }
+    let mut covered = [false; 4];
+    for field in &layout.fields {
+        if field.kind != first || field.size != elem_size || field.offset % elem_size != 0 {
             return None;
         }
+        let slot = usize::try_from(field.offset / elem_size).ok()?;
+        if slot >= count as usize {
+            return None;
+        }
+        covered[slot] = true;
     }
-    Some((first, layout.fields.len() as u8))
+    if !covered[..count as usize].iter().all(|&c| c) {
+        return None;
+    }
+    Some((first, count as u8))
 }
 
 fn classify_wasm(layout: &TypeLayout) -> ArgPassMode {
@@ -308,6 +322,117 @@ mod tests {
         assert_eq!(
             classify_aggregate(&sysv, &packed).unwrap().mode,
             ArgPassMode::Indirect
+        );
+    }
+
+    #[test]
+    fn union_hfa_and_sysv_trailing_empty_eightbyte() {
+        let sysv = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+        let aapcs = TargetSpec::from_triple("aarch64-unknown-linux-gnu").unwrap();
+
+        let funion = TypeLayout {
+            size: 4,
+            align: 4,
+            fields: vec![
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+            ],
+        };
+        assert_eq!(
+            classify_aggregate(&aapcs, &funion).unwrap().mode,
+            ArgPassMode::Hfa {
+                elem: ScalarAbiKind::Float(32),
+                count: 1
+            }
+        );
+
+        let nested_u = TypeLayout {
+            size: 8,
+            align: 4,
+            fields: vec![
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+                FieldLayout {
+                    offset: 4,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+                FieldLayout {
+                    offset: 4,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+            ],
+        };
+        assert_eq!(
+            classify_aggregate(&aapcs, &nested_u).unwrap().mode,
+            ArgPassMode::Hfa {
+                elem: ScalarAbiKind::Float(32),
+                count: 2
+            }
+        );
+
+        let mixed_fu = TypeLayout {
+            size: 8,
+            align: 8,
+            fields: vec![
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+                FieldLayout {
+                    offset: 0,
+                    size: 8,
+                    kind: ScalarAbiKind::Float(64),
+                },
+            ],
+        };
+        assert_eq!(
+            classify_aggregate(&aapcs, &mixed_fu).unwrap().mode,
+            ArgPassMode::Direct(vec![AbiClass::Integer])
+        );
+
+        let aligned_pair = TypeLayout {
+            size: 16,
+            align: 16,
+            fields: vec![
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+                FieldLayout {
+                    offset: 4,
+                    size: 4,
+                    kind: ScalarAbiKind::Float(32),
+                },
+            ],
+        };
+        assert_eq!(
+            classify_aggregate(&sysv, &aligned_pair).unwrap().mode,
+            ArgPassMode::Direct(vec![AbiClass::Float])
+        );
+        // Padding leaves slots 2..4 uncovered on AAPCS64, so NOT an HFA.
+        assert_eq!(
+            classify_aggregate(&aapcs, &aligned_pair).unwrap().mode,
+            ArgPassMode::Direct(vec![AbiClass::Integer, AbiClass::Integer])
         );
     }
 }

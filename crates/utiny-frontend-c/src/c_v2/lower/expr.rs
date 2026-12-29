@@ -49,6 +49,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             },
             Some(span),
         );
+        if ssa_ty == SsaTypeTable::PTR {
+            if let Some(dims) = self.val_vla_dims.get(&lv.ptr).cloned() {
+                self.val_vla_dims.insert(val, dims);
+            }
+        }
         RValue {
             val,
             c_ty: lv.c_ty,
@@ -528,31 +533,66 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 })
             }
             ExprKind::Index(base, idx) => {
-                let base_rv = self.lower_expr_rvalue(base);
-                let idx_rv = self.lower_expr_rvalue(idx);
+                let raw_base_rv = self.lower_expr_rvalue(base);
+                let raw_idx_rv = self.lower_expr_rvalue(idx);
+                let (base_rv, idx_rv, base_span, idx_span) = if matches!(
+                    self.ml.checked.types.get(raw_base_rv.c_ty).kind,
+                    CTypeKind::Ptr(_) | CTypeKind::Array { .. }
+                ) {
+                    (raw_base_rv, raw_idx_rv, &base.span, &idx.span)
+                } else {
+                    (raw_idx_rv, raw_base_rv, &idx.span, &base.span)
+                };
                 let elem_c_ty = match self.ml.checked.types.get(base_rv.c_ty).kind {
                     CTypeKind::Ptr(p) => p,
                     CTypeKind::Array { elem, .. } => elem,
                     _ => self.ml.checked.expr_type(expr.expr_id),
                 };
-                let elem_ssa = self.ml.lower_value_type(elem_c_ty);
-                let base_ptr = self.ensure_ptr(base_rv, &base.span);
+                let base_ptr = self.ensure_ptr(base_rv, base_span);
                 let idx_i64 = self.cast_int(
                     idx_rv.val,
                     idx_rv.ssa_ty,
                     SsaTypeTable::I64,
                     self.ml.c_is_signed(idx_rv.c_ty),
-                    Some(&idx.span),
+                    Some(idx_span),
                 );
-                let elem_ptr = self.emit(
-                    SsaTypeTable::PTR,
-                    Inst::Gep {
-                        base: base_ptr,
-                        base_ty: elem_ssa,
-                        indices: vec![GepIndex::Elem(idx_i64)],
-                    },
-                    Some(&expr.span),
-                );
+                let elem_ptr = if let Some((stride_v, rem_dims)) =
+                    self.emit_vla_elem_stride(base_rv.c_ty, base_rv.val, Some(&expr.span))
+                {
+                    let byte_off = self.emit(
+                        SsaTypeTable::I64,
+                        Inst::BinOp {
+                            op: BinOp::Mul,
+                            lhs: idx_i64,
+                            rhs: stride_v,
+                        },
+                        Some(&expr.span),
+                    );
+                    let p = self.emit(
+                        SsaTypeTable::PTR,
+                        Inst::Gep {
+                            base: base_ptr,
+                            base_ty: SsaTypeTable::I8,
+                            indices: vec![GepIndex::Elem(byte_off)],
+                        },
+                        Some(&expr.span),
+                    );
+                    if !rem_dims.is_empty() {
+                        self.val_vla_dims.insert(p, rem_dims);
+                    }
+                    p
+                } else {
+                    let elem_ssa = self.ml.lower_value_type(elem_c_ty);
+                    self.emit(
+                        SsaTypeTable::PTR,
+                        Inst::Gep {
+                            base: base_ptr,
+                            base_ty: elem_ssa,
+                            indices: vec![GepIndex::Elem(idx_i64)],
+                        },
+                        Some(&expr.span),
+                    )
+                };
                 Some(LValue {
                     ptr: elem_ptr,
                     c_ty: elem_c_ty,
@@ -970,11 +1010,35 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         ssa_ty: SsaTypeTable::I8,
                     };
                 }
-                self.cast_value(rv, dst_c_ty, &expr.span)
+                let res = self.cast_value(rv, dst_c_ty, &expr.span);
+                if matches!(
+                    self.ml.checked.types.get(dst_c_ty).kind,
+                    CTypeKind::Ptr(p) if self.ml.type_has_runtime_array_dim(p)
+                ) {
+                    if let Some(dims) = self.val_vla_dims.get(&rv.val).cloned() {
+                        self.val_vla_dims.insert(res.val, dims);
+                    }
+                }
+                res
             }
             ExprKind::Call(callee, args) => self.lower_call(callee, args, expr_c_ty, &expr.span),
             ExprKind::SizeofType(tn) => {
                 let ty = self.ml.checked.type_name_type(tn.type_name_id);
+                if matches!(self.ml.checked.types.get(ty).kind, CTypeKind::Array { .. })
+                    && self.ml.type_has_runtime_array_dim(ty)
+                {
+                    if let Some(decl) = &tn.declarator {
+                        let dims = self.lower_vla_array_dims(&decl.derived, ty, &expr.span);
+                        if !dims.is_empty() {
+                            let v = self.emit_vla_sizeof_dims(ty, &dims, Some(&expr.span));
+                            return RValue {
+                                val: v,
+                                c_ty: expr_c_ty,
+                                ssa_ty: self.ml.ptr_int_ty,
+                            };
+                        }
+                    }
+                }
                 let sz = self.ml.c_sizeof(ty);
                 let v = self.emit_const_int(self.ml.ptr_int_ty, u128::from(sz), Some(&expr.span));
                 RValue {
@@ -985,6 +1049,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
             ExprKind::SizeofExpr(inner) => {
                 let ty = self.ml.checked.expr_type(inner.expr_id);
+                if matches!(self.ml.checked.types.get(ty).kind, CTypeKind::Array { .. })
+                    && self.ml.type_has_runtime_array_dim(ty)
+                {
+                    if let Some(dims) = self.resolve_vla_sizeof_expr_dims(inner) {
+                        let v = self.emit_vla_sizeof_dims(ty, &dims, Some(&expr.span));
+                        return RValue {
+                            val: v,
+                            c_ty: expr_c_ty,
+                            ssa_ty: self.ml.ptr_int_ty,
+                        };
+                    }
+                }
                 let sz = self.ml.c_sizeof(ty);
                 let v = self.emit_const_int(self.ml.ptr_int_ty, u128::from(sz), Some(&expr.span));
                 RValue {
@@ -1172,10 +1248,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
             }
             ExprKind::StmtExpr(items) => {
+                let stack_save_slot = if self.compound_has_direct_vla(items) {
+                    let slot = self.alloc_vla_save_slot();
+                    self.emit_stack_save_into(slot, Some(&expr.span));
+                    Some(slot)
+                } else {
+                    None
+                };
                 self.cleanup_stack.push(CleanupScope {
                     is_loop: false,
                     is_switch: false,
                     items: Vec::new(),
+                    stack_save_slot,
                 });
                 let pushed_lbls = self.push_local_labels(items);
                 let mut last: Option<RValue> = None;
@@ -1202,7 +1286,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
                 if let Some(scope) = self.cleanup_stack.pop() {
                     if !self.terminated {
-                        self.emit_cleanups_in_scope(&scope.items, Some(&expr.span));
+                        self.emit_cleanup_scope(&scope, Some(&expr.span));
                     }
                 }
                 last.unwrap_or_else(|| {
@@ -1486,6 +1570,40 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn resolve_vla_sizeof_expr_dims(&self, expr: &Expr) -> Option<Vec<ValueId>> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.resolve_vla_sizeof_expr_dims(inner),
+            ExprKind::Ident(_) => self
+                .ml
+                .checked
+                .expr_symbol(expr.expr_id)
+                .and_then(|sid| self.sym_vla_dims.get(&sid).cloned()),
+            ExprKind::Index(base, idx) => {
+                let bty = self.ml.checked.expr_type(base.expr_id);
+                let arr_expr = if matches!(
+                    self.ml.checked.types.get(bty).kind,
+                    CTypeKind::Ptr(_) | CTypeKind::Array { .. }
+                ) {
+                    base
+                } else {
+                    idx
+                };
+                let mut dims = self.resolve_vla_sizeof_expr_dims(arr_expr)?;
+                let arr_ty = self.ml.checked.expr_type(arr_expr.expr_id);
+                if matches!(
+                    self.ml.checked.types.get(arr_ty).kind,
+                    CTypeKind::Array { .. }
+                ) && !dims.is_empty()
+                {
+                    dims.remove(0);
+                }
+                (!dims.is_empty()).then_some(dims)
+            }
+            ExprKind::Unary(UnaryOp::Deref, inner) => self.resolve_vla_sizeof_expr_dims(inner),
+            _ => None,
+        }
+    }
+
     fn lower_inc_dec(
         &mut self,
         inner: &Expr,
@@ -1504,22 +1622,49 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             (Some(lv), old)
         };
         let next = if old.ssa_ty == SsaTypeTable::PTR {
-            let elem_c = match self.ml.checked.types.get(old.c_ty).kind {
-                CTypeKind::Ptr(p) => p,
-                _ => CTypeArena::CHAR,
-            };
-            let elem_ssa = self.ml.lower_value_type(elem_c);
             let step = if is_inc { 1u128 } else { (-1i128) as u128 };
             let step_v = self.emit_const_int(SsaTypeTable::I64, step, Some(span));
-            let ptr = self.emit(
-                SsaTypeTable::PTR,
-                Inst::Gep {
-                    base: old.val,
-                    base_ty: elem_ssa,
-                    indices: vec![GepIndex::Elem(step_v)],
-                },
-                Some(span),
-            );
+            let ptr = if let Some((stride_v, rem_dims)) =
+                self.emit_vla_elem_stride(old.c_ty, old.val, Some(span))
+            {
+                let byte_off = self.emit(
+                    SsaTypeTable::I64,
+                    Inst::BinOp {
+                        op: BinOp::Mul,
+                        lhs: step_v,
+                        rhs: stride_v,
+                    },
+                    Some(span),
+                );
+                let p = self.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Gep {
+                        base: old.val,
+                        base_ty: SsaTypeTable::I8,
+                        indices: vec![GepIndex::Elem(byte_off)],
+                    },
+                    Some(span),
+                );
+                if !rem_dims.is_empty() {
+                    self.val_vla_dims.insert(p, rem_dims);
+                }
+                p
+            } else {
+                let elem_c = match self.ml.checked.types.get(old.c_ty).kind {
+                    CTypeKind::Ptr(p) => p,
+                    _ => CTypeArena::CHAR,
+                };
+                let elem_ssa = self.ml.lower_value_type(elem_c);
+                self.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Gep {
+                        base: old.val,
+                        base_ty: elem_ssa,
+                        indices: vec![GepIndex::Elem(step_v)],
+                    },
+                    Some(span),
+                )
+            };
             RValue {
                 val: ptr,
                 c_ty: old.c_ty,
@@ -1982,12 +2127,6 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         if (l_is_ptr || r_is_ptr) && matches!(op, BinaryOp::Add | BinaryOp::Sub) {
             if op == BinaryOp::Add {
                 let (ptr_rv, idx_rv) = if l_is_ptr { (l, r) } else { (r, l) };
-                let elem_c = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
-                    CTypeKind::Ptr(p) => p,
-                    CTypeKind::Array { elem, .. } => elem,
-                    _ => CTypeArena::CHAR,
-                };
-                let elem_ssa = self.ml.lower_value_type(elem_c);
                 let idx_i64 = self.cast_int(
                     idx_rv.val,
                     idx_rv.ssa_ty,
@@ -1995,15 +2134,48 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     self.ml.c_is_signed(idx_rv.c_ty),
                     Some(span),
                 );
-                let val = self.emit(
-                    SsaTypeTable::PTR,
-                    Inst::Gep {
-                        base: ptr_rv.val,
-                        base_ty: elem_ssa,
-                        indices: vec![GepIndex::Elem(idx_i64)],
-                    },
-                    Some(span),
-                );
+                let val = if let Some((stride_v, rem_dims)) =
+                    self.emit_vla_elem_stride(ptr_rv.c_ty, ptr_rv.val, Some(span))
+                {
+                    let byte_off = self.emit(
+                        SsaTypeTable::I64,
+                        Inst::BinOp {
+                            op: BinOp::Mul,
+                            lhs: idx_i64,
+                            rhs: stride_v,
+                        },
+                        Some(span),
+                    );
+                    let p = self.emit(
+                        SsaTypeTable::PTR,
+                        Inst::Gep {
+                            base: ptr_rv.val,
+                            base_ty: SsaTypeTable::I8,
+                            indices: vec![GepIndex::Elem(byte_off)],
+                        },
+                        Some(span),
+                    );
+                    if !rem_dims.is_empty() {
+                        self.val_vla_dims.insert(p, rem_dims);
+                    }
+                    p
+                } else {
+                    let elem_c = match self.ml.checked.types.get(ptr_rv.c_ty).kind {
+                        CTypeKind::Ptr(p) => p,
+                        CTypeKind::Array { elem, .. } => elem,
+                        _ => CTypeArena::CHAR,
+                    };
+                    let elem_ssa = self.ml.lower_value_type(elem_c);
+                    self.emit(
+                        SsaTypeTable::PTR,
+                        Inst::Gep {
+                            base: ptr_rv.val,
+                            base_ty: elem_ssa,
+                            indices: vec![GepIndex::Elem(idx_i64)],
+                        },
+                        Some(span),
+                    )
+                };
                 return RValue {
                     val,
                     c_ty: ptr_rv.c_ty,
@@ -2011,12 +2183,6 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 };
             }
             if l_is_ptr && r_is_ptr {
-                let elem_c = match self.ml.checked.types.get(l.c_ty).kind {
-                    CTypeKind::Ptr(p) => p,
-                    CTypeKind::Array { elem, .. } => elem,
-                    _ => CTypeArena::CHAR,
-                };
-                let elem_sz = self.ml.c_sizeof(elem_c).max(1);
                 let diff_ty = self.ml.ptr_int_ty;
                 let li = self.emit(
                     diff_ty,
@@ -2043,19 +2209,42 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     },
                     Some(span),
                 );
-                let out = if elem_sz > 1 {
-                    let sz_v = self.emit_const_int(diff_ty, u128::from(elem_sz), Some(span));
+                let out = if let Some((stride_v, _)) = self
+                    .emit_vla_elem_stride(l.c_ty, l.val, Some(span))
+                    .or_else(|| self.emit_vla_elem_stride(r.c_ty, r.val, Some(span)))
+                {
+                    let stride_d =
+                        self.cast_int(stride_v, SsaTypeTable::I64, diff_ty, false, Some(span));
                     self.emit(
                         diff_ty,
                         Inst::BinOp {
                             op: BinOp::SDiv,
                             lhs: diff,
-                            rhs: sz_v,
+                            rhs: stride_d,
                         },
                         Some(span),
                     )
                 } else {
-                    diff
+                    let elem_c = match self.ml.checked.types.get(l.c_ty).kind {
+                        CTypeKind::Ptr(p) => p,
+                        CTypeKind::Array { elem, .. } => elem,
+                        _ => CTypeArena::CHAR,
+                    };
+                    let elem_sz = self.ml.c_sizeof(elem_c).max(1);
+                    if elem_sz > 1 {
+                        let sz_v = self.emit_const_int(diff_ty, u128::from(elem_sz), Some(span));
+                        self.emit(
+                            diff_ty,
+                            Inst::BinOp {
+                                op: BinOp::SDiv,
+                                lhs: diff,
+                                rhs: sz_v,
+                            },
+                            Some(span),
+                        )
+                    } else {
+                        diff
+                    }
                 };
                 return RValue {
                     val: out,
@@ -2064,12 +2253,6 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 };
             }
             if l_is_ptr {
-                let elem_c = match self.ml.checked.types.get(l.c_ty).kind {
-                    CTypeKind::Ptr(p) => p,
-                    CTypeKind::Array { elem, .. } => elem,
-                    _ => CTypeArena::CHAR,
-                };
-                let elem_ssa = self.ml.lower_value_type(elem_c);
                 let idx_i64 = self.cast_int(
                     r.val,
                     r.ssa_ty,
@@ -2087,15 +2270,48 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     },
                     Some(span),
                 );
-                let val = self.emit(
-                    SsaTypeTable::PTR,
-                    Inst::Gep {
-                        base: l.val,
-                        base_ty: elem_ssa,
-                        indices: vec![GepIndex::Elem(neg)],
-                    },
-                    Some(span),
-                );
+                let val = if let Some((stride_v, rem_dims)) =
+                    self.emit_vla_elem_stride(l.c_ty, l.val, Some(span))
+                {
+                    let byte_off = self.emit(
+                        SsaTypeTable::I64,
+                        Inst::BinOp {
+                            op: BinOp::Mul,
+                            lhs: neg,
+                            rhs: stride_v,
+                        },
+                        Some(span),
+                    );
+                    let p = self.emit(
+                        SsaTypeTable::PTR,
+                        Inst::Gep {
+                            base: l.val,
+                            base_ty: SsaTypeTable::I8,
+                            indices: vec![GepIndex::Elem(byte_off)],
+                        },
+                        Some(span),
+                    );
+                    if !rem_dims.is_empty() {
+                        self.val_vla_dims.insert(p, rem_dims);
+                    }
+                    p
+                } else {
+                    let elem_c = match self.ml.checked.types.get(l.c_ty).kind {
+                        CTypeKind::Ptr(p) => p,
+                        CTypeKind::Array { elem, .. } => elem,
+                        _ => CTypeArena::CHAR,
+                    };
+                    let elem_ssa = self.ml.lower_value_type(elem_c);
+                    self.emit(
+                        SsaTypeTable::PTR,
+                        Inst::Gep {
+                            base: l.val,
+                            base_ty: elem_ssa,
+                            indices: vec![GepIndex::Elem(neg)],
+                        },
+                        Some(span),
+                    )
+                };
                 return RValue {
                     val,
                     c_ty: l.c_ty,

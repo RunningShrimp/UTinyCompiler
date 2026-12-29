@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use utiny_bridge_kit::sanitized_command;
 
 use serde_json::Value;
 use utiny_base::diagnostic::{Diagnostic, SourceSpan};
@@ -189,11 +190,9 @@ pub fn parse_and_analyze_module(
     let payload = serde_json::json!({ "files": files_json, "ws_extra": ws_extra_json });
     let payload_bytes = serde_json::to_vec(&payload).expect("serialize AST payload");
 
-    let mut child = match Command::new("python3")
+    let mut child = match sanitized_command("python3")
         .args(["-B", "-c", AST_DUMPER_SCRIPT])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
@@ -538,7 +537,7 @@ fn detect_import_cycles(
 /// Safely queries and allowlists `python3-config --ldflags --embed` flags for
 /// standalone non-mixed executables. Returns `(extra_link_libs, extra_link_args)`.
 pub fn query_embed_ldflags(bag: &mut DiagnosticBag) -> Option<(Vec<String>, Vec<String>)> {
-    let out = match Command::new("python3-config")
+    let out = match sanitized_command("python3-config")
         .args(["--ldflags", "--embed"])
         .output()
     {

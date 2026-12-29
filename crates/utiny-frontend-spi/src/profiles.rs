@@ -142,10 +142,6 @@ pub fn builtin_descriptor(profile: &str) -> Option<ProfileDescriptor> {
     }
 }
 
-pub fn is_v2_profile(profile: &str) -> bool {
-    builtin_descriptor(profile).is_some_and(|d| d.ir_version == IrVersion::V2)
-}
-
 pub fn is_v3_profile(profile: &str) -> bool {
     builtin_descriptor(profile).is_some_and(|d| d.supports_workspace_manifest)
 }

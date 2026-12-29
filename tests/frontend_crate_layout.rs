@@ -27,19 +27,39 @@ const FRONTEND_CRATES: [(&str, &[&str]); 7] = [
     ),
     (
         "utiny-bridge-cpp",
-        &["serde_json", "utiny-abi", "utiny-frontend-spi"],
+        &[
+            "serde_json",
+            "utiny-abi",
+            "utiny-bridge-kit",
+            "utiny-frontend-spi",
+        ],
     ),
     (
         "utiny-bridge-go",
-        &["serde_json", "utiny-abi", "utiny-frontend-spi"],
+        &[
+            "serde_json",
+            "utiny-abi",
+            "utiny-bridge-kit",
+            "utiny-frontend-spi",
+        ],
     ),
     (
         "utiny-bridge-python",
-        &["serde_json", "utiny-abi", "utiny-frontend-spi"],
+        &[
+            "serde_json",
+            "utiny-abi",
+            "utiny-bridge-kit",
+            "utiny-frontend-spi",
+        ],
     ),
     (
         "utiny-bridge-rust",
-        &["serde_json", "utiny-abi", "utiny-frontend-spi"],
+        &[
+            "serde_json",
+            "utiny-abi",
+            "utiny-bridge-kit",
+            "utiny-frontend-spi",
+        ],
     ),
 ];
 
@@ -209,8 +229,6 @@ fn test_layout_04_facade_paths_used_by_consumers_stay_resolvable() {
         utiny_frontends::spi::SsaUnitCompileContext<'static>,
         Box<dyn utiny_frontends::spi::SsaUnitCompiler>,
         Box<dyn utiny_frontends::spi::UpstreamBridge>,
-        utiny_compiler::utiny_frontends::facts::AnalysisFacts,
-        utiny_compiler::utiny_frontends::facts::ReferenceTarget,
     )>;
     // Functions and modules reached through the same paths.
     let _ = (

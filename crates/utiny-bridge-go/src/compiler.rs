@@ -7,7 +7,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use utiny_abi::TargetSpec;
@@ -16,16 +15,15 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::hash::Sha256Builder;
 use utiny_base::source::digest_bytes;
 use utiny_base::workspace_model::validate_logical_path;
+use utiny_bridge_kit::{
+    TargetIntWidths, TempDirGuard, empty_bridge_output, sanitized_command_with_env, stage_file,
+};
 use utiny_frontend_spi::spi::{
     BridgeAbiSurface, BridgeArtifact, BridgeBuildKind, BridgeCompileContext, BridgeCompileOutput,
 };
 
-use crate::abi::{
-    GoAnalysisResult, TargetIntWidths, ensure_analyzer_binary, synthesize_cgo_bridge,
-};
+use crate::abi::{GoAnalysisResult, ensure_analyzer_binary, synthesize_cgo_bridge};
 use crate::diagnostics::{ingest_analyzer_diagnostics, parse_go_build_output, parse_go_vet_json};
-
-static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 struct HostGoInfo {
@@ -37,87 +35,26 @@ struct HostGoInfo {
 
 static HOST_GO_CACHE: OnceLock<Result<HostGoInfo, String>> = OnceLock::new();
 
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(tag: &str) -> std::io::Result<Self> {
-        Self::create_unique_private_dir(&env::temp_dir(), tag)
-    }
-
-    fn create_unique_private_dir(base: &Path, tag: &str) -> std::io::Result<Self> {
-        let pid = std::process::id();
-        for _ in 0..64 {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = base.join(format!("utiny-bridge-go-{tag}-{pid}-{nanos:x}-{seq}"));
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            match builder.create(&dir) {
-                Ok(()) => {
-                    let canon = fs::canonicalize(&dir)?;
-                    return Ok(Self(canon));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "failed to allocate unique private Go bridge temp directory",
-        ))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 pub(crate) fn sanitized_go_command(go_bin: &Path) -> Command {
-    let mut cmd = Command::new(go_bin);
-    cmd.env_clear()
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .env("GOWORK", "off")
+    let mut cmd = sanitized_command_with_env(
+        go_bin,
+        &[
+            "GOCACHE",
+            "GOMODCACHE",
+            "GOPATH",
+            "GOROOT",
+            "GONOSUMDB",
+            "GOSUMDB",
+            "CC",
+            "CXX",
+            "AR",
+        ],
+        "/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin",
+    );
+    cmd.env("GOWORK", "off")
         .env("GOTOOLCHAIN", "local")
         .env("GOPROXY", "off")
-        .env("CGO_ENABLED", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for key in [
-        "PATH",
-        "HOME",
-        "TMPDIR",
-        "GOCACHE",
-        "GOMODCACHE",
-        "GOPATH",
-        "GOROOT",
-        "GONOSUMDB",
-        "GOSUMDB",
-        "CC",
-        "CXX",
-        "AR",
-    ] {
-        if let Some(val) = env::var_os(key).filter(|v| !v.is_empty()) {
-            cmd.env(key, val);
-        }
-    }
-    if env::var_os("PATH").filter(|v| !v.is_empty()).is_none() {
-        cmd.env("PATH", "/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin");
-    }
+        .env("CGO_ENABLED", "0");
     cmd
 }
 
@@ -278,21 +215,17 @@ fn fail_output(
 ) -> BridgeCompileOutput {
     let mut bag = DiagnosticBag::new(ctx.limits);
     bag.push_boxed(diag);
-    BridgeCompileOutput {
-        module_id: ctx.module.module_id.clone(),
+    empty_bridge_output(
+        ctx,
         source_digest,
-        interface_digest: String::new(),
-        ssa_modules: Vec::new(),
-        artifacts: Vec::new(),
-        abi_surface: BridgeAbiSurface {
+        String::new(),
+        BridgeAbiSurface {
             module_id: ctx.module.module_id.clone(),
             language_profile: ctx.module.language_profile.clone(),
             ..BridgeAbiSurface::default()
         },
-        extra_link_libs: Vec::new(),
-        extra_link_args: Vec::new(),
-        diagnostics: bag,
-    }
+        bag,
+    )
 }
 
 fn compute_source_digest(ctx: &BridgeCompileContext<'_>) -> String {
@@ -375,26 +308,13 @@ fn stage_workspace(
         if !is_owned_by_go_mod && (!is_go_ext || ctx.is_mixed) {
             continue;
         }
-        let dest = stage_root.join(&cap.logical_path);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                Diagnostic::project_config(
-                    "E-GO-TOOLCHAIN",
-                    format!(
-                        "failed to create staged directory `{}`: {e}",
-                        parent.display()
-                    ),
-                    "check temporary directory permissions",
-                )
-            })?;
-        }
-        fs::write(&dest, &cap.bytes).map_err(|e| {
-            Diagnostic::project_config(
-                "E-GO-TOOLCHAIN",
-                format!("failed to stage file `{}`: {e}", cap.logical_path),
-                "check temporary directory permissions",
-            )
-        })?;
+        stage_file(
+            stage_root,
+            &cap.logical_path,
+            &cap.bytes,
+            "E-GO-TOOLCHAIN",
+            "check temporary directory permissions",
+        )?;
         if is_go_ext {
             all_go_files.push(cap.logical_path.clone());
             if let Ok(text) = std::str::from_utf8(&cap.bytes) {
@@ -664,7 +584,7 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
             );
         }
     };
-    let widths = match TargetIntWidths::from_triple(ctx.target_triple) {
+    let widths = match TargetIntWidths::from_spec_triple(ctx.target_triple) {
         Some(w) => w,
         None => {
             return fail_output(
@@ -694,7 +614,7 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
         );
     }
 
-    let stage = match TempDirGuard::new("stage") {
+    let stage = match TempDirGuard::new("go-stage") {
         Ok(s) => s,
         Err(e) => {
             return fail_output(
@@ -756,7 +676,7 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
         &pkg_dir,
         &all_go_files,
         &ctx.module.files,
-        widths.pointer_width,
+        widths.ptr_bytes(),
     ) {
         Ok(a) => a,
         Err(msg) => {
@@ -1149,37 +1069,7 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
 
 #[cfg(test)]
 mod tests {
-    use crate::compiler::{TempDirGuard, go_c_extra_link_flags};
-
-    #[test]
-    fn temp_dir_guard_creates_private_mode_0700_dir() {
-        let g = TempDirGuard::new("privacy-test").expect("create temp dir");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let meta = std::fs::symlink_metadata(g.path()).expect("stat temp dir");
-            assert!(meta.is_dir() && !meta.file_type().is_symlink());
-            assert_eq!(
-                meta.permissions().mode() & 0o077,
-                0,
-                "TempDirGuard must be mode 0700, got {:o}",
-                meta.permissions().mode() & 0o777
-            );
-        }
-        let path = g.path().to_path_buf();
-        drop(g);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn temp_dir_guard_never_deletes_existing_dirs() {
-        let g1 = TempDirGuard::new("unique").expect("first dir");
-        let sentinel = g1.path().join("keep.txt");
-        std::fs::write(&sentinel, b"ok").expect("write sentinel");
-        let g2 = TempDirGuard::new("unique").expect("second dir");
-        assert_ne!(g1.path(), g2.path());
-        assert!(sentinel.is_file());
-    }
+    use crate::compiler::go_c_extra_link_flags;
 
     #[test]
     fn extra_link_flags_are_gated_by_goos() {

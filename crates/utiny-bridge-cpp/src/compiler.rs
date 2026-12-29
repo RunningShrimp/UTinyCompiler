@@ -4,22 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::hash::Sha256Builder;
 use utiny_base::workspace_model::validate_logical_path;
+use utiny_bridge_kit::{
+    TempDirGuard, append_abi_surface_digest, bridge_error, build_kind_tag, empty_bridge_output,
+    make_llvm_ir_artifact, sanitized_command, stage_file as kit_stage_file,
+};
 use utiny_frontend_spi::spi::{
     BridgeAbiSurface, BridgeArtifact, BridgeBuildKind, BridgeCompileContext, BridgeCompileOutput,
 };
 
 use crate::abi::extract_abi_surface_and_checks;
 use crate::diagnostics::parse_clangxx_diagnostics;
-
-static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 struct HostClangxxInfo {
@@ -28,58 +29,6 @@ struct HostClangxxInfo {
 }
 
 static HOST_CLANGXX_INFO: OnceLock<Option<HostClangxxInfo>> = OnceLock::new();
-
-struct StageDir {
-    raw: PathBuf,
-    canonical: PathBuf,
-}
-
-impl StageDir {
-    fn new(tag: &str) -> std::io::Result<Self> {
-        let dir = env::temp_dir().join(format!(
-            "utiny-bridge-cpp-{tag}-{}-{}",
-            std::process::id(),
-            STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        let canonical = fs::canonicalize(&dir)?;
-        Ok(Self {
-            raw: dir,
-            canonical,
-        })
-    }
-
-    fn path(&self) -> &Path {
-        &self.canonical
-    }
-}
-
-impl Drop for StageDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.canonical);
-    }
-}
-
-fn sanitized_command(program: &Path) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.env_clear()
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .env("SOURCE_DATE_EPOCH", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for key in ["PATH", "HOME", "TMPDIR"] {
-        if let Some(val) = env::var_os(key).filter(|v| !v.is_empty()) {
-            cmd.env(key, val);
-        }
-    }
-    if env::var_os("PATH").filter(|v| !v.is_empty()).is_none() {
-        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin");
-    }
-    cmd
-}
 
 fn parse_clang_major(version_text: &str) -> u32 {
     if let Some(idx) = version_text.find("version ") {
@@ -210,24 +159,6 @@ fn unit_stem(logical_path: &str) -> String {
     out
 }
 
-fn bridge_error(code: &str, msg: impl Into<String>, help: impl Into<String>) -> Box<Diagnostic> {
-    let mut diag = Diagnostic::project_config(code, msg, help);
-    diag.category = "compiler_limitation".to_owned();
-    diag.stage = "compile".to_owned();
-    diag
-}
-
-fn build_kind_tag(kind: BridgeBuildKind) -> &'static str {
-    match kind {
-        BridgeBuildKind::CheckOnly => "check",
-        BridgeBuildKind::LlvmIr => "llvm-ir",
-        BridgeBuildKind::Object => "obj",
-        BridgeBuildKind::StaticLib => "staticlib",
-        BridgeBuildKind::SharedLib => "cdylib",
-        BridgeBuildKind::Executable => "exe",
-    }
-}
-
 fn compute_digests(
     ctx: &BridgeCompileContext<'_>,
     cpp_std: &str,
@@ -304,27 +235,7 @@ fn compute_digests(
     let source_digest = sh.finish_prefixed();
 
     let mut ih = Sha256Builder::new();
-    ih.field("utiny.bridge.cpp.iface.v1");
-    ih.field(&abi.module_id);
-    ih.field(if abi.has_entry_main { "main" } else { "nomain" });
-    for f in &abi.exports {
-        ih.field("exp");
-        ih.field(&f.symbol);
-        ih.field(if f.is_hidden { "hidden" } else { "pub" });
-        ih.field(if f.is_weak { "weak" } else { "strong" });
-        for p in &f.params {
-            ih.field(&p.key);
-        }
-        ih.field(f.ret.as_ref().map_or("void", |r| r.key.as_str()));
-    }
-    for f in &abi.imports {
-        ih.field("imp");
-        ih.field(&f.symbol);
-        for p in &f.params {
-            ih.field(&p.key);
-        }
-        ih.field(f.ret.as_ref().map_or("void", |r| r.key.as_str()));
-    }
+    append_abi_surface_digest(&mut ih, "utiny.bridge.cpp.iface.v1", abi, true);
     let interface_digest = ih.finish_prefixed();
     (source_digest, interface_digest)
 }
@@ -336,17 +247,13 @@ fn empty_output(
     abi_surface: BridgeAbiSurface,
     diagnostics: DiagnosticBag,
 ) -> BridgeCompileOutput {
-    BridgeCompileOutput {
-        module_id: ctx.module.module_id.clone(),
+    empty_bridge_output(
+        ctx,
         source_digest,
         interface_digest,
-        ssa_modules: Vec::new(),
-        artifacts: Vec::new(),
         abi_surface,
-        extra_link_libs: Vec::new(),
-        extra_link_args: Vec::new(),
         diagnostics,
-    }
+    )
 }
 
 fn runtime_link_libs(ctx: &BridgeCompileContext<'_>) -> Vec<String> {
@@ -375,24 +282,13 @@ fn runtime_link_libs(ctx: &BridgeCompileContext<'_>) -> Vec<String> {
 }
 
 fn stage_file(stage_root: &Path, logical_path: &str, bytes: &[u8]) -> Result<(), Box<Diagnostic>> {
-    validate_logical_path(logical_path)?;
-    let dest = stage_root.join(logical_path);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            bridge_error(
-                "E-CPP-TOOLCHAIN",
-                format!("failed to create staged directory for `{logical_path}`: {e}"),
-                "verify TMPDIR is writable",
-            )
-        })?;
-    }
-    fs::write(&dest, bytes).map_err(|e| {
-        bridge_error(
-            "E-CPP-TOOLCHAIN",
-            format!("failed to stage `{logical_path}`: {e}"),
-            "verify TMPDIR is writable",
-        )
-    })
+    kit_stage_file(
+        stage_root,
+        logical_path,
+        bytes,
+        "E-CPP-TOOLCHAIN",
+        "verify TMPDIR is writable",
+    )
 }
 
 fn append_include_flag(
@@ -472,18 +368,7 @@ fn make_ir_artifact(unit_id: &str, llvm_major: u32, ir_text: String, lto: bool) 
     } else {
         ir_text
     };
-    if llvm_major == 18 {
-        BridgeArtifact::Llvm18Ir {
-            module_id: unit_id.to_owned(),
-            ir_text,
-        }
-    } else {
-        BridgeArtifact::ForeignLlvmIr {
-            module_id: unit_id.to_owned(),
-            llvm_major,
-            ir_text,
-        }
-    }
+    make_llvm_ir_artifact(unit_id, llvm_major, ir_text)
 }
 
 /// Compiles a single C++ module via host `clang++` (`CompilationMode::NativeBridge`).
@@ -589,7 +474,7 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         return empty_output(ctx, source_digest, interface_digest, abi_surface, bag);
     }
 
-    let stage = match StageDir::new("tu") {
+    let stage = match TempDirGuard::new("cpp-tu") {
         Ok(s) => s,
         Err(e) => {
             bag.push_boxed(bridge_error(
@@ -733,8 +618,7 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         let tu_path = Path::new(tu_rel);
         let stem = unit_stem(tu_rel);
         cmd.current_dir(stage.path());
-        cmd.arg(format!("-ffile-prefix-map={}=", stage.canonical.display()));
-        cmd.arg(format!("-ffile-prefix-map={}=", stage.raw.display()));
+        cmd.arg(format!("-ffile-prefix-map={}=", stage.path().display()));
         let out_path = if ctx.build_kind == BridgeBuildKind::CheckOnly {
             cmd.arg("-fsyntax-only").arg(tu_path);
             None
@@ -776,8 +660,8 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         let stderr = String::from_utf8_lossy(&output.stderr);
         parse_clangxx_diagnostics(
             &stderr,
-            &stage.canonical,
-            &stage.raw,
+            stage.path(),
+            stage.path(),
             &file_contents,
             &mut bag,
         );

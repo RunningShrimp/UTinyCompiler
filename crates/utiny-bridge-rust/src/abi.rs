@@ -816,52 +816,7 @@ fn strip_ffi_prefixes(raw: &str) -> &str {
     s
 }
 
-#[derive(Clone, Copy)]
-struct TargetIntWidths {
-    ptr_is_32: bool,
-    long_is_32: bool,
-}
-
-fn target_int_widths(target_triple: &str) -> TargetIntWidths {
-    if let Some(spec) = utiny_abi::TargetSpec::from_triple(target_triple) {
-        let ptr_is_32 = spec.pointer_width == 4;
-        return TargetIntWidths {
-            ptr_is_32,
-            long_is_32: ptr_is_32 || target_triple.to_ascii_lowercase().contains("windows"),
-        };
-    }
-    let lower = target_triple.to_ascii_lowercase();
-    let arch = lower.split('-').next().unwrap_or("");
-    let ptr_is_32 = matches!(
-        arch,
-        "wasm32"
-            | "i686"
-            | "i586"
-            | "i486"
-            | "i386"
-            | "arm"
-            | "armv6"
-            | "armv7"
-            | "armv7a"
-            | "armv7l"
-            | "armv7r"
-            | "armv7s"
-            | "thumb"
-            | "riscv32"
-            | "mips"
-            | "mipsel"
-            | "powerpc"
-            | "sparc"
-    ) || arch.starts_with("thumbv")
-        || arch.starts_with("riscv32")
-        || arch.starts_with("wasm32")
-        || (arch.starts_with("armv") && !arch.starts_with("armv8_64"));
-    let is_windows = lower.contains("-windows-") || lower.ends_with("-windows");
-    TargetIntWidths {
-        ptr_is_32,
-        long_is_32: ptr_is_32 || is_windows,
-    }
-}
+use utiny_bridge_kit::TargetIntWidths;
 
 fn map_rust_ret_type(raw: &str, target_triple: &str) -> Option<BridgeAbiType> {
     let s = raw.trim();
@@ -893,7 +848,7 @@ pub fn map_rust_type(raw: &str, target_triple: &str) -> Option<BridgeAbiType> {
             c_spelling: "void *".to_owned(),
         });
     }
-    let widths = target_int_widths(target_triple);
+    let widths = TargetIntWidths::for_target(target_triple);
     let norm = strip_ffi_prefixes(s);
     let (key, c_spelling) = match norm {
         "bool" => ("i1", "bool"),
@@ -907,28 +862,28 @@ pub fn map_rust_type(raw: &str, target_triple: &str) -> Option<BridgeAbiType> {
         "i64" | "c_longlong" => ("i64", "int64_t"),
         "u64" | "c_ulonglong" => ("i64", "uint64_t"),
         "isize" | "c_ssize_t" | "c_ptrdiff_t" => {
-            if widths.ptr_is_32 {
+            if widths.ptr_is_32() {
                 ("i32", "int32_t")
             } else {
                 ("i64", "int64_t")
             }
         }
         "usize" | "c_size_t" => {
-            if widths.ptr_is_32 {
+            if widths.ptr_is_32() {
                 ("i32", "uint32_t")
             } else {
                 ("i64", "uint64_t")
             }
         }
         "c_long" => {
-            if widths.long_is_32 {
+            if widths.long_is_32() {
                 ("i32", "int32_t")
             } else {
                 ("i64", "int64_t")
             }
         }
         "c_ulong" => {
-            if widths.long_is_32 {
+            if widths.long_is_32() {
                 ("i32", "uint32_t")
             } else {
                 ("i64", "uint64_t")

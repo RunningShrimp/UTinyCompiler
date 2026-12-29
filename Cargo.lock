@@ -616,6 +616,7 @@ dependencies = [
  "serde_json",
  "utiny-abi",
  "utiny-base",
+ "utiny-bridge-kit",
  "utiny-frontend-spi",
  "utiny-ir",
 ]
@@ -627,8 +628,18 @@ dependencies = [
  "serde_json",
  "utiny-abi",
  "utiny-base",
+ "utiny-bridge-kit",
  "utiny-frontend-spi",
  "utiny-ir",
+]
+
+[[package]]
+name = "utiny-bridge-kit"
+version = "0.1.0"
+dependencies = [
+ "utiny-abi",
+ "utiny-base",
+ "utiny-frontend-spi",
 ]
 
 [[package]]
@@ -638,6 +649,7 @@ dependencies = [
  "serde_json",
  "utiny-abi",
  "utiny-base",
+ "utiny-bridge-kit",
  "utiny-frontend-spi",
  "utiny-ir",
 ]
@@ -649,6 +661,7 @@ dependencies = [
  "serde_json",
  "utiny-abi",
  "utiny-base",
+ "utiny-bridge-kit",
  "utiny-frontend-spi",
  "utiny-ir",
 ]

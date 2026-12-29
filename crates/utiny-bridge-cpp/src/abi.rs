@@ -401,34 +401,7 @@ pub fn extract_cpp_includes(src: &str) -> Vec<(String, bool)> {
     out
 }
 
-#[derive(Clone, Copy)]
-struct TargetIntWidths {
-    ptr_is_32: bool,
-    long_is_32: bool,
-}
-
-fn target_int_widths(target_triple: &str) -> TargetIntWidths {
-    let lower = target_triple.to_ascii_lowercase();
-    if let Some(spec) = utiny_abi::TargetSpec::from_triple(target_triple) {
-        let ptr_is_32 = spec.pointer_width == 4;
-        return TargetIntWidths {
-            ptr_is_32,
-            long_is_32: ptr_is_32 || lower.contains("windows") || lower.contains("mingw"),
-        };
-    }
-    let arch = lower.split('-').next().unwrap_or("");
-    let ptr_is_32 = matches!(
-        arch,
-        "wasm32" | "i686" | "i586" | "i486" | "i386" | "arm" | "armv7" | "riscv32"
-    ) || arch.starts_with("wasm32")
-        || arch.starts_with("riscv32");
-    let is_windows =
-        lower.contains("-windows-") || lower.ends_with("-windows") || lower.contains("mingw");
-    TargetIntWidths {
-        ptr_is_32,
-        long_is_32: ptr_is_32 || is_windows,
-    }
-}
+use utiny_bridge_kit::TargetIntWidths;
 
 fn is_punct(tok: Option<&Tok>, ch: char) -> bool {
     matches!(tok.map(|t| &t.kind), Some(TokKind::Punct(c)) if *c == ch)
@@ -517,7 +490,7 @@ fn map_cpp_type_tokens(
     if idents.is_empty() {
         return None;
     }
-    let widths = target_int_widths(target_triple);
+    let widths = TargetIntWidths::for_target(target_triple);
     let joined = idents.join(" ");
     let (key, c_spelling) = match joined.as_str() {
         "void" => {
@@ -540,14 +513,14 @@ fn map_cpp_type_tokens(
         "int" | "signed" | "signed int" | "int32_t" => ("i32", "int32_t"),
         "unsigned" | "unsigned int" | "uint32_t" => ("i32", "uint32_t"),
         "long" | "long int" | "signed long" | "signed long int" => {
-            if widths.long_is_32 {
+            if widths.long_is_32() {
                 ("i32", "int32_t")
             } else {
                 ("i64", "int64_t")
             }
         }
         "unsigned long" | "unsigned long int" => {
-            if widths.long_is_32 {
+            if widths.long_is_32() {
                 ("i32", "uint32_t")
             } else {
                 ("i64", "uint64_t")
@@ -558,14 +531,14 @@ fn map_cpp_type_tokens(
         }
         "unsigned long long" | "unsigned long long int" | "uint64_t" => ("i64", "uint64_t"),
         "size_t" | "uintptr_t" => {
-            if widths.ptr_is_32 {
+            if widths.ptr_is_32() {
                 ("i32", "uint32_t")
             } else {
                 ("i64", "uint64_t")
             }
         }
         "ssize_t" | "ptrdiff_t" | "intptr_t" => {
-            if widths.ptr_is_32 {
+            if widths.ptr_is_32() {
                 ("i32", "int32_t")
             } else {
                 ("i64", "int64_t")

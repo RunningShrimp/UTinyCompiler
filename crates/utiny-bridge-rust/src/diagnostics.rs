@@ -6,7 +6,8 @@ use std::path::Path;
 use serde_json::Value;
 use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, RelatedSpan, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
-use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_bridge_kit::make_explain_rule;
 use utiny_frontend_spi::profiles::LANG_RUST;
 
 /// Parsed `"compiler-artifact"` summary record emitted by `cargo --message-format=json`.
@@ -30,20 +31,9 @@ fn make_rule(
     good: &str,
     note: &str,
 ) -> ExplainRule {
-    ExplainRule {
-        explain_id: code.to_owned(),
-        code: code.to_owned(),
-        category: category.to_owned(),
-        stage: stage.to_owned(),
-        summary: summary.to_owned(),
-        rule: rule.to_owned(),
-        applicable_profiles: vec![LANG_RUST.to_owned()],
-        examples: vec![ExplainExample {
-            bad: bad.to_owned(),
-            good: good.to_owned(),
-            note: Some(note.to_owned()),
-        }],
-    }
+    make_explain_rule(
+        LANG_RUST, code, category, stage, summary, rule, bad, good, note,
+    )
 }
 
 /// Complete explanation catalog for every mapped `E-RUST-*` / `W-RUST-*` code.

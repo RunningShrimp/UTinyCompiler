@@ -6,7 +6,8 @@ use std::path::Path;
 
 use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
-use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_bridge_kit::{make_explain_rule, token_span_at_line_col};
 use utiny_frontend_spi::profiles::LANG_CPP;
 
 #[allow(clippy::too_many_arguments)]
@@ -20,20 +21,9 @@ fn make_rule(
     good: &str,
     note: &str,
 ) -> ExplainRule {
-    ExplainRule {
-        explain_id: code.to_owned(),
-        code: code.to_owned(),
-        category: category.to_owned(),
-        stage: stage.to_owned(),
-        summary: summary.to_owned(),
-        rule: rule.to_owned(),
-        applicable_profiles: vec![LANG_CPP.to_owned()],
-        examples: vec![ExplainExample {
-            bad: bad.to_owned(),
-            good: good.to_owned(),
-            note: Some(note.to_owned()),
-        }],
-    }
+    make_explain_rule(
+        LANG_CPP, code, category, stage, summary, rule, bad, good, note,
+    )
 }
 
 /// Complete explanation catalog for every canonical `E-CPP-*` / `W-CPP-*` code.
@@ -446,13 +436,6 @@ fn line_col_to_span(
     col_1based: usize,
     file_contents: &BTreeMap<String, &str>,
 ) -> SourceSpan {
-    if line_1based == 0 {
-        return SourceSpan {
-            file,
-            start: 0,
-            end: 0,
-        };
-    }
     let Some(src) = file_contents.get(&file).copied() else {
         return SourceSpan {
             file,
@@ -460,41 +443,7 @@ fn line_col_to_span(
             end: 0,
         };
     };
-    let mut cur_line = 1usize;
-    let mut line_start = 0usize;
-    for (idx, b) in src.bytes().enumerate() {
-        if cur_line == line_1based {
-            line_start = idx;
-            break;
-        }
-        if b == b'\n' {
-            cur_line += 1;
-            line_start = idx + 1;
-        }
-    }
-    let start = if cur_line < line_1based {
-        src.len()
-    } else {
-        let line_slice = &src[line_start..];
-        let line_len = line_slice.find('\n').unwrap_or(line_slice.len());
-        let col_offset = col_1based.saturating_sub(1).min(line_len);
-        let mut s = line_start + col_offset;
-        while s > 0 && !src.is_char_boundary(s) {
-            s -= 1;
-        }
-        s
-    };
-    let bytes = src.as_bytes();
-    let mut end = start;
-    if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-            end += 1;
-        }
-    } else if end < bytes.len() && bytes[end] != b'\n' {
-        let ch = src[end..].chars().next().unwrap_or('\0');
-        end = (end + ch.len_utf8()).min(src.len());
-    }
-    SourceSpan { file, start, end }
+    token_span_at_line_col(file, src, line_1based, col_1based)
 }
 
 fn map_clang_diag(

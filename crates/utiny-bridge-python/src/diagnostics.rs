@@ -3,7 +3,8 @@
 
 use serde_json::Value;
 use utiny_base::diagnostic::SourceSpan;
-use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::diagnostic_explain::ExplainRule;
+use utiny_bridge_kit::{line_col_to_byte_0based, make_explain_rule, next_char_boundary};
 use utiny_frontend_spi::profiles::LANG_PYTHON;
 
 #[allow(clippy::too_many_arguments)]
@@ -17,20 +18,17 @@ fn make_rule(
     good: &str,
     note: &str,
 ) -> ExplainRule {
-    ExplainRule {
-        explain_id: code.to_owned(),
-        code: code.to_owned(),
-        category: category.to_owned(),
-        stage: stage.to_owned(),
-        summary: summary.to_owned(),
-        rule: rule.to_owned(),
-        applicable_profiles: vec![LANG_PYTHON.to_owned()],
-        examples: vec![ExplainExample {
-            bad: bad.to_owned(),
-            good: good.to_owned(),
-            note: Some(note.to_owned()),
-        }],
-    }
+    make_explain_rule(
+        LANG_PYTHON,
+        code,
+        category,
+        stage,
+        summary,
+        rule,
+        bad,
+        good,
+        note,
+    )
 }
 
 /// Complete `--explain` catalog for every `E-PY-*` and `W-PY-*` code emitted
@@ -243,30 +241,7 @@ pub fn python_bridge_explain_rules() -> Vec<ExplainRule> {
 /// Converts a 1-based line number and 0-based UTF-8 byte column offset (as
 /// emitted by CPython's `ast` module) into a valid UTF-8 byte offset in `src`.
 pub fn line_col_to_byte(src: &str, lineno: Option<u64>, col_offset: Option<u64>) -> usize {
-    let target_line = lineno.unwrap_or(1).max(1) as usize;
-    let col = col_offset.unwrap_or(0) as usize;
-    let mut line_start = 0usize;
-    let mut cur_line = 1usize;
-    let bytes = src.as_bytes();
-    while cur_line < target_line && line_start < bytes.len() {
-        match bytes[line_start..].iter().position(|&b| b == b'\n') {
-            Some(rel) => {
-                line_start += rel + 1;
-                cur_line += 1;
-            }
-            None => return src.len(),
-        }
-    }
-    let line_end = bytes[line_start..]
-        .iter()
-        .position(|&b| b == b'\n')
-        .map(|rel| line_start + rel)
-        .unwrap_or(bytes.len());
-    let mut off = line_start.saturating_add(col).min(line_end).min(src.len());
-    while off > 0 && !src.is_char_boundary(off) {
-        off -= 1;
-    }
-    off
+    line_col_to_byte_0based(src, lineno, col_offset)
 }
 
 /// Builds a `SourceSpan` from an AST JSON node carrying `lineno`/`col_offset`
@@ -319,14 +294,6 @@ pub fn syntax_error_span(
         start,
         end,
     }
-}
-
-fn next_char_boundary(src: &str, start: usize) -> usize {
-    let mut end = (start + 1).min(src.len());
-    while end < src.len() && !src.is_char_boundary(end) {
-        end += 1;
-    }
-    end
 }
 
 /// Returns the closest candidate name within a small edit distance, if unique-best.

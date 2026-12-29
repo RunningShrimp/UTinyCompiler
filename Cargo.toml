@@ -17,6 +17,7 @@ members = [
     "crates/utiny-frontend-c",
     "crates/utiny-bridge-cpp",
     "crates/utiny-bridge-go",
+    "crates/utiny-bridge-kit",
     "crates/utiny-bridge-python",
     "crates/utiny-bridge-rust",
     "crates/utiny-frontends",
@@ -35,6 +36,7 @@ default-members = [
     "crates/utiny-frontend-c",
     "crates/utiny-bridge-cpp",
     "crates/utiny-bridge-go",
+    "crates/utiny-bridge-kit",
     "crates/utiny-bridge-python",
     "crates/utiny-bridge-rust",
     "crates/utiny-frontends",
@@ -66,6 +68,7 @@ utiny-frontend-kit = { path = "crates/utiny-frontend-kit" }
 utiny-frontend-c = { path = "crates/utiny-frontend-c" }
 utiny-bridge-cpp = { path = "crates/utiny-bridge-cpp" }
 utiny-bridge-go = { path = "crates/utiny-bridge-go" }
+utiny-bridge-kit = { path = "crates/utiny-bridge-kit" }
 utiny-bridge-python = { path = "crates/utiny-bridge-python" }
 utiny-bridge-rust = { path = "crates/utiny-bridge-rust" }
 utiny-frontends = { path = "crates/utiny-frontends" }

@@ -1,18 +1,19 @@
 //! Thin stable `rustc` / `cargo` upstream bridge compiler (`CompilationMode::NativeBridge`).
 
 use std::collections::BTreeSet;
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Command;
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_base::hash::Sha256Builder;
 use utiny_base::source::digest_bytes;
 use utiny_base::workspace_model::{DiscoveryMode, validate_logical_path};
+use utiny_bridge_kit::{
+    DEFAULT_SAFE_PATH, TempDirGuard, append_abi_surface_digest, bridge_error,
+    empty_bridge_output as empty_output, make_llvm_ir_artifact, sanitized_command_with_env,
+};
 use utiny_frontend_spi::spi::{
     BridgeAbiSurface, BridgeArtifact, BridgeBuildKind, BridgeCompileContext, BridgeCompileOutput,
 };
@@ -22,8 +23,6 @@ use crate::diagnostics::{
     CargoArtifactRecord, parse_cargo_ndjson, parse_rustc_ndjson, split_native_static_libs,
 };
 
-static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
-
 #[derive(Debug, Clone)]
 struct HostRustcInfo {
     host_triple: String,
@@ -32,32 +31,6 @@ struct HostRustcInfo {
 
 static HOST_RUSTC_INFO: OnceLock<Option<HostRustcInfo>> = OnceLock::new();
 static ACTIVE_LOCKFILE_ROOTS: OnceLock<(Mutex<BTreeSet<PathBuf>>, Condvar)> = OnceLock::new();
-
-struct StageDir(PathBuf);
-
-impl StageDir {
-    fn new(tag: &str) -> std::io::Result<Self> {
-        let dir = env::temp_dir().join(format!(
-            "utiny-bridge-rust-{tag}-{}-{}",
-            std::process::id(),
-            STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        let canonical = fs::canonicalize(&dir)?;
-        Ok(Self(canonical))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for StageDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Serializes lockfile-less cargo runs per canonical workspace root and removes
 /// any newly generated `Cargo.lock` on drop so source trees stay untouched.
@@ -112,23 +85,9 @@ impl Drop for LockfileGuard {
 }
 
 fn sanitized_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.env_clear()
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .env("CARGO_TERM_COLOR", "never")
-        .env("SOURCE_DATE_EPOCH", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for key in ["PATH", "RUSTUP_HOME", "CARGO_HOME", "HOME", "TMPDIR"] {
-        if let Some(val) = env::var_os(key).filter(|v| !v.is_empty()) {
-            cmd.env(key, val);
-        }
-    }
-    if env::var_os("PATH").filter(|v| !v.is_empty()).is_none() {
-        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin");
-    }
+    let mut cmd =
+        sanitized_command_with_env(program, &["RUSTUP_HOME", "CARGO_HOME"], DEFAULT_SAFE_PATH);
+    cmd.env("CARGO_TERM_COLOR", "never");
     cmd
 }
 
@@ -356,48 +315,9 @@ fn compute_digests(
     let source_digest = sh.finish_prefixed();
 
     let mut ih = Sha256Builder::new();
-    ih.field("utiny.bridge.rust.iface.v1");
-    ih.field(&abi.module_id);
-    ih.field(if abi.has_entry_main { "main" } else { "nomain" });
-    for f in &abi.exports {
-        ih.field("exp");
-        ih.field(&f.symbol);
-        ih.field(if f.is_weak { "weak" } else { "strong" });
-        for p in &f.params {
-            ih.field(&p.key);
-        }
-        ih.field(f.ret.as_ref().map_or("void", |r| r.key.as_str()));
-    }
-    for f in &abi.imports {
-        ih.field("imp");
-        ih.field(&f.symbol);
-        for p in &f.params {
-            ih.field(&p.key);
-        }
-        ih.field(f.ret.as_ref().map_or("void", |r| r.key.as_str()));
-    }
+    append_abi_surface_digest(&mut ih, "utiny.bridge.rust.iface.v1", abi, false);
     let interface_digest = ih.finish_prefixed();
     (source_digest, interface_digest)
-}
-
-fn empty_output(
-    ctx: &BridgeCompileContext<'_>,
-    source_digest: String,
-    interface_digest: String,
-    abi_surface: BridgeAbiSurface,
-    diagnostics: DiagnosticBag,
-) -> BridgeCompileOutput {
-    BridgeCompileOutput {
-        module_id: ctx.module.module_id.clone(),
-        source_digest,
-        interface_digest,
-        ssa_modules: Vec::new(),
-        artifacts: Vec::new(),
-        abi_surface,
-        extra_link_libs: Vec::new(),
-        extra_link_args: Vec::new(),
-        diagnostics,
-    }
 }
 
 fn locate_cargo_manifest(ctx: &BridgeCompileContext<'_>) -> Option<(PathBuf, PathBuf)> {
@@ -439,28 +359,6 @@ fn select_crate_root(files: &[String], prefer_lib: bool) -> Option<&str> {
         .iter()
         .find(|f| f.ends_with(".rs"))
         .map(String::as_str)
-}
-
-fn bridge_error(code: &str, msg: impl Into<String>, help: impl Into<String>) -> Box<Diagnostic> {
-    let mut diag = Diagnostic::project_config(code, msg, help);
-    diag.category = "compiler_limitation".to_owned();
-    diag.stage = "compile".to_owned();
-    diag
-}
-
-fn make_llvm_ir_artifact(module_id: &str, llvm_major: u32, ir_text: String) -> BridgeArtifact {
-    if llvm_major == 18 {
-        BridgeArtifact::Llvm18Ir {
-            module_id: module_id.to_owned(),
-            ir_text,
-        }
-    } else {
-        BridgeArtifact::ForeignLlvmIr {
-            module_id: module_id.to_owned(),
-            llvm_major,
-            ir_text,
-        }
-    }
 }
 
 /// Compiles a single Rust module via `cargo` (Cargo.toml roots) or `rustc` (standalone staging).
@@ -571,7 +469,7 @@ fn compile_via_cargo(
     interface_digest: String,
     abi_surface: BridgeAbiSurface,
 ) -> BridgeCompileOutput {
-    let stage = match StageDir::new("cargo") {
+    let stage = match TempDirGuard::new("rust-cargo") {
         Ok(s) => s,
         Err(e) => {
             let mut bag = DiagnosticBag::new(ctx.limits);
@@ -917,7 +815,7 @@ fn compile_via_rustc(
     interface_digest: String,
     abi_surface: BridgeAbiSurface,
 ) -> BridgeCompileOutput {
-    let stage = match StageDir::new("rustc") {
+    let stage = match TempDirGuard::new("rust-rustc") {
         Ok(s) => s,
         Err(e) => {
             let mut bag = DiagnosticBag::new(ctx.limits);
@@ -1188,6 +1086,7 @@ mod tests {
         select_crate_root, shared_lib_ext,
     };
     use crate::diagnostics::CargoArtifactRecord;
+    use utiny_bridge_kit::TempDirGuard;
     use utiny_frontend_spi::spi::BridgeBuildKind;
 
     #[test]
@@ -1212,13 +1111,9 @@ mod tests {
 
     #[test]
     fn p1_6_collect_cargo_artifact_rejects_missing_and_ambiguous() {
-        let dir = TempDirGuard(
-            std::env::temp_dir().join(format!("utiny-bridge-p1-6-test-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(&dir.0);
-        std::fs::create_dir_all(&dir.0).unwrap();
+        let dir = TempDirGuard::new("rust-p1-6-test").unwrap();
         let make = |name: &str| {
-            let p = dir.0.join(name);
+            let p = dir.join(name);
             std::fs::write(&p, b"bin").unwrap();
             p.to_string_lossy().into_owned()
         };
@@ -1289,26 +1184,14 @@ mod tests {
         );
     }
 
-    struct TempDirGuard(std::path::PathBuf);
-
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn p1_6_lockfile_guard_eliminates_has_lockfile_toctou() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, mpsc};
         use std::time::Duration;
 
-        let dir = TempDirGuard(
-            std::env::temp_dir().join(format!("utiny-bridge-lock-toctou-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(&dir.0);
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let root = dir.0.clone();
+        let dir = TempDirGuard::new("rust-lock-toctou").unwrap();
+        let root = dir.path().to_path_buf();
         let lock_path = root.join("Cargo.lock");
 
         // Case 1: absent lockfile -> guard1 acquires, writes transient Cargo.lock,

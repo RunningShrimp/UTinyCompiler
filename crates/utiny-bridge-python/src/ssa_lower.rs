@@ -583,21 +583,15 @@ fn pick_entry_py_file(py_files: &[(String, String)]) -> Option<String> {
 }
 
 fn is_valid_py_mod_name(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !s.starts_with("__utiny_")
+    utiny_bridge_kit::is_valid_c_ident(s) && !s.starts_with("__utiny_")
 }
 
 fn export_linkage(name: &str) -> Linkage {
     if name == "main"
         || name.starts_with("PyInit_")
         || C_KEYWORDS.contains(&name)
-        || !utiny_abi::is_valid_c_symbol(name)
-        || utiny_abi::reserved_export_prefix(name).is_some()
+        || !utiny_bridge_kit::is_valid_c_ident(name)
+        || utiny_bridge_kit::is_reserved_abi_prefix(name)
     {
         Linkage::Internal
     } else {

@@ -1,0 +1,10 @@
+[package]
+name = "utiny-bridge-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+utiny-abi.workspace = true
+utiny-base.workspace = true
+utiny-frontend-spi.workspace = true

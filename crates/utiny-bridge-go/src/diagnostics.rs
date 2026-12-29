@@ -10,8 +10,10 @@ use utiny_base::diagnostic::{
     SuggestionBuilder, levenshtein_distance,
 };
 use utiny_base::diagnostic_bag::DiagnosticBag;
-use utiny_base::diagnostic_explain::{ExplainExample, ExplainRule};
+use utiny_base::diagnostic_explain::ExplainRule;
 use utiny_base::source::Snapshot;
+pub use utiny_bridge_kit::normalize_reported_file;
+use utiny_bridge_kit::{clamp_source_span, line_col_to_byte_1based, make_explain_rule};
 use utiny_frontend_spi::profiles::LANG_GO;
 
 #[allow(clippy::too_many_arguments)]
@@ -25,20 +27,9 @@ fn make_rule(
     good: &str,
     note: &str,
 ) -> ExplainRule {
-    ExplainRule {
-        explain_id: code.to_owned(),
-        code: code.to_owned(),
-        category: category.to_owned(),
-        stage: stage.to_owned(),
-        summary: summary.to_owned(),
-        rule: rule.to_owned(),
-        applicable_profiles: vec![LANG_GO.to_owned()],
-        examples: vec![ExplainExample {
-            bad: bad.to_owned(),
-            good: good.to_owned(),
-            note: Some(note.to_owned()),
-        }],
-    }
+    make_explain_rule(
+        LANG_GO, code, category, stage, summary, rule, bad, good, note,
+    )
 }
 
 /// Go-bridge-only explain rules (zero overlap with `utiny-driver::diagnostics::catalog`).
@@ -136,74 +127,10 @@ pub fn build_go_bridge_suggestion(
     )
 }
 
-/// Converts a logical path from Go tool output to a workspace-relative slash path.
-pub fn normalize_reported_file(raw: &str, stage_root: &Path) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let path = Path::new(trimmed);
-    if let Ok(rel) = path.strip_prefix(stage_root) {
-        return rel.to_string_lossy().replace('\\', "/");
-    }
-    if let Ok(canon_stage) = std::fs::canonicalize(stage_root) {
-        if let Ok(canon_file) = std::fs::canonicalize(path) {
-            if let Ok(rel) = canon_file.strip_prefix(&canon_stage) {
-                return rel.to_string_lossy().replace('\\', "/");
-            }
-        }
-    }
-    trimmed.trim_start_matches("./").replace('\\', "/")
-}
-
 fn read_span_text(sources: &BTreeMap<String, String>, span: &SourceSpan) -> Option<String> {
     let src = sources.get(&span.file)?;
     let slice = src.as_bytes().get(span.start..span.end)?;
     std::str::from_utf8(slice).ok().map(str::to_owned)
-}
-
-fn floor_char_boundary(src: &str, mut idx: usize) -> usize {
-    idx = idx.min(src.len());
-    while idx > 0 && !src.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
-fn ceil_char_boundary(src: &str, mut idx: usize) -> usize {
-    idx = idx.min(src.len());
-    while idx < src.len() && !src.is_char_boundary(idx) {
-        idx += 1;
-    }
-    idx
-}
-
-fn clamp_span(
-    file: String,
-    start: usize,
-    end: usize,
-    sources: &BTreeMap<String, String>,
-) -> SourceSpan {
-    if let Some(src) = sources.get(&file) {
-        let len = src.len();
-        let s = floor_char_boundary(src, start);
-        let mut e = ceil_char_boundary(src, end.max(s));
-        if e == s && s < len {
-            let ch_len = src[s..].chars().next().map_or(1, char::len_utf8);
-            e = (s + ch_len).min(len);
-        }
-        SourceSpan {
-            file,
-            start: s,
-            end: e,
-        }
-    } else {
-        SourceSpan {
-            file,
-            start,
-            end: end.max(start),
-        }
-    }
 }
 
 fn normalize_go_type_name(raw: &str) -> String {
@@ -313,7 +240,7 @@ fn map_analyzer_diag(
         .get("end")
         .and_then(Value::as_u64)
         .unwrap_or(start as u64) as usize;
-    let span = clamp_span(file.clone(), start, end, sources);
+    let span = clamp_source_span(file.clone(), start, end, sources);
 
     let level = item.get("level").and_then(Value::as_str).unwrap_or("error");
     let mut diag = match kind {
@@ -446,7 +373,7 @@ fn map_analyzer_diag(
             let re = r.get("end").and_then(Value::as_u64).unwrap_or(rs as u64) as usize;
             let lbl = r.get("label").and_then(Value::as_str).unwrap_or("");
             if !rf.is_empty() {
-                let sp = clamp_span(rf, rs, re, sources);
+                let sp = clamp_source_span(rf, rs, re, sources);
                 diag.related
                     .push(RelatedSpan::new(sp.file, sp.start, sp.end, lbl));
             }
@@ -841,37 +768,6 @@ pub fn ingest_analyzer_diagnostics(
     }
 }
 
-/// Converts `line` (1-based) and `col` (1-based UTF-8 byte column, matching Go `token.Position`)
-/// into a UTF-8 byte offset clamped to a char boundary.
-fn line_col_to_byte(src: &str, line: usize, col: usize) -> usize {
-    let mut cur_line = 1usize;
-    let mut line_start = 0usize;
-    for (idx, b) in src.bytes().enumerate() {
-        if cur_line == line {
-            line_start = idx;
-            break;
-        }
-        if b == b'\n' {
-            cur_line += 1;
-            line_start = idx + 1;
-        }
-    }
-    if cur_line < line {
-        return src.len();
-    }
-    let tail = &src[line_start..];
-    let line_end = tail.find('\n').map_or(src.len(), |off| line_start + off);
-    if col <= 1 {
-        return line_start;
-    }
-    let raw = line_start + (col - 1).min(line_end - line_start);
-    let mut pos = floor_char_boundary(src, raw);
-    if pos < line_start {
-        pos = line_start;
-    }
-    pos
-}
-
 fn parse_go_line_diagnostic(
     line: &str,
     is_warning: bool,
@@ -899,8 +795,8 @@ fn parse_go_line_diagnostic(
     let file = normalize_reported_file(raw_file, stage_root);
     let byte_pos = sources
         .get(&file)
-        .map_or(0, |src| line_col_to_byte(src, line_no, col_no));
-    let span = clamp_span(file, byte_pos, byte_pos, sources);
+        .map_or(0, |src| line_col_to_byte_1based(src, line_no, col_no));
+    let span = clamp_source_span(file, byte_pos, byte_pos, sources);
     let level = if is_warning { "warning" } else { "error" };
     Some(classify_go_types_message(&msg, span, level, sources))
 }
@@ -1007,38 +903,5 @@ pub fn parse_go_vet_json(
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use crate::diagnostics::{clamp_span, line_col_to_byte};
-
-    #[test]
-    fn line_col_to_byte_uses_utf8_byte_columns() {
-        let src = "// 中文注释\nvar x = 1\n";
-        // Line 1: "// " (3 bytes) + 4 CJK chars (12 bytes) = 15 bytes; col 16 is newline/end.
-        // Byte col 4 is the start of '中' (byte index 3).
-        assert_eq!(line_col_to_byte(src, 1, 4), 3);
-        // Byte col 7 is the start of '文' (byte index 6).
-        assert_eq!(line_col_to_byte(src, 1, 7), 6);
-        // Mid-character byte col 5 backs up cleanly to char boundary 3.
-        assert_eq!(line_col_to_byte(src, 1, 5), 3);
-        // Line 2 starts right after '\n' at byte 16.
-        assert_eq!(line_col_to_byte(src, 2, 1), 16);
-        assert_eq!(line_col_to_byte(src, 2, 5), 20);
-    }
-
-    #[test]
-    fn clamp_span_handles_mid_utf8_without_panic() {
-        let mut sources = BTreeMap::new();
-        sources.insert("a.go".to_owned(), "// 中文\n".to_owned());
-        // Byte 4 is inside '中' (bytes 3..6).
-        let sp = clamp_span("a.go".to_owned(), 4, 4, &sources);
-        assert!(sources["a.go"].is_char_boundary(sp.start));
-        assert!(sources["a.go"].is_char_boundary(sp.end));
-        assert!(sp.end > sp.start);
     }
 }

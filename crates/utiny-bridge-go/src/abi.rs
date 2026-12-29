@@ -7,33 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use utiny_abi::TargetSpec;
 use utiny_base::source::{SourceSpan, digest_bytes};
+pub use utiny_bridge_kit::TargetIntWidths;
+use utiny_bridge_kit::{
+    create_unique_private_dir, current_effective_uid, ensure_base_dir, ensure_private_subdir,
+    is_reserved_abi_prefix, validate_private_dir,
+};
 use utiny_frontend_spi::spi::{BridgeAbiFunc, BridgeAbiSurface, BridgeAbiType};
 
 static TOOL_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Target-driven integer and pointer widths for Go / cgo ABI mapping.
-#[derive(Debug, Clone, Copy)]
-pub struct TargetIntWidths {
-    pub pointer_width: u8,
-    pub c_long_bits: u8,
-}
-
-impl TargetIntWidths {
-    pub fn from_triple(triple: &str) -> Option<Self> {
-        let spec = TargetSpec::from_triple(triple)?;
-        let c_long_bits = if spec.pointer_width == 8 { 64 } else { 32 };
-        Some(Self {
-            pointer_width: spec.pointer_width,
-            c_long_bits,
-        })
-    }
-
-    pub fn int_bits(self) -> u8 {
-        self.pointer_width * 8
-    }
-}
 
 /// Maps a Go or cgo type spelling into a canonical `(abi_key, c_spelling)` pair.
 pub fn map_go_type_to_abi(raw: &str, widths: TargetIntWidths) -> Option<BridgeAbiType> {
@@ -47,20 +29,20 @@ pub fn map_go_type_to_abi(raw: &str, widths: TargetIntWidths) -> Option<BridgeAb
             c_spelling: "void *".to_owned(),
         });
     }
-    let int_key = format!("i{}", widths.int_bits());
-    let uint_key = format!("i{}", widths.int_bits());
-    let int_c = if widths.pointer_width == 8 {
+    let int_key = format!("i{}", widths.ptr_bits);
+    let uint_key = format!("i{}", widths.ptr_bits);
+    let int_c = if widths.ptr_bits == 64 {
         "int64_t"
     } else {
         "int32_t"
     };
-    let uint_c = if widths.pointer_width == 8 {
+    let uint_c = if widths.ptr_bits == 64 {
         "uint64_t"
     } else {
         "uint32_t"
     };
-    let long_key = format!("i{}", widths.c_long_bits);
-    let long_c = if widths.c_long_bits == 64 {
+    let long_key = format!("i{}", widths.long_bits);
+    let long_c = if widths.long_bits == 64 {
         "long"
     } else {
         "int"
@@ -277,7 +259,10 @@ pub fn synthesize_cgo_bridge(
     let mut needs_unsafe = false;
     let mut cgo_funcs = Vec::new();
     for exp in exports {
-        if exp.is_cgo || exp.symbol == "C" || exp.go_name == "C" || exp.symbol.starts_with("utiny_")
+        if exp.is_cgo
+            || exp.symbol == "C"
+            || exp.go_name == "C"
+            || is_reserved_abi_prefix(&exp.symbol)
         {
             continue;
         }
@@ -545,143 +530,6 @@ pub(crate) fn analyzer_cache_key(
         .to_owned()
 }
 
-#[cfg(unix)]
-fn current_effective_uid() -> Option<u32> {
-    if let Ok(status) = fs::read_to_string("/proc/self/status") {
-        for line in status.lines() {
-            if let Some(rest) = line.strip_prefix("Uid:") {
-                if let Some(euid) = rest.split_whitespace().nth(1) {
-                    if let Ok(uid) = euid.parse::<u32>() {
-                        return Some(uid);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        let p = Path::new(&home);
-        if p.is_absolute() {
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(meta) = fs::symlink_metadata(p) {
-                return Some(meta.uid());
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(unix))]
-fn current_effective_uid() -> Option<u32> {
-    None
-}
-
-fn validate_private_dir(dir: &Path, expected_uid: Option<u32>) -> Result<(), String> {
-    let meta = fs::symlink_metadata(dir).map_err(|e| {
-        format!(
-            "failed to stat Go analyzer cache dir `{}`: {e}",
-            dir.display()
-        )
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!(
-            "refusing unsafe Go analyzer cache path `{}` (not a real directory)",
-            dir.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (meta.mode() & 0o077) != 0 {
-            return Err(format!(
-                "refusing unsafe Go analyzer cache dir `{}` (mode {:o} is group/world accessible)",
-                dir.display(),
-                meta.mode() & 0o777
-            ));
-        }
-        if let Some(uid) = expected_uid {
-            if meta.uid() != uid {
-                return Err(format!(
-                    "refusing unsafe Go analyzer cache dir `{}` (owned by uid {}, expected {uid})",
-                    dir.display(),
-                    meta.uid()
-                ));
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = expected_uid;
-    Ok(())
-}
-
-fn ensure_base_dir(dir: &Path, expected_uid: Option<u32>) -> Result<(), String> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => {
-            return Err(format!(
-                "failed to create cache base dir `{}`: {e}",
-                dir.display()
-            ));
-        }
-    }
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("failed to stat cache base dir `{}`: {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!(
-            "refusing unsafe cache base path `{}` (not a real directory)",
-            dir.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Some(uid) = expected_uid {
-            if meta.uid() != uid {
-                return Err(format!(
-                    "refusing unsafe cache base dir `{}` (owned by uid {}, expected {uid})",
-                    dir.display(),
-                    meta.uid()
-                ));
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = expected_uid;
-    Ok(())
-}
-
-fn ensure_private_subdir(
-    parent: &Path,
-    name: &str,
-    expected_uid: Option<u32>,
-) -> Result<PathBuf, String> {
-    let dir = parent.join(name);
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => {
-            return Err(format!(
-                "failed to create private Go analyzer cache dir `{}`: {e}",
-                dir.display()
-            ));
-        }
-    }
-    validate_private_dir(&dir, expected_uid)?;
-    Ok(dir)
-}
-
 #[cfg(test)]
 pub(crate) fn ensure_private_tools_dir_under(
     base: &Path,
@@ -719,35 +567,10 @@ fn resolve_tools_cache_dir() -> Result<PathBuf, String> {
             Some(u),
         );
     }
-    let pid = std::process::id();
-    for _ in 0..64 {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let seq = TOOL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("utiny-go-tools-{pid}-{nanos:x}-{seq}"));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&dir) {
-            Ok(()) => {
-                validate_private_dir(&dir, None)?;
-                return Ok(dir);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed to create Go analyzer cache dir `{}`: {e}",
-                    dir.display()
-                ));
-            }
-        }
-    }
-    Err("failed to allocate private Go analyzer cache dir".to_owned())
+    let dir = create_unique_private_dir(&std::env::temp_dir(), "go-tools")
+        .map_err(|e| format!("failed to allocate private Go analyzer cache dir: {e}"))?;
+    validate_private_dir(&dir, None)?;
+    Ok(dir)
 }
 
 fn verify_cached_binary(
@@ -914,31 +737,9 @@ pub fn ensure_analyzer_binary(
     }
 
     let pid = std::process::id();
-    let mut build_dir_opt = None;
-    for _ in 0..64 {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let seq = TOOL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let cand = tools_dir.join(format!("build-{pid}-{nanos:x}-{seq}"));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&cand) {
-            Ok(()) => {
-                build_dir_opt = Some((cand, seq));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("failed to create Go analyzer build dir: {e}")),
-        }
-    }
-    let (build_dir, seq) = build_dir_opt
-        .ok_or_else(|| "failed to allocate unique Go analyzer build dir".to_owned())?;
+    let seq = TOOL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let build_dir = create_unique_private_dir(&tools_dir, "build")
+        .map_err(|e| format!("failed to allocate unique Go analyzer build dir: {e}"))?;
     let tmp_bin = tools_dir.join(format!(".tmp-{pid}-{seq}-{bin_name}"));
     let tmp_sha = tools_dir.join(format!(".tmp-{pid}-{seq}-{bin_name}.sha256"));
     let mut guard = BuildArtifactsGuard {
@@ -2669,35 +2470,22 @@ func main() {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use crate::abi::{
         GoExportRecord, TargetIntWidths, analyzer_cache_key, ensure_private_tools_dir_under,
         host_go_directive, synthesize_cgo_bridge, verify_cached_binary,
     };
 
-    fn make_temp(tag: &str) -> std::path::PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let dir = std::env::temp_dir().join(format!(
-            "utiny-go-abi-test-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&dir).expect("create test temp dir");
-        dir
+    fn make_temp(tag: &str) -> utiny_bridge_kit::TempDirGuard {
+        utiny_bridge_kit::TempDirGuard::new(&format!("go-abi-test-{tag}"))
+            .expect("create test temp dir")
     }
 
     #[test]
     fn synthesize_cgo_bridge_skips_c_and_reserved_and_quotes_import_path() {
         let widths = TargetIntWidths {
-            pointer_width: 8,
-            c_long_bits: 64,
+            ptr_bits: 64,
+            long_bits: 64,
         };
         let exports = vec![
             GoExportRecord {
@@ -2823,7 +2611,8 @@ mod tests {
     fn private_tools_dir_is_0700_and_rejects_symlinks() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let root = make_temp("cache");
-        let dir = ensure_private_tools_dir_under(&root, None).expect("create private tools dir");
+        let dir =
+            ensure_private_tools_dir_under(root.path(), None).expect("create private tools dir");
         let meta = fs::symlink_metadata(&dir).expect("stat tools dir");
         assert!(meta.is_dir() && !meta.file_type().is_symlink());
         assert_eq!(meta.permissions().mode() & 0o077, 0);
@@ -2831,14 +2620,10 @@ mod tests {
         let sym_base = make_temp("sym-base");
         let victim = make_temp("victim");
         fs::create_dir(sym_base.join("utiny")).expect("create utiny");
-        symlink(&victim, sym_base.join("utiny").join("go-tools")).expect("create symlink");
-        let err = ensure_private_tools_dir_under(&sym_base, None)
+        symlink(victim.path(), sym_base.join("utiny").join("go-tools")).expect("create symlink");
+        let err = ensure_private_tools_dir_under(sym_base.path(), None)
             .expect_err("symlinked go-tools must be rejected");
         assert!(err.contains("refusing unsafe"), "got: {err}");
-
-        let _ = fs::remove_dir_all(&root);
-        let _ = fs::remove_dir_all(&sym_base);
-        let _ = fs::remove_dir_all(&victim);
     }
 
     #[cfg(unix)]
@@ -2862,7 +2647,5 @@ mod tests {
         let good_digest = utiny_base::source::digest_bytes(b"#!/bin/sh\n");
         fs::write(&sidecar, good_digest).expect("write good digest");
         assert!(verify_cached_binary(&real_bin, &sidecar, None).expect("check"));
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

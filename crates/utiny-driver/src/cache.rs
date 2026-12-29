@@ -186,7 +186,7 @@ impl Cache {
     ) -> String {
         let material_digest = utiny_base::hash::blake3_hex(frontend_material);
         let bytes = serde_json::to_vec(&(
-            "utiny.ssa.v3",
+            "utiny.ssa.v3.w5",
             env!("CARGO_PKG_VERSION"),
             BUILD_ID,
             DATA_MODEL_VERSION,

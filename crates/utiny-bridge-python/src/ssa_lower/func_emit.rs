@@ -332,6 +332,12 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
     }
 
     fn emit_guard_err(&mut self, cond_is_bad: ValueId, code: u128) {
+        if self.err_out.is_none() {
+            self.fail_aot(
+                "internal error: fallible runtime guard emitted without err_out parameter",
+            );
+            return;
+        }
         let err_bb = self.fb.new_block("err_trap");
         let ok_bb = self.fb.new_block("ok_cont");
         self.fb.terminate(
@@ -344,6 +350,74 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
         );
         self.emit_err_return(err_bb, code);
         self.cur = ok_bb;
+    }
+
+    fn emit_checked_float_to_i64(&mut self, fv: ValueId, skip_guard: bool) -> Option<ValueId> {
+        if !skip_guard {
+            let is_nan = self.fb.emit(
+                self.cur,
+                SsaTypeTable::I1,
+                Inst::FCmp {
+                    pred: FCmpPred::Uno,
+                    lhs: fv,
+                    rhs: fv,
+                },
+            );
+            self.emit_guard_err(is_nan, ERR_VALUE);
+            let min_i64 = self.fb.emit(
+                self.cur,
+                SsaTypeTable::F64,
+                Inst::ConstFloat {
+                    ty: SsaTypeTable::F64,
+                    bits: (-9223372036854775808.0_f64).to_bits() as u128,
+                },
+            );
+            let max_excl = self.fb.emit(
+                self.cur,
+                SsaTypeTable::F64,
+                Inst::ConstFloat {
+                    ty: SsaTypeTable::F64,
+                    bits: (9223372036854775808.0_f64).to_bits() as u128,
+                },
+            );
+            let below = self.fb.emit(
+                self.cur,
+                SsaTypeTable::I1,
+                Inst::FCmp {
+                    pred: FCmpPred::Olt,
+                    lhs: fv,
+                    rhs: min_i64,
+                },
+            );
+            let above_eq = self.fb.emit(
+                self.cur,
+                SsaTypeTable::I1,
+                Inst::FCmp {
+                    pred: FCmpPred::Oge,
+                    lhs: fv,
+                    rhs: max_excl,
+                },
+            );
+            let out_of_range = self.fb.emit(
+                self.cur,
+                SsaTypeTable::I1,
+                Inst::BinOp {
+                    op: BinOp::Or,
+                    lhs: below,
+                    rhs: above_eq,
+                },
+            );
+            self.emit_guard_err(out_of_range, ERR_OVERFLOW);
+        }
+        Some(self.fb.emit(
+            self.cur,
+            SsaTypeTable::I64,
+            Inst::FpCast {
+                op: FpCastOp::FpToSI,
+                val: fv,
+                to: SsaTypeTable::I64,
+            },
+        ))
     }
 
     fn infer_scalar_ty(&self, expr: &Value) -> Option<ScalarTy> {
@@ -503,15 +577,7 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                     },
                 ))
             }
-            (ScalarTy::Float, ScalarTy::Int) => Some(self.fb.emit(
-                self.cur,
-                SsaTypeTable::I64,
-                Inst::FpCast {
-                    op: FpCastOp::FpToSI,
-                    val,
-                    to: SsaTypeTable::I64,
-                },
-            )),
+            (ScalarTy::Float, ScalarTy::Int) => self.emit_checked_float_to_i64(val, false),
             (ScalarTy::Int, ScalarTy::Bool) => {
                 let z = self.zero_val(self.cur, ScalarTy::Int);
                 Some(self.fb.emit(
@@ -1973,71 +2039,8 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
                         args: vec![fv],
                     },
                 );
-                if !is_safe_floor_ceil_lit(&args[0]) {
-                    let is_nan = self.fb.emit(
-                        self.cur,
-                        SsaTypeTable::I1,
-                        Inst::FCmp {
-                            pred: FCmpPred::Uno,
-                            lhs: rounded,
-                            rhs: rounded,
-                        },
-                    );
-                    self.emit_guard_err(is_nan, ERR_VALUE);
-                    let min_i64 = self.fb.emit(
-                        self.cur,
-                        SsaTypeTable::F64,
-                        Inst::ConstFloat {
-                            ty: SsaTypeTable::F64,
-                            bits: (-9223372036854775808.0_f64).to_bits() as u128,
-                        },
-                    );
-                    let max_excl = self.fb.emit(
-                        self.cur,
-                        SsaTypeTable::F64,
-                        Inst::ConstFloat {
-                            ty: SsaTypeTable::F64,
-                            bits: (9223372036854775808.0_f64).to_bits() as u128,
-                        },
-                    );
-                    let below = self.fb.emit(
-                        self.cur,
-                        SsaTypeTable::I1,
-                        Inst::FCmp {
-                            pred: FCmpPred::Olt,
-                            lhs: rounded,
-                            rhs: min_i64,
-                        },
-                    );
-                    let above_eq = self.fb.emit(
-                        self.cur,
-                        SsaTypeTable::I1,
-                        Inst::FCmp {
-                            pred: FCmpPred::Oge,
-                            lhs: rounded,
-                            rhs: max_excl,
-                        },
-                    );
-                    let out_of_range = self.fb.emit(
-                        self.cur,
-                        SsaTypeTable::I1,
-                        Inst::BinOp {
-                            op: BinOp::Or,
-                            lhs: below,
-                            rhs: above_eq,
-                        },
-                    );
-                    self.emit_guard_err(out_of_range, ERR_OVERFLOW);
-                }
-                let iv = self.fb.emit(
-                    self.cur,
-                    SsaTypeTable::I64,
-                    Inst::FpCast {
-                        op: FpCastOp::FpToSI,
-                        val: rounded,
-                        to: SsaTypeTable::I64,
-                    },
-                );
+                let iv =
+                    self.emit_checked_float_to_i64(rounded, is_safe_floor_ceil_lit(&args[0]))?;
                 Some((iv, ScalarTy::Int))
             }
             _ => {
@@ -2200,7 +2203,12 @@ impl<'a, 'b> FuncEmitCtx<'a, 'b> {
             }
             "int" if args.len() == 1 => {
                 let (v, ty) = self.lower_expr(&args[0])?;
-                return Some((self.coerce(v, ty, ScalarTy::Int)?, ScalarTy::Int));
+                let iv = if ty == ScalarTy::Float {
+                    self.emit_checked_float_to_i64(v, is_safe_floor_ceil_lit(&args[0]))?
+                } else {
+                    self.coerce(v, ty, ScalarTy::Int)?
+                };
+                return Some((iv, ScalarTy::Int));
             }
             "float" if args.len() == 1 => {
                 let (v, ty) = self.lower_expr(&args[0])?;

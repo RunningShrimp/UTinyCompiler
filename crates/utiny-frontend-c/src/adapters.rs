@@ -869,6 +869,7 @@ impl SsaUnitCompiler for CFrontend {
                 target,
                 standard,
                 freestanding: ctx.freestanding || ctx.workspace.freestanding,
+                ubsan: ctx.sanitizers.iter().any(|s| s == "undefined"),
             };
             let mut lower_bag = DiagnosticBag::new(ctx.limits);
             let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut lower_bag);
@@ -1424,6 +1425,7 @@ mod tests {
             dep_interfaces: &BTreeMap::new(),
             shared_state: Some(shared.as_ref()),
             limits: DiagnosticLimits::default(),
+            sanitizers: &[],
         };
         let out = fe.compile_ssa_unit(&ctx);
         assert!(

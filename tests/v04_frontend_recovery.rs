@@ -281,6 +281,7 @@ fn test_spi_migrate_01_all_six_profiles_compile_through_spi() {
                 dep_interfaces: &dep_ifaces,
                 shared_state: None,
                 limits: DiagnosticLimits::default(),
+                sanitizers: &[],
             });
             assert!(
                 unit_out.diagnostics.is_empty(),
@@ -676,6 +677,7 @@ fn test_spi_suggestions_preproc_provenance_and_multi_import_errors() {
                 dep_interfaces: &dep_ifaces,
                 shared_state: None,
                 limits: DiagnosticLimits::default(),
+                sanitizers: &[],
             });
         assert!(unit_out.module.is_none());
         assert!(!unit_out.diagnostics.is_empty());

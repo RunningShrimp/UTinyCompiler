@@ -765,6 +765,14 @@ pub fn compile_go_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput 
     let mut extra_link_libs = Vec::new();
     let mut extra_link_args = Vec::new();
 
+    if !bag.has_errors() && ctx.build_kind != BridgeBuildKind::CheckOnly && ctx.lto {
+        bag.push_boxed(Diagnostic::project_config(
+            "E-NATIVE-TOOLCHAIN-FAILED",
+            "Go bridge produces native Go archives/binaries and cannot participate in LLVM-18 --lto",
+            "build without --lto when a workspace includes Go modules",
+        ));
+    }
+
     if !bag.has_errors() && ctx.build_kind != BridgeBuildKind::CheckOnly {
         match ctx.build_kind {
             BridgeBuildKind::CheckOnly | BridgeBuildKind::LlvmIr | BridgeBuildKind::Object => {}

@@ -3,10 +3,9 @@
 #
 # Constitutional rule (C11 / R6 / SPEC-V2-WAVE4):
 # - Never vendor third-party source trees inside this repository.
-# - Never invent fake commit SHAs. The 7 verified 40-hex SHAs below come
-#   directly from /tmp/utiny-corpus checkouts verified on 2026-12-28.
-# - For `linux`, the exact 40-hex commit SHA is UNKNOWN in repo records (R6);
-#   LINUX_REF defaults to tag `v6.6.70` and can be overridden with a SHA.
+# - Never invent fake commit SHAs. All 8 verified 40-hex SHAs below are
+#   pinned: 7 from /tmp/utiny-corpus checkouts verified on 2026-12-28, and
+#   linux v6.6.70 verified via `git ls-remote` on 2026-12-29.
 set -euo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -17,7 +16,7 @@ usage() {
 Usage: scripts/corpus/fetch-corpus.sh [--list] <target>...
 
 Targets:
-  all      Fetch all 8 verification corpora (7 pinned SHAs + linux tag v6.6.70)
+  all      Fetch all 8 verification corpora (8/8 pinned to verified 40-hex SHAs)
   libuv    https://github.com/libuv/libuv.git                           (pinned SHA, v1.49.2)
   musl     https://git.musl-libc.org/git/musl                           (pinned SHA, v1.2.5)
   busybox  https://git.busybox.net/busybox                              (pinned SHA, 1_36_1)
@@ -25,7 +24,7 @@ Targets:
   xxhash   https://github.com/Cyan4973/xxHash.git                       (pinned SHA, v0.8.2)
   lz4      https://github.com/lz4/lz4.git                               (pinned SHA, v1.9.4)
   expat    https://github.com/libexpat/libexpat.git                     (pinned SHA, R_2_6_4)
-  linux    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git (tag v6.6.70; SHA UNKNOWN)
+  linux    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git (pinned SHA, v6.6.70)
 
 Environment variables:
   UTINY_CORPUS_DIR  Destination directory outside the repository
@@ -37,7 +36,7 @@ Environment variables:
   XXHASH_REF        Override pinned xxHash commit SHA
   LZ4_REF           Override pinned lz4 commit SHA
   EXPAT_REF         Override pinned libexpat commit SHA
-  LINUX_REF         Override Linux ref (default tag: v6.6.70; exact SHA UNKNOWN)
+  LINUX_REF         Override pinned linux v6.6.70 commit SHA
 
 Options:
   --list            Print configured repository URLs and refs without cloning
@@ -45,7 +44,8 @@ Options:
 EOF
 }
 
-# Verified upstream URLs and commit SHAs (verified from /tmp/utiny-corpus on 2026-12-28):
+# Verified upstream URLs and commit SHAs (7 verified from /tmp/utiny-corpus on
+# 2026-12-28; linux v6.6.70 verified via `git ls-remote` on 2026-12-29):
 # - libuv   v1.49.2  : e1095c7a4373ce00cd8874d8e820de5afb25776e
 # - musl    v1.2.5   : 0784374d561435f7c787a555aeab8ede699ed298
 # - busybox 1_36_1   : 1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4
@@ -53,7 +53,7 @@ EOF
 # - xxhash  v0.8.2   : bbb27a5efb85b92a0486cf361a8635715a53f6ba
 # - lz4     v1.9.4   : 5ff839680134437dbf4678f3d0c7b371d84f4964
 # - expat   R_2_6_4  : 2691aff4304a6d7e053199c205620136481b9dd1
-# - linux   v6.6.70  : tag only (non-git checkout in /tmp/utiny-corpus/linux; SHA UNKNOWN per R6)
+# - linux   v6.6.70  : 1acb10106df3062d221af9b3124de4d968ee34d2
 corpus_url() {
   case "$1" in
     libuv)   printf '%s\n' "https://github.com/libuv/libuv.git" ;;
@@ -77,7 +77,7 @@ corpus_ref() {
     xxhash)  printf '%s\n' "${XXHASH_REF:-bbb27a5efb85b92a0486cf361a8635715a53f6ba}" ;;
     lz4)     printf '%s\n' "${LZ4_REF:-5ff839680134437dbf4678f3d0c7b371d84f4964}" ;;
     expat)   printf '%s\n' "${EXPAT_REF:-2691aff4304a6d7e053199c205620136481b9dd1}" ;;
-    linux)   printf '%s\n' "${LINUX_REF:-v6.6.70}" ;;
+    linux)   printf '%s\n' "${LINUX_REF:-1acb10106df3062d221af9b3124de4d968ee34d2}" ;;
     *) return 1 ;;
   esac
 }

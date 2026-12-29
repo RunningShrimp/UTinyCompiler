@@ -1246,3 +1246,64 @@ fn test_v2_bridge_go_12_flow_precision_and_export_guards() {
     let user_stub = fs::read_to_string(p_stub.path("_utiny_cgo_stub.go")).expect("read user stub");
     assert!(user_stub.contains("UserOwnedStubSentinel"));
 }
+
+// TEST-V2-W5-GO-LTO-01: Go bridge must fail closed with E-NATIVE-TOOLCHAIN-FAILED under --lto
+// without publishing an artifact, while `check --lto` and non-LTO builds continue to succeed.
+#[test]
+fn test_v2_w5_go_lto_01_fail_closed() {
+    let p = TempProject::new("w5-go-lto");
+    p.write("main.go", "package main\nfunc main() {}\n");
+    p.write(
+        "project.json",
+        r#"{"language_profile":"go","target":"native","files":["main.go"]}"#,
+    );
+    let out_bin = p.path("app_lto");
+    let build_lto = run_cli(
+        &p.0,
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--lto",
+            "--out",
+            out_bin.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !build_lto.status.success(),
+        "Go build with --lto must fail closed"
+    );
+    let stderr = String::from_utf8_lossy(&build_lto.stderr);
+    assert!(
+        stderr.contains("E-NATIVE-TOOLCHAIN-FAILED"),
+        "expected E-NATIVE-TOOLCHAIN-FAILED, got:\n{stderr}"
+    );
+    assert!(
+        !out_bin.exists(),
+        "failed Go --lto build must not publish an artifact"
+    );
+
+    let out_ok = p.path("app_ok");
+    let build_ok = run_cli(
+        &p.0,
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--out",
+            out_ok.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        build_ok.status.success() && out_ok.exists(),
+        "non-LTO Go build must still succeed:\n{}",
+        String::from_utf8_lossy(&build_ok.stderr)
+    );
+
+    let check_ok = run_cli(&p.0, &["check", "--manifest", "project.json"]);
+    assert!(
+        check_ok.status.success(),
+        "Go check must still succeed:\n{}",
+        String::from_utf8_lossy(&check_ok.stderr)
+    );
+}

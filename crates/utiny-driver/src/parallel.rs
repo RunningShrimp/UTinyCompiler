@@ -450,6 +450,7 @@ impl utiny_db::CompilerHooks for SsaDbHooks {
             dep_interfaces: &prepared.dep_interfaces,
             shared_state: ctx.shared_state.as_deref(),
             limits: ctx.limits,
+            sanitizers: &ctx.ssa_cfg.sanitizers,
         };
         let out: FrontendSsaUnitOutput = ssa_compiler.compile_ssa_unit(&compile_ctx);
         let included_hashes = Cache::hash_included_files(&out.included_files);
@@ -1229,6 +1230,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                             dep_interfaces: &my_dep_ifaces,
                             shared_state: shared_state.as_deref(),
                             limits,
+                            sanitizers: &ssa_cfg.sanitizers,
                         };
                         let out = ssa_compiler.compile_ssa_unit(&compile_ctx);
                         let included_hashes = Cache::hash_included_files(&out.included_files);

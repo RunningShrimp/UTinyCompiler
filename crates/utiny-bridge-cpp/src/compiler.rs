@@ -593,16 +593,23 @@ fn parse_define_header(line: &str) -> Option<ParsedDefineHeader> {
     let before_brace = trimmed_end.strip_suffix('{')?.trim_end();
 
     let mut in_quotes = false;
+    let mut escaped = false;
     let mut at_idx = None;
     let bytes = before_brace.as_bytes();
-    for i in 0..bytes.len() {
+    for (i, &b) in bytes.iter().enumerate() {
         if in_quotes {
-            if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
-                in_quotes = false;
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match b {
+                b'\\' => escaped = true,
+                b'"' => in_quotes = false,
+                _ => {}
             }
             continue;
         }
-        match bytes[i] {
+        match b {
             b'"' => in_quotes = true,
             b'@' => {
                 at_idx = Some(i);
@@ -760,11 +767,17 @@ fn split_top_level_params(params_raw: &str) -> Option<Vec<(String, String)>> {
     let mut bracket = 0usize;
     let mut angle = 0usize;
     let mut in_quotes = false;
-    for i in 0..bytes.len() {
-        let b = bytes[i];
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
         if in_quotes {
-            if b == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
-                in_quotes = false;
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match b {
+                b'\\' => escaped = true,
+                b'"' => in_quotes = false,
+                _ => {}
             }
             continue;
         }
@@ -1547,8 +1560,8 @@ mod tests {
 
     use crate::compiler::{
         append_include_flag, compile_cpp_bridge, compute_digests, is_header,
-        normalize_cpp_standard, normalize_lto_target_attrs, parse_clang_major, probe_clangxx,
-        runtime_link_libs, unit_stem,
+        normalize_cpp_standard, normalize_lto_target_attrs, parse_clang_major, parse_define_header,
+        probe_clangxx, runtime_link_libs, split_top_level_params, unit_stem,
     };
     use utiny_base::diagnostic::DiagnosticLimits;
     use utiny_base::source::{CapturedFile, Snapshot, digest_bytes};
@@ -2089,5 +2102,22 @@ attributes #1 = { mustprogress nounwind uwtable }
             "clang++-18 failed to compile guarded IR:\nstderr={}\nIR:\n{out}",
             String::from_utf8_lossy(&status.stderr)
         );
+    }
+
+    // TEST-V2-W5-CPP-QUOTE-01
+    #[test]
+    fn test_v2_w5_cpp_quote_01_escaped_backslash_parity() {
+        for line in [
+            r#"define dso_local i32 section "foo\\" @exported_fn(i32 %x) {"#,
+            r#"define dso_local i32 section "foo\\\"" @exported_fn(i32 %x) {"#,
+            r#"define dso_local i32 section "foo\"bar\\" @exported_fn(i32 %x) {"#,
+        ] {
+            let parsed = parse_define_header(line)
+                .unwrap_or_else(|| panic!("failed to parse define header: {line}"));
+            assert_eq!(parsed.symbol, "exported_fn", "line={line}");
+        }
+        let params = split_top_level_params(r#"i32 "a\\", i64 "b\\\"c""#)
+            .expect("split_top_level_params with escaped backslashes");
+        assert_eq!(params.len(), 2, "params={params:?}");
     }
 }

@@ -74,6 +74,7 @@ fn lower_src_for_target(
         target: t,
         standard,
         freestanding: false,
+        ubsan: false,
     };
     let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
     let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut diags);
@@ -778,6 +779,7 @@ int main(void) {
         target: t,
         standard: CStandard::Gnu11,
         freestanding: false,
+        ubsan: false,
     };
     let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
     let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut diags)
@@ -883,6 +885,7 @@ fn lower_src_target(
         target: t,
         standard,
         freestanding: false,
+        ubsan: false,
     };
     let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
     let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut diags);
@@ -2411,6 +2414,7 @@ int a_cas(volatile int *p, int t, int s) {
         target: wasm,
         standard: CStandard::Gnu11,
         freestanding: false,
+        ubsan: false,
     };
     let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
     let wm = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut diags)

@@ -9,6 +9,7 @@ mod const_eval;
 mod expr;
 mod global_init;
 mod stmt;
+mod ubsan;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -38,6 +39,7 @@ pub struct CLowerConfig {
     pub target: TargetSpec,
     pub standard: CStandard,
     pub freestanding: bool,
+    pub ubsan: bool,
 }
 
 /// Lowers a semantically checked C translation unit into a verified SSA IR v3 module.
@@ -75,6 +77,9 @@ struct LValue {
     is_volatile: bool,
     is_atomic: bool,
     bitfield: Option<BitfieldAccess>,
+    /// Base `(ptr, record_c_ty, align)` pointers traversed via `.`/`->`, checked
+    /// only on actual load/store (never on `&p->f` or `sizeof(*p)`).
+    member_bases: Vec<(ValueId, CTypeId, u32)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -238,6 +243,8 @@ struct ModuleLowerer<'a> {
     pending_global_inits: Vec<(GlobalId, SsaTypeId, GlobalInit)>,
     /// Diagnostics emitted during lowering (e.g. non-static global initializer offsets).
     diagnostics: DiagnosticBag,
+    /// Per-module UBSan metadata deduplication state.
+    ubsan: ubsan::UbsanState,
 }
 
 impl<'a> ModuleLowerer<'a> {
@@ -279,6 +286,7 @@ impl<'a> ModuleLowerer<'a> {
             abi_layouts: BTreeMap::new(),
             pending_global_inits: Vec::new(),
             diagnostics: DiagnosticBag::new(DiagnosticLimits::default()),
+            ubsan: ubsan::UbsanState::new(),
         }
     }
 
@@ -1825,6 +1833,7 @@ impl<'a> ModuleLowerer<'a> {
             val_vla_pointee_dims: BTreeMap::new(),
             next_bb_id: 0,
             next_label_tag: 1,
+            entry_allocas: BTreeSet::new(),
         };
 
         // Pre-scan labels so forward `goto` and `asm goto` have valid BlockIds immediately.
@@ -1963,6 +1972,7 @@ struct FuncLower<'a, 'b> {
     val_vla_pointee_dims: BTreeMap<ValueId, Vec<ValueId>>,
     next_bb_id: u32,
     next_label_tag: u64,
+    entry_allocas: BTreeSet<ValueId>,
 }
 
 impl<'a, 'b> FuncLower<'a, 'b> {
@@ -1998,7 +2008,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         } else {
             align.next_power_of_two()
         };
-        self.fb.emit(
+        let ptr = self.fb.emit(
             self.entry_bb,
             SsaTypeTable::PTR,
             Inst::Alloca {
@@ -2006,7 +2016,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 align: safe_align,
                 count: None,
             },
-        )
+        );
+        self.entry_allocas.insert(ptr);
+        ptr
     }
 
     fn terminate(&mut self, term: Term) {

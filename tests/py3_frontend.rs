@@ -1669,3 +1669,69 @@ print("W4_PY_SSA_OK")
         );
     }
 }
+
+#[test]
+fn test_v2_w5_py_int_01_float_to_int_safe_range_guard() {
+    let sess = Session::new();
+    let ext = py_ext_suffix();
+    let p = TempProject::new("w5-py-int-guard");
+    let src = r#"def to_int(x: float) -> int:
+    return int(x)
+
+def to_int_ret(x: float) -> int:
+    return x
+
+def to_int_ann(x: float) -> int:
+    y: int = x
+    return y
+"#;
+    p.write("int_guard.py", src);
+    let input = load_input(&p, &py_manifest(&["int_guard.py"]));
+    let so_path = p.path(&format!("int_guard{ext}"));
+    sess.build_native_artifact(
+        &input,
+        &so_path,
+        &build_req(EmitKind::SharedLib, false, 2, &p.path("c-so")),
+    )
+    .expect("build int_guard cdylib");
+
+    let script = r#"
+import importlib.util, sys
+so_path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("int_guard", so_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+for fn_name in ("to_int", "to_int_ret", "to_int_ann"):
+    fn = getattr(mod, fn_name)
+    try:
+        fn(float("nan"))
+        raise AssertionError(f"{fn_name}(nan) must raise ValueError")
+    except ValueError:
+        pass
+    for bad in (float("inf"), float("-inf"), 1e20, -1e20, 9223372036854775808.0, -9223372036854777856.0):
+        try:
+            fn(bad)
+            raise AssertionError(f"{fn_name}({bad}) must raise OverflowError")
+        except OverflowError as exc:
+            assert "numeric overflow" in str(exc), f"{fn_name}({bad}): {exc}"
+    assert fn(-9223372036854775808.0) == -9223372036854775808
+    assert fn(9223372036854774784.0) == 9223372036854774784
+    assert fn(-3.9) == -3
+    assert fn(3.9) == 3
+
+print("W5_PY_INT_OK")
+"#;
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&so_path)
+        .output()
+        .expect("run python3 int_guard check");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("W5_PY_INT_OK"),
+        "int(float) guard check failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

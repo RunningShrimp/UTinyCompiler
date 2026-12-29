@@ -344,7 +344,20 @@ pub fn lower_python_module(
             && !f.params.iter().any(|(p, _)| p == "pow")
             && !body_binds_name(f.body, "pow");
         let mut info = BodyScan::default();
-        scan_stmts_fallible(f.body, &fn_sigs, math_ok, pow_builtin_ok, &mut info);
+        let mut known_tys = BTreeMap::new();
+        for (pname, pty) in &f.params {
+            known_tys.insert(pname.clone(), *pty);
+        }
+        collect_local_tys(f.body, &fn_sigs, &mut known_tys);
+        scan_stmts_fallible(
+            f.body,
+            &fn_sigs,
+            &known_tys,
+            f.ret,
+            math_ok,
+            pow_builtin_ok,
+            &mut info,
+        );
         if info.direct_fallible {
             fallible.insert(f.name.clone());
         }
@@ -850,26 +863,177 @@ struct BodyScan {
     callees: BTreeSet<String>,
 }
 
+fn collect_local_tys(
+    stmts: &[Value],
+    sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    known_tys: &mut BTreeMap<String, ScalarTy>,
+) {
+    for stmt in stmts {
+        match node_tag(stmt) {
+            "AnnAssign" => {
+                if let (Some(target), Some(ann)) = (stmt.get("target"), stmt.get("annotation")) {
+                    if node_tag(target) == "Name" {
+                        if let (Some(nm), Some(ty)) = (
+                            target.get("id").and_then(Value::as_str),
+                            ScalarTy::parse_ann(ann).filter(|t| *t != ScalarTy::Void),
+                        ) {
+                            known_tys.insert(nm.to_owned(), ty);
+                        }
+                    }
+                }
+            }
+            "Assign" => {
+                if let (Some(ts), Some(val)) = (
+                    stmt.get("targets").and_then(Value::as_array),
+                    stmt.get("value"),
+                ) {
+                    if ts.len() == 1 && node_tag(&ts[0]) == "Name" {
+                        if let Some(nm) = ts[0].get("id").and_then(Value::as_str) {
+                            if !known_tys.contains_key(nm)
+                                && expr_may_be_float(val, sigs, known_tys)
+                            {
+                                known_tys.insert(nm.to_owned(), ScalarTy::Float);
+                            }
+                        }
+                    }
+                }
+            }
+            "If" | "While" | "For" => {
+                for key in ["body", "orelse"] {
+                    if let Some(arr) = stmt.get(key).and_then(Value::as_array) {
+                        collect_local_tys(arr, sigs, known_tys);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expr_may_be_float(
+    v: &Value,
+    sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    known_tys: &BTreeMap<String, ScalarTy>,
+) -> bool {
+    match node_tag(v) {
+        "Constant" => v.pointer("/value/_c").and_then(Value::as_str) == Some("float"),
+        "Name" => v
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|nm| known_tys.get(nm) == Some(&ScalarTy::Float)),
+        "UnaryOp" => {
+            v.get("op").map(node_tag) != Some("Not")
+                && v.get("operand")
+                    .is_some_and(|op| expr_may_be_float(op, sigs, known_tys))
+        }
+        "BinOp" => {
+            let op = v.get("op").map(node_tag).unwrap_or("");
+            op == "Div"
+                || (op == "Pow" && v.get("right").and_then(const_i64).is_some_and(|n| n < 0))
+                || v.get("left")
+                    .is_some_and(|l| expr_may_be_float(l, sigs, known_tys))
+                || v.get("right")
+                    .is_some_and(|r| expr_may_be_float(r, sigs, known_tys))
+        }
+        "IfExp" => {
+            v.get("body")
+                .is_some_and(|b| expr_may_be_float(b, sigs, known_tys))
+                || v.get("orelse")
+                    .is_some_and(|e| expr_may_be_float(e, sigs, known_tys))
+        }
+        "Call" => {
+            let Some(func) = v.get("func") else {
+                return false;
+            };
+            if node_tag(func) == "Name" {
+                let Some(nm) = func.get("id").and_then(Value::as_str) else {
+                    return false;
+                };
+                match nm {
+                    "float" => true,
+                    "int" | "bool" => false,
+                    "abs" => v
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .is_some_and(|a| expr_may_be_float(a, sigs, known_tys)),
+                    "min" | "max" | "pow" => {
+                        v.get("args").and_then(Value::as_array).is_some_and(|args| {
+                            args.iter().any(|a| expr_may_be_float(a, sigs, known_tys))
+                        })
+                    }
+                    _ => sigs.get(nm).is_some_and(|(_, r)| *r == ScalarTy::Float),
+                }
+            } else if node_tag(func) == "Attribute" {
+                !matches!(
+                    func.get("attr").and_then(Value::as_str),
+                    Some("floor" | "ceil")
+                )
+            } else {
+                true
+            }
+        }
+        _ => false,
+    }
+}
+
 fn scan_stmts_fallible(
     stmts: &[Value],
     sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    known_tys: &BTreeMap<String, ScalarTy>,
+    ret_ty: ScalarTy,
     math_ok: bool,
     pow_builtin_ok: bool,
     out: &mut BodyScan,
 ) {
     for s in stmts {
-        scan_value_fallible(s, sigs, math_ok, pow_builtin_ok, out);
+        scan_value_fallible(s, sigs, known_tys, ret_ty, math_ok, pow_builtin_ok, out);
     }
 }
 
 fn scan_value_fallible(
     v: &Value,
     sigs: &BTreeMap<String, (Vec<ScalarTy>, ScalarTy)>,
+    known_tys: &BTreeMap<String, ScalarTy>,
+    ret_ty: ScalarTy,
     math_ok: bool,
     pow_builtin_ok: bool,
     out: &mut BodyScan,
 ) {
     match node_tag(v) {
+        "Return" if ret_ty == ScalarTy::Int => {
+            if let Some(val) = v.get("value") {
+                if !is_safe_floor_ceil_lit(val) && expr_may_be_float(val, sigs, known_tys) {
+                    out.direct_fallible = true;
+                }
+            }
+        }
+        "AnnAssign" => {
+            if let (Some(ann), Some(val)) = (v.get("annotation"), v.get("value")) {
+                if ScalarTy::parse_ann(ann) == Some(ScalarTy::Int)
+                    && !is_safe_floor_ceil_lit(val)
+                    && expr_may_be_float(val, sigs, known_tys)
+                {
+                    out.direct_fallible = true;
+                }
+            }
+        }
+        "Assign" => {
+            if let (Some(ts), Some(val)) =
+                (v.get("targets").and_then(Value::as_array), v.get("value"))
+            {
+                if ts.len() == 1 && node_tag(&ts[0]) == "Name" {
+                    if let Some(nm) = ts[0].get("id").and_then(Value::as_str) {
+                        if known_tys.get(nm) == Some(&ScalarTy::Int)
+                            && !is_safe_floor_ceil_lit(val)
+                            && expr_may_be_float(val, sigs, known_tys)
+                        {
+                            out.direct_fallible = true;
+                        }
+                    }
+                }
+            }
+        }
         "BinOp" => {
             let op = v.get("op").map(node_tag).unwrap_or("");
             let rhs = v.get("right");
@@ -915,13 +1079,29 @@ fn scan_value_fallible(
                                     out.direct_fallible = true;
                                 }
                             }
+                        } else if nm == "int" {
+                            if let Some(args) = v.get("args").and_then(Value::as_array) {
+                                if args.len() == 1 && !is_safe_floor_ceil_lit(&args[0]) {
+                                    out.direct_fallible = true;
+                                }
+                            }
                         } else if nm == "pow" && pow_builtin_ok {
                             if let Some(args) = v.get("args").and_then(Value::as_array) {
                                 if args.len() == 2 && !const_i64(&args[1]).is_some_and(|n| n >= 0) {
                                     out.direct_fallible = true;
                                 }
                             }
-                        } else if sigs.contains_key(nm) {
+                        } else if let Some((param_tys, _)) = sigs.get(nm) {
+                            if let Some(args) = v.get("args").and_then(Value::as_array) {
+                                for (arg, &pty) in args.iter().zip(param_tys.iter()) {
+                                    if pty == ScalarTy::Int
+                                        && !is_safe_floor_ceil_lit(arg)
+                                        && expr_may_be_float(arg, sigs, known_tys)
+                                    {
+                                        out.direct_fallible = true;
+                                    }
+                                }
+                            }
                             out.callees.insert(nm.to_owned());
                         }
                     }
@@ -964,10 +1144,18 @@ fn scan_value_fallible(
                 continue;
             }
             if val.is_object() {
-                scan_value_fallible(val, sigs, math_ok, pow_builtin_ok, out);
+                scan_value_fallible(val, sigs, known_tys, ret_ty, math_ok, pow_builtin_ok, out);
             } else if let Some(arr) = val.as_array() {
                 for item in arr {
-                    scan_value_fallible(item, sigs, math_ok, pow_builtin_ok, out);
+                    scan_value_fallible(
+                        item,
+                        sigs,
+                        known_tys,
+                        ret_ty,
+                        math_ok,
+                        pow_builtin_ok,
+                        out,
+                    );
                 }
             }
         }

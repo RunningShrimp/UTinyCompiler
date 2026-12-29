@@ -92,6 +92,7 @@ pub struct SsaUnitCompileContext<'a> {
     pub dep_interfaces: &'a BTreeMap<String, String>,
     pub shared_state: Option<&'a (dyn Any + Send + Sync)>,
     pub limits: DiagnosticLimits,
+    pub sanitizers: &'a [String],
 }
 
 #[derive(Debug, Clone)]

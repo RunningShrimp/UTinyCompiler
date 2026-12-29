@@ -22,6 +22,10 @@ use super::{
 impl<'a, 'b> FuncLower<'a, 'b> {
     pub(super) fn load_from_lvalue(&mut self, lv: &LValue, span: &SourceSpan) -> RValue {
         if let Some(bf) = lv.bitfield {
+            if self.ml.config.ubsan {
+                self.ubsan_check_lvalue_bases(&lv.member_bases, span);
+                self.ubsan_check_type_mismatch(lv.ptr, lv.c_ty, lv.align, false, span);
+            }
             return self.load_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, span);
         }
         let kind = self.ml.checked.types.get(lv.c_ty).kind.clone();
@@ -31,6 +35,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 c_ty: lv.c_ty,
                 ssa_ty: SsaTypeTable::PTR,
             };
+        }
+        if self.ml.config.ubsan {
+            self.ubsan_check_lvalue_bases(&lv.member_bases, span);
+            self.ubsan_check_type_mismatch(lv.ptr, lv.c_ty, lv.align, false, span);
         }
         let ssa_ty = self.ml.lower_value_type(lv.c_ty);
         let atomic = if lv.is_atomic {
@@ -90,6 +98,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     ) -> RValue {
         let dst_ssa_ty = self.ml.lower_value_type(dst_c_ty);
         let coerced = self.cast_to_ssa(rv, dst_c_ty, dst_ssa_ty, Some(span));
+        if self.ml.config.ubsan {
+            self.ubsan_check_type_mismatch(ptr, dst_c_ty, align, true, span);
+        }
         let atomic = if is_atomic {
             Some(AtomicOrdering::SeqCst)
         } else {
@@ -435,6 +446,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             is_volatile: lv.is_volatile,
                             is_atomic: lv.is_atomic,
                             bitfield: None,
+                            member_bases: Vec::new(),
                         });
                     }
                     if let Some(&gid) = self.ml.sym_globals.get(&sid) {
@@ -453,6 +465,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             is_volatile: self.ml.checked.types.get(sym.ty).is_volatile,
                             is_atomic: self.ml.checked.types.get(sym.ty).is_atomic,
                             bitfield: None,
+                            member_bases: Vec::new(),
                         });
                     }
                     if let Some(fid) = self.ml.ensure_func_id_by_sym(sid) {
@@ -471,6 +484,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             is_volatile: false,
                             is_atomic: false,
                             bitfield: None,
+                            member_bases: Vec::new(),
                         });
                     }
                 }
@@ -490,6 +504,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         is_volatile: self.ml.checked.types.get(c_ty).is_volatile,
                         is_atomic: self.ml.checked.types.get(c_ty).is_atomic,
                         bitfield: None,
+                        member_bases: Vec::new(),
                     });
                 }
                 if let Some(fid) = self.ml.ensure_func_id_by_name(name) {
@@ -508,6 +523,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         is_volatile: false,
                         is_atomic: false,
                         bitfield: None,
+                        member_bases: Vec::new(),
                     });
                 }
                 None
@@ -529,6 +545,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_volatile: false,
                     is_atomic: false,
                     bitfield: None,
+                    member_bases: Vec::new(),
                 })
             }
             ExprKind::Unary(UnaryOp::Deref, inner) => {
@@ -546,6 +563,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_volatile: self.ml.checked.types.get(pointee).is_volatile,
                     is_atomic: self.ml.checked.types.get(pointee).is_atomic,
                     bitfield: None,
+                    member_bases: Vec::new(),
                 })
             }
             ExprKind::Index(base, idx) => {
@@ -633,6 +651,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_volatile: self.ml.checked.types.get(elem_c_ty).is_volatile,
                     is_atomic: self.ml.checked.types.get(elem_c_ty).is_atomic,
                     bitfield: None,
+                    member_bases: Vec::new(),
                 })
             }
             ExprKind::Member(base, field) => {
@@ -659,6 +678,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         is_volatile: false,
                         is_atomic: false,
                         bitfield: None,
+                        member_bases: Vec::new(),
                     }
                 };
                 self.lower_member_from_ptr(&base_lv, base_lv.c_ty, field, &expr.span)
@@ -678,6 +698,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_volatile: self.ml.checked.types.get(pointee).is_volatile,
                     is_atomic: self.ml.checked.types.get(pointee).is_atomic,
                     bitfield: None,
+                    member_bases: Vec::new(),
                 };
                 self.lower_member_from_ptr(&fake_lv, pointee, field, &expr.span)
             }
@@ -694,6 +715,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_volatile: false,
                     is_atomic: false,
                     bitfield: None,
+                    member_bases: Vec::new(),
                 })
             }
             ExprKind::Generic { assocs, .. } => {
@@ -736,6 +758,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             storage_unit_bytes: found.storage_unit_bytes.unwrap_or(4),
             signed: self.ml.c_is_signed(found.ty),
         });
+        let mut member_bases = base_lv.member_bases.clone();
+        if self.ml.config.ubsan && !self.entry_allocas.contains(&base_lv.ptr) {
+            member_bases.push((base_lv.ptr, rec_c_ty, base_lv.align));
+        }
         Some(LValue {
             ptr: fptr,
             c_ty: found.ty,
@@ -747,6 +773,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             is_volatile: base_lv.is_volatile || self.ml.checked.types.get(found.ty).is_volatile,
             is_atomic: self.ml.checked.types.get(found.ty).is_atomic,
             bitfield,
+            member_bases,
         })
     }
 
@@ -1426,6 +1453,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     is_volatile: self.ml.checked.types.get(pointee).is_volatile,
                     is_atomic: self.ml.checked.types.get(pointee).is_atomic,
                     bitfield: None,
+                    member_bases: Vec::new(),
                 };
                 self.load_from_lvalue(&lv, span)
             }
@@ -1529,6 +1557,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         self.ml.c_is_signed(rv.c_ty),
                         Some(span),
                     );
+                    if self.ml.config.ubsan && self.ml.c_is_signed(res_c_ty) {
+                        self.ubsan_check_signed_negate(v, res_c_ty, ty, span);
+                    }
                     let z = self.emit_const_int(ty, 0, Some(span));
                     let val = self.emit(
                         ty,
@@ -1995,6 +2026,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 },
                 Some(span),
             );
+            if self.ml.config.ubsan
+                && self.ml.c_is_signed(old.c_ty)
+                && self
+                    .ml
+                    .type_cache
+                    .int_bits(old.ssa_ty)
+                    .is_some_and(|b| b >= 32)
+            {
+                self.ubsan_check_signed_add_sub(
+                    is_inc, old.val, one, val, old.c_ty, old.ssa_ty, span,
+                );
+            }
             RValue {
                 val,
                 c_ty: old.c_ty,
@@ -2041,6 +2084,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             // Struct/union copy via Memcpy when rhs is an lvalue record.
             if self.ml.c_is_record(lv.c_ty).is_some() {
                 if let Some(src_lv) = self.try_lower_lvalue(rhs) {
+                    if self.ml.config.ubsan {
+                        self.ubsan_check_lvalue_bases(&lv.member_bases, span);
+                        self.ubsan_check_lvalue_bases(&src_lv.member_bases, span);
+                    }
                     let sz = self.ml.c_sizeof(lv.c_ty);
                     if sz > 0 {
                         let len_v =
@@ -2061,6 +2108,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
             }
             let rv = self.lower_expr_rvalue(rhs);
+            if self.ml.config.ubsan {
+                self.ubsan_check_lvalue_bases(&lv.member_bases, span);
+            }
             if let Some(bf) = lv.bitfield {
                 return self.store_bitfield(lv.ptr, bf, lv.c_ty, lv.is_volatile, rv, span);
             }
@@ -3016,6 +3066,15 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         };
         let signed = self.ml.c_is_signed(common_c);
         let lv = self.cast_to_ssa(l, common_c, int_ssa, Some(span));
+        let shift_rhs_ubsan = if self.ml.config.ubsan && matches!(op, BinaryOp::Shl | BinaryOp::Shr)
+        {
+            let r_prom_c = self.ml.checked.types.int_promote(r.c_ty);
+            let r_prom_ssa = self.ml.lower_value_type(r_prom_c);
+            let r_orig = self.cast_to_ssa(r, r_prom_c, r_prom_ssa, Some(span));
+            Some((r_orig, r_prom_c, r_prom_ssa))
+        } else {
+            None
+        };
         let rv = self.cast_to_ssa(r, common_c, int_ssa, Some(span));
 
         if matches!(
@@ -3059,6 +3118,32 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             };
         }
 
+        if self.ml.config.ubsan {
+            match op {
+                BinaryOp::Mul if signed => {
+                    self.ubsan_check_signed_mul(lv, rv, common_c, int_ssa, span);
+                }
+                BinaryOp::Div | BinaryOp::Rem => {
+                    self.ubsan_check_divrem(signed, lv, rv, common_c, int_ssa, span);
+                }
+                BinaryOp::Shl | BinaryOp::Shr => {
+                    if let Some((r_orig, r_prom_c, r_prom_ssa)) = shift_rhs_ubsan {
+                        self.ubsan_check_shift(
+                            op == BinaryOp::Shl,
+                            lv,
+                            common_c,
+                            int_ssa,
+                            r_orig,
+                            r_prom_c,
+                            r_prom_ssa,
+                            span,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let iop = match (op, signed) {
             (BinaryOp::Add, _) => BinOp::Add,
             (BinaryOp::Sub, _) => BinOp::Sub,
@@ -3084,6 +3169,17 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             },
             Some(span),
         );
+        if self.ml.config.ubsan && signed && matches!(op, BinaryOp::Add | BinaryOp::Sub) {
+            self.ubsan_check_signed_add_sub(
+                op == BinaryOp::Add,
+                lv,
+                rv,
+                val,
+                common_c,
+                int_ssa,
+                span,
+            );
+        }
         RValue {
             val,
             c_ty: common_c,

@@ -190,7 +190,7 @@ func main() {
 	fmt.Println(len(m))
 	total := 0
 	for k := range m {
-		total = total*10 + m[k]
+		total += m[k]
 	}
 	fmt.Println("iter", total)
 	var nilm map[string]int

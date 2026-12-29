@@ -291,7 +291,6 @@ impl Session {
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
             link_libs: request.link_libs.clone(),
-            safety_checks: request.safety_checks,
             sanitizers: request.sanitizers.clone(),
             toolchain_fp: request
                 .cc_override
@@ -413,14 +412,7 @@ impl Session {
                         })?;
                     warnings.extend(unit.warnings);
                 }
-                let artifact_bytes = fs::read(output).map_err(|e| {
-                    DiagnosticReport::from(CommandError::Failed(file_error(
-                        "E-NATIVE-WRITE",
-                        "read",
-                        output,
-                        e,
-                    )))
-                })?;
+                let artifact_bytes = read_published_artifact(output)?;
                 Ok(NativeBuildResult {
                     identity: NativeArtifactIdentity {
                         snapshot_id: compiled.snapshot_id().to_owned(),
@@ -445,14 +437,7 @@ impl Session {
                     &mut warnings,
                     &sources,
                 )?;
-                let artifact_bytes = fs::read(output).map_err(|e| {
-                    DiagnosticReport::from(CommandError::Failed(file_error(
-                        "E-NATIVE-WRITE",
-                        "read",
-                        output,
-                        e,
-                    )))
-                })?;
+                let artifact_bytes = read_published_artifact(output)?;
                 Ok(NativeBuildResult {
                     identity: NativeArtifactIdentity {
                         snapshot_id: compiled.snapshot_id().to_owned(),
@@ -467,6 +452,17 @@ impl Session {
             }
         }
     }
+}
+
+fn read_published_artifact(output: &Path) -> Result<Vec<u8>, DiagnosticReport> {
+    fs::read(output).map_err(|e| {
+        DiagnosticReport::from(CommandError::Failed(file_error(
+            "E-NATIVE-WRITE",
+            "read",
+            output,
+            e,
+        )))
+    })
 }
 
 fn publish_with_mode(path: &Path, bytes: &[u8], executable: bool) -> Result<(), DiagnosticReport> {
@@ -1102,5 +1098,23 @@ mod tests {
             );
             assert!(!target.exists(), "must not publish {name}");
         }
+    }
+
+    #[test]
+    fn test_v2_w4_readback_01_v3_missing_artifact_returns_e_native_write() {
+        use crate::artifact_io::read_published_artifact;
+        let missing = std::env::temp_dir().join(format!(
+            "utiny-w4-readback-missing-{}-nonexistent.bin",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&missing);
+        let err = read_published_artifact(&missing)
+            .expect_err("missing published artifact must fail closed");
+        assert_eq!(err.exit_code, 1);
+        assert!(
+            err.diagnostics.iter().any(|d| d.code == "E-NATIVE-WRITE"),
+            "expected E-NATIVE-WRITE, got: {:#?}",
+            err.diagnostics
+        );
     }
 }

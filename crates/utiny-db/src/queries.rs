@@ -136,11 +136,7 @@ pub fn flags_digest(db: &dyn Db, flags: FlagsInput) -> [u8; 32] {
     blake3_write_field(&mut h, b"utiny.flags.v1");
     blake3_write_field(&mut h, flags.profile(db).as_bytes());
     blake3_write_field(&mut h, flags.target_triple(db).as_bytes());
-    h.update(&[
-        flags.opt_level(db),
-        u8::from(flags.debug(db)),
-        u8::from(flags.safety_checks(db)),
-    ]);
+    h.update(&[flags.opt_level(db), u8::from(flags.debug(db))]);
     for san in flags.sanitizers(db) {
         blake3_write_field(&mut h, san.as_bytes());
     }

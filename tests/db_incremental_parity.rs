@@ -147,7 +147,6 @@ fn test_v2_db_01_header_defines_include_forced_and_toolchain_invalidation() {
         vec!["forced.h".to_owned()],
         2,
         false,
-        true,
         Vec::new(),
         "clang-18".to_owned(),
     );
@@ -504,4 +503,311 @@ fn test_v2_m4_p1_04_session_salsa_green_hits_and_invalidation() {
         .check(&inp_hdr);
     assert!(!denied.ok, "warm disk hit must fail under --deny-warnings");
     assert_eq!(denied.error_count, warn_count_cold);
+}
+
+fn bridge_host_triple() -> &'static str {
+    match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+        (true, true) => "aarch64-apple-darwin",
+        (false, true) => "aarch64-unknown-linux-gnu",
+        (true, false) => "x86_64-apple-darwin",
+        (false, false) => "x86_64-unknown-linux-gnu",
+    }
+}
+
+fn bridge_req(
+    emit: utiny_backend_llvm::EmitKind,
+    opt_level: u8,
+) -> utiny_driver::artifact_io::NativeBuildRequest {
+    utiny_driver::artifact_io::NativeBuildRequest {
+        emit,
+        opt_level,
+        target_triple: Some(bridge_host_triple().to_owned()),
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    }
+}
+
+fn write_cpp_bridge_manifest(proj: &TempDir, extra_define: Option<(&str, &str)>) {
+    let defines = match extra_define {
+        Some((k, v)) => format!(r#","defines":{{"{k}":"{v}"}}"#),
+        None => String::new(),
+    };
+    proj.write(
+        "project.json",
+        &format!(
+            r#"{{"schema_version":2,"language_profile":"cpp20/0.1","target":"native","target_triple":"{}","files":["main.cpp"],"include_dirs":["inc"]{defines}}}"#,
+            bridge_host_triple()
+        ),
+    );
+}
+
+/// TEST-V2-W4-DB-BRIDGE-01: NativeBridge (`cpp20/0.1`) wired into `utiny-db`
+/// supports cold miss -> warm disk hit with byte-identical artifact, warning replay,
+/// `--deny-warnings` blocking publish on warm hit, source/header/`-D`/opt-level
+/// invalidation matching `--full --jobs 1`, and corrupt `.utenv` recovery.
+#[test]
+fn test_v2_w4_db_bridge_01_warm_hit_invalidation_and_warning_replay() {
+    let proj = TempDir::new("w4-bridge-01");
+    let cache = TempDir::new("w4-bridge-01-cache");
+    let out_dir = TempDir::new("w4-bridge-01-out");
+    proj.write("inc/defs.hpp", "#define BASE_VAL 10\n");
+    proj.write(
+        "main.cpp",
+        "#include \"defs.hpp\"\nint main() { int unused = 7; return BASE_VAL; }\n",
+    );
+    write_cpp_bridge_manifest(&proj, None);
+    let manifest = proj.0.join("project.json");
+    let input = ProjectInput::from_manifest_file(&manifest).expect("load cpp project");
+    let req_o0 = bridge_req(utiny_backend_llvm::EmitKind::Object, 0);
+
+    // 1. Cold run: miss >= 1, hit == 0, warning captured.
+    let out_cold = out_dir.0.join("cold.o");
+    let cold = Session::with_cache_dir(cache.0.clone())
+        .build_native_artifact(&input, &out_cold, &req_o0)
+        .expect("cold bridge build");
+    assert_eq!(cold.reuse.modules.hits, 0, "cold run must have 0 hits");
+    assert!(
+        cold.reuse.modules.misses >= 1,
+        "cold run must record >= 1 miss"
+    );
+    assert!(
+        !cold.warnings.is_empty(),
+        "fixture must emit a real clang++ warning"
+    );
+    let cold_bytes = fs::read(&out_cold).expect("read cold object");
+
+    // 2. Warm run (fresh Session): hit >= 1, miss == 0, byte-identical object, warning replayed.
+    let out_warm = out_dir.0.join("warm.o");
+    let warm = Session::with_cache_dir(cache.0.clone())
+        .build_native_artifact(&input, &out_warm, &req_o0)
+        .expect("warm bridge build");
+    assert!(
+        warm.reuse.modules.hits >= 1,
+        "warm run must hit bridge_v1 cache, got {:?}",
+        warm.reuse.modules
+    );
+    assert_eq!(
+        warm.reuse.modules.misses, 0,
+        "warm run must have 0 misses, got {:?}",
+        warm.reuse.modules
+    );
+    let warm_bytes = fs::read(&out_warm).expect("read warm object");
+    assert_eq!(
+        cold_bytes, warm_bytes,
+        "warm hit artifact must be byte-identical"
+    );
+    assert_eq!(
+        warm.warnings, cold.warnings,
+        "warm hit must replay diagnostics identically"
+    );
+
+    // --deny-warnings on warm cache hit must fail with zero artifact published.
+    let out_denied = out_dir.0.join("denied.o");
+    let denied = Session::with_cache_dir(cache.0.clone())
+        .with_deny_warnings(true)
+        .build_native_artifact(&input, &out_denied, &req_o0)
+        .expect_err("warm cache hit with warning must fail under --deny-warnings");
+    assert!(
+        denied.diagnostics.iter().any(|d| d.severity == "error"),
+        "expected promoted error diagnostic, got {:?}",
+        denied.diagnostics
+    );
+    assert!(
+        !out_denied.exists(),
+        "--deny-warnings must not publish output artifact on warm cache hit"
+    );
+
+    // Helper asserting incremental invalidation matches --full --jobs 1.
+    let assert_invalidates_and_matches_full =
+        |tag: &str, req: &utiny_driver::artifact_io::NativeBuildRequest| {
+            let inp = ProjectInput::from_manifest_file(&manifest).expect("reload manifest");
+            let inc_path = out_dir.0.join(format!("{tag}-inc.o"));
+            let full_path = out_dir.0.join(format!("{tag}-full.o"));
+            let inc = Session::with_cache_dir(cache.0.clone())
+                .build_native_artifact(&inp, &inc_path, req)
+                .expect("incremental rebuild");
+            assert!(
+                inc.reuse.modules.misses >= 1,
+                "{tag}: expected cache miss after change, got {:?}",
+                inc.reuse.modules
+            );
+            let full = Session::new()
+                .with_cache_mode(CacheMode::Full)
+                .with_jobs(1)
+                .build_native_artifact(&inp, &full_path, req)
+                .expect("full rebuild");
+            assert_eq!(
+                fs::read(&inc_path).expect("read inc"),
+                fs::read(&full_path).expect("read full"),
+                "{tag}: incremental artifact must match --full --jobs 1"
+            );
+            assert_eq!(
+                inc.warnings, full.warnings,
+                "{tag}: incremental warnings must match --full --jobs 1"
+            );
+        };
+
+    // 3a. Source edit invalidates.
+    proj.write(
+        "main.cpp",
+        "#include \"defs.hpp\"\nint main() { int unused = 8; return BASE_VAL + 1; }\n",
+    );
+    assert_invalidates_and_matches_full("src-edit", &req_o0);
+
+    // 3b. Header edit invalidates.
+    proj.write("inc/defs.hpp", "#define BASE_VAL 20\n");
+    assert_invalidates_and_matches_full("hdr-edit", &req_o0);
+
+    // 3c. -D define edit invalidates.
+    write_cpp_bridge_manifest(&proj, Some(("EXTRA_OFFSET", "3")));
+    assert_invalidates_and_matches_full("define-edit", &req_o0);
+
+    // 3d. Opt-level change invalidates.
+    let req_o2 = bridge_req(utiny_backend_llvm::EmitKind::Object, 2);
+    assert_invalidates_and_matches_full("opt-edit", &req_o2);
+
+    // 4. Corrupted .utenv in bridge_v1 falls back to cache miss and rebuilds cleanly.
+    let bridge_dir = cache.0.join("bridge_v1");
+    let entries: Vec<_> = fs::read_dir(&bridge_dir)
+        .expect("bridge_v1 cache dir must exist")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("utenv"))
+        .collect();
+    assert!(
+        !entries.is_empty(),
+        "expected at least one .utenv file in {}",
+        bridge_dir.display()
+    );
+    for p in entries {
+        fs::write(&p, b"{corrupt-bridge-env").expect("corrupt .utenv");
+    }
+    let inp_final = ProjectInput::from_manifest_file(&manifest).expect("reload final");
+    let out_rec = out_dir.0.join("recovered.o");
+    let out_ref = out_dir.0.join("ref.o");
+    let rec = Session::with_cache_dir(cache.0.clone())
+        .build_native_artifact(&inp_final, &out_rec, &req_o2)
+        .expect("rebuild after corruption");
+    assert_eq!(rec.reuse.modules.hits, 0, "corrupt entry must not hit");
+    assert!(
+        rec.reuse.modules.misses >= 1,
+        "corrupt entry must fall back to miss"
+    );
+    let ref_full = Session::new()
+        .with_cache_mode(CacheMode::Full)
+        .with_jobs(1)
+        .build_native_artifact(&inp_final, &out_ref, &req_o2)
+        .expect("ref build");
+    assert_eq!(
+        fs::read(&out_rec).expect("read rec"),
+        fs::read(&out_ref).expect("read ref")
+    );
+    assert_eq!(rec.warnings, ref_full.warnings);
+}
+
+/// TEST-V2-W4-DB-BRIDGE-02: multi-module mixed C11 + C++20 `NativeBridge` workspace
+/// produces identical ABI surfaces, artifacts/execution outputs, and deterministic
+/// diagnostic ordering across `--jobs 1`, `--jobs 4`, and `--full --jobs 1`.
+#[test]
+fn test_v2_w4_db_bridge_02_parallel_jobs_parity() {
+    let proj = TempDir::new("w4-bridge-02");
+    let cache = TempDir::new("w4-bridge-02-cache");
+    let out_dir = TempDir::new("w4-bridge-02-out");
+    proj.write(
+        "inc/api.h",
+        "#ifndef W4_API_H\n#define W4_API_H\nint mod_a_val(void);\nint mod_b_val(void);\n#endif\n",
+    );
+    proj.write(
+        "src/main.c",
+        "#include \"api.h\"\nint main(void) { return mod_a_val() + mod_b_val() == 42 ? 0 : 1; }\n",
+    );
+    proj.write(
+        "src/mod_a.cpp",
+        "extern \"C\" int mod_a_val() { int unused_a = 1; return 19; }\n",
+    );
+    proj.write(
+        "src/mod_b.cpp",
+        "extern \"C\" int mod_b_val() { int unused_b = 2; return 23; }\n",
+    );
+    let triple = bridge_host_triple();
+    proj.write(
+        "project.json",
+        &format!(
+            r#"{{"schema_version":2,"language_profile":"c11/0.3","target":"native","target_triple":"{triple}","stdlib":false,"include_dirs":["inc"],"modules":[{{"id":"app","language_profile":"c11/0.3","files":["src/main.c"]}},{{"id":"mod_a","language_profile":"cpp20/0.1","files":["src/mod_a.cpp"]}},{{"id":"mod_b","language_profile":"cpp20/0.1","files":["src/mod_b.cpp"]}}]}}"#
+        ),
+    );
+    let manifest = proj.0.join("project.json");
+    let input = ProjectInput::from_manifest_file(&manifest).expect("load mixed project");
+
+    let run_build = |jobs: usize, mode: CacheMode| {
+        Session::with_cache_dir(cache.0.clone())
+            .with_cache_mode(mode)
+            .with_jobs(jobs)
+            .build(&input)
+            .expect("build mixed workspace")
+    };
+    let extract_surfaces = |b: &utiny_compiler::BuildOutcome| match &b.program {
+        utiny_compiler::CompiledProgram::Bridge { bridges, .. } => bridges
+            .iter()
+            .map(|o| (o.module_id.clone(), o.abi_surface.clone()))
+            .collect::<Vec<_>>(),
+        other => panic!("expected Bridge program, got {}", other.artifact_format()),
+    };
+
+    let full1 = Session::new()
+        .with_cache_mode(CacheMode::Full)
+        .with_jobs(1)
+        .build(&input)
+        .expect("full1 mixed workspace");
+    let cold_default = run_build(1, CacheMode::Default);
+    assert_eq!(cold_default.reuse.modules.hits, 0);
+    assert_eq!(cold_default.reuse.modules.misses, 3);
+    let jobs1 = run_build(1, CacheMode::Default);
+    let jobs4 = run_build(4, CacheMode::Default);
+    assert_eq!(
+        jobs1.reuse.modules.hits, 3,
+        "warm jobs=1 must hit all 3 modules (1 C + 2 C++ bridge), got {:?}",
+        jobs1.reuse.modules
+    );
+    assert_eq!(jobs1.reuse.modules.misses, 0);
+    assert_eq!(
+        jobs4.reuse.modules.hits, 3,
+        "warm jobs=4 must hit all 3 modules (1 C + 2 C++ bridge), got {:?}",
+        jobs4.reuse.modules
+    );
+    assert_eq!(jobs4.reuse.modules.misses, 0);
+    assert_eq!(jobs4.reuse.jobs, 4);
+
+    let full_surfaces = extract_surfaces(&full1);
+    assert_eq!(full_surfaces.len(), 2, "expected 2 cpp20 bridge modules");
+    assert_eq!(full_surfaces, extract_surfaces(&jobs1));
+    assert_eq!(full_surfaces, extract_surfaces(&jobs4));
+    assert!(
+        !full1.warnings.is_empty(),
+        "expected deterministic bridge warnings from mod_a and mod_b"
+    );
+    assert_eq!(full1.warnings, jobs1.warnings);
+    assert_eq!(full1.warnings, jobs4.warnings);
+
+    // Also link & execute native binary across --full --jobs 1, --jobs 1, and --jobs 4.
+    let exe_req = bridge_req(utiny_backend_llvm::EmitKind::Executable, 0);
+    for (label, jobs, mode) in [
+        ("full1", 1, CacheMode::Full),
+        ("j1", 1, CacheMode::Default),
+        ("j4", 4, CacheMode::Default),
+    ] {
+        let exe = out_dir.0.join(format!("app-{label}"));
+        let res = Session::with_cache_dir(cache.0.clone())
+            .with_cache_mode(mode)
+            .with_jobs(jobs)
+            .build_native_artifact(&input, &exe, &exe_req)
+            .expect("native exe build");
+        assert_eq!(
+            res.warnings, full1.warnings,
+            "{label}: exe warnings must match deterministic order"
+        );
+        let status = std::process::Command::new(&exe)
+            .status()
+            .expect("run mixed exe");
+        assert!(status.success(), "{label}: mixed exe exited {status}");
+    }
 }

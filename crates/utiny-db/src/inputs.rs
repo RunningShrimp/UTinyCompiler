@@ -35,8 +35,6 @@ pub struct FlagsInput {
     pub opt_level: u8,
     #[returns(copy)]
     pub debug: bool,
-    #[returns(copy)]
-    pub safety_checks: bool,
     #[returns(ref)]
     pub sanitizers: Vec<String>,
     #[returns(ref)]

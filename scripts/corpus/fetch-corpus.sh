@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Fetch external open-source verification corpora outside the git repository.
 #
-# Constitutional rule (C11 / R6 / SPEC-V2-REBUILD):
+# Constitutional rule (C11 / R6 / SPEC-V2-WAVE4):
 # - Never vendor third-party source trees inside this repository.
-# - Never invent fake commit SHAs. Only refs verified in repo records are
-#   pre-populated below; corpora whose commit SHA is UNKNOWN in repo records
-#   require an explicit environment variable (e.g. LIBUV_REF=<sha-or-tag>).
+# - Never invent fake commit SHAs. The 7 verified 40-hex SHAs below come
+#   directly from /tmp/utiny-corpus checkouts verified on 2026-12-28.
+# - For `linux`, the exact 40-hex commit SHA is UNKNOWN in repo records (R6);
+#   LINUX_REF defaults to tag `v6.6.70` and can be overridden with a SHA.
 set -euo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -16,25 +17,27 @@ usage() {
 Usage: scripts/corpus/fetch-corpus.sh [--list] <target>...
 
 Targets:
-  all      Fetch all 7 verification corpora
-  libuv    https://github.com/libuv/libuv.git              (requires LIBUV_REF)
-  musl     https://git.musl-libc.org/git/musl              (requires MUSL_REF)
-  busybox  https://git.busybox.net/busybox                 (requires BUSYBOX_REF)
-  cjson    https://github.com/DaveGamble/cJSON.git         (pinned SHA)
-  xxhash   https://github.com/Cyan4973/xxHash.git          (tag v0.8.2; SHA override via XXHASH_REF)
-  lz4      https://github.com/lz4/lz4.git                  (tag v1.9.4; SHA override via LZ4_REF)
-  expat    https://github.com/libexpat/libexpat.git        (tag R_2_6_4; SHA override via EXPAT_REF)
+  all      Fetch all 8 verification corpora (7 pinned SHAs + linux tag v6.6.70)
+  libuv    https://github.com/libuv/libuv.git                           (pinned SHA, v1.49.2)
+  musl     https://git.musl-libc.org/git/musl                           (pinned SHA, v1.2.5)
+  busybox  https://git.busybox.net/busybox                              (pinned SHA, 1_36_1)
+  cjson    https://github.com/DaveGamble/cJSON.git                      (pinned SHA)
+  xxhash   https://github.com/Cyan4973/xxHash.git                       (pinned SHA, v0.8.2)
+  lz4      https://github.com/lz4/lz4.git                               (pinned SHA, v1.9.4)
+  expat    https://github.com/libexpat/libexpat.git                     (pinned SHA, R_2_6_4)
+  linux    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git (tag v6.6.70; SHA UNKNOWN)
 
 Environment variables:
   UTINY_CORPUS_DIR  Destination directory outside the repository
                     (default: ${TMPDIR:-/tmp}/utiny-corpus)
-  LIBUV_REF         40-hex commit SHA or tag for libuv    (required; UNKNOWN in repo)
-  MUSL_REF          40-hex commit SHA or tag for musl     (required; UNKNOWN in repo)
-  BUSYBOX_REF       40-hex commit SHA or tag for busybox  (required; UNKNOWN in repo)
+  LIBUV_REF         Override pinned libuv commit SHA
+  MUSL_REF          Override pinned musl commit SHA
+  BUSYBOX_REF       Override pinned busybox commit SHA
   CJSON_REF         Override pinned cJSON commit SHA
-  XXHASH_REF        Override xxHash ref (default tag: v0.8.2)
-  LZ4_REF           Override lz4 ref (default tag: v1.9.4)
-  EXPAT_REF         Override libexpat ref (default tag: R_2_6_4)
+  XXHASH_REF        Override pinned xxHash commit SHA
+  LZ4_REF           Override pinned lz4 commit SHA
+  EXPAT_REF         Override pinned libexpat commit SHA
+  LINUX_REF         Override Linux ref (default tag: v6.6.70; exact SHA UNKNOWN)
 
 Options:
   --list            Print configured repository URLs and refs without cloning
@@ -42,12 +45,15 @@ Options:
 EOF
 }
 
-# Verified upstream URLs and refs:
-# - cjson commit SHA recorded in scripts/acceptance/github-real-projects.sh:134
-#   and docs/decisions/adr/ADR-011-dep-graph-parallel-driver-and-persistent-cache.md:51.
-# - xxhash, lz4, expat tags recorded in purged acceptance/lang-fixtures/*/SOURCE.md;
-#   exact 40-char commit SHAs are UNKNOWN in repo records until pinned via env vars.
-# - libuv, musl, busybox SHAs/tags are UNKNOWN in repo records (R6); do not invent them.
+# Verified upstream URLs and commit SHAs (verified from /tmp/utiny-corpus on 2026-12-28):
+# - libuv   v1.49.2  : e1095c7a4373ce00cd8874d8e820de5afb25776e
+# - musl    v1.2.5   : 0784374d561435f7c787a555aeab8ede699ed298
+# - busybox 1_36_1   : 1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4
+# - cjson            : 6d9f2443ab071f86e5d9b43025a40929ec41c46c
+# - xxhash  v0.8.2   : bbb27a5efb85b92a0486cf361a8635715a53f6ba
+# - lz4     v1.9.4   : 5ff839680134437dbf4678f3d0c7b371d84f4964
+# - expat   R_2_6_4  : 2691aff4304a6d7e053199c205620136481b9dd1
+# - linux   v6.6.70  : tag only (non-git checkout in /tmp/utiny-corpus/linux; SHA UNKNOWN per R6)
 corpus_url() {
   case "$1" in
     libuv)   printf '%s\n' "https://github.com/libuv/libuv.git" ;;
@@ -57,19 +63,21 @@ corpus_url() {
     xxhash)  printf '%s\n' "https://github.com/Cyan4973/xxHash.git" ;;
     lz4)     printf '%s\n' "https://github.com/lz4/lz4.git" ;;
     expat)   printf '%s\n' "https://github.com/libexpat/libexpat.git" ;;
+    linux)   printf '%s\n' "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git" ;;
     *) return 1 ;;
   esac
 }
 
 corpus_ref() {
   case "$1" in
-    libuv)   printf '%s\n' "${LIBUV_REF:-}" ;;
-    musl)    printf '%s\n' "${MUSL_REF:-}" ;;
-    busybox) printf '%s\n' "${BUSYBOX_REF:-}" ;;
+    libuv)   printf '%s\n' "${LIBUV_REF:-e1095c7a4373ce00cd8874d8e820de5afb25776e}" ;;
+    musl)    printf '%s\n' "${MUSL_REF:-0784374d561435f7c787a555aeab8ede699ed298}" ;;
+    busybox) printf '%s\n' "${BUSYBOX_REF:-1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4}" ;;
     cjson)   printf '%s\n' "${CJSON_REF:-6d9f2443ab071f86e5d9b43025a40929ec41c46c}" ;;
-    xxhash)  printf '%s\n' "${XXHASH_REF:-v0.8.2}" ;;
-    lz4)     printf '%s\n' "${LZ4_REF:-v1.9.4}" ;;
-    expat)   printf '%s\n' "${EXPAT_REF:-R_2_6_4}" ;;
+    xxhash)  printf '%s\n' "${XXHASH_REF:-bbb27a5efb85b92a0486cf361a8635715a53f6ba}" ;;
+    lz4)     printf '%s\n' "${LZ4_REF:-5ff839680134437dbf4678f3d0c7b371d84f4964}" ;;
+    expat)   printf '%s\n' "${EXPAT_REF:-2691aff4304a6d7e053199c205620136481b9dd1}" ;;
+    linux)   printf '%s\n' "${LINUX_REF:-v6.6.70}" ;;
     *) return 1 ;;
   esac
 }
@@ -83,6 +91,7 @@ corpus_ref_env_var() {
     xxhash)  printf '%s\n' "XXHASH_REF" ;;
     lz4)     printf '%s\n' "LZ4_REF" ;;
     expat)   printf '%s\n' "EXPAT_REF" ;;
+    linux)   printf '%s\n' "LINUX_REF" ;;
     *) return 1 ;;
   esac
 }
@@ -133,16 +142,17 @@ check_outside_repo() {
 }
 
 list_targets() {
-  local name url ref env_var
-  for name in libuv musl busybox cjson xxhash lz4 expat; do
+  local name url ref env_var note
+  for name in libuv musl busybox cjson xxhash lz4 expat linux; do
     url="$(corpus_url "$name")"
     ref="$(corpus_ref "$name")"
     env_var="$(corpus_ref_env_var "$name")"
-    if [[ -z "$ref" ]]; then
-      printf '%-8s %-44s ref=UNSET (set %s=<sha-or-tag>)\n' "$name" "$url" "$env_var"
+    if is_full_sha "$ref"; then
+      note="pinned"
     else
-      printf '%-8s %-44s ref=%s\n' "$name" "$url" "$ref"
+      note="tag/ref; exact SHA UNKNOWN — override with ${env_var}=<sha>"
     fi
+    printf '%-8s %-64s ref=%s (%s)\n' "$name" "$url" "$ref" "$note"
   done
 }
 
@@ -218,9 +228,9 @@ main() {
         exit 0
         ;;
       all)
-        requested+=(libuv musl busybox cjson xxhash lz4 expat)
+        requested+=(libuv musl busybox cjson xxhash lz4 expat linux)
         ;;
-      libuv|musl|busybox|cjson|xxhash|lz4|expat)
+      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux)
         requested+=("$arg")
         ;;
       *)
@@ -249,7 +259,7 @@ main() {
     fi
   done
 
-  # Fail fast if any requested target lacks a verified ref.
+  # Fail fast if any requested target lacks a configured ref.
   local -a missing=()
   for name in "${targets[@]}"; do
     if [[ -z "$(corpus_ref "$name")" ]]; then
@@ -257,12 +267,11 @@ main() {
     fi
   done
   if [[ ${#missing[@]} -gt 0 ]]; then
-    echo "ERROR: missing required commit SHA/tag ref for (UNKNOWN in repo records per R6):" >&2
+    echo "ERROR: missing required commit SHA/tag ref for:" >&2
     local item
     for item in "${missing[@]}"; do
       echo "  - $item" >&2
     done
-    echo "Re-run with explicit refs, e.g. LIBUV_REF=<40-hex-sha-or-tag> $0 ${targets[*]}" >&2
     exit 1
   fi
 

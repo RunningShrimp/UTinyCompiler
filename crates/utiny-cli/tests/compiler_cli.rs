@@ -740,3 +740,104 @@ int main(void) {
         String::from_utf8_lossy(&executed.stderr)
     );
 }
+
+/// TEST-V2-W4-SANITIZE-01: `utiny build --sanitize address,undefined` compiles
+/// and runs a clean C program (exit 0), catches a heap-buffer-overflow under
+/// ASan on C11 (`sanitize_address`), and catches signed integer overflow under
+/// UBSan on `cpp20/0.1` (forwarded to `clang++`; note C11 IR lowering does not
+/// yet emit frontend `__ubsan_handle_*` instrumentation).
+#[test]
+fn test_v2_w4_sanitize_01_asan_ubsan_clean_and_fault_detection() {
+    let clean = Project::new(
+        "c11/0.3",
+        "main.c",
+        "#include <stdlib.h>\nint main(void) {\n    int *p = (int *)malloc(4 * sizeof(int));\n    if (!p) return 2;\n    p[0] = 40;\n    p[3] = 2;\n    int res = (p[0] + p[3] == 42) ? 0 : 1;\n    free(p);\n    return res;\n}\n",
+    );
+    let _ = clean.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--sanitize",
+            "address,undefined",
+            "--out",
+            "clean.bin",
+        ],
+        0,
+    );
+    let clean_run = Command::new(clean.0.join("clean.bin"))
+        .env("ASAN_OPTIONS", "detect_leaks=0:symbolize=0")
+        .output()
+        .expect("run clean sanitized binary");
+    assert_eq!(
+        clean_run.status.code(),
+        Some(0),
+        "clean sanitized binary failed: stderr={}",
+        String::from_utf8_lossy(&clean_run.stderr)
+    );
+
+    let heap_oob = Project::new(
+        "c11/0.3",
+        "main.c",
+        "#include <stdlib.h>\nint main(void) {\n    volatile int *p = (volatile int *)malloc(2 * sizeof(int));\n    if (!p) return 2;\n    p[0] = 1;\n    int v = p[5];\n    free((void *)p);\n    return v;\n}\n",
+    );
+    let _ = heap_oob.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--sanitize",
+            "address,undefined",
+            "--out",
+            "oob.bin",
+        ],
+        0,
+    );
+    let oob_run = Command::new(heap_oob.0.join("oob.bin"))
+        .env("ASAN_OPTIONS", "detect_leaks=0:symbolize=0")
+        .output()
+        .expect("run oob sanitized binary");
+    assert!(
+        !oob_run.status.success(),
+        "ASan must fail on heap-buffer-overflow, got exit {:?}",
+        oob_run.status.code()
+    );
+    let oob_err = String::from_utf8_lossy(&oob_run.stderr);
+    assert!(
+        oob_err.contains("AddressSanitizer") && oob_err.contains("heap-buffer-overflow"),
+        "expected AddressSanitizer heap-buffer-overflow report, got: {oob_err}"
+    );
+
+    let ub_overflow = Project::new(
+        "cpp20/0.1",
+        "main.cpp",
+        "int add_signed(int a, int b) { return a + b; }\nint main() {\n    volatile int a = 2147483647;\n    volatile int b = 1;\n    return add_signed(a, b) == 0 ? 1 : 0;\n}\n",
+    );
+    let _ = ub_overflow.command(
+        &[
+            "build",
+            "--manifest",
+            "project.json",
+            "--sanitize",
+            "address,undefined",
+            "--out",
+            "ub.bin",
+        ],
+        0,
+    );
+    let ub_run = Command::new(ub_overflow.0.join("ub.bin"))
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=0")
+        .env("ASAN_OPTIONS", "detect_leaks=0:symbolize=0")
+        .output()
+        .expect("run ub sanitized binary");
+    assert!(
+        !ub_run.status.success(),
+        "UBSan must fail on signed integer overflow, got exit {:?}",
+        ub_run.status.code()
+    );
+    let ub_err = String::from_utf8_lossy(&ub_run.stderr);
+    assert!(
+        ub_err.contains("runtime error:") && ub_err.contains("signed integer overflow"),
+        "expected UBSan signed integer overflow report, got: {ub_err}"
+    );
+}

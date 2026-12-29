@@ -65,7 +65,6 @@ pub(crate) struct SsaBuildConfig {
     pub(crate) bridge_build_kind: utiny_frontends::spi::BridgeBuildKind,
     pub(crate) link_dirs: Vec<String>,
     pub(crate) link_libs: Vec<String>,
-    pub(crate) safety_checks: bool,
     pub(crate) sanitizers: Vec<String>,
     pub(crate) toolchain_fp: String,
 }
@@ -87,7 +86,6 @@ impl Default for SsaBuildConfig {
             bridge_build_kind: utiny_frontends::spi::BridgeBuildKind::CheckOnly,
             link_dirs: Vec::new(),
             link_libs: Vec::new(),
-            safety_checks: true,
             sanitizers: Vec::new(),
             toolchain_fp: String::new(),
         }
@@ -755,7 +753,6 @@ fn init_salsa_state(
         ws.forced_includes.clone(),
         ssa_cfg.opt_level,
         ssa_cfg.debug,
-        ssa_cfg.safety_checks,
         ssa_cfg.sanitizers.clone(),
         eff_toolchain_fp,
     );
@@ -846,11 +843,6 @@ fn sync_salsa_workspace_inputs(
     }
     if flags.debug(&state.db) != ssa_cfg.debug {
         flags.set_debug(&mut state.db).to(ssa_cfg.debug);
-    }
-    if flags.safety_checks(&state.db) != ssa_cfg.safety_checks {
-        flags
-            .set_safety_checks(&mut state.db)
-            .to(ssa_cfg.safety_checks);
     }
     if flags.sanitizers(&state.db) != &ssa_cfg.sanitizers {
         flags
@@ -1379,13 +1371,403 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     }
 }
 
-/// Compiles a `NativeBridge` language group and collects its foreign LLVM IR
-/// and static library artifacts.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CachedBridgePayload {
+    module_id: String,
+    source_digest: String,
+    interface_digest: String,
+    ssa_modules: Vec<utiny_ir::ssa::SsaModuleData>,
+    artifacts: Vec<utiny_frontends::spi::BridgeArtifact>,
+    abi_surface: utiny_frontends::spi::BridgeAbiSurface,
+    extra_link_libs: Vec<String>,
+    extra_link_args: Vec<String>,
+}
+
+const BRIDGE_CACHE_NAMESPACE: &str = "bridge_v1";
+const BRIDGE_MANIFEST_FILES: &[&str] = &[
+    "Cargo.toml",
+    "Cargo.lock",
+    "go.mod",
+    "go.sum",
+    "pyproject.toml",
+    "compile_commands.json",
+];
+
+fn probe_tool_version(candidates: &[&str], arg: &str) -> String {
+    for prog in candidates {
+        let Ok(out) = std::process::Command::new(prog)
+            .env("LC_ALL", "C")
+            .arg(arg)
+            .stdin(std::process::Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return format!("{prog}:{}", text.trim());
+        }
+    }
+    "unavailable".to_owned()
+}
+
+fn bridge_tool_version_fp(profile: &str) -> String {
+    use std::sync::OnceLock;
+    use utiny_frontends::profiles::{LANG_CPP, LANG_GO, LANG_PYTHON, LANG_RUST, canonical_profile};
+    static CPP_FP: OnceLock<String> = OnceLock::new();
+    static RUST_FP: OnceLock<String> = OnceLock::new();
+    static GO_FP: OnceLock<String> = OnceLock::new();
+    static PY_FP: OnceLock<String> = OnceLock::new();
+    match canonical_profile(profile).0 {
+        LANG_CPP => {
+            if let Some(ov) = std::env::var_os("UTINY_CXX").filter(|v| !v.is_empty()) {
+                let s = ov.to_string_lossy();
+                return probe_tool_version(&[s.as_ref()], "--version");
+            }
+            CPP_FP
+                .get_or_init(|| probe_tool_version(&["clang++-18", "clang++"], "--version"))
+                .clone()
+        }
+        LANG_RUST => RUST_FP
+            .get_or_init(|| probe_tool_version(&["rustc"], "--version"))
+            .clone(),
+        LANG_GO => {
+            if let Some(ov) = std::env::var_os("UTINY_GO").filter(|v| !v.is_empty()) {
+                let s = ov.to_string_lossy();
+                return probe_tool_version(&[s.as_ref()], "version");
+            }
+            GO_FP
+                .get_or_init(|| probe_tool_version(&["go"], "version"))
+                .clone()
+        }
+        LANG_PYTHON => PY_FP
+            .get_or_init(|| probe_tool_version(&["python3"], "--version"))
+            .clone(),
+        _ => String::new(),
+    }
+}
+
+fn push_hash_field(buf: &mut Vec<u8>, value: &[u8]) {
+    buf.extend_from_slice(&(value.len() as u64).to_be_bytes());
+    buf.extend_from_slice(value);
+}
+
+fn append_bridge_manifests(buf: &mut Vec<u8>, ws: &WorkspaceSnapshot, module: &ModuleSnapshot) {
+    let Some(root_str) = ws.root_dir.as_deref() else {
+        return;
+    };
+    let Ok(canon_root) = std::fs::canonicalize(root_str) else {
+        return;
+    };
+    let mut dirs = vec![canon_root.clone()];
+    if let Some(mod_dir) = module.dir.as_deref().filter(|d| !d.is_empty() && *d != ".") {
+        if utiny_base::workspace_model::validate_logical_path(mod_dir).is_ok() {
+            if let Ok(canon_mod) = std::fs::canonicalize(canon_root.join(mod_dir)) {
+                if canon_mod.starts_with(&canon_root) && canon_mod != canon_root {
+                    dirs.push(canon_mod);
+                }
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        for name in BRIDGE_MANIFEST_FILES {
+            let candidate = dir.join(name);
+            let Ok(canon_file) = std::fs::canonicalize(&candidate) else {
+                continue;
+            };
+            if !canon_file.starts_with(&canon_root) {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&canon_file) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&canon_file) {
+                let rel = canon_file
+                    .strip_prefix(&canon_root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| (*name).to_owned());
+                push_hash_field(buf, b"mf");
+                push_hash_field(buf, rel.as_bytes());
+                push_hash_field(buf, &bytes);
+            }
+        }
+    }
+}
+
+fn hash_bridge_module_sources(buf: &mut Vec<u8>, ws: &WorkspaceSnapshot, module: &ModuleSnapshot) {
+    let file_map: BTreeMap<&str, &[u8]> = ws
+        .snapshot
+        .files
+        .iter()
+        .map(|f| (f.logical_path.as_str(), f.bytes.as_slice()))
+        .collect();
+    // NativeBridge modules (e.g. Go/Rust/Python) may embed or link transitive
+    // sibling package bodies whose edits do not alter `interface_digest`, so
+    // include the full (group-scoped) workspace file closure in the cache key.
+    for (path, bytes) in &file_map {
+        push_hash_field(buf, b"wsf");
+        push_hash_field(buf, path.as_bytes());
+        push_hash_field(buf, bytes);
+    }
+    let mut mod_files: Vec<&str> = module.files.iter().map(String::as_str).collect();
+    mod_files.sort_unstable();
+    mod_files.dedup();
+    for path in mod_files {
+        push_hash_field(buf, b"src");
+        push_hash_field(buf, path.as_bytes());
+        if let Some(bytes) = file_map.get(path) {
+            push_hash_field(buf, bytes);
+        }
+    }
+    let mut headers: Vec<(&str, &[u8])> = ws
+        .headers
+        .iter()
+        .map(|hdr| (hdr.logical_path.as_str(), hdr.bytes.as_slice()))
+        .collect();
+    headers.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    for (path, bytes) in headers {
+        push_hash_field(buf, b"hdr");
+        push_hash_field(buf, path.as_bytes());
+        push_hash_field(buf, bytes);
+    }
+}
+
+fn hash_bridge_cfg_and_deps(
+    buf: &mut Vec<u8>,
+    ws: &WorkspaceSnapshot,
+    module: &ModuleSnapshot,
+    ssa_cfg: &SsaBuildConfig,
+    tool_fp: &str,
+    dep_interfaces: &BTreeMap<String, String>,
+) {
+    for (tag, map) in [(b"WD", &ws.defines), (b"MD", &module.defines)] {
+        for (k, v) in map {
+            push_hash_field(buf, tag);
+            push_hash_field(buf, k.as_bytes());
+            push_hash_field(buf, v.as_bytes());
+        }
+    }
+    for (tag, list) in [
+        (b"WI", &ws.include_dirs),
+        (b"MI", &module.include_dirs),
+        (b"FI", &ws.forced_includes),
+        (b"WU", &ws.undefs),
+        (b"CU", &ssa_cfg.undefs),
+        (b"LD", &ssa_cfg.link_dirs),
+        (b"LL", &ssa_cfg.link_libs),
+        (b"SN", &ssa_cfg.sanitizers),
+        (b"CG", &ssa_cfg.codegen_flags),
+        (b"WC", &ws.codegen_flags),
+    ] {
+        for item in list {
+            push_hash_field(buf, tag);
+            push_hash_field(buf, item.as_bytes());
+        }
+    }
+    push_hash_field(
+        buf,
+        ws.language_standard.as_deref().unwrap_or("").as_bytes(),
+    );
+    push_hash_field(buf, ssa_cfg.target_triple.as_bytes());
+    push_hash_field(buf, ssa_cfg.sysroot.as_deref().unwrap_or("").as_bytes());
+    let build_kind_bytes = serde_json::to_vec(&ssa_cfg.bridge_build_kind).unwrap_or_default();
+    push_hash_field(buf, &build_kind_bytes);
+    buf.extend_from_slice(&[
+        u8::from(ws.freestanding),
+        u8::from(ws.stdlib),
+        u8::from(ws.unsigned_char),
+        u8::from(ws.short_wchar),
+        u8::from(ssa_cfg.freestanding),
+        u8::from(ssa_cfg.unsigned_char),
+        u8::from(ssa_cfg.short_wchar),
+        ssa_cfg.opt_level,
+        u8::from(ssa_cfg.debug),
+        u8::from(ssa_cfg.pic),
+        u8::from(ssa_cfg.lto),
+    ]);
+    push_hash_field(buf, ssa_cfg.toolchain_fp.as_bytes());
+    push_hash_field(buf, tool_fp.as_bytes());
+    for (dep_id, iface) in dep_interfaces {
+        push_hash_field(buf, b"dep");
+        push_hash_field(buf, dep_id.as_bytes());
+        push_hash_field(buf, iface.as_bytes());
+    }
+}
+
+fn bridge_module_cache_key(
+    profile: &str,
+    ws: &WorkspaceSnapshot,
+    module: &ModuleSnapshot,
+    ssa_cfg: &SsaBuildConfig,
+    is_mixed: bool,
+    tool_fp: &str,
+    dep_interfaces: &BTreeMap<String, String>,
+) -> String {
+    use utiny_base::numerics::{DATA_MODEL_VERSION, NUMERIC_SEMANTICS_VERSION, TYPE_RULES_VERSION};
+    let mut buf = Vec::new();
+    push_hash_field(&mut buf, b"utiny.bridge.v1");
+    push_hash_field(&mut buf, env!("CARGO_PKG_VERSION").as_bytes());
+    push_hash_field(&mut buf, crate::BUILD_ID.as_bytes());
+    push_hash_field(&mut buf, DATA_MODEL_VERSION.as_bytes());
+    push_hash_field(&mut buf, TYPE_RULES_VERSION.as_bytes());
+    push_hash_field(&mut buf, NUMERIC_SEMANTICS_VERSION.as_bytes());
+    push_hash_field(&mut buf, profile.as_bytes());
+    push_hash_field(&mut buf, module.module_id.as_bytes());
+    push_hash_field(&mut buf, module.language_profile.as_bytes());
+    push_hash_field(&mut buf, module.dir.as_deref().unwrap_or("").as_bytes());
+    buf.push(u8::from(is_mixed));
+    hash_bridge_module_sources(&mut buf, ws, module);
+    append_bridge_manifests(&mut buf, ws, module);
+    hash_bridge_cfg_and_deps(&mut buf, ws, module, ssa_cfg, tool_fp, dep_interfaces);
+    utiny_base::hash::blake3_hex(&buf)
+}
+
+fn load_cached_bridge(
+    disk: &utiny_db::DiskCache,
+    key: &str,
+    expected_module_id: &str,
+    limits: DiagnosticLimits,
+) -> Option<utiny_frontends::spi::BridgeCompileOutput> {
+    let env: utiny_db::TrackedOutput<Vec<u8>> = disk.load(BRIDGE_CACHE_NAMESPACE, key)?;
+    let bytes = env.value?;
+    let payload: CachedBridgePayload = serde_json::from_slice(&bytes).ok()?;
+    if payload.module_id != expected_module_id {
+        return None;
+    }
+    // R4/C5: never trust cached SSA IR bytes without re-running verify_ssa.
+    let mut ssa_modules = Vec::with_capacity(payload.ssa_modules.len());
+    for data in payload.ssa_modules {
+        ssa_modules.push(utiny_ir::ssa::verify_ssa(SsaModule::from_data(data)).ok()?);
+    }
+    let mut diagnostics = DiagnosticBag::new(limits);
+    for d in env.diagnostics {
+        diagnostics.push(d);
+    }
+    if diagnostics.has_errors() {
+        return None;
+    }
+    Some(utiny_frontends::spi::BridgeCompileOutput {
+        module_id: payload.module_id,
+        source_digest: payload.source_digest,
+        interface_digest: payload.interface_digest,
+        ssa_modules,
+        artifacts: payload.artifacts,
+        abi_surface: payload.abi_surface,
+        extra_link_libs: payload.extra_link_libs,
+        extra_link_args: payload.extra_link_args,
+        diagnostics,
+    })
+}
+
+fn store_cached_bridge(
+    disk: &utiny_db::DiskCache,
+    key: &str,
+    out: &utiny_frontends::spi::BridgeCompileOutput,
+) {
+    if out.diagnostics.has_errors() {
+        return;
+    }
+    let payload = CachedBridgePayload {
+        module_id: out.module_id.clone(),
+        source_digest: out.source_digest.clone(),
+        interface_digest: out.interface_digest.clone(),
+        ssa_modules: out.ssa_modules.iter().map(|m| m.data().clone()).collect(),
+        artifacts: out.artifacts.clone(),
+        abi_surface: out.abi_surface.clone(),
+        extra_link_libs: out.extra_link_libs.clone(),
+        extra_link_args: out.extra_link_args.clone(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    let env = utiny_db::TrackedOutput {
+        value: Some(bytes),
+        diagnostics: out.diagnostics.items().to_vec(),
+        interface_digest: utiny_base::hash::blake3_digest(out.interface_digest.as_bytes()),
+    };
+    let _ = disk.store(BRIDGE_CACHE_NAMESPACE, key, &env);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_bridge_one(
+    bridge: &dyn utiny_frontends::spi::UpstreamBridge,
+    ws: &WorkspaceSnapshot,
+    module: &ModuleSnapshot,
+    profile: &str,
+    ssa_cfg: &SsaBuildConfig,
+    is_mixed: bool,
+    tool_fp: &str,
+    dep_interfaces: &BTreeMap<String, String>,
+    shared_state: Option<&(dyn std::any::Any + Send + Sync)>,
+    disk: Option<&utiny_db::DiskCache>,
+    mode: CacheMode,
+    limits: DiagnosticLimits,
+) -> (utiny_frontends::spi::BridgeCompileOutput, bool) {
+    let key = disk.map(|_| {
+        bridge_module_cache_key(
+            profile,
+            ws,
+            module,
+            ssa_cfg,
+            is_mixed,
+            tool_fp,
+            dep_interfaces,
+        )
+    });
+    if mode == CacheMode::Default {
+        if let (Some(cache_disk), Some(k)) = (disk, key.as_deref()) {
+            if let Some(hit) = load_cached_bridge(cache_disk, k, &module.module_id, limits) {
+                return (hit, true);
+            }
+        }
+    }
+    let ctx = utiny_frontends::spi::BridgeCompileContext {
+        workspace: ws,
+        module,
+        target_triple: &ssa_cfg.target_triple,
+        sysroot: ssa_cfg.sysroot.as_deref(),
+        freestanding: ssa_cfg.freestanding || ws.freestanding,
+        opt_level: ssa_cfg.opt_level,
+        debug: ssa_cfg.debug,
+        pic: ssa_cfg.pic,
+        lto: ssa_cfg.lto,
+        build_kind: ssa_cfg.bridge_build_kind,
+        link_dirs: &ssa_cfg.link_dirs,
+        link_libs: &ssa_cfg.link_libs,
+        sanitizers: &ssa_cfg.sanitizers,
+        snapshot_id: &ws.snapshot.id,
+        dep_interfaces,
+        shared_state,
+        is_mixed,
+        limits,
+    };
+    let out = bridge.compile_bridge(&ctx);
+    if let (Some(cache_disk), Some(k)) = (disk, key.as_deref()) {
+        store_cached_bridge(cache_disk, k, &out);
+    }
+    (out, false)
+}
+
+/// Compiles a `NativeBridge` language group in dependency waves backed by
+/// `utiny-db::DiskCache` (`bridge_v1`), re-verifying cached SSA IR and replaying
+/// all warnings identically on warm cache hits.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_native_bridge_group(
     frontend: &dyn LanguageFrontend,
     ws: &WorkspaceSnapshot,
     profile: &str,
     ssa_cfg: &SsaBuildConfig,
+    cache: &mut CacheAccess<'_>,
+    jobs: usize,
     is_mixed: bool,
     limits: DiagnosticLimits,
 ) -> (
@@ -1393,6 +1775,14 @@ pub(crate) fn compile_native_bridge_group(
     Vec<utiny_frontends::spi::BridgeCompileOutput>,
     DiagnosticBag,
 ) {
+    let workers = effective_jobs(jobs);
+    cache.reuse.jobs = workers;
+    let mode = cache.mode();
+    let disk = cache
+        .shared_cache()
+        .directory
+        .as_ref()
+        .map(|dir| utiny_db::DiskCache::new(dir.clone(), cache.shared_cache().max_bytes));
     let mut bag = DiagnosticBag::new(limits);
     let Some(bridge) = frontend.as_upstream_bridge() else {
         bag.push_boxed(Diagnostic::project_config(
@@ -1404,40 +1794,107 @@ pub(crate) fn compile_native_bridge_group(
         ));
         return (Vec::new(), Vec::new(), bag);
     };
+    let module_deps = match frontend.extract_module_dependencies(ws) {
+        Ok(deps) => deps,
+        Err(ebag) => {
+            bag.merge(ebag);
+            return (Vec::new(), Vec::new(), bag);
+        }
+    };
+    let Some((units_by_id, waves, module_deps)) = per_module_schedule(ws, module_deps, &mut bag)
+    else {
+        return (Vec::new(), Vec::new(), bag);
+    };
+
     let shared_state = frontend.create_shared_state();
-    let mut modules = ws.modules.clone();
-    modules.sort_by(|a, b| a.module_id.cmp(&b.module_id));
-    let mut dep_interfaces = BTreeMap::new();
+    let tool_fp = bridge_tool_version_fp(profile);
+    let mut dep_interfaces: BTreeMap<String, String> = BTreeMap::new();
     let mut ssa_modules = Vec::new();
     let mut outputs = Vec::new();
-    for module in &modules {
-        let ctx = utiny_frontends::spi::BridgeCompileContext {
-            workspace: ws,
-            module,
-            target_triple: &ssa_cfg.target_triple,
-            sysroot: ssa_cfg.sysroot.as_deref(),
-            freestanding: ssa_cfg.freestanding || ws.freestanding,
-            opt_level: ssa_cfg.opt_level,
-            debug: ssa_cfg.debug,
-            pic: ssa_cfg.pic,
-            lto: ssa_cfg.lto,
-            build_kind: ssa_cfg.bridge_build_kind,
-            link_dirs: &ssa_cfg.link_dirs,
-            link_libs: &ssa_cfg.link_libs,
-            sanitizers: &ssa_cfg.sanitizers,
-            snapshot_id: &ws.snapshot.id,
-            dep_interfaces: &dep_interfaces,
-            shared_state: shared_state.as_deref(),
-            is_mixed,
-            limits,
-        };
-        let out = bridge.compile_bridge(&ctx);
-        if !out.interface_digest.is_empty() {
-            dep_interfaces.insert(module.module_id.clone(), out.interface_digest.clone());
+
+    for mut wave_ids in waves {
+        wave_ids.sort();
+        let wave_jobs: Vec<(&ModuleSnapshot, BTreeMap<String, String>)> = wave_ids
+            .iter()
+            .filter_map(|mid| {
+                let module = units_by_id.get(mid)?;
+                let mut my_deps = BTreeMap::new();
+                if let Some(deps) = module_deps.get(mid) {
+                    for dep_id in deps {
+                        if let Some(iface) = dep_interfaces.get(dep_id) {
+                            my_deps.insert(dep_id.clone(), iface.clone());
+                        }
+                    }
+                }
+                Some((module, my_deps))
+            })
+            .collect();
+
+        let mut wave_results: Vec<(utiny_frontends::spi::BridgeCompileOutput, bool)> =
+            Vec::with_capacity(wave_jobs.len());
+        if workers <= 1 || wave_jobs.len() <= 1 {
+            for (module, my_deps) in &wave_jobs {
+                wave_results.push(compile_bridge_one(
+                    bridge,
+                    ws,
+                    module,
+                    profile,
+                    ssa_cfg,
+                    is_mixed,
+                    &tool_fp,
+                    my_deps,
+                    shared_state.as_deref(),
+                    disk.as_ref(),
+                    mode,
+                    limits,
+                ));
+            }
+        } else {
+            let shared_ref = shared_state.as_deref();
+            let disk_ref = disk.as_ref();
+            let tool_ref = tool_fp.as_str();
+            for chunk in wave_jobs.chunks(workers) {
+                let chunk_out = std::thread::scope(|scope| {
+                    let handles: Vec<_> = chunk
+                        .iter()
+                        .map(|(module, my_deps)| {
+                            scope.spawn(move || {
+                                compile_bridge_one(
+                                    bridge, ws, module, profile, ssa_cfg, is_mixed, tool_ref,
+                                    my_deps, shared_ref, disk_ref, mode, limits,
+                                )
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("bridge worker panicked"))
+                        .collect::<Vec<_>>()
+                });
+                wave_results.extend(chunk_out);
+            }
         }
-        ssa_modules.extend(out.ssa_modules.clone());
-        bag.merge(out.diagnostics.clone());
-        outputs.push(out);
+
+        wave_results.sort_by(|a, b| a.0.module_id.cmp(&b.0.module_id));
+        for (out, hit) in wave_results {
+            if hit {
+                cache.reuse.modules.hits += 1;
+            } else {
+                cache.reuse.modules.misses += 1;
+            }
+            cache.reuse.modules.entries.push(ModuleReuseEntry {
+                module_id: out.module_id.clone(),
+                stage: "module",
+                reason: if hit { "disk_hit" } else { "new_key" },
+                interface_digest: out.interface_digest.clone(),
+            });
+            if !out.interface_digest.is_empty() {
+                dep_interfaces.insert(out.module_id.clone(), out.interface_digest.clone());
+            }
+            ssa_modules.extend(out.ssa_modules.clone());
+            bag.merge(out.diagnostics.clone());
+            outputs.push(out);
+        }
     }
     outputs.sort_by(|a, b| a.module_id.cmp(&b.module_id));
     ssa_modules.sort_by(|a, b| a.module_id().cmp(b.module_id()));
@@ -1523,6 +1980,8 @@ pub(crate) fn compile_mixed_modular_parallel(
                         &group_ws,
                         profile,
                         ssa_cfg,
+                        cache,
+                        jobs,
                         true,
                         limits,
                     );
@@ -1846,7 +2305,6 @@ mod tests {
             Vec::new(),
             0,
             false,
-            true,
             Vec::new(),
             "test-fp".to_owned(),
         );

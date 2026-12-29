@@ -172,7 +172,7 @@ pub enum BridgeBuildKind {
 }
 
 /// Concrete narrow-waist artifact emitted by an [`UpstreamBridge`] frontend.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BridgeArtifact {
     Llvm18Ir {
         module_id: String,

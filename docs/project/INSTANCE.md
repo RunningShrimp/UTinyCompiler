@@ -20,7 +20,7 @@
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
 | **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–3（Track 3A 8/8 C 语料 + Track 3B 方案 Alpha 3B.0–3B.5 + P2）全部合入 main（`460947f`）** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`main`（`460947f` fast-forward 合入并推送 `origin/main`；Wave 0–3 / Track 3B 方案 Alpha 3B.0–3B.5 + 5 项全分支终审 P2 打磨全部完结）。2026-12-28 实测：4 座薄原生桥接 `utiny-bridge-{rust,python,cpp,go}` + 独立 nightly 插件 `plugins/rustc_codegen_utiny`（`13/13` 通过，`/tmp/utiny-3b5-plugin.log`）全部落地；已彻底删除 `utiny-frontend-{rust,python,cpp,cpreproc,go}`、`utiny-stdlib`、`utiny-backend`（含 `rt_{core,go,poly}.c`）、`utiny-ir/src/v2` 与 `utiny-frontend-kit` 3 个死模块。指标：`SRC_FILES = 94 ≤ 150`（较 `7fc9099` 的 `147` 锐减，`192,494 → 84,805` LOC，`-55.94%`），`SSA_INST_VARIANT_COUNT = 33 ≤ 35`，`Cargo.lock` 零第三方依赖变更；工作区全量测试 `125` suites / `945` passed / `0` failed（完整日志 `/tmp/utiny-3b5-polish-tests.log`），`self-check.sh` 与布局契约全绿。
+现行分支：`feat/v2-wave4`（基于 `main` `d2b72f1`，未合入 `main`）；Wave 0–3（`460947f`）已合入 `main`。2026-12-28 Track 4A 实测：已修 `.github/workflows/ci.yml:93` `cargo-llvm-cov v0.9.2` SHA-256（`8d863ab2...`）；`NativeBridge` 接入 `utiny-db` `bridge_v1`（含 `verify_ssa`、警告重放与全量组源闭包键），清理无效 `safety_checks` 缓存键；补 `E-NATIVE-WRITE` 与 ASan/UBSan 回归；清理 4 个 v0.x 脚本，新增 `v2-native-corpus.sh` 与 7 SHA 锁定 + `linux` `fetch-corpus.sh`；实测 `125` suites / `949` passed / `0` failed / `0` ignored，`cargo llvm-cov` **82.64%**（`50,950/61,655`，`/tmp/utiny-w4a-lcov.info`），`SRC_FILES = 94 ≤ 150`、`use super::*; = 0`。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 
@@ -52,6 +52,7 @@
 | Spec | 状态 | 范围 |
 |---|---|---|
 | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) | **已批准（2026-12-26，G0-v2）** | Wave 0–3 激进重构与路线 A 6 大标杆攻坚规格 |
+| [SPEC-V2-WAVE4](../specs/SPEC-V2-WAVE4.md) | **已批准（2026-12-28；4A 在 `feat/v2-wave4`）** | Wave 4（`4A → 4D → 4B → 4C`）质量闭环、C11 减法、ABI/VLA 与桥接进阶 |
 | [SPEC-ABI-001](../specs/SPEC-ABI-001-utiny-abi-v1.md) | **活规格 draft.27（M0 已批准 2026-12-09）** | `utiny.abi.v1` 跨语言 ABI：布局、调用约定、符号可见性、链接期校验与混编工程 |
 
 历史 v0.1–v0.7 与 VM 时代规格（`SPEC-IR-001`..`SPEC-NATIVE-001`）已于 2026-12-26 标为 `DEPRECATED (v2.0)`，详见 [docs/specs/README.md](../specs/README.md)；更早 Harness/Loop 废弃规格见 `docs/specs/deprecated/`。
@@ -73,5 +74,5 @@
   - `BusyBox 1_36_1`：`f702a0b` 全量 `568/568` C TUs + 5 asm（`29/29` applets `BYTE_IDENTICAL`）；3B.5 抽检 `ls.c`/`messages.c` `rc=0` ELF64 `.o`。
   - `Linux v6.6.70`（`tinyconfig`）：`f702a0b` 全量 `579/579` + `9/9` `-fPIE`、`objtool 578/578`（`failed=0`）、`bzImage_utiny` QEMU `UTINY_LINUX_BOOT_OK`；3B.5 抽检 `cmdline.c`/`misc.c`/`init/main.c`/`printk.c` `4/4` `rc=0` ELF64 `.o`。
 - **Wave 3B 方案 Alpha 四语言薄桥接实测（已合入 `main` `460947f`）**：Rust（`anyhow`+`serde`+`mixed-c-rust` `BYTE_IDENTICAL`；nightly `rustc_codegen_utiny` `13/13` PASS）；Python（`FastAPI` 6/6 `BYTE_IDENTICAL`，`527.76x` C+Py LTO）；C++（`fmt 11.2.0` + `nlohmann/json v3.11.3`）；Go（`stdlib_svc` + `uuid_app` + `mixed_c_go`）。
-- **待办与 UNKNOWN**：Track 3A.4 复审遗留少量 P2 打磨项（及 P1 #5 聚合体 ABI 展平、`2D VLA` 专项）；`cargo-llvm-cov` 本机 **UNKNOWN**（未安装，交由 CI）；GitHub Actions runner 当前受账户账单锁定阻塞（`run 52406177021`）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
+- **待办与 UNKNOWN**：Track 3A.4 复审遗留（P1 #5 聚合体 ABI 展平、`2D VLA` 专项）归入 4B；Track 4A 本机 `cargo-llvm-cov 0.9.2` 已闭环 **82.64%**（`50,950/61,655`，`/tmp/utiny-w4a-lcov.info`）；C11 IR 降级暂未发出前端 `__ubsan_handle_*`（ASan 在 C11、UBSan 在 `cpp20/0.1` 实测检出）；`fetch-corpus.sh` 的 `linux` 为 tag `v6.6.70`（精确 40 位 SHA `UNKNOWN`）；GitHub Actions runner 受账户账单锁定阻塞（`run 52406177021`）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
 - 任何未实际运行的命令、测试与发布证据一律保持 `UNKNOWN` 或待验证表述，不得写成通过。

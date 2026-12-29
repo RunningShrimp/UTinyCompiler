@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# v2.0 native corpus acceptance runner (replaces obsolete v0.x VM acceptance scripts).
+#
+# Uses scripts/corpus/fetch-corpus.sh to fetch external corpora outside the repo,
+# then builds representative translation units with `utiny build --target native`.
+# Never vendors third-party source trees or writes artifacts inside the repo.
+set -euo pipefail
+
+REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+CORPUS_DIR="${UTINY_CORPUS_DIR:-${TMPDIR:-/tmp}/utiny-corpus}"
+FETCH_SCRIPT="${REPO_ROOT}/scripts/corpus/fetch-corpus.sh"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/utiny-v2-corpus.XXXXXX")"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+
+FETCH_MISSING=0
+TARGETS=()
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/acceptance/v2-native-corpus.sh [--fetch] [corpus...]
+
+Options:
+  --fetch     Invoke scripts/corpus/fetch-corpus.sh for missing corpora first
+  -h, --help  Show this help text
+
+Corpora (default: cjson xxhash lz4 expat):
+  cjson, xxhash, lz4, expat, libuv, musl, busybox, linux
+
+Environment variables:
+  UTINY_CORPUS_DIR  External corpus directory (default: ${TMPDIR:-/tmp}/utiny-corpus)
+  UTINY_BIN         Path to `utiny` binary (default: built via cargo build --release)
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fetch) FETCH_MISSING=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) TARGETS+=("$1"); shift ;;
+  esac
+done
+
+if [[ ${#TARGETS[@]} -eq 0 ]]; then
+  TARGETS=(cjson xxhash lz4 expat)
+fi
+
+if [[ -z "${UTINY_BIN:-}" ]]; then
+  echo "[v2-native-corpus] building release utiny binary..."
+  CARGO_INCREMENTAL=0 cargo build --locked --release -p utiny-cli
+  UTINY_BIN="${REPO_ROOT}/target/release/utiny"
+fi
+
+if [[ ! -x "${UTINY_BIN}" ]]; then
+  echo "ERROR: UTINY_BIN is not executable: ${UTINY_BIN}" >&2
+  exit 1
+fi
+
+build_object() {
+  local label="$1"
+  local manifest_dir="$2"
+  local rel_src="$3"
+  local include_json="$4"
+  local stdlib_bool="$5"
+  local defines_json="${6:-}"
+  if [[ -z "${defines_json}" ]]; then
+    defines_json='{}'
+  fi
+  local out_obj="${WORK_DIR}/${label}.o"
+  local manifest="${WORK_DIR}/${label}.project.json"
+  local rel_from_work
+  rel_from_work="${manifest_dir}/${rel_src}"
+
+  if [[ ! -f "${rel_from_work}" ]]; then
+    echo "ERROR: missing corpus source: ${rel_from_work}" >&2
+    return 1
+  fi
+
+  local stage="${WORK_DIR}/stage-${label}"
+  mkdir -p "${stage}"
+  cp -a "${manifest_dir}/." "${stage}/"
+  cat > "${manifest}" <<EOF
+{
+  "language_profile": "c11/0.3",
+  "target": "native",
+  "stdlib": ${stdlib_bool},
+  "files": ["${rel_src}"],
+  "include_dirs": ${include_json},
+  "defines": ${defines_json}
+}
+EOF
+  cp "${manifest}" "${stage}/project.json"
+  echo "[v2-native-corpus] building ${label} (${rel_src})..."
+  if ! "${UTINY_BIN}" build --manifest "${stage}/project.json" --target native --emit obj --opt-level 2 --out "${out_obj}"; then
+    echo "[v2-native-corpus] [FAIL] ${label}: utiny build failed" >&2
+    return 1
+  fi
+  if [[ ! -s "${out_obj}" ]]; then
+    echo "[v2-native-corpus] [FAIL] ${label}: empty or missing output ${out_obj}" >&2
+    return 1
+  fi
+  echo "[v2-native-corpus] [PASS] ${label} -> ${out_obj}"
+}
+
+ensure_corpus() {
+  local name="$1"
+  if [[ ! -d "${CORPUS_DIR}/${name}" ]]; then
+    if [[ "${FETCH_MISSING}" -eq 1 ]]; then
+      UTINY_CORPUS_DIR="${CORPUS_DIR}" bash "${FETCH_SCRIPT}" "${name}"
+    else
+      echo "ERROR: corpus '${name}' missing at ${CORPUS_DIR}/${name} (re-run with --fetch)" >&2
+      return 1
+    fi
+  fi
+}
+
+passed=0
+failed=0
+for name in "${TARGETS[@]}"; do
+  if ! ensure_corpus "${name}"; then
+    failed=$((failed + 1))
+    continue
+  fi
+  dir="${CORPUS_DIR}/${name}"
+  case "${name}" in
+    cjson)   rc=0; build_object "cjson"   "${dir}" "cJSON.c"            '[]' true  '{}' || rc=$? ;;
+    xxhash)  rc=0; build_object "xxhash"  "${dir}" "xxhash.c"           '[]' true  '{"XXH_VECTOR":"0"}' || rc=$? ;;
+    lz4)     rc=0; build_object "lz4"     "${dir}" "lib/lz4.c"          '["lib"]' true '{}' || rc=$? ;;
+    expat)   rc=0; build_object "expat"   "${dir}" "expat/lib/xmltok.c" '["expat","expat/lib"]' true '{}' || rc=$? ;;
+    libuv)   rc=0; build_object "libuv"   "${dir}" "src/strscpy.c"      '["include","src"]' true || rc=$? ;;
+    musl)    rc=0; build_object "musl"    "${dir}" "src/string/strlen.c" '["include","src/include","src/internal","arch/x86_64"]' false || rc=$? ;;
+    busybox) rc=0; build_object "busybox" "${dir}" "libbb/xfuncs.c"     '["include"]' true || rc=$? ;;
+    linux)
+      echo "[v2-native-corpus] [SKIP] linux requires tinyconfig kbuild flags; run dedicated Wave 4B kernel driver"
+      continue
+      ;;
+    *)
+      echo "ERROR: unknown corpus '${name}'" >&2
+      rc=2
+      ;;
+  esac
+  if [[ "${rc}" -eq 0 ]]; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+  fi
+done
+
+echo "[v2-native-corpus] summary: passed=${passed} failed=${failed}"
+[[ "${failed}" -eq 0 ]]

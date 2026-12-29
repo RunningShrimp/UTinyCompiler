@@ -868,11 +868,46 @@ impl HostToolchain {
     }
 }
 
+fn strip_ld_block_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("*/") {
+            out.push(' ');
+            rest = &after[end + 2..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn contains_prefixed_token(text: &str, pfx: &str) -> bool {
+    let step = pfx.chars().next().map_or(1, char::len_utf8);
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(pfx) {
+        let idx = search_from + rel;
+        let at_boundary = idx == 0
+            || text[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_ascii_whitespace() || matches!(ch, '(' | ',' | ';' | '"'));
+        if at_boundary {
+            return true;
+        }
+        search_from = idx + step;
+    }
+    false
+}
+
 /// Detects Debian/Ubuntu-style cross sysroots whose GNU `ld` scripts (`libm.so` / `libc.so`)
 /// already embed the sysroot prefix verbatim (e.g. `/usr/aarch64-linux-gnu/lib/libm.so.6`).
 /// Passing `--sysroot=<dir>` to a GNU cross-GCC linker in that layout double-prefixes paths.
 fn sysroot_has_self_prefixed_ld_script(sysroot: &Path) -> bool {
-    if sysroot.parent().is_none() {
+    if !sysroot.is_absolute() || sysroot.parent().is_none() {
         return false;
     }
     let raw = sysroot.to_string_lossy();
@@ -883,14 +918,15 @@ fn sysroot_has_self_prefixed_ld_script(sysroot: &Path) -> bool {
     let mut prefixes = Vec::with_capacity(2);
     prefixes.push(format!("{trimmed}/"));
     if let Ok(canon) = std::fs::canonicalize(sysroot) {
-        if canon.parent().is_some() {
-            let c_raw = canon.to_string_lossy();
-            let c_trimmed = c_raw.trim_end_matches('/');
-            if !c_trimmed.is_empty() {
-                let c_pfx = format!("{c_trimmed}/");
-                if !prefixes.contains(&c_pfx) {
-                    prefixes.push(c_pfx);
-                }
+        if canon.parent().is_none() {
+            return false;
+        }
+        let c_raw = canon.to_string_lossy();
+        let c_trimmed = c_raw.trim_end_matches('/');
+        if !c_trimmed.is_empty() {
+            let c_pfx = format!("{c_trimmed}/");
+            if !prefixes.contains(&c_pfx) {
+                prefixes.push(c_pfx);
             }
         }
     }
@@ -916,8 +952,11 @@ fn sysroot_has_self_prefixed_ld_script(sysroot: &Path) -> bool {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        if (text.contains("GROUP") || text.contains("INPUT"))
-            && prefixes.iter().any(|pfx| text.contains(pfx.as_str()))
+        let stripped = strip_ld_block_comments(text);
+        if (stripped.contains("GROUP") || stripped.contains("INPUT"))
+            && prefixes
+                .iter()
+                .any(|pfx| contains_prefixed_token(&stripped, pfx))
         {
             return true;
         }
@@ -2993,6 +3032,81 @@ mod tests {
                 get_sysroot_arg(&recorded[0]).as_deref(),
                 Some(format!("--sysroot={}", debian_sr.display()).as_str()),
                 "clang linker must keep --sysroot"
+            );
+        }
+
+        // 6. Comment substring + non-boundary prefix must KEEP --sysroot=...
+        let tricky_sr = tmp.join("tricky");
+        std::fs::create_dir_all(tricky_sr.join("lib")).unwrap();
+        std::fs::write(
+            tricky_sr.join("lib/libm.so"),
+            format!(
+                "/* {} */\nGROUP ( /other{}/lib/libm.so.6 )\n",
+                tricky_sr.display(),
+                tricky_sr.display()
+            ),
+        )
+        .unwrap();
+        let tricky_cmds = Arc::new(Mutex::new(Vec::new()));
+        let tricky_tc = HostToolchain::new(
+            PathBuf::from("/fake/clang"),
+            PathBuf::from("/fake/aarch64-linux-gnu-gcc"),
+            true,
+            false,
+            "clang version 18".to_owned(),
+            target,
+            Some(tricky_sr.clone()),
+            Arc::new(CapturePort {
+                cmds: tricky_cmds.clone(),
+                emit_obj: false,
+            }),
+        );
+        tricky_tc
+            .link_executable(
+                &[],
+                &tmp.join("tricky_exe"),
+                &crate::toolchain::LinkOpts::default(),
+            )
+            .expect("mock tricky link");
+        {
+            let recorded = tricky_cmds.lock().unwrap();
+            assert_eq!(
+                get_sysroot_arg(&recorded[0]).as_deref(),
+                Some(format!("--sysroot={}", tricky_sr.display()).as_str()),
+                "comment substring and non-boundary prefix must keep --sysroot"
+            );
+        }
+
+        // 7. Relative sysroot path must KEEP --sysroot=... even if its canonical target matches.
+        let rel_sr = tmp.join("rel-base/aarch64");
+        std::fs::create_dir_all(rel_sr.join("lib")).unwrap();
+        let rel_canon = std::fs::canonicalize(&rel_sr).unwrap();
+        std::fs::write(
+            rel_sr.join("lib/libm.so"),
+            format!("GROUP ( {}/lib/libm.so.6 )\n", rel_canon.display()),
+        )
+        .unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let depth = cwd.components().count().saturating_sub(1);
+        let mut rel_path = PathBuf::new();
+        for _ in 0..depth {
+            rel_path.push("..");
+        }
+        rel_path.push(rel_canon.strip_prefix("/").unwrap());
+        assert!(!rel_path.is_absolute());
+        assert!(
+            !crate::toolchain::sysroot_has_self_prefixed_ld_script(&rel_path),
+            "relative sysroot path `{}` must never trigger ld script omission",
+            rel_path.display()
+        );
+        #[cfg(unix)]
+        {
+            let root_link = tmp.join("root-link");
+            let _ = std::fs::remove_file(&root_link);
+            std::os::unix::fs::symlink("/", &root_link).unwrap();
+            assert!(
+                !crate::toolchain::sysroot_has_self_prefixed_ld_script(&root_link),
+                "symlink resolving to root must return false"
             );
         }
     }

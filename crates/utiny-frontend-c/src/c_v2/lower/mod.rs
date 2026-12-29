@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use utiny_base::diagnostic::{DiagnosticLimits, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::TargetSpec;
+use utiny_frontend_kit::diag::type_error;
 use utiny_ir::ssa::{
     CallingConv, DebugLoc, DebugSubprogram, FieldLayout, FuncBuilder, FuncId, GlobalData, GlobalId,
     GlobalInit, Inst, Linkage, ScalarAbiKind, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable,
@@ -470,6 +471,23 @@ impl<'a> ModuleLowerer<'a> {
                     len: sz,
                 })
             }
+            CTypeKind::OpaqueBuiltin(name) => {
+                self.diagnostics.push_boxed(type_error(
+                    "E-C-TYPE",
+                    format!("cannot lower opaque builtin type `{name}` to native SSA IR"),
+                    SourceSpan {
+                        file: self
+                            .config
+                            .source_file
+                            .clone()
+                            .unwrap_or_else(|| "<builtin>".to_owned()),
+                        start: 0,
+                        end: 0,
+                    },
+                    "use AArch64 NEON/SVE builtin types only in typedefs or unused prototypes",
+                ));
+                SsaTypeTable::VOID
+            }
             CTypeKind::Ptr(_) | CTypeKind::Func { .. } => SsaTypeTable::PTR,
             CTypeKind::Array { elem, len } => {
                 let elem_ty = self.lower_value_type(elem);
@@ -793,7 +811,7 @@ impl<'a> ModuleLowerer<'a> {
                 let u = self.checked.types.enum_info(eid).underlying;
                 self.flatten_c_type_layout(u, base_offset, out)
             }
-            CTypeKind::VaList => false,
+            CTypeKind::VaList | CTypeKind::OpaqueBuiltin(_) => false,
             CTypeKind::Array { elem, len } => {
                 let Some(n) = len else {
                     return false;
@@ -894,6 +912,19 @@ impl<'a> ModuleLowerer<'a> {
             &expected_offsets,
             c_size,
         )
+    }
+
+    fn func_sig_has_opaque_builtin(&self, c_ty: CTypeId) -> bool {
+        match &self.checked.types.get(c_ty).kind {
+            CTypeKind::Ptr(inner) => self.func_sig_has_opaque_builtin(*inner),
+            CTypeKind::Func { ret, params, .. } => {
+                self.checked.types.opaque_builtin_name(*ret).is_some()
+                    || params
+                        .iter()
+                        .any(|p| self.checked.types.opaque_builtin_name(*p).is_some())
+            }
+            _ => false,
+        }
     }
 
     fn lower_func_sig(&mut self, func_ty: CTypeId) -> (Vec<SsaTypeId>, SsaTypeId, bool) {
@@ -1573,6 +1604,20 @@ impl<'a> ModuleLowerer<'a> {
                 if let Some(sid) = pf.sym_id {
                     self.sym_to_deferred_inline.insert(sid, pf.name.clone());
                 }
+                continue;
+            }
+            let is_referenced = pf
+                .sym_id
+                .and_then(|sid| self.checked.symbols.get(sid.0 as usize))
+                .is_some_and(|s| s.referenced);
+            if pf.def.is_none()
+                && !pf.is_used
+                && !is_referenced
+                && !alias_targets.contains(&pf.name)
+                && !module_asm_tokens.contains(&pf.name)
+                && !module_asm_tokens.contains(&pf.orig_name)
+                && self.func_sig_has_opaque_builtin(pf.func_ty)
+            {
                 continue;
             }
             self.register_func_slot(pf);

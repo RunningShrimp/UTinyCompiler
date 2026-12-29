@@ -78,6 +78,7 @@ pub enum CTypeKind {
     ComplexDouble,
     ComplexLongDouble,
     VaList,
+    OpaqueBuiltin(String),
     BitInt {
         bits: u32,
         signed: bool,
@@ -318,6 +319,17 @@ impl CTypeArena {
 
     pub fn bit_int(&mut self, bits: u32, signed: bool) -> TypeId {
         self.intern(CType::unqualified(CTypeKind::BitInt { bits, signed }))
+    }
+
+    pub fn opaque_builtin(&mut self, name: impl Into<String>) -> TypeId {
+        self.intern(CType::unqualified(CTypeKind::OpaqueBuiltin(name.into())))
+    }
+
+    pub fn opaque_builtin_name(&self, id: TypeId) -> Option<&str> {
+        match &self.get(id).kind {
+            CTypeKind::OpaqueBuiltin(name) => Some(name.as_str()),
+            _ => None,
+        }
     }
 
     pub fn qualify(
@@ -771,7 +783,7 @@ impl CTypeArena {
 
     pub fn is_complete(&self, id: TypeId) -> bool {
         match &self.get(id).kind {
-            CTypeKind::Void | CTypeKind::Func { .. } => false,
+            CTypeKind::Void | CTypeKind::Func { .. } | CTypeKind::OpaqueBuiltin(_) => false,
             CTypeKind::Array { elem, len } => len.is_some() && self.is_complete(*elem),
             CTypeKind::Record(rid) => self.records.get(rid.0 as usize).is_some_and(|r| r.complete),
             CTypeKind::Enum(eid) => self.enums.get(eid.0 as usize).is_some_and(|e| e.complete),
@@ -783,7 +795,10 @@ impl CTypeArena {
         let long_bytes = if self.target.pointer_width >= 8 { 8 } else { 4 };
         let long_double_bytes = if self.target.is_apple() { 8 } else { 16 };
         match &self.get(id).kind {
-            CTypeKind::Void | CTypeKind::Func { .. } | CTypeKind::Error => None,
+            CTypeKind::Void
+            | CTypeKind::Func { .. }
+            | CTypeKind::OpaqueBuiltin(_)
+            | CTypeKind::Error => None,
             CTypeKind::Bool | CTypeKind::Char | CTypeKind::SChar | CTypeKind::UChar => Some(1),
             CTypeKind::Short | CTypeKind::UShort => Some(2),
             CTypeKind::Int | CTypeKind::UInt | CTypeKind::Float => Some(4),
@@ -832,7 +847,10 @@ impl CTypeArena {
         let long_bytes = if self.target.pointer_width >= 8 { 8 } else { 4 };
         let long_double_align = if self.target.is_apple() { 8 } else { 16 };
         match &self.get(id).kind {
-            CTypeKind::Void | CTypeKind::Func { .. } | CTypeKind::Error => None,
+            CTypeKind::Void
+            | CTypeKind::Func { .. }
+            | CTypeKind::OpaqueBuiltin(_)
+            | CTypeKind::Error => None,
             CTypeKind::Bool | CTypeKind::Char | CTypeKind::SChar | CTypeKind::UChar => Some(1),
             CTypeKind::Short | CTypeKind::UShort => Some(2),
             CTypeKind::Int | CTypeKind::UInt | CTypeKind::Float | CTypeKind::ComplexFloat => {
@@ -892,6 +910,7 @@ impl CTypeArena {
     pub fn int_bit_width(&self, id: TypeId) -> u32 {
         match self.get(id).kind {
             CTypeKind::Bool => 1,
+            CTypeKind::OpaqueBuiltin(_) => 0,
             CTypeKind::BitInt { bits, .. } => bits.clamp(1, 128),
             CTypeKind::Enum(eid) => self
                 .enums

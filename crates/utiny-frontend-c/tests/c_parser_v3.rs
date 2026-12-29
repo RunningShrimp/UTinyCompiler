@@ -1689,4 +1689,201 @@ int main(void) { return 0; }
         "aarch64 math-vector builtin typedefs failed sema: {:?}",
         checked.diagnostics.items()
     );
+    let lower_cfg = utiny_frontend_c::c_v2::CLowerConfig {
+        module_id: "math_vec".to_owned(),
+        source_file: Some("math_vec.c".to_owned()),
+        target: aarch64,
+        standard: CStandard::Gnu11,
+        freestanding: false,
+        ubsan: false,
+    };
+    let mut lower_diags = DiagnosticBag::default();
+    let module = utiny_frontend_c::c_v2::lower_checked_unit(
+        &parsed.tu,
+        &checked,
+        &lower_cfg,
+        &mut lower_diags,
+    );
+    assert!(
+        module.is_some() && !lower_diags.has_errors(),
+        "aarch64 math-vector typedefs/unused prototypes failed lowering: {:?}",
+        lower_diags.items()
+    );
+    let verified = module.unwrap();
+    let has_i128 = verified.data().functions.iter().any(|(_, f)| {
+        f.name.starts_with("_ZGV")
+            || f.params.iter().any(|p| {
+                matches!(
+                    verified.data().types.get(p.ty),
+                    Some(utiny_ir::ssa::SsaType::Int { bits: 128 })
+                )
+            })
+            || matches!(
+                verified.data().types.get(f.ret_ty),
+                Some(utiny_ir::ssa::SsaType::Int { bits: 128 })
+            )
+    });
+    assert!(
+        !has_i128,
+        "unused AArch64 vector prototypes must not lower as i128: {:?}",
+        verified
+            .data()
+            .functions
+            .iter()
+            .map(|(_, f)| &f.name)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn test_v2_w6_arm64_03_opaque_builtins_fail_closed() {
+    let aarch64 = target("aarch64-unknown-linux-gnu");
+    let sema_cfg = utiny_frontend_c::c_v2::CSemaConfig::new(aarch64, CStandard::Gnu11);
+
+    // Verify type arena predicates directly for all 5 AArch64 builtin types.
+    let probe_src = r#"
+typedef __Float32x4_t t_f32x4;
+typedef __Float64x2_t t_f64x2;
+typedef __SVFloat32_t t_svf32;
+typedef __SVFloat64_t t_svf64;
+typedef __SVBool_t t_svbool;
+"#;
+    let probe_parsed = parse_c_source("probe.c", probe_src, aarch64, CStandard::Gnu11);
+    assert!(!probe_parsed.diagnostics.has_errors());
+    let probe_checked = utiny_frontend_c::c_v2::check_parsed(&probe_parsed, &sema_cfg);
+    assert!(!probe_checked.diagnostics.has_errors());
+    let mut seen_ids = Vec::new();
+    for td_name in ["t_f32x4", "t_f64x2", "t_svf32", "t_svf64", "t_svbool"] {
+        let sym = probe_checked
+            .symbols
+            .iter()
+            .find(|s| s.name == td_name)
+            .unwrap_or_else(|| panic!("missing typedef {td_name}"));
+        let ty = sym.ty;
+        assert_ne!(ty, CTypeArena::INT128, "{td_name} must not alias INT128");
+        assert!(
+            !seen_ids.contains(&ty),
+            "{td_name} must have distinct TypeId"
+        );
+        seen_ids.push(ty);
+        assert!(
+            !probe_checked.types.is_complete(ty),
+            "{td_name} must be incomplete"
+        );
+        assert_eq!(
+            probe_checked.types.sizeof(ty),
+            None,
+            "sizeof({td_name}) must be None"
+        );
+        assert_eq!(
+            probe_checked.types.alignof(ty),
+            None,
+            "alignof({td_name}) must be None"
+        );
+        assert!(!probe_checked.types.is_int(ty), "{td_name} must not be int");
+        assert!(
+            !probe_checked.types.is_signed_int(ty),
+            "{td_name} must not be signed int"
+        );
+        assert!(
+            !probe_checked.types.is_float(ty),
+            "{td_name} must not be float"
+        );
+        assert!(
+            !probe_checked.types.is_arithmetic(ty),
+            "{td_name} must not be arithmetic"
+        );
+        assert!(!probe_checked.types.is_ptr(ty), "{td_name} must not be ptr");
+        assert!(
+            !probe_checked.types.is_scalar(ty),
+            "{td_name} must not be scalar"
+        );
+        assert_eq!(
+            probe_checked.types.int_rank(ty),
+            0,
+            "{td_name} int_rank must be 0"
+        );
+    }
+
+    // All illegal value, layout, definition, call, cast, comparison, and arithmetic uses must fail cleanly.
+    let cases = [
+        (
+            "sizeof_svf32",
+            "unsigned long f(void) { return sizeof(__SVFloat32_t); }",
+        ),
+        (
+            "sizeof_f32x4",
+            "unsigned long f(void) { return sizeof(__Float32x4_t); }",
+        ),
+        (
+            "alignof_svbool",
+            "unsigned long f(void) { return _Alignof(__SVBool_t); }",
+        ),
+        ("local_var", "void g(void) { __Float32x4_t v; }"),
+        ("global_var", "__SVFloat32_t g;"),
+        ("static_global", "static __Float64x2_t sg;"),
+        ("struct_field", "struct S { __SVFloat64_t v; };"),
+        ("union_field", "union U { __Float32x4_t v; int x; };"),
+        ("array_typedef", "typedef __Float32x4_t v_arr[2];"),
+        (
+            "func_def_id",
+            "__Float32x4_t id(__Float32x4_t x) { return x; }",
+        ),
+        ("func_def_param", "void take(__SVBool_t p) { (void)0; }"),
+        (
+            "call_with_cast",
+            "extern __Float32x4_t ext(__Float32x4_t); void c(void) { ext((__Float32x4_t)0); }",
+        ),
+        (
+            "call_ret",
+            "extern __Float32x4_t make(void); void c(void) { (void)make(); }",
+        ),
+        (
+            "cast_to_int",
+            "extern __Float32x4_t x; int f(void) { return (int)x; }",
+        ),
+        (
+            "arith_add",
+            "extern __Float32x4_t a, b; void f(void) { a + b; }",
+        ),
+        (
+            "cmp_eq",
+            "extern __Float32x4_t a, b; int f(void) { return a == b; }",
+        ),
+        (
+            "lower_ref_fn",
+            "extern __Float32x4_t ext(__Float32x4_t); void *f(void) { return (void *)&ext; }",
+        ),
+    ];
+    for (label, src) in cases {
+        let parsed = parse_c_source("neg.c", src, aarch64, CStandard::Gnu11);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "case `{label}` unexpectedly failed parse: {:?}",
+            parsed.diagnostics.items()
+        );
+        let checked = utiny_frontend_c::c_v2::check_parsed(&parsed, &sema_cfg);
+        if checked.diagnostics.has_errors() {
+            continue;
+        }
+        let lower_cfg = utiny_frontend_c::c_v2::CLowerConfig {
+            module_id: label.to_owned(),
+            source_file: Some("neg.c".to_owned()),
+            target: aarch64,
+            standard: CStandard::Gnu11,
+            freestanding: false,
+            ubsan: false,
+        };
+        let mut lower_diags = DiagnosticBag::default();
+        let lowered = utiny_frontend_c::c_v2::lower_checked_unit(
+            &parsed.tu,
+            &checked,
+            &lower_cfg,
+            &mut lower_diags,
+        );
+        assert!(
+            lowered.is_none() && lower_diags.has_errors(),
+            "case `{label}` unexpectedly succeeded sema and lowering:\n{src}"
+        );
+    }
 }

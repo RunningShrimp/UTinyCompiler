@@ -432,6 +432,7 @@ impl<'a> Sema<'a> {
                     ty = self.apply_qualifiers_checked(ptr, *q, &d.span);
                 }
                 DerivedDecl::Array(arr) => {
+                    self.reject_opaque_builtin(ty, "array element", &d.span);
                     let len = if let Some(sz_expr) = &arr.size {
                         let cv = self.eval_const_expr(sz_expr).and_then(|v| v.as_u64());
                         if cv.is_none() {
@@ -1147,6 +1148,9 @@ impl<'a> Sema<'a> {
         } else {
             SymbolKind::Var
         };
+        if kind == SymbolKind::Var && storage != SymbolStorage::Extern {
+            self.reject_opaque_builtin(ty, &format!("variable `{name}`"), &id_decl.declarator.span);
+        }
 
         // Validate GNU `cleanup(fn)` attribute on variables.
         let mut cleanup_name = None;
@@ -2119,6 +2123,11 @@ impl<'a> Sema<'a> {
         {
             return true;
         }
+        if self.reject_opaque_builtin(lhs_ty, "assignment or return", span)
+            || self.reject_opaque_builtin(rhs_ty, "assignment or return", span)
+        {
+            return false;
+        }
         let lk = self.types.get(lhs_ty).kind.clone();
         let rk = self.types.get(rhs_ty).kind.clone();
         let mut inner_rhs = rhs_expr;
@@ -2331,6 +2340,7 @@ impl<'a> Sema<'a> {
                     func_ty = self.apply_qualifiers_checked(ptr, *q, &fdef.declarator.span);
                 }
                 DerivedDecl::Array(arr) => {
+                    self.reject_opaque_builtin(func_ty, "array element", &fdef.declarator.span);
                     let len = if let Some(sz_expr) = &arr.size {
                         self.eval_const_expr(sz_expr).and_then(|v| v.as_u64())
                     } else {
@@ -2509,6 +2519,21 @@ impl<'a> Sema<'a> {
                     let params = vec![CTypeArena::INT; names.len()];
                     func_ty = self.types.func_type(func_ty, params, false);
                 }
+            }
+        }
+
+        if let CTypeKind::Func { ret, params, .. } = self.types.get(func_ty).kind.clone() {
+            self.reject_opaque_builtin(
+                ret,
+                &format!("function definition `{name}` return type"),
+                &fdef.specs.span,
+            );
+            for p in params {
+                self.reject_opaque_builtin(
+                    p,
+                    &format!("function definition `{name}` parameter"),
+                    &fdef.declarator.span,
+                );
             }
         }
 

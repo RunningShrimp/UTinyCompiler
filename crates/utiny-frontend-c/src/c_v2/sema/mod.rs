@@ -429,13 +429,15 @@ impl<'a> Sema<'a> {
             ]);
         }
         if config.target.arch == "aarch64" {
-            builtin_typedefs.extend([
-                ("__Float32x4_t", CTypeArena::INT128),
-                ("__Float64x2_t", CTypeArena::INT128),
-                ("__SVFloat32_t", CTypeArena::INT128),
-                ("__SVFloat64_t", CTypeArena::INT128),
-                ("__SVBool_t", CTypeArena::INT128),
-            ]);
+            for name in [
+                "__Float32x4_t",
+                "__Float64x2_t",
+                "__SVFloat32_t",
+                "__SVFloat64_t",
+                "__SVBool_t",
+            ] {
+                builtin_typedefs.push((name, types.opaque_builtin(name)));
+            }
         }
         for (name, ty) in builtin_typedefs {
             let id = SymbolId(symbols.len() as u32);
@@ -594,6 +596,18 @@ impl<'a> Sema<'a> {
     fn emit_type_error(&mut self, msg: impl Into<String>, span: SourceSpan, help: &str) {
         self.diags
             .push_boxed(type_error("E-C-TYPE", msg, span, help));
+    }
+
+    fn reject_opaque_builtin(&mut self, ty: TypeId, context: &str, span: &SourceSpan) -> bool {
+        if let Some(name) = self.types.opaque_builtin_name(ty).map(str::to_owned) {
+            self.emit_type_error(
+                format!("{context} uses unsupported opaque builtin type `{name}`"),
+                span.clone(),
+                "use AArch64 NEON/SVE builtin types only in typedefs or unused prototypes",
+            );
+            return true;
+        }
+        false
     }
 
     fn emit_sema_error(&mut self, msg: impl Into<String>, span: SourceSpan, help: &str) {

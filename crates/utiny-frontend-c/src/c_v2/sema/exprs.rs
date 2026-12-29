@@ -68,6 +68,9 @@ impl<'a> Sema<'a> {
             ExprKind::Unary(op, operand) => self.check_unary(*op, operand, &expr.span),
             ExprKind::PostInc(operand) | ExprKind::PostDec(operand) => {
                 let ty = self.check_expr_raw(operand);
+                if self.reject_opaque_builtin(ty, "increment/decrement", &operand.span) {
+                    return CTypeArena::ERROR;
+                }
                 self.check_modifiable(ty, &operand.span);
                 if self.unevaluated_depth == 0 {
                     self.invalidate_const_expr_target(operand);
@@ -81,7 +84,8 @@ impl<'a> Sema<'a> {
                 then_expr,
                 else_expr,
             } => {
-                let _ = self.check_expr_decayed(cond);
+                let cond_ty = self.check_expr_decayed(cond);
+                let cond_bad = self.reject_opaque_builtin(cond_ty, "condition", &cond.span);
                 let const_cond = self.eval_const_bool(cond);
                 let mut then_non_null = BTreeSet::new();
                 let mut else_non_null = BTreeSet::new();
@@ -144,6 +148,12 @@ impl<'a> Sema<'a> {
                     }
                 };
                 self.null_ptr_locals = final_null;
+                if cond_bad
+                    || self.reject_opaque_builtin(lt, "conditional operand", &expr.span)
+                    || self.reject_opaque_builtin(rt, "conditional operand", &expr.span)
+                {
+                    return CTypeArena::ERROR;
+                }
                 let then_is_npc = then_expr
                     .as_deref()
                     .is_some_and(|t| self.is_null_ptr_const(t));
@@ -156,7 +166,12 @@ impl<'a> Sema<'a> {
             }
             ExprKind::Cast(tn, inner) => {
                 let ty = self.resolve_type_name(tn);
-                let _ = self.check_expr_raw(inner);
+                let inner_ty = self.check_expr_raw(inner);
+                if self.reject_opaque_builtin(ty, "cast target", &expr.span)
+                    || self.reject_opaque_builtin(inner_ty, "cast operand", &expr.span)
+                {
+                    return CTypeArena::ERROR;
+                }
                 self.types.unqual(ty)
             }
             ExprKind::CompoundLiteral(tn, init) => {
@@ -210,6 +225,7 @@ impl<'a> Sema<'a> {
             }
             ExprKind::SizeofExpr(inner) => {
                 let ty = self.with_unevaluated(|s| s.check_expr_raw(inner));
+                self.reject_opaque_builtin(ty, "`sizeof`", &expr.span);
                 if let Some(sz) = self.sizeof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(sz)));
@@ -218,7 +234,8 @@ impl<'a> Sema<'a> {
             }
             ExprKind::SizeofType(tn) => {
                 let ty = self.resolve_type_name(tn);
-                if !self.config.standard.is_gnu()
+                if !self.reject_opaque_builtin(ty, "`sizeof`", &expr.span)
+                    && !self.config.standard.is_gnu()
                     && matches!(self.types.get(ty).kind, CTypeKind::Void)
                 {
                     self.emit_type_error(
@@ -235,6 +252,7 @@ impl<'a> Sema<'a> {
             }
             ExprKind::AlignofExpr(inner) => {
                 let ty = self.with_unevaluated(|s| s.check_expr_raw(inner));
+                self.reject_opaque_builtin(ty, "`_Alignof`", &expr.span);
                 if let Some(al) = self.alignof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(al)));
@@ -243,6 +261,7 @@ impl<'a> Sema<'a> {
             }
             ExprKind::AlignofType(tn) => {
                 let ty = self.resolve_type_name(tn);
+                self.reject_opaque_builtin(ty, "`_Alignof`", &expr.span);
                 if let Some(al) = self.alignof_for_expr(ty) {
                     self.const_values
                         .insert(expr.expr_id as u32, ConstVal::UInt(u128::from(al)));
@@ -845,6 +864,9 @@ impl<'a> Sema<'a> {
         match op {
             UnaryOp::PreInc | UnaryOp::PreDec => {
                 let ty = self.check_expr_raw(operand);
+                if self.reject_opaque_builtin(ty, "increment/decrement", &operand.span) {
+                    return CTypeArena::ERROR;
+                }
                 self.check_modifiable(ty, &operand.span);
                 if self.unevaluated_depth == 0 {
                     self.invalidate_const_expr_target(operand);
@@ -901,7 +923,9 @@ impl<'a> Sema<'a> {
             }
             UnaryOp::Plus | UnaryOp::Minus => {
                 let ty = self.check_expr_decayed(operand);
-                if self.types.is_int(ty) {
+                if self.reject_opaque_builtin(ty, "unary arithmetic", span) {
+                    CTypeArena::ERROR
+                } else if self.types.is_int(ty) {
                     self.types.int_promote(ty)
                 } else {
                     ty
@@ -909,6 +933,9 @@ impl<'a> Sema<'a> {
             }
             UnaryOp::RealPart | UnaryOp::ImagPart => {
                 let ty = self.check_expr_decayed(operand);
+                if self.reject_opaque_builtin(ty, "complex component operator", span) {
+                    return CTypeArena::ERROR;
+                }
                 match self.types.get(ty).kind {
                     CTypeKind::ComplexFloat => CTypeArena::FLOAT,
                     CTypeKind::ComplexDouble => CTypeArena::DOUBLE,
@@ -918,15 +945,21 @@ impl<'a> Sema<'a> {
             }
             UnaryOp::BitNot => {
                 let ty = self.check_expr_decayed(operand);
-                if self.types.is_int(ty) {
+                if self.reject_opaque_builtin(ty, "bitwise not", span) {
+                    CTypeArena::ERROR
+                } else if self.types.is_int(ty) {
                     self.types.int_promote(ty)
                 } else {
                     ty
                 }
             }
             UnaryOp::LogNot => {
-                let _ = self.check_expr_decayed(operand);
-                CTypeArena::INT
+                let ty = self.check_expr_decayed(operand);
+                if self.reject_opaque_builtin(ty, "logical not", span) {
+                    CTypeArena::ERROR
+                } else {
+                    CTypeArena::INT
+                }
             }
         }
     }
@@ -959,6 +992,11 @@ impl<'a> Sema<'a> {
         }
         if matches!(self.types.get(lt).kind, CTypeKind::Error)
             || matches!(self.types.get(rt).kind, CTypeKind::Error)
+        {
+            return CTypeArena::ERROR;
+        }
+        if self.reject_opaque_builtin(lt, "binary operator", &lhs.span)
+            || self.reject_opaque_builtin(rt, "binary operator", &rhs.span)
         {
             return CTypeArena::ERROR;
         }
@@ -1129,6 +1167,10 @@ impl<'a> Sema<'a> {
         self.check_modifiable(lt, &lhs.span);
         if op == AssignOp::Assign {
             let _ = self.check_assignable(lt, rt, rhs, span);
+        } else if self.reject_opaque_builtin(lt, "compound assignment", span)
+            || self.reject_opaque_builtin(rt, "compound assignment", span)
+        {
+            return CTypeArena::ERROR;
         }
         if let ExprKind::Ident(name) = &target.kind {
             if let Some(&sym_id) = self.sym_scopes.lookup(name) {
@@ -1258,17 +1300,30 @@ impl<'a> Sema<'a> {
             }
         }
         let ct = self.check_expr_decayed(callee);
+        let mut arg_tys = Vec::with_capacity(args.len());
         for a in args {
-            let _ = self.check_expr_decayed(a);
+            arg_tys.push(self.check_expr_decayed(a));
         }
-        match self.types.get(ct).kind.clone() {
+        let fn_sig = match self.types.get(ct).kind.clone() {
             CTypeKind::Ptr(inner) => match self.types.get(inner).kind.clone() {
-                CTypeKind::Func { ret, .. } => ret,
-                _ => CTypeArena::ERROR,
+                CTypeKind::Func { ret, params, .. } => Some((ret, params)),
+                _ => None,
             },
-            CTypeKind::Func { ret, .. } => ret,
-            _ => CTypeArena::ERROR,
+            CTypeKind::Func { ret, params, .. } => Some((ret, params)),
+            _ => None,
+        };
+        let Some((ret, params)) = fn_sig else {
+            return CTypeArena::ERROR;
+        };
+        let mut bad = self.reject_opaque_builtin(ret, "function call return", &callee.span);
+        for (idx, p) in params.iter().enumerate() {
+            let span = args.get(idx).map_or(&callee.span, |a| &a.span);
+            bad |= self.reject_opaque_builtin(*p, "function call parameter", span);
         }
+        for (a, aty) in args.iter().zip(arg_tys.iter()) {
+            bad |= self.reject_opaque_builtin(*aty, "function call argument", &a.span);
+        }
+        if bad { CTypeArena::ERROR } else { ret }
     }
 
     fn check_builtin_call_type(&mut self, name: &str, args: &[Expr]) -> Option<TypeId> {

@@ -2648,4 +2648,80 @@ mod tests {
         fs::write(&sidecar, good_digest).expect("write good digest");
         assert!(verify_cached_binary(&real_bin, &sidecar, None).expect("check"));
     }
+
+    #[test]
+    fn test_v2_w8_8d_cov_go_abi_types_cgo_and_imports() {
+        let w32 = crate::abi::TargetIntWidths {
+            ptr_bits: 32,
+            long_bits: 32,
+        };
+        let w64 = crate::abi::TargetIntWidths {
+            ptr_bits: 64,
+            long_bits: 64,
+        };
+        assert!(crate::abi::map_go_type_to_abi("   ", w64).is_none());
+        assert!(crate::abi::map_go_type_to_abi("chan int", w64).is_none());
+        for (ty, w, exp_c) in [
+            ("*int32", w32, "void *"),
+            ("int", w32, "int32_t"),
+            ("uint", w32, "uint32_t"),
+            ("C.long", w32, "int"),
+            ("byte", w64, "uint8_t"),
+            ("uint16", w64, "uint16_t"),
+            ("uint32", w64, "uint32_t"),
+            ("uint64", w64, "uint64_t"),
+            ("C.char", w64, "char"),
+            ("C.ulong", w64, "unsigned long"),
+            ("C.size_t", w64, "size_t"),
+            ("C.ssize_t", w64, "ssize_t"),
+        ] {
+            let mapped = crate::abi::map_go_type_to_abi(ty, w).expect(ty);
+            assert_eq!(mapped.c_spelling, exp_c, "type={ty}");
+        }
+        for (ty, exp_key) in [
+            ("unsafe.Pointer", "ptr"),
+            ("float32", "f32"),
+            ("float64", "f64"),
+        ] {
+            assert_eq!(
+                crate::abi::map_go_type_to_abi(ty, w64).unwrap().key,
+                exp_key
+            );
+        }
+
+        let exports = vec![
+            crate::abi::GoExportRecord {
+                symbol: "Touch".to_owned(),
+                go_name: "Touch".to_owned(),
+                is_cgo: false,
+                params: vec![("p".to_owned(), "unsafe.Pointer".to_owned())],
+                ret_go_type: String::new(),
+                file: "a.go".to_owned(),
+                start: 0,
+                end: 10,
+            },
+            crate::abi::GoExportRecord {
+                symbol: "SkipNonAbi".to_owned(),
+                go_name: "SkipNonAbi".to_owned(),
+                is_cgo: false,
+                params: vec![("s".to_owned(), "string".to_owned())],
+                ret_go_type: "int".to_owned(),
+                file: "a.go".to_owned(),
+                start: 0,
+                end: 10,
+            },
+        ];
+        let cgo_src = crate::abi::synthesize_cgo_bridge("example.com/p", &exports, w64);
+        assert!(cgo_src.contains("import \"unsafe\""));
+        assert!(cgo_src.contains("func Touch(p0 unsafe.Pointer)"));
+        assert!(!cgo_src.contains("SkipNonAbi"));
+
+        let empty_src = crate::abi::synthesize_cgo_bridge("example.com/e", &[], w64);
+        assert!(empty_src.contains("import _ \"example.com/e\""));
+
+        let imps = crate::abi::extract_go_imports(
+            "package p\n// import \"bad\"\n/* import \"nope\" */\nimport (\n  `fmt`\n  \"strings\"\n)\nvar r = `raw`\nvar s = \"a\\\"b\"\nvar c = '\\''\n",
+        );
+        assert_eq!(imps, vec!["fmt", "strings"]);
+    }
 }

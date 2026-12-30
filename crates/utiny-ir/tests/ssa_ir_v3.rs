@@ -2997,3 +2997,106 @@ fn test_v2_w4b2_natural_struct_matches() {
         nested_size
     ));
 }
+
+#[test]
+fn test_v2_w8_8d_link_incomplete_array_extern_global() {
+    let make_decl =
+        |id: &str, name: &str, elem: utiny_ir::ssa::TypeId, len: u64, linkage: Linkage| {
+            let mut mb = SsaModuleBuilder::new(id, "x86_64-unknown-linux-gnu");
+            let arr_ty = mb.intern_type(SsaType::Array { elem, len });
+            let gid = mb.add_global(GlobalData {
+                name: name.to_owned(),
+                ty: arr_ty,
+                linkage,
+                is_const: true,
+                align: 1,
+                section: None,
+                init: if matches!(linkage, Linkage::ExternDecl | Linkage::ExternWeak) {
+                    GlobalInit::Extern
+                } else {
+                    GlobalInit::Bytes(vec![1, 2, 3, 4])
+                },
+                span: None,
+            });
+            let _ = gid;
+            verify_ssa(mb.finish()).expect("verify module")
+        };
+
+    // ExternDecl [0 x i8] followed by External [4 x i8]
+    let m_decl_i8 = make_decl("decl", "tbl", SsaTypeTable::I8, 0, Linkage::ExternDecl);
+    let m_def_i8 = make_decl("def", "tbl", SsaTypeTable::I8, 4, Linkage::External);
+    let linked_fwd =
+        link_ssa_modules("fwd", &[m_decl_i8.clone(), m_def_i8.clone()]).expect("decl then def");
+    let (_, g_fwd) = linked_fwd
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "tbl")
+        .expect("tbl present");
+    assert_eq!(g_fwd.linkage, Linkage::External);
+    assert_eq!(
+        linked_fwd.types().get(g_fwd.ty),
+        Some(&SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 4
+        })
+    );
+
+    // External [4 x i8] followed by ExternDecl [0 x i8]
+    let linked_rev =
+        link_ssa_modules("rev", &[m_def_i8.clone(), m_decl_i8.clone()]).expect("def then decl");
+    let (_, g_rev) = linked_rev
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "tbl")
+        .expect("tbl present");
+    assert_eq!(g_rev.linkage, Linkage::External);
+    assert_eq!(
+        linked_rev.types().get(g_rev.ty),
+        Some(&SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 4
+        })
+    );
+
+    // ExternDecl [0 x i8] followed by ExternDecl [4 x i8] upgrades to complete array type
+    let m_decl4_i8 = make_decl("decl4", "tbl", SsaTypeTable::I8, 4, Linkage::ExternDecl);
+    let linked_d =
+        link_ssa_modules("dd", &[m_decl_i8.clone(), m_decl4_i8]).expect("decl0 then decl4");
+    let (_, g_d) = linked_d
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "tbl")
+        .expect("tbl present");
+    assert_eq!(
+        linked_d.types().get(g_d.ty),
+        Some(&SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 4
+        })
+    );
+
+    // Negative: element mismatch [0 x i32] vs [4 x i8] must still fail with E-SSA-GLOBAL
+    let m_decl_i32 = make_decl("decl32", "tbl", SsaTypeTable::I32, 0, Linkage::ExternDecl);
+    let err_elem = link_ssa_modules("bad_elem", &[m_decl_i32, m_def_i8.clone()])
+        .expect_err("elem mismatch must fail")
+        .finalize(&std::collections::BTreeMap::new());
+    assert!(
+        err_elem
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-SSA-GLOBAL"),
+        "expected E-SSA-GLOBAL, got {:?}",
+        err_elem.diagnostics
+    );
+
+    // Negative: non-zero length mismatch [2 x i8] vs [4 x i8] must still fail with E-SSA-GLOBAL
+    let m_decl2_i8 = make_decl("decl2", "tbl", SsaTypeTable::I8, 2, Linkage::ExternDecl);
+    let err_len = link_ssa_modules("bad_len", &[m_decl2_i8, m_def_i8])
+        .expect_err("non-zero len mismatch must fail")
+        .finalize(&std::collections::BTreeMap::new());
+    assert!(
+        err_len.diagnostics.iter().any(|d| d.code == "E-SSA-GLOBAL"),
+        "expected E-SSA-GLOBAL, got {:?}",
+        err_len.diagnostics
+    );
+}

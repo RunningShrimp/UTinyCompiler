@@ -499,6 +499,20 @@ fn linkage_rank(linkage: Linkage) -> u8 {
     }
 }
 
+fn is_compatible_incomplete_array(
+    types: &SsaTypeTable,
+    incomplete: TypeId,
+    complete: TypeId,
+) -> bool {
+    matches!(
+        (types.get(incomplete), types.get(complete)),
+        (
+            Some(SsaType::Array { elem: e1, len: 0 }),
+            Some(SsaType::Array { elem: e2, .. }),
+        ) if e1 == e2
+    )
+}
+
 fn resolve_global_slot(
     out: &mut SsaModuleData,
     winners: &mut BTreeMap<String, GlobalWinner>,
@@ -508,7 +522,13 @@ fn resolve_global_slot(
     bag: &mut DiagnosticBag,
 ) -> GlobalId {
     if let Some(w) = winners.get_mut(&g.name) {
-        if w.ty != remapped_ty {
+        let w_is_decl = matches!(w.linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+        let g_is_decl = matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak);
+        let w_is_incomplete_arr =
+            w_is_decl && is_compatible_incomplete_array(&out.types, w.ty, remapped_ty);
+        let g_is_incomplete_arr =
+            g_is_decl && is_compatible_incomplete_array(&out.types, remapped_ty, w.ty);
+        if w.ty != remapped_ty && !w_is_incomplete_arr && !g_is_incomplete_arr {
             bag.push_boxed(Diagnostic::ir_invalid(
                 "E-SSA-GLOBAL",
                 "link",
@@ -524,7 +544,13 @@ fn resolve_global_slot(
                 format!("duplicate external global symbol `{}`", g.name),
                 "mark TU-local globals as Internal or Weak",
             ));
-        } else if linkage_rank(g.linkage) > linkage_rank(w.linkage) {
+        } else if w_is_incomplete_arr {
+            w.ty = remapped_ty;
+            w.owner = owner;
+            if linkage_rank(g.linkage) > linkage_rank(w.linkage) {
+                w.linkage = g.linkage;
+            }
+        } else if !g_is_incomplete_arr && linkage_rank(g.linkage) > linkage_rank(w.linkage) {
             w.linkage = g.linkage;
             w.owner = owner;
         }

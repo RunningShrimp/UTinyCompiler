@@ -3729,3 +3729,350 @@ fn test_v2_w7_opt_rust_01_isolated_utiny_ir_sroa_mem2reg_attribution() {
         String::from_utf8_lossy(&r_opt.stdout)
     );
 }
+
+fn find_registry_crate(name_ver: &str) -> Option<PathBuf> {
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/opt/cargo"));
+    let src_root = cargo_home.join("registry/src");
+    let entries = fs::read_dir(src_root).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path().join(name_ver);
+        if candidate.join("Cargo.toml").is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn setup_serde_json_app(tag: &str, test_id: &str) -> Option<TempDir> {
+    let corpus_dir = std::env::var_os("UTINY_CORPUS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/utiny-corpus"));
+    let serde_dir = corpus_dir.join("rust/serde/serde");
+    let serde_core_dir = corpus_dir.join("rust/serde/serde_core");
+    let serde_derive_dir = corpus_dir.join("rust/serde/serde_derive");
+    let Some(serde_json_dir) = find_registry_crate("serde_json-1.0.157") else {
+        eprintln!("SKIP {test_id}: missing cached serde_json-1.0.157");
+        return None;
+    };
+    let Some(itoa_dir) = find_registry_crate("itoa-1.0.19") else {
+        eprintln!("SKIP {test_id}: missing cached itoa-1.0.19");
+        return None;
+    };
+    let Some(zmij_dir) = find_registry_crate("zmij-1.0.23") else {
+        eprintln!("SKIP {test_id}: missing cached zmij-1.0.23");
+        return None;
+    };
+    let Some(memchr_dir) = find_registry_crate("memchr-2.8.4") else {
+        eprintln!("SKIP {test_id}: missing cached memchr-2.8.4");
+        return None;
+    };
+    if !serde_dir.join("Cargo.toml").is_file()
+        || !serde_core_dir.join("Cargo.toml").is_file()
+        || !serde_derive_dir.join("Cargo.toml").is_file()
+    {
+        eprintln!(
+            "SKIP {test_id}: missing external serde corpus crates under {}",
+            corpus_dir.display()
+        );
+        return None;
+    }
+
+    let tmp = TempDir::new(tag);
+    let cargo_toml = format!(
+        r#"[workspace]
+
+[package]
+name = "w8d_serde_json_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = {{ path = "{}", features = ["std", "derive"] }}
+serde_json = {{ path = "{}", features = ["std"] }}
+
+[patch.crates-io]
+serde_core = {{ path = "{}" }}
+serde_derive = {{ path = "{}" }}
+itoa = {{ path = "{}" }}
+zmij = {{ path = "{}" }}
+memchr = {{ path = "{}" }}
+"#,
+        serde_dir.display(),
+        serde_json_dir.display(),
+        serde_core_dir.display(),
+        serde_derive_dir.display(),
+        itoa_dir.display(),
+        zmij_dir.display(),
+        memchr_dir.display(),
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r##"use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "kind")]
+enum Op {
+    Ping,
+    Scale { factor: i64, offset: f64 },
+    Label { text: String },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Record {
+    name: String,
+    min_i64: i64,
+    max_u64: u64,
+    neg_int: i64,
+    floats: Vec<f64>,
+    note: Option<String>,
+    ops: Vec<Op>,
+    meta: BTreeMap<String, i32>,
+}
+
+fn main() {
+    let mut meta = BTreeMap::new();
+    meta.insert("alpha".to_owned(), 10);
+    meta.insert("beta".to_owned(), -25);
+    meta.insert("gamma".to_owned(), 42);
+
+    let rec = Record {
+        name: "quote:\" slash:\\ nl:\n tab:\t utf8:中文🦀".to_owned(),
+        min_i64: i64::MIN,
+        max_u64: u64::MAX,
+        neg_int: -123_456_789,
+        floats: vec![3.25, -0.125, 1e12, 0.0],
+        note: Some("present".to_owned()),
+        ops: vec![
+            Op::Ping,
+            Op::Scale {
+                factor: 7,
+                offset: -0.125,
+            },
+            Op::Label {
+                text: "escaped\n\"ok\"\\中文🦀".to_owned(),
+            },
+        ],
+        meta,
+    };
+
+    let compact = serde_json::to_string(&rec).expect("to_string");
+    let pretty = serde_json::to_string_pretty(&rec).expect("to_string_pretty");
+    let from_s: Record = serde_json::from_str(&compact).expect("from_str");
+    let from_b: Record = serde_json::from_slice(pretty.as_bytes()).expect("from_slice");
+    assert_eq!(from_s, rec);
+    assert_eq!(from_b, rec);
+    println!("compact={compact}");
+    println!("pretty_len={}", pretty.len());
+    println!("roundtrip_eq=true");
+
+    let mut dyn_val: Value = json!({
+        "title": "utiny",
+        "nums": [1, 2, 3],
+        "nested": { "flag": true, "empty": null }
+    });
+    dyn_val["nums"].as_array_mut().unwrap().push(json!(4));
+    dyn_val["nested"]["added"] = json!("中文🦀");
+    dyn_val["extreme"] = json!([i64::MIN, u64::MAX, 3.25, -0.125, 1e12]);
+    let dyn_s = serde_json::to_string(&dyn_val).expect("dyn to_string");
+    let dyn_back: Value = serde_json::from_slice(dyn_s.as_bytes()).expect("dyn from_slice");
+    assert_eq!(dyn_back, dyn_val);
+    println!("dyn={dyn_s}");
+
+    let mut padded = Vec::from(br#"                                        "#.as_slice());
+    padded.extend_from_slice(r#"{"needle":"found\t\"ok\"\\中文🦀","val":99}"#.as_bytes());
+    let hit: Value = serde_json::from_slice(&padded).expect("from_slice memchr");
+    println!("needle={} val={}", hit["needle"], hit["val"]);
+
+    let err_syntax = serde_json::from_str::<Value>("{\"a\": [1, 2,]}").unwrap_err();
+    let err_eof = serde_json::from_str::<Value>("{\"a\": [1, 2").unwrap_err();
+    println!(
+        "err_syntax=syn:{}:eof:{}:l{}:c{}",
+        err_syntax.is_syntax(),
+        err_syntax.is_eof(),
+        err_syntax.line(),
+        err_syntax.column()
+    );
+    println!(
+        "err_eof=syn:{}:eof:{}:l{}:c{}",
+        err_eof.is_syntax(),
+        err_eof.is_eof(),
+        err_eof.line(),
+        err_eof.column()
+    );
+}
+"##,
+    );
+    Some(tmp)
+}
+
+// TEST-V2-W8-RUST-01
+#[test]
+fn test_v2_w8_rust_01_external_serde_json_debug_release_differential() {
+    let Some(tmp) = setup_serde_json_app("w8d-serde-json", "TEST-V2-W8-RUST-01") else {
+        return;
+    };
+    let ws_root = &tmp.0;
+    let ir_debug_dir = tmp.path("utiny_ir_debug");
+    let ir_release_dir = tmp.path("utiny_ir_release");
+    let ir_iso_no_opt_dir = tmp.path("utiny_ir_iso_no_opt");
+    let ir_iso_opt_dir = tmp.path("utiny_ir_iso_opt");
+    for d in [
+        &ir_debug_dir,
+        &ir_release_dir,
+        &ir_iso_no_opt_dir,
+        &ir_iso_opt_dir,
+    ] {
+        fs::create_dir_all(d).expect("create ir dir");
+    }
+
+    let so = plugin_so_path();
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+
+    let stock_dbg_dir = tmp.path("target_stock_debug");
+    let utiny_dbg_dir = tmp.path("target_utiny_debug");
+    let stock_rel_dir = tmp.path("target_stock_release");
+    let utiny_rel_dir = tmp.path("target_utiny_release");
+    let iso_no_opt_dir = tmp.path("target_iso_no_opt");
+    let iso_opt_dir = tmp.path("target_iso_opt");
+
+    run_serde_anyhow_cargo(ws_root, "stock_debug", &stock_dbg_dir, false, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_debug",
+        &utiny_dbg_dir,
+        false,
+        &utiny_rustflags,
+        Some(&ir_debug_dir),
+        None,
+    );
+    run_serde_anyhow_cargo(ws_root, "stock_release", &stock_rel_dir, true, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_release",
+        &utiny_rel_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_release_dir),
+        None,
+    );
+
+    let mut debug_allocas = 0usize;
+    let mut release_allocas = 0usize;
+    for (mode, ir_dir) in [("debug", &ir_debug_dir), ("release", &ir_release_dir)] {
+        let dumped_ll: Vec<String> = fs::read_dir(ir_dir)
+            .expect("read ir dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".ll"))
+            .collect();
+        for krate in [
+            "serde_json.",
+            "itoa.",
+            "zmij.",
+            "memchr.",
+            "serde.",
+            "serde_core.",
+            "w8d_serde_json_app.",
+        ] {
+            assert!(
+                dumped_ll.iter().any(|n| n.starts_with(krate)),
+                "expected {mode} rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+            );
+        }
+        let allocas = count_allocas_in_dir(ir_dir);
+        if mode == "debug" {
+            debug_allocas = allocas;
+        } else {
+            release_allocas = allocas;
+        }
+    }
+
+    let run_bin = |label: &str, bin: &Path| -> Vec<u8> {
+        let out = run_with_timeout(bin, 15).expect("run binary");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{label} failed: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{label} produced empty stdout");
+        out.stdout
+    };
+
+    let s_dbg = run_bin("stock_debug", &stock_dbg_dir.join(HOST_TRIPLE).join("debug/w8d_serde_json_app"));
+    let u_dbg = run_bin("utiny_debug", &utiny_dbg_dir.join(HOST_TRIPLE).join("debug/w8d_serde_json_app"));
+    let s_rel = run_bin("stock_release", &stock_rel_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
+    let u_rel = run_bin("utiny_release", &utiny_rel_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
+
+    assert_eq!(
+        u_dbg,
+        s_dbg,
+        "serde_json debug BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_dbg),
+        String::from_utf8_lossy(&u_dbg)
+    );
+    assert_eq!(
+        u_rel,
+        s_rel,
+        "serde_json release BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_rel),
+        String::from_utf8_lossy(&u_rel)
+    );
+    assert_eq!(
+        u_dbg,
+        u_rel,
+        "serde_json debug vs release BYTE_IDENTICAL mismatch!\ndebug:\n{}\nrelease:\n{}",
+        String::from_utf8_lossy(&u_dbg),
+        String::from_utf8_lossy(&u_rel)
+    );
+    println!(
+        "debug_allocas={debug_allocas} release_allocas={release_allocas} stdout_bytes={}",
+        u_rel.len()
+    );
+
+    // Isolated utiny-ir SSA optimization attribution on identical rustc --release MIR.
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_iso_no_opt",
+        &iso_no_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_no_opt_dir),
+        Some("1"),
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_iso_opt",
+        &iso_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_opt_dir),
+        Some("0"),
+    );
+    let no_opt_allocas = count_allocas_in_dir(&ir_iso_no_opt_dir);
+    let opt_allocas = count_allocas_in_dir(&ir_iso_opt_dir);
+    let delta = no_opt_allocas as isize - opt_allocas as isize;
+    println!(
+        "serde_json_iso_no_opt_allocas={no_opt_allocas} serde_json_iso_opt_allocas={opt_allocas} delta={delta}"
+    );
+    assert!(
+        opt_allocas < no_opt_allocas,
+        "expected isolated utiny-ir optimization to reduce allocas on serde_json --release (opt={opt_allocas}, no_opt={no_opt_allocas})"
+    );
+    let r_no_opt = run_bin("iso_no_opt", &iso_no_opt_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
+    let r_opt = run_bin("iso_opt", &iso_opt_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
+    assert_eq!(
+        r_opt,
+        r_no_opt,
+        "serde_json isolated SSA opt BYTE_IDENTICAL mismatch!\nno_opt:\n{}\nopt:\n{}",
+        String::from_utf8_lossy(&r_no_opt),
+        String::from_utf8_lossy(&r_opt)
+    );
+}
+

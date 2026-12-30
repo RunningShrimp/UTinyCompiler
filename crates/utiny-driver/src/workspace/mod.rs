@@ -449,4 +449,68 @@ mod tests {
     fn validate_language_standard_trims_whitespace() {
         assert!(super::manifest::validate_language_standard("cpp", " c++20 ").is_ok());
     }
+
+    #[test]
+    fn test_v2_w8_8d_cov_capture_and_canonical_file_edges() {
+        let dir = std::env::temp_dir().join(format!("utiny-w8d-cap-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("utiny-w8d-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(dir.join("sub")).expect("mkdir sub");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        let f = dir.join("a.c");
+        std::fs::write(&f, "int x;\n").expect("write a.c");
+        let f_hard = dir.join("a_hard.c");
+        std::fs::hard_link(&f, &f_hard).expect("hard link");
+        let out_f = outside.join("ext.c");
+        std::fs::write(&out_f, "int y;\n").expect("write ext.c");
+
+        let canon_root = dir.canonicalize().expect("canon root");
+        let mut seen = std::collections::BTreeSet::new();
+        assert!(super::capture::capture_regular_file(&canon_root, "a.c", &mut seen).is_ok());
+        assert_eq!(
+            super::capture::capture_regular_file(&canon_root, "a_hard.c", &mut seen)
+                .unwrap_err()
+                .code,
+            "E-PROJECT-DUPLICATE-PHYSICAL-FILE"
+        );
+        assert_eq!(
+            super::capture::capture_regular_file(&canon_root, "missing.c", &mut seen)
+                .unwrap_err()
+                .code,
+            "E-PROJECT-MISSING-FILE"
+        );
+        assert_eq!(
+            super::capture::capture_regular_file(&canon_root, "sub", &mut seen)
+                .unwrap_err()
+                .code,
+            "E-PROJECT-NONREGULAR-FILE"
+        );
+
+        assert_eq!(
+            super::capture::canonical_relative_file(&canon_root, &dir.join("nope.c"))
+                .unwrap_err()
+                .code,
+            "E-PROJECT-MISSING-FILE"
+        );
+        assert_eq!(
+            super::capture::canonical_relative_file(&canon_root, &dir.join("sub"))
+                .unwrap_err()
+                .code,
+            "E-PROJECT-NONREGULAR-FILE"
+        );
+        assert_eq!(
+            super::capture::canonical_relative_file(&canon_root, &out_f)
+                .unwrap_err()
+                .code,
+            "E-PROJECT-PATH-ESCAPE"
+        );
+        assert_eq!(
+            super::capture::canonical_relative_file(&canon_root, &f).expect("rel ok"),
+            "a.c"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
 }

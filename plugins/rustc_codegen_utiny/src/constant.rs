@@ -108,17 +108,17 @@ impl<'tcx> ModuleCtx<'tcx> {
     }
 
     pub fn is_internal_simd_sym(&self, name: &str, instance: Instance<'tcx>) -> bool {
-        let Some(&linkage) = self.crate_defined_fns.get(name) else {
+        if !self.crate_defined_fns.contains_key(name) {
             return false;
-        };
+        }
         let def_id = instance.def_id();
         let attrs = self.tcx.codegen_fn_attrs(def_id);
         if attrs.contains_extern_indicator() {
             return false;
         }
         if self.has_library_output
-            && def_id.is_local()
-            && (linkage != Linkage::Internal || self.tcx.is_reachable_non_generic(def_id))
+            && let Some(local_def_id) = def_id.as_local()
+            && self.tcx.effective_visibilities(()).is_exported(local_def_id)
         {
             return false;
         }

@@ -148,3 +148,31 @@ pub(crate) struct AnalysisOutcome {
     /// ABI surfaces exported/imported by `NativeBridge` modules; empty otherwise.
     pub(crate) abi_surfaces: Vec<BridgeAbiSurface>,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use utiny_base::diagnostic::Diagnostic;
+
+    use crate::outcomes::CompileFailure;
+
+    #[test]
+    fn test_v2_w8_8d_cov_compile_failure_single_and_primary_diagnostic() {
+        let diag = Diagnostic::project_config("E-TEST", "boom", "fix it");
+        let failure = CompileFailure::single(Some("snap-1".to_owned()), diag);
+        assert_eq!(failure.snapshot_id.as_deref(), Some("snap-1"));
+        assert_eq!(failure.diagnostics.len(), 1);
+        assert_eq!(failure.primary_diagnostic().code, "E-TEST");
+
+        let empty = CompileFailure {
+            snapshot_id: None,
+            diagnostics: Vec::new(),
+            sources: BTreeMap::new(),
+            suppressed_cascade_count: 0,
+            truncation: None,
+        };
+        let fallback = empty.primary_diagnostic();
+        assert_eq!(fallback.code, "E-INTERNAL");
+    }
+}

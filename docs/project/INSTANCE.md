@@ -3,10 +3,8 @@
 
 本文件是项目的活体状态首页：只保留当前版本与各阶段状态、Gate 审批表、现行生效规格索引、活跃约束与 UNKNOWN 链接，章节号唯一。完整历史验收流水已归档至 [instance-ledger-2026-12.md](../archive/instance-ledger-2026-12.md)；宪法 v0.1 已于 2026-12-26 无损归档至 [constitution-v0.1-2026-12.md](../archive/constitution-v0.1-2026-12.md)。
 
-- PROJECT_CODE: SuperProject
-- PROJECT_NAME: UTinyCompiler
-- INPUT_SOURCE: 现有项目一句话初始化指令 + 只读探测
-- GEN_DATE: 2026-12-01T07:41:54Z
+- PROJECT_CODE: SuperProject | PROJECT_NAME: UTinyCompiler
+- INPUT_SOURCE: 现有项目一句话初始化指令 + 只读探测 | GEN_DATE: 2026-12-01T07:41:54Z
 
 ## 一、当前版本与各阶段状态
 
@@ -20,7 +18,7 @@
 | 旅程阶段 6 | AI 友好化 DAG（T14–T16 已闭；T17 受阻无 docker） | 已由 v2.0 接管 | `docs/tasks/tasks.md` |
 | **v2.0 重构** | **Wave 0 治理 / Wave 1 VM 退场 / Wave 2 狭腰 / Wave 3 路线 A** | **Wave 0–3（Track 3A 8/8 C 语料 + Track 3B 方案 Alpha 3B.0–3B.5 + P2）全部合入 main（`460947f`）** | [SPEC-V2-REBUILD](../specs/SPEC-V2-REBUILD.md) |
 
-现行分支：`main`（Wave 6 已 fast-forward 合入 `main @ 28ef648`；Wave 7 四轨 `7A/7B/7C/7D` + P2 收口 `7d04186` 已通过 `0 P0/0 P1/0 P2` 独立只读终审并 fast-forward 合入 `main`）。Wave 6 基线（`main @ 28ef648`）：`135` suites / `1,024` passed、`llvm-cov` `86.65%`/`87.33%`、`SRC_FILES=125`、`parser.rs=3,178`。Wave 7 实测：7A（拆分 `parser/`、`toolchain/`、`lower/` 并闭环 `OpaqueBuiltin` `Index`/自增/复合赋值 `E-C-TYPE`）、7B（字节偏移+离散切片 `SroaPass`、`InstCombinePass`、支配树 `CsePass`、`inst.rs=33/35`、C11 `%Point` `0` allocas、Rust MIR 隔离归因 `28,375→10,977` `delta=17,398`）、7C（加固 `bridge-rust`/`discovery`/`bridge-go`，修复 `bridge-cpp` 结构化 ABI 键与 Cargo 产物发现，ARM64 `expat` `1,379 B` + 混合 C11+C++20 `80 B` `BYTE_IDENTICAL`）、7D + P2（`SsaCfg` `O(1)` Euler tour、`emit` 类型缓存与直写格式化、`DbgSuffix` 零分配、`CTokenKind::Ident(Arc<str>)` 与 `preproc` 缓冲复用；`Linux` 24-TU `-O2` `183,232 B` `w=1` `41.343s`/`1.27x`、`w=4` `10.596s`/`1.28x` vs 5B〔`AC-W7-07` 如实部分达成，后端仅 `1.4%`，瓶颈在 `preproc`/`parse`/`sema`〕；修复 `v2-native-corpus.sh` 参数并 **`7/7 PASS`**）：`SRC_FILES=132≤150`、`verify.rs=2,945≤2,950`、`crates/*/src=100,736 LOC`、`intrinsics.rs=2,240≤2,500`、零 `use super::*;`、零 `*_fn.rs`、`rustup default = stable 1.100.0`、`137` suites / **`1,050` passed** / `0` failed / `0` ignored、`4/4` ARM64、`19/19` nightly 插件、`llvm-cov` **`88.09%`**（LH/LF `65,426/74,273`，DA **`88.83%`** `65,066/73,247`，`/tmp/utiny-w7-p2-lcov.info`）。
+现行分支：`feat/v2-wave8`（待独立终审与用户签核，暂未合入 `main`；基线 `main @ 0a371ee` 已合入 Wave 6–7：`137` suites / `1,050` passed、`88.09%`/`88.83%`、`SRC_FILES=132`）。Wave 8（`8A → 8B/8B-fix → 8C → 8D`）实测：8A（拆分 `verify/`、`lower/stmt/`，注入 `probe_cache_dir_with` 根除 `TMPDIR` 竞态，棘轮收紧 `<=2,750`）；8B/8B-fix（`FileId`/`CSpan`/`Arc<PpLocation>`/`CToken` 瘦身/FxHash 缓存与 `ScopeStack`、`Linux` 24-TU `-O2` `183,232 B` `w=4 8.992s` `1.51x` vs 5B）；8C（`InlinePass`+`LicmPass`+`CsePass` GVN 增强，`inst.rs=33/35`，`serde+anyhow` 隔离 `28,375→10,952` `delta=17,423`）；8D（仓外 `zlib v1.3.1` `51b7f2ab` + `libuv` ARM64 `BYTE_IDENTICAL`、`8/8` C 语料、`serde_json 1.0.157` `debug`/`--release` `BYTE_IDENTICAL` `697 B` 隔离 `47,701→13,296` `delta=34,405`）：`SRC_FILES=142≤150`、`abi.rs=2,727≤2,750`、`crates/*/src=102,606 LOC`、`intrinsics.rs=2,456≤2,500`、零 `use super::*;`、零 `*_fn.rs`、`rustup default = stable 1.100.0`、`139` suites / **`1,076` passed** / `0` failed / `0` ignored、**`6/6` ARM64**、**`20/20` nightly 插件（`0` warning）**、`llvm-cov` **`89.03%`**（LH/LF `66,550/74,747`，DA **`89.76%`** `66,166/73,714`，`/tmp/utiny-w8d-lcov.info`）。
 
 ## 二、Gate 审批表（G1–G5.5 原编号不重排，新增 G0-v2）
 
@@ -54,6 +52,7 @@
 | [SPEC-V2-WAVE5](../specs/SPEC-V2-WAVE5.md) | **已批准（2026-12-29；5A/5D/5E/5B/5C 已合入 main）** | Wave 5 语义防线、最后单体拆分、SSA Pass、性能、`aarch64` QEMU 与外部 Rust Cross-LTO |
 | [SPEC-V2-WAVE6](../specs/SPEC-V2-WAVE6.md) | **已批准（2026-12-29；6C/6A/6B/6D + P2 已通过 0 P0/0 P1 终审并合入 main）** | Wave 6 `emit/` 拆分、预处理提速、SROA/Mem2Reg/CFG、`aarch64` 直出、`serde_derive` 与 Go 多包 |
 | [SPEC-V2-WAVE7](../specs/SPEC-V2-WAVE7.md) | **已批准（2026-12-30；7A/7B/7C/7D + P2 已通过 0 P0/0 P1 终审并合入 main）** | Wave 7 领域拆分、`OpaqueBuiltin`、SROA/InstCombine/CSE、88%+ 覆盖率、ARM64 `expat`/C++、`verify`/`emit` 优化与 7/7 语料 |
+| [SPEC-V2-WAVE8](../specs/SPEC-V2-WAVE8.md) | **已批准（2026-12-30；8A/8B/8C/8D 已完成，待终审与用户签核，未合入 main）** | Wave 8 无损拆分/2,750 棘轮、C11 Tier 1–3 提速、Inline/LICM/GVN、`libuv`/`zlib` ARM64、`serde_json` 与 89.03% 覆盖率 |
 | [SPEC-ABI-001](../specs/SPEC-ABI-001-utiny-abi-v1.md) | **活规格 draft.27（M0 已批准 2026-12-09）** | `utiny.abi.v1` 跨语言 ABI：布局、调用约定、符号可见性、链接期校验与混编工程 |
 
 完整索引与已废弃 v0.1–v0.7/VM 时代规格（`SPEC-IR-001`..`SPEC-NATIVE-001`，2026-12-26 标 `DEPRECATED (v2.0)`）见 [docs/specs/README.md](../specs/README.md)；更早废弃规格见 `docs/specs/deprecated/`。
@@ -69,11 +68,11 @@
 
 ## 五、仓外语料冒烟、UNKNOWN 与待办（2026-12-30）
 
-- **Wave 3A 8/8 C 语料全量差分（`f702a0b`）+ 3B.5 / Wave 7D 回归（release `utiny` vs `clang 18.1.3`）**：
-  - 7D `v2-native-corpus.sh` 全量复跑（修复 `libuv`/`musl`/`busybox` 参数）：`cjson`、`lz4`、`xxhash`、`expat`、`libuv`、`musl`、`busybox` **`7/7 PASS`**（`/tmp/utiny-w7d-corpus.log`）。
-  - `musl v1.2.5`：`f702a0b` 全量 `1,315/1,315` C TUs + 30 asm（`10/10` 子系统 `BYTE_IDENTICAL`）；7D clean-merge `N=250` `-O0` `367,400 B`（`j=1` `3.153s` / `j=4` `1.551s`）。
-  - `BusyBox 1_36_1`：`f702a0b` 全量 `568/568` C TUs + 5 asm（`29/29` applets `BYTE_IDENTICAL`）；7D `libbb/xfuncs.c` `rc=0` ELF64 `.o`。
-  - `Linux v6.6.70`（`tinyconfig`）：`f702a0b` 全量 `579/579` + `9/9` `-fPIE`、`objtool 578/578`（`failed=0`）、`bzImage_utiny` QEMU `UTINY_LINUX_BOOT_OK`；7D 24-TU `-O2` `24/24 PASS`（`183,232 B`、`w=1` `41.343s` `1.27x` / `w=4` `10.596s` `1.28x` vs 5B）。
-- **Wave 3B 四语言薄桥接 + Wave 4C / 5A / 5C / 6B / 6D / 7C**：Rust（nightly `rustc_codegen_utiny` **`19/19`** PASS，含仓外 `serde 1.0.230`/`serde_derive`+`anyhow 1.0.105` `debug`/`--release` `BYTE_IDENTICAL` `773 B`、隔离归因 `28,375→10,977` `delta=17,398` 及 LLVM-18 Cross-LTO）；Python（`FastAPI` 6/6、`math.*`/`int(float)` 守卫）；C++（`fmt`/`nlohmann/json`、`ABI-CC-10`、7C 结构化 C 结构体 ABI 键）；Go（`c-archive`、`--lto` fail-closed、多包工具 `BYTE_IDENTICAL`）；C11 ARM64 `qemu-aarch64-static -L /usr/aarch64-linux-gnu` **`4/4 PASS`**（`exe`/`cdylib`/`cjson`/`lz4`/`xxhash`/`expat` `1,379 B`/混合 C11+C++20 `80 B` 均 **`BYTE_IDENTICAL`**）；`fetch-corpus.sh` 锁定 `linux` `v6.6.70`。
-- **待办与 UNKNOWN**：Wave 7（`7A/7B/7C/7D` + P2 `7d04186`）已通过 `0 P0/0 P1/0 P2` 独立终审并 fast-forward 合入 `main`（`AC-W7-07` 如实部分达成：`1.27x`/`1.28x` vs `1.4x–1.5x`，瓶颈在 `preproc`/`parse`/`sema` 而后端仅 `1.4%`）；`cranelift-codegen`/`cranelift-object` 暂不引入（见 [SPEC-V2-WAVE4](../specs/SPEC-V2-WAVE4.md) §7）；`cargo-llvm-cov` **`88.09%`**（LH/LF `65,426/74,273`，DA **`88.83%`** `65,066/73,247`，`/tmp/utiny-w7-p2-lcov.info`）；`137` suites / `1,050` passed / `0` failed / `0` ignored；`SRC_FILES=132≤150`、`verify.rs=2,945≤2,950`、`crates/*/src=100,736 LOC`、`rustup default = stable 1.100.0`；GitHub Actions runner 受账户账单锁定阻塞（`run 52406177021`）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
+- **Wave 3A 8/8 C 语料全量差分（`f702a0b`）+ Wave 8D 回归（release `utiny` vs `clang 18.1.3`）**：
+  - 8D `v2-native-corpus.sh` 全量复跑（新增 `zlib v1.3.1` `51b7f2ab`）：`cjson`、`lz4`、`xxhash`、`expat`、`libuv`、`musl`、`busybox`、`zlib` **`8/8 PASS`**（`/tmp/utiny-w8d-corpus.log`）。
+  - `musl v1.2.5`：`f702a0b` 全量 `1,315/1,315` C TUs + 30 asm（`10/10` 子系统 `BYTE_IDENTICAL`）；8B `clean-merge N=250` `-O0` `367,400 B`（`j=1` `2.437s–2.513s` / `j=4` `1.278s–1.285s`）。
+  - `BusyBox 1_36_1`：`f702a0b` 全量 `568/568` C TUs + 5 asm（`29/29` applets `BYTE_IDENTICAL`）；8D `libbb/xfuncs.c` `rc=0` ELF64 `.o`。
+  - `Linux v6.6.70`（`tinyconfig`）：`f702a0b` 全量 `579/579` + `9/9` `-fPIE`、`objtool 578/578`（`failed=0`）、`bzImage_utiny` QEMU `UTINY_LINUX_BOOT_OK`；8B-fix 24-TU `-O2` `183,232 B`（`w=1 36.195s 1.45x` / `w=4 8.992s 1.51x` vs 5B），8C `183,544 B`（`w=1 35.598s` / `w=4 9.390s`）。
+- **四语言薄桥接 + ARM64 扩展（Wave 8D）**：Rust（nightly `rustc_codegen_utiny` **`20/20` PASS / `0` warning**，含仓外 `serde 1.0.230`/`serde_derive`+`anyhow 1.0.105` `773 B` 隔离 `28,375→10,952` `delta=17,423`，及 **`serde_json 1.0.157`** `debug`/`--release` `BYTE_IDENTICAL` `697 B` 隔离 `47,701→13,296` `delta=34,405` 及 LLVM-18 Cross-LTO）；Python（`FastAPI` 6/6）；C++（`fmt`/`nlohmann/json`、`ABI-CC-10`、7C 结构化 ABI 键）；Go（`c-archive`、`--lto` fail-closed、多包 `BYTE_IDENTICAL`）；C11 ARM64 `qemu-aarch64-static` **`6/6 PASS`**（`exe`/`cdylib`/`cjson`/`lz4`/`xxhash`/`expat` `1,379 B`/混合 C11+C++20 `80 B`/`libuv` `268 B`/`zlib v1.3.1` `1,080 B` 均 **`BYTE_IDENTICAL`**）；`fetch-corpus.sh` 锁定 `linux v6.6.70` 与 `zlib v1.3.1`。
+- **待办与 UNKNOWN**：Wave 8（`8A → 8B/8B-fix → 8C → 8D`）位于 `feat/v2-wave8`，待独立终审与用户签核（暂未合入 `main`；详见 [SPEC-V2-WAVE8](../specs/SPEC-V2-WAVE8.md)）；`cranelift-codegen`/`cranelift-object` 暂不引入（见 [SPEC-V2-WAVE4](../specs/SPEC-V2-WAVE4.md) §7）；`cargo-llvm-cov` **`89.03%`**（LH/LF `66,550/74,747`，DA **`89.76%`** `66,166/73,714`，`/tmp/utiny-w8d-lcov.info`）；`139` suites / `1,076` passed / `0` failed / `0` ignored；`SRC_FILES=142≤150`、`abi.rs=2,727≤2,750`、`crates/*/src=102,606 LOC`、`rustup default = stable 1.100.0`；GitHub Actions runner 受账户账单锁定阻塞（`run 52406177021`）；历史 UNKNOWN 见 [unknowns.md](../research/unknowns.md)（U6/U7–U9/U24/U25–U35）及 T17（无 docker）。
 - 任何未实际运行的命令、测试与发布证据一律保持 `UNKNOWN` 或待验证表述，不得写成通过。

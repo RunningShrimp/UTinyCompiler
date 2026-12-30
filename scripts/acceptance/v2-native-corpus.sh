@@ -24,7 +24,7 @@ Options:
   -h, --help  Show this help text
 
 Corpora (default: cjson xxhash lz4 expat):
-  cjson, xxhash, lz4, expat, libuv, musl, busybox, linux
+  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, linux
 
 Environment variables:
   UTINY_CORPUS_DIR  External corpus directory (default: ${TMPDIR:-/tmp}/utiny-corpus)
@@ -135,6 +135,7 @@ for name in "${TARGETS[@]}"; do
     libuv)   rc=0; build_object "libuv"   "${dir}" "src/strscpy.c"       '["include","src"]' true '{"_GNU_SOURCE":"1","_POSIX_C_SOURCE":"200112"}' || rc=$? ;;
     musl)    rc=0; build_object "musl"    "${dir}" "src/string/strlen.c" '["arch/x86_64","arch/generic","obj/src/internal","src/include","src/internal","obj/include","include"]' false '{"_XOPEN_SOURCE":"700"}' '[]' 'c11-native/0.5' || rc=$? ;;
     busybox) rc=0; build_object "busybox" "${dir}" "libbb/xfuncs.c"      '["include","libbb"]' true '{"_GNU_SOURCE":"1","BB_VER":"\"1.36.1\"","BB_BT":"AUTOCONF_TIMESTAMP"}' '["include/autoconf.h"]' 'c11-native/0.5' || rc=$? ;;
+    zlib)    rc=0; build_object "zlib"    "${dir}" "deflate.c"           '[]' true '{}' || rc=$? ;;
     linux)
       echo "[v2-native-corpus] [SKIP] linux requires tinyconfig kbuild flags; run dedicated Wave 4B kernel driver"
       continue

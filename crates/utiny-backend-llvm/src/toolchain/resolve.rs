@@ -640,4 +640,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(resolved, path_link);
     }
+
+    #[test]
+    fn test_v2_w8_8d_cov_resolve_errors_and_atomic_write() {
+        use crate::toolchain::{
+            StageDir, atomic_write_file, ensure_executable, ensure_parent_dir, resolve_explicit,
+        };
+        let dir = std::env::temp_dir().join(format!("utiny-w8d-res-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // ensure_executable: missing, directory, non-executable regular file.
+        assert!(ensure_executable(&dir.join("missing_tool")).is_err());
+        assert!(ensure_executable(&dir).is_err());
+        let plain = dir.join("plain_file");
+        std::fs::write(&plain, "not exec").expect("write plain");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&plain).unwrap().permissions();
+            perms.set_mode(0o644);
+            std::fs::set_permissions(&plain, perms).unwrap();
+            assert!(ensure_executable(&plain).is_err());
+        }
+
+        // resolve_explicit: missing bare program and explicit path.
+        assert!(
+            resolve_explicit(std::path::Path::new("utiny-nonexistent-cc-xyz"), "compiler").is_err()
+        );
+        assert!(resolve_explicit(&plain, "linker").is_err());
+
+        // resolve_lto_tool_with_path: missing returns E-NATIVE-TOOLCHAIN-FAILED.
+        let miss = resolve_lto_tool_with_path(
+            &None,
+            &dir.join("clang-99"),
+            "clang version 99.0.0",
+            "utiny-no-such-lto-tool",
+            Some(dir.as_os_str()),
+        );
+        assert_eq!(miss.unwrap_err().code, "E-NATIVE-TOOLCHAIN-FAILED");
+
+        // atomic_write_file: executable chmod success and blocker parent error.
+        let out_exec = dir.join("bin/out_exec");
+        atomic_write_file(&out_exec, b"#!/bin/sh\n", true).expect("atomic write exec");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&out_exec).unwrap().permissions().mode();
+            assert_ne!(mode & 0o111, 0, "expected executable bit set");
+        }
+        assert!(atomic_write_file(&plain.join("child"), b"x", false).is_err());
+        assert!(ensure_parent_dir(&plain.join("sub/file")).is_err());
+
+        // StageDir drop removes staged directory.
+        let staged_path = dir.join("staged");
+        std::fs::create_dir_all(&staged_path).expect("mkdir staged");
+        drop(StageDir {
+            dir: Some(staged_path.clone()),
+            paths: Vec::new(),
+        });
+        assert!(!staged_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

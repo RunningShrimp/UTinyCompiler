@@ -2,12 +2,19 @@
 
 use std::collections::BTreeSet;
 
+use rustc_ast::{InlineAsmOptions, InlineAsmTemplatePiece};
 use rustc_attr_ir::LangItem;
 use rustc_middle::mir::interpret::Scalar as InterpScalar;
-use rustc_middle::mir::{AssertKind, ConstValue, Local, Operand, TerminatorKind};
+use rustc_middle::mir::{
+    AssertKind, ConstValue, InlineAsmMacro, InlineAsmOperand, Local, Operand, TerminatorKind,
+};
 use rustc_middle::ty::{Instance, InstanceKind, ShimKind, TyKind, TypingEnv};
 use rustc_span::Span;
-use utiny_ir::ssa::{FuncId, ICmpPred, Inst, SsaTypeTable, Term, TrapCode, TypeId, ValueId};
+use rustc_target::asm::{InlineAsmRegClass, InlineAsmRegOrRegClass, X86InlineAsmRegClass};
+use utiny_ir::ssa::{
+    AsmDialect, FuncId, ICmpPred, InlineAsmPayload, Inst, SsaTypeTable, Term, TrapCode, TypeId,
+    ValueId,
+};
 
 use crate::intrinsics::lower_intrinsic;
 use crate::types::{
@@ -202,11 +209,15 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     self.emit_return();
                 }
             }
-            TerminatorKind::InlineAsm { .. } => {
-                self.cx.tcx.dcx().fatal(format!(
-                    "rustc_codegen_utiny: InlineAsm terminator is not yet supported in `{}`",
-                    self.instance
-                ));
+            TerminatorKind::InlineAsm {
+                asm_macro,
+                template,
+                operands,
+                options,
+                targets,
+                ..
+            } => {
+                self.lower_inline_asm(*asm_macro, template, operands, *options, targets);
             }
             TerminatorKind::CoroutineDrop | TerminatorKind::Yield { .. } => {
                 self.cx.tcx.dcx().fatal(format!(
@@ -506,6 +517,21 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     return true;
                 }
                 _ => {
+                    if tcx.is_foreign_item(inst.def_id()) {
+                        let sig = tcx.fn_sig(inst.def_id()).instantiate_identity().skip_binder();
+                        if sig.abi() == rustc_abi::ExternAbi::LlvmIntrinsic {
+                            let attrs = tcx.codegen_fn_attrs(inst.def_id());
+                            let name = attrs
+                                .symbol_name
+                                .map(|s| s.as_str().to_owned())
+                                .unwrap_or_else(|| {
+                                    tcx.item_name(inst.def_id()).as_str().to_owned()
+                                });
+                            return crate::intrinsics::lower_llvm_intrinsic(
+                                self, inst, &name, args, dest,
+                            );
+                        }
+                    }
                     direct_inst = Some(inst);
                 }
             }
@@ -951,6 +977,204 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     }
                 }
             }
+        }
+    }
+
+    fn lower_inline_asm(
+        &mut self,
+        asm_macro: InlineAsmMacro,
+        template: &[InlineAsmTemplatePiece],
+        operands: &[InlineAsmOperand<'tcx>],
+        options: InlineAsmOptions,
+        targets: &[rustc_middle::mir::BasicBlock],
+    ) {
+        if !matches!(asm_macro, InlineAsmMacro::Asm) {
+            self.cx.tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: unsupported inline asm macro `{asm_macro:?}` in `{}`",
+                self.instance
+            ));
+        }
+        let is_noreturn = options.contains(InlineAsmOptions::NORETURN);
+        if !is_noreturn && targets.len() != 1 {
+            self.cx.tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: InlineAsm with {} targets is not supported in `{}`",
+                targets.len(),
+                self.instance
+            ));
+        }
+
+        let tcx = self.cx.tcx;
+        let instance = self.instance;
+        let reg_constraint = |reg: &InlineAsmRegOrRegClass| -> &'static str {
+            match reg {
+                InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
+                    X86InlineAsmRegClass::reg,
+                )) => "r",
+                InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
+                    X86InlineAsmRegClass::reg_abcd,
+                )) => "Q",
+                InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
+                    X86InlineAsmRegClass::reg_byte,
+                )) => "q",
+                other => tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: unsupported InlineAsm register `{other:?}` in `{instance}`",
+                )),
+            }
+        };
+
+        let mut out_constraints: Vec<String> = Vec::new();
+        let mut out_slots: Vec<(Option<PlaceAddr<'tcx>>, TypeId)> = Vec::new();
+        let mut in_constraints: Vec<String> = Vec::new();
+        let mut in_args: Vec<ValueId> = Vec::new();
+        let mut in_arg_types: Vec<TypeId> = Vec::new();
+        // (is_output, sub_index) per MIR operand
+        let mut op_locs: Vec<(bool, usize)> = Vec::with_capacity(operands.len());
+
+        for op in operands {
+            match op {
+                InlineAsmOperand::In { reg, value } => {
+                    let c = reg_constraint(reg);
+                    let val = self.eval_operand_scalar(value);
+                    let ty = self.value_ty(val);
+                    let sub = in_constraints.len();
+                    in_constraints.push(c.to_owned());
+                    in_args.push(val);
+                    in_arg_types.push(ty);
+                    op_locs.push((false, sub));
+                }
+                InlineAsmOperand::Out { reg, late, place } => {
+                    let c = reg_constraint(reg);
+                    let Some(p) = place else {
+                        self.cx.tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: discarded InlineAsm Out operand is not yet supported in `{}`",
+                            self.instance
+                        ));
+                    };
+                    let dst = self.lower_place(p);
+                    let bits = dst.layout.size.bits();
+                    let ty = match bits {
+                        8 => SsaTypeTable::I8,
+                        16 => SsaTypeTable::I16,
+                        32 => SsaTypeTable::I32,
+                        64 => SsaTypeTable::I64,
+                        _ => self.cx.tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: unsupported InlineAsm Out size {bits}b in `{}`",
+                            self.instance
+                        )),
+                    };
+                    let sub = out_constraints.len();
+                    out_constraints.push(format!("{}{c}", if *late { "=" } else { "=&" }));
+                    out_slots.push((Some(dst), ty));
+                    op_locs.push((true, sub));
+                }
+                InlineAsmOperand::InOut {
+                    reg,
+                    late,
+                    in_value,
+                    out_place,
+                } => {
+                    let c = reg_constraint(reg);
+                    let val = self.eval_operand_scalar(in_value);
+                    let ty = self.value_ty(val);
+                    let out_sub = out_constraints.len();
+                    out_constraints.push(format!("{}{c}", if *late { "=" } else { "=&" }));
+                    in_constraints.push(out_sub.to_string());
+                    in_args.push(val);
+                    in_arg_types.push(ty);
+                    let dst = out_place.as_ref().map(|p| self.lower_place(p));
+                    out_slots.push((dst, ty));
+                    op_locs.push((true, out_sub));
+                }
+                other => {
+                    self.cx.tcx.dcx().fatal(format!(
+                        "rustc_codegen_utiny: unsupported InlineAsm operand `{other:?}` in `{}`",
+                        self.instance
+                    ));
+                }
+            }
+        }
+
+        if out_slots.len() > 1 {
+            self.cx.tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: InlineAsm with {} outputs is not yet supported in `{}`",
+                out_slots.len(),
+                self.instance
+            ));
+        }
+
+        let num_outs = out_constraints.len();
+        let mut llvm_template = String::new();
+        for piece in template {
+            match piece {
+                InlineAsmTemplatePiece::String(s) => {
+                    llvm_template.push_str(&s.replace('$', "$$"));
+                }
+                InlineAsmTemplatePiece::Placeholder {
+                    operand_idx,
+                    modifier,
+                    ..
+                } => {
+                    let &(is_out, sub) = op_locs.get(*operand_idx).unwrap_or_else(|| {
+                        self.cx.tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: InlineAsm template index {operand_idx} out of bounds in `{}`",
+                            self.instance
+                        ))
+                    });
+                    let llvm_idx = if is_out { sub } else { num_outs + sub };
+                    if let Some(m) = modifier {
+                        let mapped = match m {
+                            'e' => 'k',
+                            'r' => 'q',
+                            'x' => 'w',
+                            'l' => 'b',
+                            'h' => 'h',
+                            other => *other,
+                        };
+                        llvm_template.push_str(&format!("${{{llvm_idx}:{mapped}}}"));
+                    } else {
+                        llvm_template.push_str(&format!("${llvm_idx}"));
+                    }
+                }
+            }
+        }
+
+        let mut all_constraints = out_constraints;
+        all_constraints.extend(in_constraints);
+        if !options.contains(InlineAsmOptions::NOMEM) {
+            all_constraints.push("~{memory}".to_owned());
+        }
+        let arg_elem_types = vec![None; in_args.len()];
+        let dialect = if options.contains(InlineAsmOptions::ATT_SYNTAX) {
+            AsmDialect::Att
+        } else {
+            AsmDialect::Intel
+        };
+        let payload = InlineAsmPayload {
+            template: llvm_template,
+            constraints: all_constraints.join(","),
+            args: in_args,
+            arg_types: in_arg_types,
+            arg_elem_types,
+            side_effects: !options.contains(InlineAsmOptions::PURE),
+            align_stack: !options.contains(InlineAsmOptions::NOSTACK),
+            dialect,
+        };
+
+        if let Some((dst_opt, out_ty)) = out_slots.pop() {
+            let res = self.emit(out_ty, Inst::InlineAsm(payload));
+            if let Some(dst) = dst_opt {
+                let align = is_valid_mem_align(dst.layout.align.bytes());
+                self.store_raw(dst.ptr, res, out_ty, align, false, None);
+            }
+        } else {
+            self.emit_void(Inst::InlineAsm(payload));
+        }
+
+        if is_noreturn {
+            self.terminate(Term::Unreachable);
+        } else {
+            let bid = self.bb_map[&targets[0]];
+            self.terminate(Term::Br(bid));
         }
     }
 }

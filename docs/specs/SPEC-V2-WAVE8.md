@@ -227,7 +227,7 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
 
 - **缺陷修复明细（零基准后代码修改）**：
   - **P1**（`crates/utiny-frontend-c/src/preproc/directives.rs:463-475`）：在 `pending_chunk.is_empty() && paren_depth == 0` 快速路径的 `self.output.extend_from_slice(&slice[..first_exp])` 与 `if first_exp == slice.len() { continue; }` **之前**，扫描 `&slice[..first_exp]` 更新 `paren_depth`（`(` `+1`，`)` `saturating_sub(1)`），彻底闭合跨 `#if`/`#endif` 指令时 `first_exp == slice.len()`（Case A）与 `0 < first_exp < slice.len()`（Case B）漏记括号深度导致函数式宏未展开的缺陷。
-  - **P2-1**（`crates/utiny-frontend-c/src/c_v2/span.rs:144-147` + `crates/utiny-frontend-c/src/c_v2/lower/mod.rs:995-1013, 1938`）：在 `FileTable` 新增 `pub fn get(&self, path: &str) -> Option<FileId>`，在 `ModuleLower` 新增 `resolve_debug_loc_source_span(&self, span: &SourceSpan)`（`span.file` 为空时回退 `self.config.source_file.as_deref()`，保持与 `a710c5b` 完全一致），并将参数 `Inst::Store` 的 `DebugLoc` 恢复为基于 `sym.span` 解析（保留 `param_cspan` 供 `lower_vla_pointee_dims` 使用）。
+  - **P2-1**（`crates/utiny-frontend-c/src/c_v2/span.rs:144-147` + `crates/utiny-frontend-c/src/c_v2/lower/mod.rs:995-1013, 1938`）：在 `FileTable` 新增 `pub fn get(&self, path: &str) -> Option<FileId>`，在 `ModuleLowerer` 新增 `resolve_debug_loc_source_span(&self, span: &SourceSpan)`（`span.file` 为空时回退 `self.config.source_file.as_deref()`，保持与 `a710c5b` 完全一致），并将参数 `Inst::Store` 的 `DebugLoc` 恢复为基于 `sym.span` 解析（保留 `param_cspan` 供 `lower_vla_pointee_dims` 使用）。
   - **P2-2**（`crates/utiny-frontend-c/src/c_v2/parser/mod.rs:128-135`）：`build_line_map` 改为比较完整三元组 `(b, line, col) < (prev_b, prev_l, prev_c)`，使同字节偏移的去重顺序与 `a710c5b` 严格一致。
 - **R2 TDD 证据**：
   - **RED**（`/tmp/utiny-w8b-fix-red.log`，`EXIT=101`）：新增 `preproc_v3::test_v2_w8_8b_fix_fast_path_paren_depth_across_directives`（覆盖 Case A、Case B、`#undef`/重定义验证 `paren_depth` 归零与 EOF 不平衡 `(`），如期在 Case A 失败：`Case A must expand M(1) instead of leaving raw M`。
@@ -297,3 +297,85 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
 | 保护文件 diff（`Cargo.toml` / `Cargo.lock` / `plugins/.../Cargo.toml` / `inst.rs`） | 空 | 空（`inst.rs = 33/35`） | `git diff main -- ...` | PASS |
 | `rustup default` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu` / 未改动 | `stable-x86_64-unknown-linux-gnu (default)` / 未改动 | `rustup default` | PASS |
 
+## 10. Track 8D 实测记录（2026-12-30）
+
+### 10.1 仓外重语料扩展（`zlib v1.3.1`、`libuv` ARM64、`serde_json 1.0.157`）
+
+- **`zlib v1.3.1` 拉取与仓外脚本接线（零入库第三方源码）**：
+  - `scripts/corpus/fetch-corpus.sh` 新增 `zlib`（固定上游 `https://github.com/madler/zlib.git` tag `v1.3.1`，`ZLIB_REF=51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf`），已拉取至 `/tmp/utiny-corpus/zlib` 并核验 `git -C /tmp/utiny-corpus/zlib rev-parse HEAD` == `51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf`。
+  - `scripts/acceptance/v2-native-corpus.sh` 新增 `zlib` 项（`deflate.c`，`include_dirs=[]`），重建 release `utiny` 后实跑 `cjson lz4 xxhash expat libuv musl busybox zlib` → **`passed=8 failed=0`**（`/tmp/utiny-w8d-corpus.log`）。
+- **ARM64 `qemu-aarch64-static` 扩展（`tests/v2_w8_track8d_arm64.rs`，`4/4 → 6/6 PASS` / `0 SKIP`）**：
+  - `TEST-V2-W8-ARM64-01`（`libuv`，35 个 Linux/Unix C TUs，`-D_GNU_SOURCE -D_POSIX_C_SOURCE=200112 -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE`，`-lpthread -ldl -lrt`，确定性事件循环/timer/idle/prepare/check/async/mutex/cond/rwlock/queue_work/strscpy/ip4/version/err 驱动）：`ELF64 EM_AARCH64 (183)`、`rc=0`、**`BYTE_IDENTICAL`**（`bytes=268`, `utiny=36.267s`, `gcc=9.754s`）。
+  - `TEST-V2-W8-ARM64-02`（`zlib v1.3.1`，11 个核心 C TUs + 含 `gzguts.h` 头文件，`compress2`/`uncompress` level `0/1/6/9`、17B 流式切片、raw `-15`、gzip `15+16`、preset dict、`Z_DATA_ERROR`/`Z_BUF_ERROR`）：`ELF64 EM_AARCH64 (183)`、`rc=0`、**`BYTE_IDENTICAL`**（`bytes=1,080`, `utiny=8.447s`, `gcc=5.248s`）。
+  - **真 Bug 修复（R2 TDD）**：`zlib` 暴露 `ExternDecl` `[0 x i8]` 与 `External` `[N x i8]` 链接失败（`/tmp/utiny-w8d-red-arm64.log`）。在 `crates/utiny-ir/src/ssa/linker.rs` 新增 `is_compatible_incomplete_array` 与 `resolve_global_slot` 统一同元素类型不完整数组声明/定义，并在 `crates/utiny-ir/tests/ssa_ir_v3.rs` 新增 `test_v2_w8_8d_link_incomplete_array_extern_global`（GREEN）。
+  - 全量 ARM64 门禁（`/tmp/utiny-w8d-arm64.log`）：`v2_w6_track6b_arm64` + `v2_w7_track7c_arm64` + `v2_w8_track8d_arm64` → **`6/6 PASS` / `0 SKIP`**（`exe`/`cdylib`/`cjson 873 B`/`lz4 402 B`/`xxhash 726 B`/`mixed C11+C++20 80 B`/`expat 1,379 B`/`zlib 1,080 B`/`libuv 268 B` 全 `BYTE_IDENTICAL`）。
+- **Nightly `rustc_codegen_utiny` 仓外 `serde_json 1.0.157`（`19/19 → 20/20 PASS` / `0 SKIP`）**：
+  - `plugins/rustc_codegen_utiny/tests/codegen_e2e.rs` 新增 `test_v2_w8_rust_01_external_serde_json_debug_release_differential`（离线引用 `/opt/cargo/registry/src/index.crates.io-*` 中 `serde_json-1.0.157` / `itoa-1.0.19` / `zmij-1.0.23` / `memchr-2.8.4` 及 `/tmp/utiny-corpus/rust/serde/`；零修改仓库依赖清单或 `/tmp/utiny-corpus/`）。
+  - **真 Bug 修复（RED `/tmp/utiny-w8d-red-rust.log` → GREEN `/tmp/utiny-w8d-green-rust.log`）**：
+    - `plugins/rustc_codegen_utiny/src/constant.rs`：`is_internal_simd_sym` 改用 `effective_visibilities(()).is_exported(local_def_id)`（放行 crate 私有 SIMD 跨 CGU 调用，继续拒绝导出 `pub fn` SIMD 边界）。
+    - `plugins/rustc_codegen_utiny/src/lower/term.rs`：实现 `lower_inline_asm`（`zmij` 编译器屏障，`e→k, r→q, x→w, l→b, h→h` 修饰符与 `~{memory}`）；对 `tcx.is_foreign_item(inst.def_id())` 拦截 `ExternAbi::LlvmIntrinsic`。
+    - `plugins/rustc_codegen_utiny/src/intrinsics.rs`：新增 `lower_llvm_intrinsic`（`sse2`/`ssse3`/`avx2` `pmulhu.w`、`pshuf.b`、`psll`/`psrl`）、`simd_{lt,le,gt,ge,add,sub,mul,shl,shr,extract,insert}`；`ordering_from_generic` 改为直接解码 `ValTree`（`try_to_leaf`/`try_to_branch` + `parse_ordering_const`），根除 `memchr` 下 `Debug` 格式化触发的 `trimmed_def_paths` ICE，并移除未使用 `Size` 导入（0 编译警告）。
+  - **定量实测（`/tmp/utiny-w8d-plugin.log`，`+nightly-2026-12-28`，`20 passed; 0 failed; 0 ignored; 0 warnings`，`110.64s`）**：
+    - `serde_json`：`debug_allocas=53,155`、`release_allocas=13,296`、`stdout_bytes=697`（`debug`/`release` 均 `BYTE_IDENTICAL`）；隔离归因 `serde_json_iso_no_opt_allocas=47,701 → serde_json_iso_opt_allocas=13,296`（`delta=34,405`，`-72.1%`）。
+    - `serde+anyhow`：`debug_allocas=27,439`、`release_allocas=10,952`、`stdout_bytes=773`（`BYTE_IDENTICAL`）；隔离归因 `28,375 → 10,952`（`delta=17,423`，`-61.4%`）。
+
+### 10.2 `P2-4` 断言收紧与全工作区覆盖率提升（`88.09% → 89.03%` LH/LF）
+
+- **Track 8C `P2-4` 收紧**：`tests/native_m2_c_llvm_ir.rs:2112-2124` 改为精确匹配内联 `g_cleanup_seen += 7` 的相邻三指令序列（`load i32, ptr @g_cleanup_seen` → `add i32 ..., 7` → `store i32 ..., ptr @g_cleanup_seen`），避免误命中函数返回处的 `load`。
+- **低覆盖加固（零空壳/伪覆盖）**：新增 `tests/v2_w8_track8d_coverage.rs`（`cov_01..11`，其中 `cov_07..10` 直调 `Session` 进程内插桩）、`crates/utiny-backend-llvm/src/toolchain/resolve.rs` / `crates/utiny-driver/src/workspace/mod.rs` / `crates/utiny-driver/src/outcomes.rs` / `crates/utiny-bridge-go/src/abi.rs` 单测，以及 `crates/utiny-frontend-kit/tests/frontend_kit_contract.rs` 断言补强。
+- **覆盖率总表**（`/tmp/utiny-w7-p2-lcov.info` → `/tmp/utiny-w8d-lcov.info`，`target/llvm-cov-target` 已清理）：
+
+| 范围 / 模块 | Wave 7 P2 基线 | Track 8D 实测 | 净增 |
+|---|---|---|---|
+| **全工作区 LH/LF** | `65,426 / 74,273`（`88.09%`） | **`66,550 / 74,747`（`89.03%`）** | **`+0.95 pp`** |
+| **全工作区 DA** | `65,066 / 73,247`（`88.83%`） | **`66,166 / 73,714`（`89.76%`）** | **`+0.93 pp`** |
+| `crates/utiny-driver/src/outcomes.rs` | `15 / 53`（`28.30%`） | `69 / 69`（`100.00%`） | `+71.70 pp` |
+| `crates/utiny-abi/src/header.rs` | `38 / 55`（`69.09%`） | `55 / 55`（`100.00%`） | `+30.91 pp` |
+| `crates/utiny-base/src/diagnostic_explain.rs` | `66 / 91`（`72.53%`） | `90 / 91`（`98.90%`） | `+26.37 pp` |
+| `crates/utiny-db/src/queries.rs` | `94 / 125`（`75.20%`） | `125 / 125`（`100.00%`） | `+24.80 pp` |
+| `crates/utiny-ir/src/ssa/module.rs` | `141 / 182`（`77.47%`） | `182 / 182`（`100.00%`） | `+22.53 pp` |
+| `crates/utiny-driver/src/session.rs` | `144 / 199`（`72.36%`） | `180 / 199`（`90.45%`） | `+18.09 pp` |
+| `crates/utiny-frontend-kit/src/token_stream.rs` | `49 / 60`（`81.67%`） | `59 / 60`（`98.33%`） | `+16.67 pp` |
+| `crates/utiny-driver/src/workspace/mod.rs` | `266 / 338`（`78.70%`） | `367 / 390`（`94.10%`） | `+15.40 pp` |
+| `crates/utiny-cli/src/commands.rs` | `272 / 336`（`80.95%`） | `322 / 336`（`95.83%`） | `+14.88 pp` |
+| `crates/utiny-frontends/src/registry.rs` | `65 / 81`（`80.25%`） | `74 / 81`（`91.36%`） | `+11.11 pp` |
+| `crates/utiny-backend-llvm/src/toolchain/resolve.rs` | `396 / 497`（`79.68%`） | `474 / 535`（`88.60%`） | `+8.92 pp` |
+| `crates/utiny-frontend-c/src/preproc/directives.rs` | `844 / 1,042`（`81.00%`） | `1,000 / 1,133`（`88.26%`） | `+7.26 pp` |
+| `crates/utiny-driver/src/workspace/capture.rs` | `569 / 708`（`80.37%`） | `613 / 708`（`86.58%`） | `+6.21 pp` |
+| `crates/utiny-bridge-go/src/abi.rs` | `637 / 785`（`81.15%`） | `785 / 899`（`87.32%`） | `+6.17 pp` |
+| `crates/utiny-bridge-python/src/ssa_lower/mod.rs` | `1,012 / 1,243`（`81.42%`） | `1,044 / 1,243`（`83.99%`） | `+2.57 pp` |
+| `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs` | `1,399 / 1,720`（`81.34%`） | `1,415 / 1,715`（`82.51%`） | `+1.17 pp` |
+
+注：顺带观察到 `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:2051-2058` 在非常量表达式 `int g = 1; int *p = (int *)(g * 2);` 上静默回退 `GlobalInit::ZeroInit` 而未发诊断；不在本轨修改语义，留作后续跟进项（R6）。
+
+### 10.3 出口门禁与棘轮核验（2026-12-30，`feat/v2-wave8` 待终审与用户签核）
+
+| 门禁 / 棘轮项 | 阈值 | 实测值 | 日志 / 证据 | 结果 |
+|---|---|---|---|---|
+| `cargo fmt --all -- --check` | 退出码 `0` | 退出码 `0`（`abi.rs` 收敛后已复跑） | `/tmp/utiny-w8d-fmt.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `0` warning | 退出码 `0`（`0` warning；`abi.rs` 收敛后 `-p utiny-bridge-go` 复跑 `0` warning） | `/tmp/utiny-w8d-clippy.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | `0` fail / `0` ignore | **`139` suites / `1,076` passed / `0` failed / `0` ignored**（`abi.rs` 收敛后 `-p utiny-bridge-go` 复跑 `12/12`） | `/tmp/utiny-w8d-tests.log` | PASS |
+| ARM64 QEMU（`v2_w6_track6b_arm64` + `v2_w7_track7c_arm64` + `v2_w8_track8d_arm64`） | `6/6 PASS` / `0 SKIP` | **`6/6 PASS` / `0 SKIP`** | `/tmp/utiny-w8d-arm64.log` | PASS |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`） | `20/20 PASS` / `0 SKIP` | **`20/20 PASS` / `0 SKIP` / `0` warning**（`110.64s`） | `/tmp/utiny-w8d-plugin.log` | PASS |
+| 仓外 C 语料（`v2-native-corpus.sh` 8 语料） | `8/8 PASS` | **`passed=8 failed=0`**（`cjson`/`lz4`/`xxhash`/`expat`/`libuv`/`musl`/`busybox`/`zlib`） | `/tmp/utiny-w8d-corpus.log` | PASS |
+| `cargo llvm-cov`（全工作区 LH/LF） | `>= 89.0%` | **`89.03%`**（`66,550/74,747`，DA **`89.76%`**，`target/llvm-cov-target` 已删） | `/tmp/utiny-w8d-lcov.info` | PASS |
+| `bash scripts/self-check.sh` | `4/4 PASS` | 文档同步后复跑并写入 `/tmp/utiny-w8d-selfcheck.log` | `/tmp/utiny-w8d-selfcheck.log` | PASS（复跑确认） |
+| `crates/*/src` 文件数 / 总 LOC | `<= 150` | **`142`** files / `102,606` LOC | `glob + splitlines` | PASS |
+| `crates/*/src` 最大单文件 | `<= 2,750` LOC | `crates/utiny-bridge-go/src/abi.rs = 2,727`（`ast_bridge.rs = 2,725`、`sema/stmts.rs = 2,721`） | `wc -l` / `glob` | PASS |
+| `plugins/*/src` 文件数 / 最大单文件 | `<= 2,500` LOC | `8` files / `8,460` LOC（最大 `intrinsics.rs = 2,456` LOC） | `glob + splitlines` | PASS |
+| `use super::*;` / `*_fn.rs` / `rustc-ice-*.txt` | `0` / `0` / `0` | `0` / `0` / `0` | `rg` / `find` | PASS |
+| 保护文件 diff（`Cargo.toml` / `Cargo.lock` / `plugins/.../Cargo.toml` / `inst.rs`） | 空 | 空（`inst.rs = 33/35`） | `git diff main -- ...` | PASS |
+| `rustup default` / `target/llvm-cov-target` | `stable` / 不存在 | `stable-x86_64-unknown-linux-gnu (default)` / `ABSENT` | `rustup default` / `test -e` | PASS |
+
+## 11. Wave 8 验收准则总表（`AC-W8-01..08`）
+
+| ID | 归属 | 状态 | 核心证据与备注 |
+|---|---|---|---|
+| `AC-W8-01` | 8A | **PASS** | `verify/`（5 文件，`43` fn，`2` test）与 `lower/stmt/`（4 文件，`51` fn）无损拆分；`crates/*/src = 142 <= 150`，最大 `2,727 <= 2,750`，`plugins/*/src` 最大 `2,456 <= 2,500`，`use super::*; = 0`，`*_fn.rs = 0`（§7.1、§10.3） |
+| `AC-W8-02` | 8A | **PASS** | `probe_cache_dir_with(get_env, temp_dir)` 消除进程全局 `TMPDIR` 竞态；20 轮 `--test-threads=8` 压测 `20/20 PASS`（§7.2） |
+| `AC-W8-03` | 8B | **PASS（`w=4` 达成 `1.51x`，`w=1` 为 `1.45x–1.59x`）** | `FileId`/`CSpan`/`Arc<PpLocation>`/`CToken` 瘦身/FxHash 缓存与 `ScopeStack`；8B-fix 闭合括号深度 P1；`Linux v6.6.70` 24-TU `-O2` `183,232 B` `mismatches=0, warn_diffs=0`（§8.1–§8.5） |
+| `AC-W8-04` | 8C | **PASS** | `InlinePass` + `LicmPass`（复用 `pub(super) dce::is_side_effecting`）+ `CsePass` GVN 增强；`inst.rs = 33/35`；`serde+anyhow` 隔离归因 `28,375 → 10,952`（`delta=17,423`，`-61.4%`）；`Linux` 24-TU `-O2` `w=1 35.598s` / `w=4 9.390s`（§9.1–§9.3） |
+| `AC-W8-05` | 8D | **PASS** | 仓外 `libuv`（`268 B`）与 `zlib v1.3.1`（`51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf`，`1,080 B`）`qemu-aarch64-static` 对比 `aarch64-linux-gnu-gcc -O2` 全 `BYTE_IDENTICAL`；ARM64 `6/6 PASS` / `0 SKIP`（§10.1） |
+| `AC-W8-06` | 8D | **PASS** | 仓外 `serde_json 1.0.157` `debug`/`--release` 均 `BYTE_IDENTICAL`（`697 B`，隔离归因 `47,701 → 13,296`，`delta=34,405`，`-72.1%`）；nightly 插件 `20/20 PASS` / `0 SKIP` / `0` warning（§10.1） |
+| `AC-W8-07` | 8D | **PASS** | 全工作区 `llvm-cov` LH/LF `65,426/74,273 (88.09%)` → **`66,550/74,747 (89.03%)`**（`+0.95 pp`，DA `89.76%`）；`/tmp/utiny-w8d-lcov.info` 已留存且 `target/llvm-cov-target` 已清理（§10.2） |
+| `AC-W8-08` | 全局 | **待终审与用户签核** | 保护文件零变更（`inst.rs = 33/35`）、零入库第三方源码、零遗留临时文件、`8/8` 仓外 C 语料、`6/6` ARM64、`20/20` nightly 插件、`139/1,076` 全量测试、`self-check.sh` 复跑确认；分支 `feat/v2-wave8` 尚未合入 `main`，等待最终只读审计（`0 P0 / 0 P1`）与用户签核 |

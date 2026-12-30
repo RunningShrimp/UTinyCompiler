@@ -11,13 +11,19 @@ use utiny_frontend_kit::{
 fn test_v2_kit_02_token_stream_checkpoint_rewind_and_bounded_sync() {
     let toks = ["a", "+", "b", ";", "c", ";", "d"];
     let mut s = TokenStream::new(&toks);
+    assert_eq!(s.len(), 7);
+    assert!(!s.is_empty());
     assert_eq!(s.peek(), Some(&"a"));
     assert_eq!(s.peek_nth(2), Some(&"b"));
     let cp = s.checkpoint();
     assert_eq!(s.bump(), Some(&"a"));
+    assert_eq!(s.bump_if(|t| *t == "-"), None);
     assert_eq!(s.bump_if(|t| *t == "+"), Some(&"+"));
+    assert_eq!(s.remaining(), &["b", ";", "c", ";", "d"]);
     s.rewind(cp);
     assert_eq!(s.pos(), 0);
+    let empty: [&str; 0] = [];
+    assert!(TokenStream::new(&empty).is_empty());
 
     // Budget charges one step per skipped token ("a", "+", "b" = 3 steps) and matches ";".
     let mut budget = RecoveryBudget::new(3);

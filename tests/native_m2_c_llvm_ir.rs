@@ -2109,20 +2109,33 @@ int main(void) {
         .find("define internal i32 @run_vla_tests")
         .map(|pos| &ir[pos..])
         .expect("expected run_vla_tests definition in IR");
+    let inlined_cleanup_pos = run_fn_ir
+        .match_indices("load i32, ptr @g_cleanup_seen")
+        .find_map(|(ld_pos, _)| {
+            let mut lines = run_fn_ir[ld_pos..].lines();
+            let _load_line = lines.next()?;
+            let add_line = lines.next()?;
+            let store_line = lines.next()?;
+            (add_line.contains(" = add i32 ")
+                && add_line.ends_with(", 7")
+                && store_line.trim_start().starts_with("store i32 ")
+                && store_line.contains(", ptr @g_cleanup_seen"))
+            .then_some(ld_pos)
+        });
     if let (Some(cl_pos), Some(sr_pos)) = (
         run_fn_ir
             .find("call void @record_cleanup")
-            .or_else(|| run_fn_ir.find("ptr @g_cleanup_seen")),
+            .or(inlined_cleanup_pos),
         run_fn_ir.find("call void @llvm.stackrestore.p0"),
     ) {
         let between_or_after = run_fn_ir[cl_pos..].contains("call void @llvm.stackrestore.p0");
         assert!(
             between_or_after || sr_pos > cl_pos,
-            "expected record_cleanup (called or inlined) to execute before stackrestore:\n{ir}"
+            "expected record_cleanup (called or inlined `g_cleanup_seen += 7`) to execute before stackrestore:\n{ir}"
         );
     } else {
         panic!(
-            "expected both record_cleanup (called or inlined store to @g_cleanup_seen) and stackrestore in run_vla_tests IR:\n{ir}"
+            "expected both record_cleanup (called or inlined `g_cleanup_seen += 7`) and stackrestore in run_vla_tests IR:\n{ir}"
         );
     }
     verify_and_compile_ir_o2(&p, "vla_2d", &ir);

@@ -3,9 +3,10 @@
 #
 # Constitutional rule (C11 / R6 / SPEC-V2-WAVE4):
 # - Never vendor third-party source trees inside this repository.
-# - Never invent fake commit SHAs. All 8 verified 40-hex SHAs below are
-#   pinned: 7 from /tmp/utiny-corpus checkouts verified on 2026-12-28, and
-#   linux v6.6.70 verified via `git ls-remote` on 2026-12-29.
+# - Never invent fake commit SHAs. All 9 verified 40-hex SHAs below are
+#   pinned: 7 from /tmp/utiny-corpus checkouts verified on 2026-12-28,
+#   linux v6.6.70 verified via `git ls-remote` on 2026-12-29, and
+#   zlib v1.3.1 verified via `git ls-remote` on 2026-12-30.
 set -euo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -16,7 +17,7 @@ usage() {
 Usage: scripts/corpus/fetch-corpus.sh [--list] <target>...
 
 Targets:
-  all      Fetch all 8 verification corpora (8/8 pinned to verified 40-hex SHAs)
+  all      Fetch all 9 verification corpora (9/9 pinned to verified 40-hex SHAs)
   libuv    https://github.com/libuv/libuv.git                           (pinned SHA, v1.49.2)
   musl     https://git.musl-libc.org/git/musl                           (pinned SHA, v1.2.5)
   busybox  https://git.busybox.net/busybox                              (pinned SHA, 1_36_1)
@@ -25,6 +26,7 @@ Targets:
   lz4      https://github.com/lz4/lz4.git                               (pinned SHA, v1.9.4)
   expat    https://github.com/libexpat/libexpat.git                     (pinned SHA, R_2_6_4)
   linux    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git (pinned SHA, v6.6.70)
+  zlib     https://github.com/madler/zlib.git                           (pinned SHA, v1.3.1)
 
 Environment variables:
   UTINY_CORPUS_DIR  Destination directory outside the repository
@@ -37,6 +39,7 @@ Environment variables:
   LZ4_REF           Override pinned lz4 commit SHA
   EXPAT_REF         Override pinned libexpat commit SHA
   LINUX_REF         Override pinned linux v6.6.70 commit SHA
+  ZLIB_REF          Override pinned zlib v1.3.1 commit SHA
 
 Options:
   --list            Print configured repository URLs and refs without cloning
@@ -45,7 +48,8 @@ EOF
 }
 
 # Verified upstream URLs and commit SHAs (7 verified from /tmp/utiny-corpus on
-# 2026-12-28; linux v6.6.70 verified via `git ls-remote` on 2026-12-29):
+# 2026-12-28; linux v6.6.70 verified via `git ls-remote` on 2026-12-29;
+# zlib v1.3.1 verified via `git ls-remote` on 2026-12-30):
 # - libuv   v1.49.2  : e1095c7a4373ce00cd8874d8e820de5afb25776e
 # - musl    v1.2.5   : 0784374d561435f7c787a555aeab8ede699ed298
 # - busybox 1_36_1   : 1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4
@@ -54,6 +58,7 @@ EOF
 # - lz4     v1.9.4   : 5ff839680134437dbf4678f3d0c7b371d84f4964
 # - expat   R_2_6_4  : 2691aff4304a6d7e053199c205620136481b9dd1
 # - linux   v6.6.70  : 1acb10106df3062d221af9b3124de4d968ee34d2
+# - zlib    v1.3.1   : 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
 corpus_url() {
   case "$1" in
     libuv)   printf '%s\n' "https://github.com/libuv/libuv.git" ;;
@@ -64,6 +69,7 @@ corpus_url() {
     lz4)     printf '%s\n' "https://github.com/lz4/lz4.git" ;;
     expat)   printf '%s\n' "https://github.com/libexpat/libexpat.git" ;;
     linux)   printf '%s\n' "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git" ;;
+    zlib)    printf '%s\n' "https://github.com/madler/zlib.git" ;;
     *) return 1 ;;
   esac
 }
@@ -78,6 +84,7 @@ corpus_ref() {
     lz4)     printf '%s\n' "${LZ4_REF:-5ff839680134437dbf4678f3d0c7b371d84f4964}" ;;
     expat)   printf '%s\n' "${EXPAT_REF:-2691aff4304a6d7e053199c205620136481b9dd1}" ;;
     linux)   printf '%s\n' "${LINUX_REF:-1acb10106df3062d221af9b3124de4d968ee34d2}" ;;
+    zlib)    printf '%s\n' "${ZLIB_REF:-51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf}" ;;
     *) return 1 ;;
   esac
 }
@@ -92,6 +99,7 @@ corpus_ref_env_var() {
     lz4)     printf '%s\n' "LZ4_REF" ;;
     expat)   printf '%s\n' "EXPAT_REF" ;;
     linux)   printf '%s\n' "LINUX_REF" ;;
+    zlib)    printf '%s\n' "ZLIB_REF" ;;
     *) return 1 ;;
   esac
 }
@@ -199,7 +207,7 @@ check_dst_safe() {
 
 list_targets() {
   local name url ref env_var note
-  for name in libuv musl busybox cjson xxhash lz4 expat linux; do
+  for name in libuv musl busybox cjson xxhash lz4 expat linux zlib; do
     url="$(corpus_url "$name")"
     ref="$(corpus_ref "$name")"
     env_var="$(corpus_ref_env_var "$name")"
@@ -287,9 +295,9 @@ main() {
         exit 0
         ;;
       all)
-        requested+=(libuv musl busybox cjson xxhash lz4 expat linux)
+        requested+=(libuv musl busybox cjson xxhash lz4 expat linux zlib)
         ;;
-      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux)
+      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux|zlib)
         requested+=("$arg")
         ;;
       *)

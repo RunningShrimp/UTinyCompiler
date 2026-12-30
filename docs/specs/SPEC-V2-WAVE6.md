@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE6 · UTinyCompiler Wave 6 主计划规格（`6C → 6A → 6B → 6D`）
 
-- **状态**：已批准（用户于 2026-12-29 签核生效；开发分支 `feat/v2-wave6`）
+- **状态**：已批准并合入 `main`（2026-12-29；Wave 6 四轨 `6C/6A/6B/6D` 与 P2 收口通过 `0 P0 / 0 P1` 独立终审，紧随本提交 fast-forward 合入 `main`）
 - **基线提交**：`main` @ `b4fcc0666ba6012a9664099a68c513854eb75088`（短 SHA：`b4fcc06`）
 - **上游规格**：[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)
 - **执行原则**：宪法 **C11「每一行代码都是负担」**（subtraction-first）、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准的第三方依赖变更（R5）。
@@ -276,5 +276,5 @@ Wave 5（`5A / 5D / 5E / 5B / 5C`）已合入 `main @ b4fcc06`，现行实测基
 | `AC-W6-03` | 6A | **达成** | `SroaPass` 字段级标量替换、零值 `Memset` 与整结构体 `Store`/`ExtractValue` 拆解均通过 `verify_ssa()` 与 `TEST-V2-W6-SROA-*`；C11 E2E 5/6 标量 alloca 提升、`%Point` 因字节偏移 GEP 保留。 |
 | `AC-W6-04` | 6A | **达成** | Cytron et al. IDF `Mem2RegPass` 与 `O(N)` 批量线性链合并 `SimplifyCfgPass` 接入 `[SimplifyCfg, Sroa, Mem2Reg, ConstProp, Dce]`，`inst.rs` 维持 `33/35`，`Linux v6.6.70` 24-TU `-O2` `24/24 PASS`。 |
 | `AC-W6-05` | 6B | **达成** | 修复 `toolchain.rs` Debian `libm.so` 双重 `--sysroot` 冲突与 3 个 ARM64 前端缺陷；直接 `--emit exe`、`cJSON`/`lz4`/`xxHash` 在 `qemu-aarch64-static` 下与 `aarch64-linux-gnu-gcc` **`BYTE_IDENTICAL`**。 |
-| `AC-W6-06` | 6D | **达成** | `rustc_codegen_utiny` 编译运行仓外 `serde 1.0.230`（`serde_derive`）+ `anyhow 1.0.105` `debug`/`--release`（`alloca` `27,329 → 26,610`），四路输出 **`BYTE_IDENTICAL`**（`747 B`）。 |
+| `AC-W6-06` | 6D | **达成** | `rustc_codegen_utiny` 编译运行仓外 `serde 1.0.230`（`serde_derive`）+ `anyhow 1.0.105` `debug`/`--release`（`alloca` `27,439 → 26,767`，P2 终态，`rustc --release` MIR 优化 + Track 6A `optimize_ssa(..., 3)` 联合效应），四路输出 **`BYTE_IDENTICAL`**（`773 B`）。 |
 | `AC-W6-07` | 6D | **达成** | `utiny-bridge-go` 完成多包 `go/parser`+`go/types` 工具（vs `go build` **`BYTE_IDENTICAL`**）与 C11 混编 ABI（vs `go run` 一致，零内部符号泄漏），修复 `pkg_dir_for_files` 排序缺陷；`Cargo.lock` 维持 `71/71` 零变更。 |

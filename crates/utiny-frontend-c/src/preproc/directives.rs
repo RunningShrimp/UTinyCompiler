@@ -461,6 +461,13 @@ impl<'a> Preprocessor<'a> {
                     .position(|tok| self.can_trigger_expansion(tok))
                     .unwrap_or(slice.len());
                 if first_exp > 0 {
+                    for tok in &slice[..first_exp] {
+                        if tok.is_punct("(") {
+                            paren_depth += 1;
+                        } else if tok.is_punct(")") {
+                            paren_depth = paren_depth.saturating_sub(1);
+                        }
+                    }
                     self.output.extend_from_slice(&slice[..first_exp]);
                 }
                 if first_exp == slice.len() {

@@ -1764,3 +1764,95 @@ int rep_use = REP_VAL;
         unterm.diagnostics.items()
     );
 }
+
+#[test]
+fn test_v2_w8_8b_fix_fast_path_paren_depth_across_directives() {
+    let c = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+
+    // Case A (`first_exp == slice.len()`): opening `(` precedes `#if`, macro name starts next chunk.
+    let src_a = r#"
+#define M(x) ((x) + 1)
+#define AFTER(v) ((v) * 2)
+int y = f(
+#if 1
+M
+#endif
+(1));
+int z = AFTER(3);
+#undef AFTER
+#define AFTER(v) ((v) + 100)
+int w = AFTER(3);
+"#;
+    let out_a = pp_mem(src_a, &[], &c);
+    assert!(
+        !out_a.diagnostics.has_errors(),
+        "Case A unexpected errors: {:?}",
+        out_a.diagnostics.items()
+    );
+    let ts_a = texts(&out_a.tokens);
+    assert!(
+        !ts_a.contains(&"M"),
+        "Case A must expand M(1) instead of leaving raw M: {ts_a:?}"
+    );
+    assert!(
+        ts_a.windows(12)
+            .any(|w| { w == ["f", "(", "(", "(", "1", ")", "+", "1", ")", ")", ";", "int",] }),
+        "Case A expected f(((1) + 1));, got: {ts_a:?}"
+    );
+    assert!(
+        ts_a.windows(10)
+            .any(|w| w == ["z", "=", "(", "(", "3", ")", "*", "2", ")", ";"]),
+        "Case A AFTER(3) must flush before #undef (paren_depth must return to 0): {ts_a:?}"
+    );
+    assert!(
+        ts_a.windows(10)
+            .any(|w| w == ["w", "=", "(", "(", "3", ")", "+", "100", ")", ";"]),
+        "Case A redefined AFTER(3) failed: {ts_a:?}"
+    );
+
+    // Case B (`0 < first_exp < slice.len()`): opening `(` and macro name share a chunk before `#if`.
+    let src_b = r#"
+#define M(x) ((x) + 1)
+#define AFTER(v) ((v) * 2)
+int y = f(M
+#if 1
+(1)
+#endif
+);
+int z = AFTER(4);
+#undef AFTER
+#define AFTER(v) ((v) + 100)
+int w = AFTER(4);
+"#;
+    let out_b = pp_mem(src_b, &[], &c);
+    assert!(
+        !out_b.diagnostics.has_errors(),
+        "Case B unexpected errors: {:?}",
+        out_b.diagnostics.items()
+    );
+    let ts_b = texts(&out_b.tokens);
+    assert!(
+        !ts_b.contains(&"M"),
+        "Case B must expand M(1) instead of leaving raw M: {ts_b:?}"
+    );
+    assert!(
+        ts_b.windows(12)
+            .any(|w| { w == ["f", "(", "(", "(", "1", ")", "+", "1", ")", ")", ";", "int",] }),
+        "Case B expected f(((1) + 1));, got: {ts_b:?}"
+    );
+    assert!(
+        ts_b.windows(10)
+            .any(|w| w == ["z", "=", "(", "(", "4", ")", "*", "2", ")", ";"]),
+        "Case B AFTER(4) must flush before #undef (paren_depth must return to 0): {ts_b:?}"
+    );
+    assert!(
+        ts_b.windows(10)
+            .any(|w| w == ["w", "=", "(", "(", "4", ")", "+", "100", ")", ";"]),
+        "Case B redefined AFTER(4) failed: {ts_b:?}"
+    );
+
+    // Unbalanced `(` before EOF with no macro must not panic or corrupt output.
+    let unbal = pp_mem("int a = f(\n#if 1\n1\n#endif\n", &[], &c);
+    assert!(!unbal.diagnostics.has_errors());
+    assert_eq!(texts(&unbal.tokens), vec!["int", "a", "=", "f", "(", "1"]);
+}

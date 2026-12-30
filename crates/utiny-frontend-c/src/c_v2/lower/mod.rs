@@ -992,6 +992,26 @@ impl<'a> ModuleLowerer<'a> {
         })
     }
 
+    fn resolve_debug_loc_source_span(&self, span: &SourceSpan) -> Option<DebugLoc> {
+        let file = if span.file.is_empty() {
+            self.config.source_file.as_deref()?
+        } else {
+            span.file.as_str()
+        };
+        let byte = u32::try_from(span.start).unwrap_or(u32::MAX);
+        let (line, col) = self
+            .unit
+            .files
+            .get(file)
+            .map(|fid| self.lookup_line_col(fid, byte))
+            .unwrap_or((1, 1));
+        Some(DebugLoc {
+            file: file.to_owned(),
+            line,
+            column: col,
+        })
+    }
+
     fn lookup_line_col(&self, file: FileId, byte: u32) -> (u32, u32) {
         if let Some(entries) = self.unit.line_map.get(file.0 as usize) {
             if !entries.is_empty() {
@@ -1915,7 +1935,7 @@ impl<'a> ModuleLowerer<'a> {
                 .and_then(|ps| ps.get(i))
                 .map(|p| p.span)
                 .unwrap_or(pf.span);
-            let loc = fl.ml.resolve_debug_loc(&param_cspan);
+            let loc = fl.ml.resolve_debug_loc_source_span(&sym.span);
             fl.fb.emit_with_loc(
                 fl.entry_bb,
                 SsaTypeTable::VOID,

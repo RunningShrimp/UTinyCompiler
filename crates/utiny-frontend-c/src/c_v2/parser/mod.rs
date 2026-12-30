@@ -125,11 +125,11 @@ fn build_line_map(tokens: &[CToken], file_count: usize) -> Vec<Vec<(u32, u32, u3
         let line = tok.loc.line;
         let col = tok.loc.col.max(1);
         let b = tok.loc.byte_start;
-        if let Some(&(prev_b, prev_l, _)) = entries.last() {
+        if let Some(&(prev_b, prev_l, prev_c)) = entries.last() {
             if prev_l == line && b >= prev_b {
                 continue;
             }
-            if b < prev_b {
+            if (b, line, col) < (prev_b, prev_l, prev_c) {
                 sorted[fi] = false;
             }
         }

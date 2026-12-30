@@ -142,6 +142,11 @@ impl FileTable {
     }
 
     #[inline]
+    pub fn get(&self, path: &str) -> Option<FileId> {
+        self.index.get(path).copied()
+    }
+
+    #[inline]
     pub fn path(&self, id: FileId) -> &str {
         self.files.get(id.0 as usize).map(Arc::as_ref).unwrap_or("")
     }
@@ -350,6 +355,8 @@ mod tests {
         assert_eq!(ft.path(id_a1), "include/foo.h");
         assert_eq!(ft.path(id_b), "src/bar.c");
         assert_eq!(ft.intern_str("src/bar.c"), id_b);
+        assert_eq!(ft.get("include/foo.h"), Some(id_a1));
+        assert_eq!(ft.get("missing.h"), None);
         assert_eq!(ft.len(), 3);
 
         let sp = CSpan {

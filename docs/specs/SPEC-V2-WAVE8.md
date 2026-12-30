@@ -222,3 +222,24 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
 | `use super::*;` / `*_fn.rs` | `0` / `0` | `0` / `0` | `rg` / `find` | PASS |
 | 保护文件 diff（`Cargo.toml` / `Cargo.lock` / `plugins/.../Cargo.toml` / `inst.rs`） | 空 | 空（`inst.rs = 33/35`） | `git diff main -- ...` | PASS |
 | `rustup default` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu` / 未改动 | `stable-x86_64-unknown-linux-gnu (default)` / 未改动 | `rustup default` / `ls -la` | PASS |
+
+### 8.5 8B-fix 收口注（2026-12-30）
+
+- **缺陷修复明细（零基准后代码修改）**：
+  - **P1**（`crates/utiny-frontend-c/src/preproc/directives.rs:463-475`）：在 `pending_chunk.is_empty() && paren_depth == 0` 快速路径的 `self.output.extend_from_slice(&slice[..first_exp])` 与 `if first_exp == slice.len() { continue; }` **之前**，扫描 `&slice[..first_exp]` 更新 `paren_depth`（`(` `+1`，`)` `saturating_sub(1)`），彻底闭合跨 `#if`/`#endif` 指令时 `first_exp == slice.len()`（Case A）与 `0 < first_exp < slice.len()`（Case B）漏记括号深度导致函数式宏未展开的缺陷。
+  - **P2-1**（`crates/utiny-frontend-c/src/c_v2/span.rs:144-147` + `crates/utiny-frontend-c/src/c_v2/lower/mod.rs:995-1013, 1938`）：在 `FileTable` 新增 `pub fn get(&self, path: &str) -> Option<FileId>`，在 `ModuleLower` 新增 `resolve_debug_loc_source_span(&self, span: &SourceSpan)`（`span.file` 为空时回退 `self.config.source_file.as_deref()`，保持与 `a710c5b` 完全一致），并将参数 `Inst::Store` 的 `DebugLoc` 恢复为基于 `sym.span` 解析（保留 `param_cspan` 供 `lower_vla_pointee_dims` 使用）。
+  - **P2-2**（`crates/utiny-frontend-c/src/c_v2/parser/mod.rs:128-135`）：`build_line_map` 改为比较完整三元组 `(b, line, col) < (prev_b, prev_l, prev_c)`，使同字节偏移的去重顺序与 `a710c5b` 严格一致。
+- **R2 TDD 证据**：
+  - **RED**（`/tmp/utiny-w8b-fix-red.log`，`EXIT=101`）：新增 `preproc_v3::test_v2_w8_8b_fix_fast_path_paren_depth_across_directives`（覆盖 Case A、Case B、`#undef`/重定义验证 `paren_depth` 归零与 EOF 不平衡 `(`），如期在 Case A 失败：`Case A must expand M(1) instead of leaving raw M`。
+  - **GREEN**（`/tmp/utiny-w8b-fix-green.log`，`EXIT=0`）：`preproc_v3::test_v2_w8_8b_fix_fast_path_paren_depth_across_directives`（`1/1 PASS`）与 `c_v2::span::tests::test_v2_w8_perf_01_cspan_file_table_and_fast_scope_stack`（含 `FileTable::get` 断言，`1/1 PASS`）全部通过。
+- **修复后出口门禁与棘轮**：
+  - `cargo fmt --all -- --check`：退出码 `0`（`/tmp/utiny-w8b-fix-fmt.log`，于发布构建与基准之前完成）。
+  - `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`：退出码 `0`，`0` warning（`/tmp/utiny-w8b-fix-clippy.log`）。
+  - `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`：**`137` suites / `1,055` passed / `0` failed / `0` ignored**（`/tmp/utiny-w8b-fix-tests.log`）。
+  - `CARGO_INCREMENTAL=0 cargo build --release --locked --bin utiny`：退出码 `0`（`/tmp/utiny-w8b-fix-release.log`）。
+  - `bash scripts/self-check.sh`：见 `/tmp/utiny-w8b-fix-selfcheck.log`（`4/4 PASS`）。
+  - 棘轮：`crates/*/src = 140 <= 150`（`101,490` LOC，最大 `ast_bridge.rs = 2,725 <= 2,750`，`lower/mod.rs = 2,591`）；`plugins/*/src = 8`（`8,020` LOC，最大 `intrinsics.rs = 2,240 <= 2,500`）；`use super::*; = 0`；`*_fn.rs = 0`；保护文件 diff vs `main` 为空（`inst.rs = 33/35`）；`rustup default = stable-x86_64-unknown-linux-gnu`。
+- **修复后空闲 `Linux v6.6.70` 24-TU `-O2` 抽检**（`/tmp/utiny-w8b-fix-bench.log`）：
+  - `w=1`：`24/24 PASS`，`wall=36.195s`（`sum=36.157s`，`tu_s=0.66`），**`183,232 B`**（vs W5B `1.45x` / vs BEFORE `1.09x`）。
+  - `w=4`：`24/24 PASS`，`wall=8.992s`（`sum=34.700s`，`tu_s=2.67`），**`183,232 B`**（vs W5B **`1.51x`** / vs BEFORE **`1.21x`**）。
+  - 逐 TU SHA256 与警告比对 `/tmp/utiny-w8b-linux-before.log`：**`tus=24 mismatches=0 warn_diffs=0`**；采样后无任何代码修改。

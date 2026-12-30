@@ -1904,3 +1904,59 @@ typedef __SVBool_t t_svbool;
         );
     }
 }
+
+#[test]
+fn test_v2_w7_7a_01_opaque_builtin_pointee_complete_guard() {
+    let aarch64 = target("aarch64-unknown-linux-gnu");
+    let sema_cfg = utiny_frontend_c::c_v2::CSemaConfig::new(aarch64, CStandard::Gnu11);
+
+    let cases = [
+        (
+            "addr_of_index",
+            "void f(__Float32x4_t *p) { __Float32x4_t *q = &p[1]; (void)q; }",
+        ),
+        ("bare_index", "void f(__Float32x4_t *p) { p[1]; }"),
+        ("commuted_index", "void f(__Float32x4_t *p) { 1[p]; }"),
+        ("pre_inc", "void f(__Float32x4_t *p) { ++p; }"),
+        ("post_inc", "void f(__Float32x4_t *p) { p++; }"),
+        ("pre_dec", "void f(__Float32x4_t *p) { --p; }"),
+        ("post_dec", "void f(__Float32x4_t *p) { p--; }"),
+        ("add_assign", "void f(__Float32x4_t *p) { p += 1; }"),
+        ("sub_assign", "void f(__Float32x4_t *p) { p -= 1; }"),
+        (
+            "int_plus_ptr",
+            "void f(__Float32x4_t *p) { (void)(1 + p); }",
+        ),
+        (
+            "ptr_minus_int",
+            "void f(__Float32x4_t *p) { (void)(p - 1); }",
+        ),
+        (
+            "const_ptr_sub",
+            "long f(const __Float32x4_t *p, const __Float32x4_t *q) { return p - q; }",
+        ),
+    ];
+
+    for (label, src) in cases {
+        let parsed = parse_c_source("neg_w7a.c", src, aarch64, CStandard::Gnu11);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "case `{label}` unexpectedly failed parse: {:?}",
+            parsed.diagnostics.items()
+        );
+        let checked = utiny_frontend_c::c_v2::check_parsed(&parsed, &sema_cfg);
+        assert!(
+            checked.diagnostics.has_errors(),
+            "case `{label}` unexpectedly passed sema without error:\n{src}"
+        );
+        assert!(
+            checked
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-C-TYPE"),
+            "case `{label}` expected E-C-TYPE from sema, got: {:?}",
+            checked.diagnostics.items()
+        );
+    }
+}

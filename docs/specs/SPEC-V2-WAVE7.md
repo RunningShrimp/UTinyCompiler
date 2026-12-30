@@ -107,6 +107,57 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 7. **自检**：`bash scripts/self-check.sh`
 8. **独立只读终审**：达成 `0 P0 / 0 P1` 后方可进入下一 Track 或合入 `main`。
 
-## 7. 实测记录与验收总表（待各 Track 执行回填）
+## 7. Track 7A 实测记录（2026-12-30）
 
-当前处于 Wave 7.0（分支创建与规格签核）；`Track 7A`、`Track 7B`、`Track 7C`、`Track 7D` 尚未执行，所有指标与测试结果在对应 Track 完成实测前均保持 `UNKNOWN` / 待验证。
+`Track 7A` 已在分支 `feat/v2-wave7` 完成并通过全部出口门禁；`Track 7B`、`Track 7C`、`Track 7D` 尚未执行，对应指标在完成实测前保持 `UNKNOWN` / 待验证。
+
+### 7.1 领域拆分逐文件行数表
+
+| 原文件（拆分前 LOC） | 新子模块路径 | 行数（LOC） | 上限 |
+|---|---|---:|---:|
+| `crates/utiny-frontend-c/src/c_v2/parser.rs`（`3,178`） | `crates/utiny-frontend-c/src/c_v2/parser/mod.rs` | `873` | `<= 1,500` |
+| | `crates/utiny-frontend-c/src/c_v2/parser/decl.rs` | `1,071` | `<= 1,500` |
+| | `crates/utiny-frontend-c/src/c_v2/parser/expr.rs` | `792` | `<= 1,500` |
+| | `crates/utiny-frontend-c/src/c_v2/parser/stmt.rs` | `478` | `<= 1,500` |
+| `crates/utiny-backend-llvm/src/toolchain.rs`（`3,113`） | `crates/utiny-backend-llvm/src/toolchain/mod.rs` | `1,228` | `<= 1,500` |
+| | `crates/utiny-backend-llvm/src/toolchain/probe_cache.rs` | `1,303` | `<= 1,500` |
+| | `crates/utiny-backend-llvm/src/toolchain/resolve.rs` | `643` | `<= 1,500` |
+| `plugins/rustc_codegen_utiny/src/lower.rs`（`3,861`） | `plugins/rustc_codegen_utiny/src/lower/mod.rs` | `1,072` | `<= 1,600` |
+| | `plugins/rustc_codegen_utiny/src/lower/place.rs` | `580` | `<= 1,600` |
+| | `plugins/rustc_codegen_utiny/src/lower/rvalue.rs` | `1,308` | `<= 1,600` |
+| | `plugins/rustc_codegen_utiny/src/lower/term.rs` | `956` | `<= 1,600` |
+
+- **单文件上限棘轮**：
+  - `crates/*/src` 最大单文件：`crates/utiny-frontend-c/src/c_v2/lower/stmt.rs` = **`2,920`** LOC（`<= 2,950`），次大 `crates/utiny-ir/src/ssa/verify.rs` = `2,896` LOC；总计 `96,687` LOC。
+  - `plugins/*/src` 最大单文件：`plugins/rustc_codegen_utiny/src/intrinsics.rs` = **`2,240`** LOC（`<= 2,500`），次大 `plugins/rustc_codegen_utiny/src/lower/rvalue.rs` = `1,308` LOC；总计 `8,019` LOC。
+
+### 7.2 拆分前后符号/测试计数守恒证明
+
+| 模块 | 拆分前（`fns / tests / structs / enums / traits / consts`） | 拆分后合计（`fns / tests / structs / enums / traits / consts`） | 状态 |
+|---|---|---|---|
+| `parser` | `98 / 0 / 1 / 1 / 0 / 1` | `98 / 0 / 1 / 1 / 0 / 1` | 100% 守恒 |
+| `toolchain` | `91 / 9 / 17 / 1 / 1 / 7` | `91 / 9 / 17 / 1 / 1 / 7` | 100% 守恒 |
+| `lower` | `65 / 0 / 2 / 0 / 0 / 0` | `65 / 0 / 2 / 0 / 0 / 0` | 100% 守恒 |
+
+### 7.3 `TEST-V2-W7-7A-01` 严格 R2 TDD 红/绿证据
+
+- **测试位置**：`crates/utiny-frontend-c/tests/c_parser_v3.rs::test_v2_w7_7a_01_opaque_builtin_pointee_complete_guard`（覆盖 `&p[1]`、裸 `p[1]`、`1[p]`、`++p`/`p++`/`--p`/`p--`、`p += 1`/`p -= 1`、`1 + p`、`p - 1`、`const __Float32x4_t *` 相减，全部断言 sema 直接拒绝并产生 `E-C-TYPE`）。
+- **RED（2026-12-30）**：`CARGO_INCREMENTAL=0 cargo test --locked -p utiny-frontend-c --test c_parser_v3 test_v2_w7_7a_01_opaque_builtin_pointee_complete_guard -- --nocapture` 失败：`case 'addr_of_index' unexpectedly passed sema without error: void f(__Float32x4_t *p) { __Float32x4_t *q = &p[1]; (void)q; }`（`0 passed; 1 failed`）。
+- **修复**：在 `crates/utiny-frontend-c/src/c_v2/sema/exprs.rs` 的 `ExprKind::PostInc | PostDec`、`ExprKind::Index`、`check_addr_of_lvalue`（`ExprKind::Index`）、`UnaryOp::PreInc | PreDec` 及 `check_assign`（`AssignOp::Add | AssignOp::Sub`）补齐 `reject_opaque_builtin_pointee` 守卫。
+- **GREEN（2026-12-30）**：`CARGO_INCREMENTAL=0 cargo test --locked -p utiny-frontend-c --test c_parser_v3 -- --nocapture` 通过（`35 passed; 0 failed; 0 ignored`）。
+
+### 7.4 出口门禁与棘轮实测（2026-12-30）
+
+| 门禁 / 棘轮 | 命令 / 产物 | 实测结果 |
+|---|---|---|
+| 格式 | `cargo fmt --all -- --check` | `PASS` |
+| Lint | `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`（`/tmp/utiny-w7a-clippy.log`） | `PASS`（`0` warnings） |
+| 工作区全量测试 | `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（`/tmp/utiny-w7a-tests.log`） | `135` suites / **`1,025` passed** / `0` failed / `0` ignored |
+| Nightly 插件 | `+nightly-2026-12-28` `build` + `test`（`/tmp/utiny-w7a-plugin.log`） | **`18/18` passed** / `0` failed / `0` ignored / `0` `SKIP`（`debug_allocas=27439`, `release_allocas=26767`, `stdout_bytes=773`） |
+| 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w7a-lcov.info --fail-under-lines 80` | **LH/LF `61,619/71,104`（`86.66%`）** / **DA `61,235/70,107`（`87.35%`）**；`target/llvm-cov-target` 已清理 |
+| 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7a-selfcheck.log`） | **`4/4 PASS`** |
+| `SRC_FILES` | `find crates -path '*/src/*.rs' \| wc -l` | **`130 <= 150`**（`plugins/*/src = 8`） |
+| `use super::*;` / `*_fn.rs` | `rg` / `find` | `0` / `0` |
+| 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff；`inst.rs = 33/35` |
+| 默认工具链与仓内卫生 | `rustup default` / `git ls-files` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留 `*.profraw`/`lcov.info`/`*.o` |
+

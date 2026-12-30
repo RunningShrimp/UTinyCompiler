@@ -68,7 +68,13 @@ impl<'a> Sema<'a> {
             ExprKind::Unary(op, operand) => self.check_unary(*op, operand, &expr.span),
             ExprKind::PostInc(operand) | ExprKind::PostDec(operand) => {
                 let ty = self.check_expr_raw(operand);
-                if self.reject_opaque_builtin(ty, "increment/decrement", &operand.span) {
+                if self.reject_opaque_builtin(ty, "increment/decrement", &operand.span)
+                    || self.reject_opaque_builtin_pointee(
+                        ty,
+                        "pointer increment/decrement",
+                        &operand.span,
+                    )
+                {
                     return CTypeArena::ERROR;
                 }
                 self.check_modifiable(ty, &operand.span);
@@ -186,9 +192,17 @@ impl<'a> Sema<'a> {
                 let it = self.check_expr_decayed(idx);
                 self.check_array_index_bounds(base, raw_bt, idx, false);
                 if let CTypeKind::Ptr(elem) = self.types.get(bt).kind {
-                    elem
+                    if self.reject_opaque_builtin_pointee(bt, "subscript", &expr.span) {
+                        CTypeArena::ERROR
+                    } else {
+                        elem
+                    }
                 } else if let CTypeKind::Ptr(elem) = self.types.get(it).kind {
-                    elem
+                    if self.reject_opaque_builtin_pointee(it, "subscript", &expr.span) {
+                        CTypeArena::ERROR
+                    } else {
+                        elem
+                    }
                 } else {
                     CTypeArena::ERROR
                 }
@@ -832,9 +846,17 @@ impl<'a> Sema<'a> {
                 let it = self.check_expr_decayed(idx);
                 self.check_array_index_bounds(base, raw_bt, idx, is_outermost);
                 let elem_ty = if let CTypeKind::Ptr(elem) = self.types.get(bt).kind {
-                    elem
+                    if self.reject_opaque_builtin_pointee(bt, "subscript", &expr.span) {
+                        CTypeArena::ERROR
+                    } else {
+                        elem
+                    }
                 } else if let CTypeKind::Ptr(elem) = self.types.get(it).kind {
-                    elem
+                    if self.reject_opaque_builtin_pointee(it, "subscript", &expr.span) {
+                        CTypeArena::ERROR
+                    } else {
+                        elem
+                    }
                 } else {
                     CTypeArena::ERROR
                 };
@@ -864,7 +886,13 @@ impl<'a> Sema<'a> {
         match op {
             UnaryOp::PreInc | UnaryOp::PreDec => {
                 let ty = self.check_expr_raw(operand);
-                if self.reject_opaque_builtin(ty, "increment/decrement", &operand.span) {
+                if self.reject_opaque_builtin(ty, "increment/decrement", &operand.span)
+                    || self.reject_opaque_builtin_pointee(
+                        ty,
+                        "pointer increment/decrement",
+                        &operand.span,
+                    )
+                {
                     return CTypeArena::ERROR;
                 }
                 self.check_modifiable(ty, &operand.span);
@@ -1200,6 +1228,8 @@ impl<'a> Sema<'a> {
             let _ = self.check_assignable(lt, rt, rhs, span);
         } else if self.reject_opaque_builtin(lt, "compound assignment", span)
             || self.reject_opaque_builtin(rt, "compound assignment", span)
+            || (matches!(op, AssignOp::Add | AssignOp::Sub)
+                && self.reject_opaque_builtin_pointee(lt, "pointer arithmetic", &lhs.span))
         {
             return CTypeArena::ERROR;
         }

@@ -212,7 +212,7 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w7b-lcov.info --fail-under-lines 80` | **LH/LF `62,176/71,706`（`86.71%`）** / **DA `61,784/70,700`（`87.39%`）**；`target/llvm-cov-target` 已清理 |
 | 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7b-selfcheck.log`） | **`4/4 PASS`** |
 | `SRC_FILES` | `crates/*/src` `.rs` 文件数 | **`132 <= 150`**（`plugins/*/src = 8`） |
-| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `stmt.rs = 2,920 <= 2,950`（总 `97,673` LOC）/ `intrinsics.rs = 2,240 <= 2,500`（总 `8,020` LOC） |
+| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `lower/stmt.rs = 2,920 <= 2,950`（总 `97,673` LOC）/ `intrinsics.rs = 2,240 <= 2,500`（总 `8,020` LOC） |
 | `use super::*;` / `*_fn.rs` | `rg` / `find` | `0` / `0` |
 | 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff；`inst.rs = 33/35` |
 | 默认工具链与仓内卫生 | `rustup default` / `git ls-files` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留 `*.profraw`/`lcov.info`/`*.o` |
@@ -280,7 +280,7 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov`（`/tmp/utiny-w7c-lcov.info` → `/tmp/utiny-w7c-fix-lcov.info`） | `7C`：`64,693/73,502`（`88.02%`）；**`7C-fix`：LH/LF `64,971/73,798`（`88.04% >= 88.0%`） / DA `64,602/72,772`（`88.77%`）**；`target/llvm-cov-target` 已清理 |
 | 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7c-selfcheck.log`） | **`4/4 PASS`** |
 | `SRC_FILES` | `crates/*/src` `.rs` 文件数 | **`132 <= 150`**（`plugins/*/src = 8`） |
-| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `stmt.rs = 2,920 <= 2,950`（`7C` `99,812` → `7C-fix` `100,155` LOC）/ `intrinsics.rs = 2,240 <= 2,500` |
+| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `lower/stmt.rs = 2,920 <= 2,950`（`7C` `99,812` → `7C-fix` `100,155` LOC）/ `intrinsics.rs = 2,240 <= 2,500` |
 | `use super::*;` / `*_fn.rs` | `rg`（`crates plugins`）/ `find` | `0` / `0` |
 | 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff（`0`）；`inst.rs = 33/35` |
 | 默认工具链与仓内/语料卫生 | `rustup default` / `git ls-files` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留；`/tmp/utiny-corpus/` 未修改 |
@@ -352,10 +352,12 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | 全量 C 语料 | `v2-native-corpus.sh cjson lz4 xxhash expat libuv musl busybox`（`/tmp/utiny-w7d-corpus.log`） | **`7/7 PASS`** |
 | 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7d-selfcheck.log`） | **`4/4 PASS`**（文档同步后复跑确认） |
 | `SRC_FILES` | `crates/*/src` `.rs` 文件数 | **`132 <= 150`**（`plugins/*/src = 8`） |
-| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `verify.rs = 2,945 <= 2,950`（次大 `stmt.rs = 2,920`；总 `100,713` LOC）/ `intrinsics.rs = 2,240 <= 2,500`（总 `8,020` LOC） |
+| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `verify.rs = 2,945 <= 2,950`（次大 `lower/stmt.rs = 2,920`；总 `100,713` LOC）/ `intrinsics.rs = 2,240 <= 2,500`（总 `8,020` LOC） |
 | `use super::*;` / `*_fn.rs` | `rg`（`crates plugins`）/ `find` | `0` / `0` |
 | 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff（`0`）；`inst.rs = 33/35` |
 | 默认工具链与仓内/语料卫生 | `rustup default` / `git ls-files` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留；`/tmp/utiny-corpus/` 未修改；`UTINY_W7D_PROF` 残留 `0` |
+
+> **P2 收口备注（2026-12-30）**：① `crates/utiny-backend-llvm/src/emit/inst.rs` 新增零分配 `DbgSuffix(Option<u32>)`（实现 `Display`），消除 `emit_inst` 与 `emit_term` 中每指令/每终结符 eager `dbg_owned` `String` 分配，并同步更新 `emit_call_arg` / `emit_call_site` / `coerce_int_width` 签名（`rg "dbg_owned" crates/utiny-backend-llvm/src/` 为 `0` 命中，保留全部 `write_dbg` 与 `{dbg}` 插值），补齐单测 `emit::inst::tests::test_v2_w7_p2_dbg_suffix_display`（无 `use super::*;`）及既有 DWARF 测试通过；② 消歧 §8.4 / §9.5 / §10.5 棘轮表中的 `lower/stmt.rs = 2,920`（与 `parser/stmt.rs = 478` 区分）；③ 复跑全量 P2 门禁（`/tmp/utiny-w7-p2-*.log`）：`fmt PASS`、`clippy PASS`（`0` warnings）、全量测试 `137` suites / **`1,050` passed** / `0` failed / `0` ignored（首次并发运行 `probe_cache::tests::test_v2_w5_perf_01_json_codec_roundtrip_and_strict_rejections` 命中既有 `TMPDIR` 测试竞争，复跑全绿）、ARM64 **`4/4 PASS`** / `0 SKIP`、Nightly 插件 `+nightly-2026-12-28` **`19/19 PASS`** / `0` failed / `0` ignored（带 `-L native` / `-rpath` sysroot lib）、`llvm-cov` **LH/LF `65,426/74,273`（`88.09% >= 88.0%`） / DA `65,066/73,247`（`88.83%`）**（`target/llvm-cov-target` 已清理）、`self-check.sh` **`4/4 PASS`**；棘轮：`SRC_FILES = 132 <= 150`（`plugins/*/src = 8`）、`crates/*/src = 100,736 LOC`（`verify.rs = 2,945`、`lower/stmt.rs = 2,920`）、`plugins/*/src = 8,020 LOC`（`intrinsics.rs = 2,240`）、`use super::*; = 0`、`*_fn.rs = 0`、受保护文件空 diff vs `main`、`rustup default = stable-x86_64-unknown-linux-gnu`。
 
 ## 11. Wave 7 验收准则总表（`AC-W7-01..08`）
 

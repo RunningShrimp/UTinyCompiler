@@ -52,6 +52,20 @@ fn write_dbg(out: &mut String, dbg: Option<u32>) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DbgSuffix(Option<u32>);
+
+impl std::fmt::Display for DbgSuffix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(id) = self.0 {
+            f.write_str(", !dbg !")?;
+            std::fmt::Display::fmt(&id, f)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 impl<'a> ModuleEmitter<'a> {
     fn sanitizer_attrs(&self) -> String {
         let mut out = String::new();
@@ -622,8 +636,7 @@ impl<'a> ModuleEmitter<'a> {
         dbg_scope: &mut Option<DebugFnScope>,
     ) -> DiagnosticResult<()> {
         let dbg_id = self.dbg_loc_id(dbg_scope.as_ref(), node.debug_loc.as_ref());
-        let dbg_owned = dbg_id.map(|id| format!(", !dbg !{id}"));
-        let dbg = dbg_owned.as_deref().unwrap_or("");
+        let dbg = DbgSuffix(dbg_id);
 
         match &node.inst {
             Inst::ConstInt { .. }
@@ -1695,7 +1708,7 @@ impl<'a> ModuleEmitter<'a> {
         arg_ty_id: TypeId,
         arg_repr: &str,
         pabi: &ParamAbi,
-        dbg: &str,
+        dbg: DbgSuffix,
     ) {
         let align = self.effective_type_align(arg_ty_id);
         match pabi {
@@ -1790,7 +1803,7 @@ impl<'a> ModuleEmitter<'a> {
         result: ValueId,
         result_ty: TypeId,
         vals: &[Option<ValRepr>],
-        dbg: &str,
+        dbg: DbgSuffix,
     ) -> DiagnosticResult<()> {
         let mut call_args = Vec::with_capacity(args.len() + 1);
         let mut sret_slot = None;
@@ -1956,8 +1969,7 @@ impl<'a> ModuleEmitter<'a> {
         dbg_scope: Option<&DebugFnScope>,
     ) -> DiagnosticResult<()> {
         let dbg_id = self.dbg_loc_id(dbg_scope, None);
-        let dbg_owned = dbg_id.map(|id| format!(", !dbg !{id}"));
-        let dbg = dbg_owned.as_deref().unwrap_or("");
+        let dbg = DbgSuffix(dbg_id);
         match term {
             Term::Br(bb) => {
                 out.push_str("  br label %b");
@@ -2187,7 +2199,7 @@ impl<'a> ModuleEmitter<'a> {
         val: ValueId,
         target_bits: u16,
         vals: &[Option<ValRepr>],
-        dbg: &str,
+        dbg: DbgSuffix,
     ) -> String {
         let repr = self.val_str(vals, val);
         let cur_bits = self
@@ -2266,5 +2278,16 @@ impl<'a> ModuleEmitter<'a> {
             escape_llvm_str(asm.constraints.as_bytes()),
             args.join(", ")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DbgSuffix;
+
+    #[test]
+    fn test_v2_w7_p2_dbg_suffix_display() {
+        assert_eq!(DbgSuffix(None).to_string(), "");
+        assert_eq!(DbgSuffix(Some(42)).to_string(), ", !dbg !42");
     }
 }

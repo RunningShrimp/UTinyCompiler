@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, InlineAsmPayload, Inst, SsaType, SsaTypeTable, Term,
     TypeId as SsaTypeId, ValueId, ValueKind,
@@ -37,7 +37,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         reg: &str,
         c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let ssa_ty = self.ml.lower_value_type(c_ty);
         let payload = InlineAsmPayload {
@@ -59,7 +59,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         reg: &str,
         c_ty: CTypeId,
         val: RValue,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let ssa_ty = self.ml.lower_value_type(c_ty);
         let cast_val = self.cast_to_ssa(val, c_ty, ssa_ty, Some(span));
@@ -102,13 +102,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             LValue {
                 target_llvm: usize,
                 lv: LValue,
-                span: SourceSpan,
+                span: CSpan,
             },
             GlobalReg {
                 target_llvm: usize,
                 reg: String,
                 c_ty: CTypeId,
-                span: SourceSpan,
+                span: CSpan,
             },
         }
 
@@ -193,14 +193,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         tied_rw_inputs.push(TiedRwInput::LValue {
                             target_llvm: llvm_idx,
                             lv: lv_ref,
-                            span: out.span.clone(),
+                            span: out.span,
                         });
                     } else if let Some((reg, g_c_ty)) = global_reg.clone() {
                         tied_rw_inputs.push(TiedRwInput::GlobalReg {
                             target_llvm: llvm_idx,
                             reg,
                             c_ty: g_c_ty,
-                            span: out.span.clone(),
+                            span: out.span,
                         });
                     }
                 }
@@ -278,7 +278,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     tied_rw_inputs.push(TiedRwInput::LValue {
                         target_llvm: llvm_idx,
                         lv: lv_ref,
-                        span: out.span.clone(),
+                        span: out.span,
                     });
                 }
             }
@@ -523,7 +523,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         val: ValueId,
         src_ty: SsaTypeId,
         dst_ty: SsaTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> ValueId {
         if src_ty == dst_ty {
             return val;
@@ -571,7 +571,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         out_lvs: &[Option<LValue>],
         out_global_regs: &[Option<(String, CTypeId, bool)>],
         out_tys: &[SsaTypeId],
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         if out_lvs.len() == 1 {
             if let Some(lv) = &out_lvs[0] {

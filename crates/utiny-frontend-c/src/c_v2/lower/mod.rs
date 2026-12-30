@@ -25,6 +25,7 @@ use utiny_ir::ssa::{
 };
 
 use crate::c_v2::sema::{CheckedUnit, SymbolId, SymbolKind, SymbolStorage, Visibility};
+use crate::c_v2::span::{CSpan, FileId};
 use crate::c_v2::types::{CTypeArena, CTypeKind, RecordId, TypeId as CTypeId};
 use crate::c_v2::{
     Expr, ExprKind, ExternalDecl, FuncDef, Initializer, RecordKind, StorageClass, StringLit,
@@ -179,7 +180,7 @@ struct PendingGlobal<'a> {
     align: u32,
     section: Option<String>,
     init: Option<&'a Initializer>,
-    span: SourceSpan,
+    span: CSpan,
 }
 
 #[derive(Clone)]
@@ -197,7 +198,7 @@ struct PendingFunc<'a> {
     is_destructor: bool,
     is_elidable_inline: bool,
     def: Option<&'a FuncDef>,
-    span: SourceSpan,
+    span: CSpan,
 }
 
 struct ModuleLowerer<'a> {
@@ -235,7 +236,7 @@ struct ModuleLowerer<'a> {
     /// String literal dedup table `(bytes, prefix_tag) -> GlobalId`.
     str_literals: BTreeMap<(Vec<u8>, u8), GlobalId>,
     /// Deferred global initializers written after all file-scope symbols exist.
-    deferred_globals: Vec<(GlobalId, CTypeId, Option<&'a Initializer>, SourceSpan)>,
+    deferred_globals: Vec<(GlobalId, CTypeId, Option<&'a Initializer>, CSpan)>,
     next_str_id: u32,
     next_static_id: u32,
     record_ssa_types: BTreeMap<RecordId, SsaTypeId>,
@@ -976,13 +977,14 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
-    fn resolve_debug_loc(&self, span: &SourceSpan) -> Option<DebugLoc> {
-        let file = if span.file.is_empty() {
+    fn resolve_debug_loc(&self, span: &CSpan) -> Option<DebugLoc> {
+        let raw_file = self.unit.files.path(span.file);
+        let file = if raw_file.is_empty() {
             self.config.source_file.as_deref()?
         } else {
-            span.file.as_str()
+            raw_file
         };
-        let (line, col) = self.lookup_line_col(file, span.start);
+        let (line, col) = self.lookup_line_col(span.file, span.start);
         Some(DebugLoc {
             file: file.to_owned(),
             line,
@@ -990,15 +992,15 @@ impl<'a> ModuleLowerer<'a> {
         })
     }
 
-    fn lookup_line_col(&self, file: &str, byte: usize) -> (u32, u32) {
-        if let Some(entries) = self.unit.line_map.get(file) {
+    fn lookup_line_col(&self, file: FileId, byte: u32) -> (u32, u32) {
+        if let Some(entries) = self.unit.line_map.get(file.0 as usize) {
             if !entries.is_empty() {
                 let idx = match entries.binary_search_by_key(&byte, |&(b, _, _)| b) {
                     Ok(i) => i,
                     Err(i) => i.saturating_sub(1),
                 };
                 let (eb, line, col) = entries[idx];
-                let adj_col = col.saturating_add(byte.saturating_sub(eb) as u32);
+                let adj_col = col.saturating_add(byte.saturating_sub(eb));
                 return (line.max(1), adj_col.max(1));
             }
         }
@@ -1112,7 +1114,7 @@ impl<'a> ModuleLowerer<'a> {
             linkage: Linkage,
             visibility: SymbolVisibility,
             is_func: bool,
-            span: SourceSpan,
+            span: CSpan,
         }
 
         let mut pending_globals: BTreeMap<String, PendingGlobal<'a>> = BTreeMap::new();
@@ -1194,7 +1196,7 @@ impl<'a> ModuleLowerer<'a> {
                             is_destructor: prev_dtor || sym.is_destructor,
                             is_elidable_inline,
                             def: Some(fdef.as_ref()),
-                            span: fdef.declarator.span.clone(),
+                            span: fdef.declarator.span,
                         },
                     );
                 }
@@ -1247,7 +1249,7 @@ impl<'a> ModuleLowerer<'a> {
                                             linkage: alias_linkage,
                                             visibility: prev_alias_vis.merge(sym_vis),
                                             is_func: true,
-                                            span: init_decl.span.clone(),
+                                            span: init_decl.span,
                                         },
                                     );
                                     let decl_linkage = if sym.is_weak {
@@ -1282,7 +1284,7 @@ impl<'a> ModuleLowerer<'a> {
                                                 is_destructor: sym.is_destructor,
                                                 is_elidable_inline: false,
                                                 def: None,
-                                                span: init_decl.span.clone(),
+                                                span: init_decl.span,
                                             },
                                         );
                                     }
@@ -1320,7 +1322,7 @@ impl<'a> ModuleLowerer<'a> {
                                             is_destructor: sym.is_destructor,
                                             is_elidable_inline: false,
                                             def: None,
-                                            span: init_decl.span.clone(),
+                                            span: init_decl.span,
                                         },
                                     );
                                 }
@@ -1378,7 +1380,7 @@ impl<'a> ModuleLowerer<'a> {
                                             linkage: alias_linkage,
                                             visibility: prev_alias_vis.merge(sym_vis),
                                             is_func: false,
-                                            span: init_decl.span.clone(),
+                                            span: init_decl.span,
                                         },
                                     );
                                     let decl_linkage = if sym.is_weak {
@@ -1412,7 +1414,7 @@ impl<'a> ModuleLowerer<'a> {
                                                 align,
                                                 section: sym.section.clone(),
                                                 init: None,
-                                                span: init_decl.span.clone(),
+                                                span: init_decl.span,
                                             },
                                         );
                                     } else if let Some(existing) = pending_globals.get_mut(&name) {
@@ -1490,7 +1492,7 @@ impl<'a> ModuleLowerer<'a> {
                                             align,
                                             section: sym.section.clone(),
                                             init: init_decl.init.as_ref(),
-                                            span: init_decl.span.clone(),
+                                            span: init_decl.span,
                                         },
                                     );
                                 } else if let Some(existing) = pending_globals.get_mut(&name) {
@@ -1566,7 +1568,7 @@ impl<'a> ModuleLowerer<'a> {
                 align: pg.align,
                 section: pg.section.clone(),
                 init: placeholder_init,
-                span: Some(pg.span.clone()),
+                span: Some(self.unit.files.to_source_span(pg.span)),
             });
             if pg.linkage != Linkage::Internal && pg.visibility != SymbolVisibility::Default {
                 self.mb
@@ -1581,8 +1583,7 @@ impl<'a> ModuleLowerer<'a> {
                 self.sym_globals.insert(sid, gid);
             }
             if !is_extern_link {
-                self.deferred_globals
-                    .push((gid, pg.c_ty, pg.init, pg.span.clone()));
+                self.deferred_globals.push((gid, pg.c_ty, pg.init, pg.span));
             }
         }
 
@@ -1775,7 +1776,7 @@ impl<'a> ModuleLowerer<'a> {
                     name: pa.name.clone(),
                     target,
                     linkage: pa.linkage,
-                    span: Some(pa.span.clone()),
+                    span: Some(self.unit.files.to_source_span(pa.span)),
                 });
                 if pa.linkage != Linkage::Internal && pa.visibility != SymbolVisibility::Default {
                     module.set_alias_visibility(pa.name.clone(), pa.visibility);
@@ -1827,15 +1828,16 @@ impl<'a> ModuleLowerer<'a> {
         if pf.is_noreturn {
             fb.set_noreturn(true);
         }
-        let dbg_file = if pf.span.file.is_empty() {
+        let raw_dbg_file = self.unit.files.path(pf.span.file);
+        let dbg_file = if raw_dbg_file.is_empty() {
             self.config
                 .source_file
                 .clone()
                 .unwrap_or_else(|| "<input>".to_owned())
         } else {
-            pf.span.file.clone()
+            raw_dbg_file.to_owned()
         };
-        let (dbg_line, _) = self.lookup_line_col(&dbg_file, pf.span.start);
+        let (dbg_line, _) = self.lookup_line_col(pf.span.file, pf.span.start);
         fb.set_debug_subprogram(DebugSubprogram {
             name: pf.name.clone(),
             file: dbg_file,
@@ -1909,7 +1911,11 @@ impl<'a> ModuleLowerer<'a> {
             };
             let slot = fl.emit_entry_alloca(ssa_ty, align);
             let pval = fl.fb.param_value(i);
-            let loc = fl.ml.resolve_debug_loc(&sym.span);
+            let param_cspan = fn_params_ast
+                .and_then(|ps| ps.get(i))
+                .map(|p| p.span)
+                .unwrap_or(pf.span);
+            let loc = fl.ml.resolve_debug_loc(&param_cspan);
             fl.fb.emit_with_loc(
                 fl.entry_bb,
                 SsaTypeTable::VOID,
@@ -1954,7 +1960,8 @@ impl<'a> ModuleLowerer<'a> {
                     .and_then(|p| p.declarator.as_ref())
                     .map(|d| d.derived.as_slice())
                 {
-                    let (dims, _) = fl.lower_vla_pointee_dims(derived, param_c_ty, true, &sym.span);
+                    let (dims, _) =
+                        fl.lower_vla_pointee_dims(derived, param_c_ty, true, &param_cspan);
                     if !dims.is_empty() {
                         fl.sym_vla_pointee_dims.insert(sid, dims.clone());
                         fl.val_vla_pointee_dims.insert(slot, dims);
@@ -2035,11 +2042,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    fn emit(&mut self, ty: SsaTypeId, inst: Inst, span: Option<&SourceSpan>) -> ValueId {
+    fn emit(&mut self, ty: SsaTypeId, inst: Inst, span: Option<&CSpan>) -> ValueId {
         self.ensure_open_block();
         let debug_loc = span.and_then(|s| self.ml.resolve_debug_loc(s));
+        let src_span = span.map(|s| self.ml.unit.files.to_source_span(*s));
         self.fb
-            .emit_with_loc(self.cur_bb, ty, inst, span.cloned(), debug_loc)
+            .emit_with_loc(self.cur_bb, ty, inst, src_span, debug_loc)
     }
 
     fn emit_entry_alloca(&mut self, ty: SsaTypeId, align: u32) -> ValueId {
@@ -2078,13 +2086,13 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.terminated = false;
     }
 
-    fn emit_const_int(&mut self, ty: SsaTypeId, value: u128, span: Option<&SourceSpan>) -> ValueId {
+    fn emit_const_int(&mut self, ty: SsaTypeId, value: u128, span: Option<&CSpan>) -> ValueId {
         let bits = self.ml.type_cache.int_bits(ty).unwrap_or(32);
         let masked = mask_to_bits(bits, value);
         self.emit(ty, Inst::ConstInt { ty, value: masked }, span)
     }
 
-    fn emit_zero_val(&mut self, ty: SsaTypeId, span: Option<&SourceSpan>) -> ValueId {
+    fn emit_zero_val(&mut self, ty: SsaTypeId, span: Option<&CSpan>) -> ValueId {
         if self.ml.type_cache.is_int(ty) {
             self.emit_const_int(ty, 0, span)
         } else if self.ml.type_cache.is_float(ty) {
@@ -2150,7 +2158,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         derived: &[crate::c_v2::DerivedDecl],
         mut cur_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> (Vec<ValueId>, CTypeId) {
         let mut dims = Vec::new();
         for step in derived {
@@ -2192,7 +2200,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         derived: &[crate::c_v2::DerivedDecl],
         mut ty_with_ptr: CTypeId,
         is_param: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> (Vec<ValueId>, CTypeId) {
         // Skip outer Array layers (e.g. `int (*a[3])[n]`), then skip Ptr layers to reach the pointee Array.
         while let CTypeKind::Array { elem, .. } = self.ml.checked.types.get(ty_with_ptr).kind {
@@ -2277,7 +2285,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         dims: &mut Vec<ValueId>,
         mut rem_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         while let CTypeKind::Array { elem, len: Some(c) } = self.ml.checked.types.get(rem_ty).kind {
             let dim_v = self.emit_const_int(SsaTypeTable::I64, u128::from(c), Some(span));
@@ -2291,7 +2299,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         specs: &crate::c_v2::DeclSpecs,
         derived: &[crate::c_v2::DerivedDecl],
         cur_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> Vec<ValueId> {
         let (mut dims, rem_ty) = self.lower_vla_array_dims(derived, cur_c_ty, span);
         if let Some(td_dims) = self.lookup_typedef_array_vla_dims(specs) {
@@ -2308,7 +2316,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         derived: &[crate::c_v2::DerivedDecl],
         ty_with_ptr: CTypeId,
         is_param: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> Vec<ValueId> {
         let (mut dims, rem_ty) = self.lower_vla_pointee_dims(derived, ty_with_ptr, is_param, span);
         if let Some(td_dims) = self.lookup_typedef_pointee_vla_dims(specs) {
@@ -2332,11 +2340,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         (!dims.is_empty()).then_some(dims)
     }
 
-    pub(super) fn emit_vla_product(
-        &mut self,
-        dims: &[ValueId],
-        span: Option<&SourceSpan>,
-    ) -> ValueId {
+    pub(super) fn emit_vla_product(&mut self, dims: &[ValueId], span: Option<&CSpan>) -> ValueId {
         if dims.is_empty() {
             return self.emit_const_int(SsaTypeTable::I64, 1, span);
         }
@@ -2359,7 +2363,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         c_ty: CTypeId,
         ptr_val: ValueId,
-        span: Option<&SourceSpan>,
+        span: Option<&CSpan>,
     ) -> Option<(ValueId, Vec<ValueId>)> {
         let dims = self.val_vla_dims.get(&ptr_val)?.clone();
         let (stride_dims, rem_dims, innermost_c_ty) = match self.ml.checked.types.get(c_ty).kind {
@@ -2403,7 +2407,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         c_ty: CTypeId,
         dims: &[ValueId],
-        span: Option<&SourceSpan>,
+        span: Option<&CSpan>,
     ) -> ValueId {
         let innermost = self.ml.innermost_array_elem_ty(c_ty);
         let elem_sz = self.ml.c_sizeof(innermost).max(1);
@@ -2457,15 +2461,6 @@ fn bf_wide_bits(storage_unit_bytes: u64) -> u16 {
     } else {
         128
     }
-}
-
-fn is_imaginary_raw(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    lower.ends_with(['i', 'j'])
-        || lower.ends_with("if")
-        || lower.ends_with("il")
-        || lower.ends_with("jf")
-        || lower.ends_with("jl")
 }
 
 fn concat_string_lits(parts: &[StringLit]) -> (Vec<u8>, StringPrefix) {

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 use utiny_frontend_kit::ScopeStack;
 use utiny_frontend_kit::diag::{bind_error, type_error};
 
@@ -15,7 +15,7 @@ use crate::c_v2::{
 use super::{BreakTarget, MAX_SEMA_DEPTH, Sema, SymbolId, SymbolKind, SymbolStorage};
 
 impl<'a> Sema<'a> {
-    fn stmt_span(stmt: &Stmt) -> &SourceSpan {
+    fn stmt_span(stmt: &Stmt) -> &CSpan {
         match stmt {
             Stmt::Compound(_, s)
             | Stmt::Expr(_, s)
@@ -53,7 +53,7 @@ impl<'a> Sema<'a> {
             self.emit_warning(
                 "W-CONST-CONDITION",
                 "condition is always constant",
-                cond.span.clone(),
+                cond.span,
                 "remove the redundant branch or use a runtime condition",
             );
         }
@@ -246,10 +246,10 @@ impl<'a> Sema<'a> {
                         warned_unreachable = false;
                     } else if terminated && !warned_unreachable {
                         let span = match item {
-                            BlockItem::Decl(d) => d.span.clone(),
-                            BlockItem::StaticAssert(sa) => sa.span.clone(),
-                            BlockItem::LocalLabels(_, sp) => sp.clone(),
-                            BlockItem::Stmt(s) => Self::stmt_span(s).clone(),
+                            BlockItem::Decl(d) => d.span,
+                            BlockItem::StaticAssert(sa) => sa.span,
+                            BlockItem::LocalLabels(_, sp) => *sp,
+                            BlockItem::Stmt(s) => *Self::stmt_span(s),
                         };
                         self.emit_warning(
                             "W-UNREACHABLE-CODE",
@@ -313,7 +313,7 @@ impl<'a> Sema<'a> {
                                         format!(
                                             "ignoring return value of `[[nodiscard]]` function `{name}`"
                                         ),
-                                        e.span.clone(),
+                                        e.span,
                                         "use the return value or explicitly cast `(void)`",
                                     );
                                 }
@@ -357,7 +357,7 @@ impl<'a> Sema<'a> {
                                         Stmt::Case { span: cs, .. } | Stmt::Default(_, cs),
                                     ) => {
                                         next_is_case = true;
-                                        next_case_start = Some(cs.start);
+                                        next_case_start = Some(cs.start as usize);
                                         break;
                                     }
                                     BlockItem::Stmt(s) => {
@@ -373,7 +373,7 @@ impl<'a> Sema<'a> {
                                 } else if let (Some(src), Some(next_start)) =
                                     (&self.config.source_text, next_case_start)
                                 {
-                                    let last_end = Self::stmt_span(last).end;
+                                    let last_end = Self::stmt_span(last).end as usize;
                                     if last_end <= next_start && next_start <= src.len() {
                                         let gap = &src[last_end..next_start];
                                         if gap.to_ascii_lowercase().contains("fallthrough")
@@ -396,7 +396,7 @@ impl<'a> Sema<'a> {
                                     self.emit_warning(
                                         "W-C11-SWITCH-FALLTHROUGH",
                                         "implicit fallthrough between switch cases",
-                                        Self::stmt_span(last).clone(),
+                                        *Self::stmt_span(last),
                                         "add `break;`, `return;`, or `[[fallthrough]];`",
                                     );
                                 }
@@ -407,7 +407,7 @@ impl<'a> Sema<'a> {
                         self.emit_warning(
                             "W-C11-SWITCH-DEFAULT",
                             "switch statement has no `default:` label",
-                            span.clone(),
+                            *span,
                             "add a `default:` branch to handle unexpected values",
                         );
                     }
@@ -665,7 +665,7 @@ impl<'a> Sema<'a> {
                         {
                             self.emit_type_error(
                                 "non-void function must return a value",
-                                span.clone(),
+                                *span,
                                 "return an expression matching the function's return type",
                             );
                         }
@@ -679,7 +679,7 @@ impl<'a> Sema<'a> {
                             {
                                 self.emit_type_error(
                                     "void function must not return a value",
-                                    span.clone(),
+                                    *span,
                                     "use bare `return;` instead",
                                 );
                             }
@@ -706,7 +706,7 @@ impl<'a> Sema<'a> {
                                                     format!(
                                                         "returning address of local variable `{name}`"
                                                     ),
-                                                    e.span.clone(),
+                                                    self.to_source_span(e.span),
                                                     "return by value, allocate dynamically, or make the variable `static`",
                                                 ));
                                             }
@@ -806,7 +806,7 @@ impl<'a> Sema<'a> {
                 if self.loop_depth == 0 && self.switch_depth == 0 {
                     self.emit_type_error(
                         "`break` statement not within loop or switch",
-                        span.clone(),
+                        *span,
                         "move `break` inside a loop or switch statement",
                     );
                 } else if let Some(target) = self.break_stack.last_mut() {
@@ -830,7 +830,7 @@ impl<'a> Sema<'a> {
                 if self.loop_depth == 0 {
                     self.emit_type_error(
                         "`continue` statement not within a loop",
-                        span.clone(),
+                        *span,
                         "move `continue` inside a loop statement",
                     );
                 } else if let Some(BreakTarget::Loop { continues, .. }) = self
@@ -919,7 +919,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(bind_error(
                     "E-C-CONST",
                     "static assertion expression is not an integer constant expression",
-                    sa.cond.span.clone(),
+                    self.to_source_span(sa.cond.span),
                     "use a compile-time constant expression",
                 ));
             }
@@ -934,7 +934,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(type_error(
                     "E-C-STATIC-ASSERT",
                     msg,
-                    sa.span.clone(),
+                    self.to_source_span(sa.span),
                     "fix the failing compile-time condition",
                 ));
             }

@@ -1,6 +1,6 @@
 //! Expression precedence climbing, unary/postfix/primary forms, `_Generic`, and string literals.
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 
 use crate::c_v2::{
     AssignOp, BinaryOp, CTokenKind, Expr, ExprKind, GenericAssoc, Keyword, OffsetofStep, Punct,
@@ -268,9 +268,9 @@ impl<'a> Parser<'a> {
 
     fn parse_unary_expr(&mut self) -> Expr {
         enum Prefix {
-            Unary(UnaryOp, SourceSpan),
-            Sizeof(SourceSpan),
-            Alignof(SourceSpan),
+            Unary(UnaryOp, CSpan),
+            Sizeof(CSpan),
+            Alignof(CSpan),
             Extension,
         }
 
@@ -551,7 +551,7 @@ impl<'a> Parser<'a> {
             Some(CTokenKind::Int(_)) => {
                 let tok = self.ts.bump().unwrap();
                 let lit = match &tok.kind {
-                    CTokenKind::Int(l) => l.clone(),
+                    CTokenKind::Int(l) => l.as_ref().clone(),
                     _ => unreachable!(),
                 };
                 self.alloc_expr(ExprKind::Int(lit), tok.span())
@@ -559,7 +559,7 @@ impl<'a> Parser<'a> {
             Some(CTokenKind::Float(_)) => {
                 let tok = self.ts.bump().unwrap();
                 let lit = match &tok.kind {
-                    CTokenKind::Float(l) => l.clone(),
+                    CTokenKind::Float(l) => l.as_ref().clone(),
                     _ => unreachable!(),
                 };
                 self.alloc_expr(ExprKind::Float(lit), tok.span())
@@ -577,7 +577,7 @@ impl<'a> Parser<'a> {
                 while let Some(CTokenKind::Str(_)) = self.peek_kind() {
                     if let Some(tok) = self.ts.bump() {
                         if let CTokenKind::Str(lit) = &tok.kind {
-                            parts.push(lit.clone());
+                            parts.push(lit.as_ref().clone());
                         }
                     }
                 }
@@ -732,7 +732,7 @@ impl<'a> Parser<'a> {
                 self.error(
                     "E-C-EXPR-01",
                     format!("expected expression, found {desc}"),
-                    start.clone(),
+                    start,
                 );
                 self.alloc_expr(ExprKind::Error, start)
             }
@@ -778,10 +778,9 @@ impl<'a> Parser<'a> {
             if let Some(tok) = self.ts.bump() {
                 if let CTokenKind::Str(lit) = &tok.kind {
                     match &mut acc {
-                        None => acc = Some(lit.clone()),
+                        None => acc = Some(lit.as_ref().clone()),
                         Some(existing) => {
                             existing.bytes.extend_from_slice(&lit.bytes);
-                            existing.raw.push_str(&lit.raw);
                         }
                     }
                 }

@@ -362,7 +362,7 @@ WRAP_BAD(missing_sym)
     let lines: Vec<String> = {
         let mut by_line: BTreeMap<usize, Vec<&PpToken>> = BTreeMap::new();
         for t in &out.tokens {
-            by_line.entry(t.loc.line).or_default().push(t);
+            by_line.entry(t.loc.line as usize).or_default().push(t);
         }
         by_line
             .into_values()
@@ -564,7 +564,7 @@ G(x)
     let lines: Vec<String> = {
         let mut by_line: BTreeMap<usize, Vec<&PpToken>> = BTreeMap::new();
         for t in &out.tokens {
-            by_line.entry(t.loc.line).or_default().push(t);
+            by_line.entry(t.loc.line as usize).or_default().push(t);
         }
         by_line
             .into_values()
@@ -1670,4 +1670,97 @@ NO_NEON
     let out = pp_mem(src, &[], &c);
     assert!(!out.diagnostics.has_errors());
     assert_eq!(texts(&out.tokens), vec!["NO_NEON"]);
+}
+
+#[test]
+fn test_v2_w8_perf_01_preproc_fast_path_and_include_cache_parity() {
+    use std::mem::size_of;
+    use utiny_frontend_c::preproc::{PpLocation, PpToken};
+
+    assert_eq!(
+        size_of::<PpLocation>(),
+        40,
+        "PpLocation must shrink to 40B, got {}",
+        size_of::<PpLocation>()
+    );
+    assert!(
+        size_of::<PpToken>() <= 72,
+        "PpToken must shrink to <= 72B, got {}",
+        size_of::<PpToken>()
+    );
+
+    let mut c = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    c.include_dirs = vec!["inc1".to_owned(), "inc2".to_owned()];
+
+    let files = [
+        (
+            "inc1/dup.h",
+            "int from_inc1(void);\n#include_next \"dup.h\"\n",
+        ),
+        ("inc2/dup.h", "int from_inc2(void);\n"),
+        ("inc1/rep.h", "#define REP_VAL 42\nint rep_decl(void);\n"),
+    ];
+
+    // Macro-free chunk, mixed non-macro prefix + macro suffix, function-like macro spanning #if,
+    // _Pragma(...), dynamic __LINE__/__FILE__, repeated #include, and #include_next.
+    let src = r#"
+int plain_a = 1; int plain_b = 2;
+#define ADD(a, b) ((a) + (b))
+#define M_TAIL 99
+int prefix_plain = 3; int suffix_mac = M_TAIL;
+int spanned = ADD(
+#if 1
+10,
+#else
+20,
+#endif
+30);
+_Pragma("pack(push, 1)")
+int dyn_line = __LINE__;
+const char *dyn_file = __FILE__;
+#include "rep.h"
+#include "rep.h"
+int rep_use = REP_VAL;
+#include "dup.h"
+"#;
+    let out = pp_mem(src, &files, &c);
+    assert!(
+        !out.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        out.diagnostics.items()
+    );
+    let ts = texts(&out.tokens);
+    assert!(ts.starts_with(&[
+        "int", "plain_a", "=", "1", ";", "int", "plain_b", "=", "2", ";"
+    ]));
+    assert!(ts.windows(4).any(|w| w == ["suffix_mac", "=", "99", ";"]));
+    assert!(
+        ts.windows(9)
+            .any(|w| w == ["(", "(", "10", ")", "+", "(", "30", ")", ")"])
+    );
+    assert_eq!(out.pragma_packs.len(), 1);
+    assert!(ts.windows(4).any(|w| w == ["dyn_line", "=", "14", ";"]));
+    assert!(ts.windows(3).any(|w| w == ["dyn_file", "=", "\"main.c\""]));
+    assert_eq!(
+        ts.iter().filter(|s| **s == "rep_decl").count(),
+        2,
+        "repeated unguarded #include must emit twice"
+    );
+    assert!(ts.contains(&"from_inc1"));
+    assert!(ts.contains(&"from_inc2"));
+    assert!(ts.windows(4).any(|w| w == ["rep_use", "=", "42", ";"]));
+
+    // Nested inactive #if 0 with unterminated outer #if must report E-C-PREPROC cleanly.
+    let unterm_src = "#if 0\n#if 1\nint dead;\n#endif\n";
+    let unterm = pp_mem(unterm_src, &[], &c);
+    assert!(unterm.diagnostics.has_errors());
+    assert!(
+        unterm
+            .diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-C-PREPROC" && d.message.contains("unterminated")),
+        "expected unterminated #if error, got: {:?}",
+        unterm.diagnostics.items()
+    );
 }

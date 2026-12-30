@@ -888,7 +888,7 @@ fn test_v2_c_parse_09_pragma_visibility_and_declarator_span() {
         panic!("expected Decl");
     };
     let x_pos = src.find("x;").unwrap();
-    assert_eq!(d.declarators[0].declarator.span.start, x_pos);
+    assert_eq!(d.declarators[0].declarator.span.start, x_pos as u32);
     assert!(matches!(
         unit.tu.decls[2],
         ExternalDecl::PragmaVisibility(None)
@@ -1548,7 +1548,7 @@ fn test_v2_c_parse_16_p2_init_list_recovery_and_designator_span() {
     };
     let bracket_pos = src.find("[2]").unwrap();
     assert_eq!(
-        sp.start, bracket_pos,
+        sp.start, bracket_pos as u32,
         "Index designator should start at `[`"
     );
 }

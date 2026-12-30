@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 use utiny_frontend_kit::diag::type_error;
 use utiny_ir::ssa::{
     GlobalData, GlobalId, GlobalInit, Linkage, SsaType, SsaTypeTable, SymbolRef,
@@ -848,7 +848,7 @@ impl<'a> ModuleLowerer<'a> {
                         if start_idx < *idx {
                             let list = Initializer::List(
                                 items[start_idx..*idx].to_vec(),
-                                items[start_idx].span.clone(),
+                                items[start_idx].span,
                             );
                             self.fill_global_array_bytes(
                                 elem,
@@ -1529,21 +1529,16 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
-    fn emit_global_init_error(&mut self, msg: impl Into<String>, span: &SourceSpan) {
+    fn emit_global_init_error(&mut self, msg: impl Into<String>, span: &CSpan) {
         self.diagnostics.push_boxed(type_error(
             "E-C-INIT",
             msg,
-            span.clone(),
+            self.unit.files.to_source_span(*span),
             "use a constant address expression with a statically computable byte offset",
         ));
     }
 
-    fn try_resize_global_buf(
-        &mut self,
-        buf: &mut Vec<u8>,
-        needed: usize,
-        span: &SourceSpan,
-    ) -> bool {
+    fn try_resize_global_buf(&mut self, buf: &mut Vec<u8>, needed: usize, span: &CSpan) -> bool {
         const MAX_GLOBAL_FAM_INIT_BYTES: usize = 64 * 1024 * 1024;
         if needed > MAX_GLOBAL_FAM_INIT_BYTES {
             self.emit_global_init_error(
@@ -1579,7 +1574,7 @@ impl<'a> ModuleLowerer<'a> {
             align,
             section: None,
             init: ginit,
-            span: Some(e.span.clone()),
+            span: Some(self.unit.files.to_source_span(e.span)),
         });
         self.global_types.insert(gid, eff_ty);
         Some(gid)
@@ -1604,7 +1599,7 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
-    fn checked_offset_add(&mut self, base: i64, delta: i128, span: &SourceSpan) -> Result<i64, ()> {
+    fn checked_offset_add(&mut self, base: i64, delta: i128, span: &CSpan) -> Result<i64, ()> {
         let total = i128::from(base).checked_add(delta);
         if let Some(off) = total.and_then(|v| i64::try_from(v).ok()) {
             Ok(off)
@@ -1620,7 +1615,7 @@ impl<'a> ModuleLowerer<'a> {
         base_off: i64,
         rec_ty: CTypeId,
         field: &str,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> Result<(SymbolRef, i64), ()> {
         let Some(rid) = self.c_is_record(rec_ty) else {
             self.emit_global_init_error(

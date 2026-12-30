@@ -850,7 +850,7 @@ impl SsaUnitCompiler for CFrontend {
             let mut sema_cfg = CSemaConfig::new(target, standard);
             sema_cfg.char_unsigned = ctx.workspace.unsigned_char || target.arch == "aarch64";
             sema_cfg.short_wchar = ctx.workspace.short_wchar;
-            sema_cfg.source_text = Some(src.to_owned());
+            sema_cfg.source_text = Some(std::sync::Arc::from(src));
             sema_cfg.pragma_packs = pp.pragma_packs;
             let mut checked = check_parsed(&parsed, &sema_cfg);
             attach_macro_origins_from_tokens(&mut checked.diagnostics, &pp.tokens);

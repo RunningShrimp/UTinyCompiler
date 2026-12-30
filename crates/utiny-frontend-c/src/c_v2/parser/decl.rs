@@ -22,7 +22,7 @@ impl<'a> Parser<'a> {
     ) -> Option<Declaration> {
         let start = leading_attrs
             .first()
-            .map(|a| a.span.clone())
+            .map(|a| a.span)
             .unwrap_or_else(|| self.cur_span());
         let specs = self.parse_decl_specs(leading_attrs);
         let is_typedef = specs.storage.contains(&StorageClass::Typedef);
@@ -150,7 +150,7 @@ impl<'a> Parser<'a> {
             func_specs: crate::c_v2::FuncSpecs::default(),
             aligns: Vec::new(),
             attrs: leading_attrs,
-            span: start.clone(),
+            span: start,
         };
         let mut has_type_spec = false;
 

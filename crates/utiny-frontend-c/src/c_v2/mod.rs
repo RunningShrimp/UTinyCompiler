@@ -7,19 +7,21 @@
 pub mod lower;
 pub mod parser;
 pub mod sema;
+pub mod span;
 pub mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use utiny_base::diagnostic::{DiagnosticLimits, DiagnosticLocation, RelatedSpan, SourceSpan};
+use utiny_base::diagnostic::{DiagnosticLimits, DiagnosticLocation, RelatedSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::TargetSpec;
 use utiny_frontend_kit::diag::syntax_error;
 
+use crate::c_v2::span::{CSpan, CTokenLoc, FileTable};
 use crate::preproc::{
-    CStandard, MemoryHeaderProvider, PpLocation, PpToken, PpTokenKind, PreprocConfig,
-    VisibilityKind, lex_pp_tokens, normalize_path, preprocess,
+    CStandard, MemoryHeaderProvider, PpToken, PpTokenKind, PreprocConfig, VisibilityKind,
+    lex_pp_tokens, normalize_path, preprocess,
 };
 
 pub use lower::{CLowerConfig, lower_checked_unit};
@@ -332,7 +334,7 @@ pub struct IntLit {
     pub unsigned: bool,
     pub long_count: u8,
     pub bit_int: bool,
-    pub raw: String,
+    pub is_non_decimal: bool,
 }
 
 /// Floating-point literal suffix.
@@ -358,7 +360,7 @@ pub struct FloatLit {
     pub value: f64,
     pub f80_bits: u128,
     pub suffix: FloatSuffix,
-    pub raw: String,
+    pub imaginary: bool,
 }
 
 /// Encoding prefix for character and string literals.
@@ -376,7 +378,6 @@ pub enum StringPrefix {
 pub struct CharLit {
     pub value: u32,
     pub prefix: StringPrefix,
-    pub raw: String,
 }
 
 /// Decoded string literal (bytes encoded as UTF-8 for Unicode escapes).
@@ -384,7 +385,6 @@ pub struct CharLit {
 pub struct StringLit {
     pub bytes: Vec<u8>,
     pub prefix: StringPrefix,
-    pub raw: String,
 }
 
 /// Post-preprocessor C token.
@@ -392,27 +392,27 @@ pub struct StringLit {
 pub enum CTokenKind {
     Ident(Arc<str>),
     Kw(Keyword),
-    Int(IntLit),
-    Float(FloatLit),
+    Int(Box<IntLit>),
+    Float(Box<FloatLit>),
     Char(CharLit),
-    Str(StringLit),
+    Str(Box<StringLit>),
     Punct(Punct),
     Eof,
 }
 
-/// Positioned C token retaining its originating PP location and raw spelling.
+/// Positioned C token retaining its compact file-interned location and raw spelling.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CToken {
     pub kind: CTokenKind,
-    pub loc: PpLocation,
+    pub loc: CTokenLoc,
     pub raw: Arc<str>,
     pub leading_space: bool,
 }
 
 impl CToken {
     #[inline]
-    pub fn span(&self) -> SourceSpan {
-        self.loc.to_source_span()
+    pub fn span(&self) -> CSpan {
+        self.loc.to_cspan()
     }
 }
 
@@ -554,8 +554,8 @@ pub(crate) fn attach_macro_origins_from_tokens(bag: &mut DiagnosticBag, pp_token
         let Some(spans) = active_spans.get(tok.loc.file.as_ref()) else {
             continue;
         };
-        let t_start = tok.loc.byte_start;
-        let t_end = tok.loc.byte_end;
+        let t_start = tok.loc.byte_start as usize;
+        let t_end = tok.loc.byte_end as usize;
         let overlaps_any = spans
             .iter()
             .any(|&(ds, de)| spans_overlap(ds, de, t_start, t_end));
@@ -588,10 +588,10 @@ pub(crate) fn attach_macro_origins_from_tokens(bag: &mut DiagnosticBag, pp_token
                     call_start: t_start,
                     call_end: t_end,
                     def_file: origin.file.as_ref().to_owned(),
-                    def_start: origin.byte_start,
-                    def_end: origin.byte_end,
-                    def_line: (origin.line > 0).then_some(origin.line),
-                    def_col: (origin.col > 0).then_some(origin.col),
+                    def_start: origin.byte_start as usize,
+                    def_end: origin.byte_end as usize,
+                    def_line: (origin.line > 0).then_some(origin.line as usize),
+                    def_col: (origin.col > 0).then_some(origin.col as usize),
                     macro_name,
                 });
             }
@@ -644,13 +644,13 @@ pub fn extract_macro_origins(pp_tokens: &[PpToken]) -> Vec<MacroOriginEntry> {
                     .unwrap_or_default();
                 out.push(MacroOriginEntry {
                     call_file: tok.loc.file.as_ref().to_owned(),
-                    call_start: tok.loc.byte_start,
-                    call_end: tok.loc.byte_end,
+                    call_start: tok.loc.byte_start as usize,
+                    call_end: tok.loc.byte_end as usize,
                     def_file: origin.file.as_ref().to_owned(),
-                    def_start: origin.byte_start,
-                    def_end: origin.byte_end,
-                    def_line: (origin.line > 0).then_some(origin.line),
-                    def_col: (origin.col > 0).then_some(origin.col),
+                    def_start: origin.byte_start as usize,
+                    def_end: origin.byte_end as usize,
+                    def_line: (origin.line > 0).then_some(origin.line as usize),
+                    def_col: (origin.col > 0).then_some(origin.col as usize),
                     macro_name,
                 });
             }
@@ -661,15 +661,16 @@ pub fn extract_macro_origins(pp_tokens: &[PpToken]) -> Vec<MacroOriginEntry> {
     out
 }
 
-/// Converts a slice of [`PpToken`]s into C tokens, preserving indices 1:1
-/// (placemarkers are skipped).
+/// Converts a slice of [`PpToken`]s into compact [`CToken`]s with a [`FileTable`],
+/// preserving indices 1:1 (placemarkers are skipped).
 pub fn convert_pp_tokens(
     pp_tokens: &[PpToken],
     standard: CStandard,
     diags: &mut DiagnosticBag,
-) -> (Vec<CToken>, Vec<usize>) {
+) -> (Vec<CToken>, Vec<usize>, FileTable) {
     let mut out = Vec::with_capacity(pp_tokens.len() + 1);
     let mut pp_indices = Vec::with_capacity(pp_tokens.len());
+    let mut files = FileTable::new();
     for (idx, tok) in pp_tokens.iter().enumerate() {
         if tok.placemarker {
             continue;
@@ -688,13 +689,13 @@ pub fn convert_pp_tokens(
                         tok.loc.to_source_span(),
                         "check the numeric literal syntax and suffix",
                     ));
-                    CTokenKind::Int(IntLit {
+                    CTokenKind::Int(Box::new(IntLit {
                         value: 0,
                         unsigned: false,
                         long_count: 0,
                         bit_int: false,
-                        raw: tok.text.as_ref().to_owned(),
-                    })
+                        is_non_decimal: false,
+                    }))
                 }
             },
             PpTokenKind::CharLit => match decode_char_literal(&tok.text) {
@@ -709,12 +710,11 @@ pub fn convert_pp_tokens(
                     CTokenKind::Char(CharLit {
                         value: 0,
                         prefix: StringPrefix::None,
-                        raw: tok.text.as_ref().to_owned(),
                     })
                 }
             },
             PpTokenKind::StringLit => match decode_string_literal(&tok.text) {
-                Ok(st) => CTokenKind::Str(st),
+                Ok(st) => CTokenKind::Str(Box::new(st)),
                 Err(msg) => {
                     diags.push_boxed(syntax_error(
                         "E-C-STR-01",
@@ -722,11 +722,10 @@ pub fn convert_pp_tokens(
                         tok.loc.to_source_span(),
                         "check the string literal escape sequence",
                     ));
-                    CTokenKind::Str(StringLit {
+                    CTokenKind::Str(Box::new(StringLit {
                         bytes: Vec::new(),
                         prefix: StringPrefix::None,
-                        raw: tok.text.as_ref().to_owned(),
-                    })
+                    }))
                 }
             },
             PpTokenKind::Punct => match Punct::from_spelling(&tok.text) {
@@ -751,39 +750,38 @@ pub fn convert_pp_tokens(
                 continue;
             }
         };
+        let file = files.intern_arc(&tok.loc.file);
         pp_indices.push(idx);
         out.push(CToken {
             kind,
-            loc: tok.loc.clone(),
+            loc: CTokenLoc {
+                file,
+                line: tok.loc.line,
+                col: tok.loc.col,
+                byte_start: tok.loc.byte_start,
+                byte_end: tok.loc.byte_end,
+            },
             raw: Arc::clone(&tok.text),
             leading_space: tok.leading_space,
         });
     }
     let eof_loc = pp_tokens
         .last()
-        .map(|t| PpLocation {
-            file: Arc::clone(&t.loc.file),
+        .map(|t| CTokenLoc {
+            file: files.intern_arc(&t.loc.file),
             line: t.loc.line,
             col: t.loc.col,
             byte_start: t.loc.byte_end,
             byte_end: t.loc.byte_end,
-            expansion_from: None,
         })
-        .unwrap_or_else(|| PpLocation {
-            file: Arc::from(""),
-            line: 1,
-            col: 1,
-            byte_start: 0,
-            byte_end: 0,
-            expansion_from: None,
-        });
+        .unwrap_or_else(CTokenLoc::empty);
     out.push(CToken {
         kind: CTokenKind::Eof,
         loc: eof_loc,
         raw: Arc::from(""),
         leading_space: false,
     });
-    (out, pp_indices)
+    (out, pp_indices, files)
 }
 
 fn validate_digit_separators(
@@ -923,13 +921,13 @@ fn decode_pp_number(raw: &str, standard: CStandard) -> Result<CTokenKind, String
         _ => return Err(format!("invalid integer suffix in `{raw}`")),
     };
 
-    Ok(CTokenKind::Int(IntLit {
+    Ok(CTokenKind::Int(Box::new(IntLit {
         value,
         unsigned,
         long_count,
         bit_int,
-        raw: raw.to_owned(),
-    }))
+        is_non_decimal: radix != 10,
+    })))
 }
 
 fn decode_float_lit(cleaned: &str, is_hex: bool, raw: &str) -> Result<CTokenKind, String> {
@@ -970,12 +968,12 @@ fn decode_float_lit(cleaned: &str, is_hex: bool, raw: &str) -> Result<CTokenKind
     }
     let body = &cleaned[..end];
     let suffix_str = cleaned[end..].to_ascii_lowercase();
-    let suffix_trimmed = if let Some(s) = suffix_str.strip_suffix(['i', 'j']) {
-        s
+    let (suffix_trimmed, imaginary) = if let Some(s) = suffix_str.strip_suffix(['i', 'j']) {
+        (s, true)
     } else if let Some(s) = suffix_str.strip_prefix(['i', 'j']) {
-        s
+        (s, true)
     } else {
-        suffix_str.as_str()
+        (suffix_str.as_str(), false)
     };
     let suffix = match suffix_trimmed {
         "" => FloatSuffix::None,
@@ -1007,12 +1005,12 @@ fn decode_float_lit(cleaned: &str, is_hex: bool, raw: &str) -> Result<CTokenKind
     } else {
         f64_to_f80_bits(value)
     };
-    Ok(CTokenKind::Float(FloatLit {
+    Ok(CTokenKind::Float(Box::new(FloatLit {
         value,
         f80_bits,
         suffix,
-        raw: raw.to_owned(),
-    }))
+        imaginary,
+    })))
 }
 
 fn parse_hex_float(s: &str) -> Result<f64, String> {
@@ -2084,11 +2082,7 @@ fn decode_char_literal(raw: &str) -> Result<CharLit, String> {
             value = unit & mask;
         }
     }
-    Ok(CharLit {
-        value,
-        prefix,
-        raw: raw.to_owned(),
-    })
+    Ok(CharLit { value, prefix })
 }
 
 fn decode_string_literal(raw: &str) -> Result<StringLit, String> {
@@ -2097,6 +2091,12 @@ fn decode_string_literal(raw: &str) -> Result<StringLit, String> {
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
         .ok_or_else(|| format!("malformed string literal `{raw}`"))?;
+    if !inner.contains('\\') && inner.is_ascii() {
+        return Ok(StringLit {
+            bytes: inner.as_bytes().to_vec(),
+            prefix,
+        });
+    }
     let mut chars = inner.chars().peekable();
     let mut bytes = Vec::with_capacity(inner.len());
     while let Some(ch) = chars.next() {
@@ -2118,11 +2118,7 @@ fn decode_string_literal(raw: &str) -> Result<StringLit, String> {
             bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
         }
     }
-    Ok(StringLit {
-        bytes,
-        prefix,
-        raw: raw.to_owned(),
-    })
+    Ok(StringLit { bytes, prefix })
 }
 
 // ============================================================================
@@ -2139,8 +2135,10 @@ pub struct TranslationUnit {
     pub record_count: usize,
     pub record_pp_indices: Vec<usize>,
     pub enum_count: usize,
-    /// Per-file sorted `(byte_start, line, col)` entries captured from tokens for DWARF5.
-    pub line_map: BTreeMap<String, Vec<(usize, u32, u32)>>,
+    /// Interned file paths referenced by [`CSpan`] nodes across this translation unit.
+    pub files: FileTable,
+    /// Per-`FileId` sorted `(byte_start, line, col)` entries captured from tokens for DWARF5.
+    pub line_map: Vec<Vec<(u32, u32, u32)>>,
 }
 
 /// Result of parsing a C translation unit.
@@ -2158,7 +2156,7 @@ pub enum ExternalDecl {
     StaticAssert(StaticAssert),
     Asm(AsmStmt),
     PragmaVisibility(Option<VisibilityKind>),
-    Empty(SourceSpan),
+    Empty(CSpan),
 }
 
 /// Parsed attribute (`__attribute__((name(args)))` or C23 `[[ns::name(args)]]`).
@@ -2170,7 +2168,7 @@ pub struct CAttr {
     pub namespace: Option<String>,
     pub name: String,
     pub args: Vec<AttrArg>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2225,7 +2223,7 @@ pub struct DeclSpecs {
     pub func_specs: FuncSpecs,
     pub aligns: Vec<AlignSpec>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 /// Individual type specifier inside [`DeclSpecs`].
@@ -2281,7 +2279,7 @@ pub struct RecordDef {
     pub tag: Option<String>,
     pub items: Option<Vec<RecordItem>>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2295,7 +2293,7 @@ pub struct FieldDecl {
     pub specs: DeclSpecs,
     pub declarators: Vec<FieldDeclarator>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2303,7 +2301,7 @@ pub struct FieldDeclarator {
     pub declarator: Option<Declarator>,
     pub bit_width: Option<Expr>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2313,7 +2311,7 @@ pub struct EnumDef {
     pub underlying: Option<Box<TypeName>>,
     pub variants: Option<Vec<EnumVariant>>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2321,14 +2319,14 @@ pub struct EnumVariant {
     pub name: String,
     pub value: Option<Expr>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaticAssert {
     pub cond: Box<Expr>,
     pub message: Option<StringLit>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 /// Variable / typedef / prototype declaration.
@@ -2337,7 +2335,7 @@ pub struct Declaration {
     pub decl_id: usize,
     pub specs: DeclSpecs,
     pub declarators: Vec<InitDeclarator>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2346,7 +2344,7 @@ pub struct InitDeclarator {
     pub asm_label: Option<StringLit>,
     pub init: Option<Initializer>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 /// Declarator holding its identifier name, identifier span, and derived chain.
@@ -2356,7 +2354,7 @@ pub struct InitDeclarator {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declarator {
     pub name: Option<String>,
-    pub span: SourceSpan,
+    pub span: CSpan,
     pub derived: Vec<DerivedDecl>,
     pub attrs: Vec<CAttr>,
 }
@@ -2366,7 +2364,7 @@ pub enum DerivedDecl {
     Pointer(TypeQualifiers, Vec<CAttr>),
     Array(ArrayDecl),
     Func(ParamList),
-    IdentList(Vec<(String, SourceSpan)>),
+    IdentList(Vec<(String, CSpan)>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2390,7 +2388,7 @@ pub struct ParamDecl {
     pub specs: DeclSpecs,
     pub declarator: Option<Declarator>,
     pub attrs: Vec<CAttr>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2398,7 +2396,7 @@ pub struct TypeName {
     pub type_name_id: usize,
     pub specs: DeclSpecs,
     pub declarator: Option<Declarator>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 /// Function definition (ANSI or K&R style).
@@ -2409,65 +2407,65 @@ pub struct FuncDef {
     pub declarator: Declarator,
     pub kr_decls: Vec<Declaration>,
     pub body: Stmt,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 /// Statements.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
-    Compound(Vec<BlockItem>, SourceSpan),
+    Compound(Vec<BlockItem>, CSpan),
     Decl(Declaration),
-    Expr(Option<Expr>, SourceSpan),
+    Expr(Option<Expr>, CSpan),
     If {
         cond: Expr,
         then_branch: Box<Stmt>,
         else_branch: Option<Box<Stmt>>,
-        span: SourceSpan,
+        span: CSpan,
     },
     Switch {
         cond: Expr,
         body: Box<Stmt>,
-        span: SourceSpan,
+        span: CSpan,
     },
     While {
         cond: Expr,
         body: Box<Stmt>,
-        span: SourceSpan,
+        span: CSpan,
     },
     DoWhile {
         body: Box<Stmt>,
         cond: Expr,
-        span: SourceSpan,
+        span: CSpan,
     },
     For {
         init: Option<Box<ForInit>>,
         cond: Option<Expr>,
         step: Option<Expr>,
         body: Box<Stmt>,
-        span: SourceSpan,
+        span: CSpan,
     },
-    Goto(String, SourceSpan),
-    GotoExpr(Expr, SourceSpan),
-    Continue(SourceSpan),
-    Break(SourceSpan),
-    Return(Option<Expr>, SourceSpan),
-    Label(String, Vec<CAttr>, Box<Stmt>, SourceSpan),
+    Goto(String, CSpan),
+    GotoExpr(Expr, CSpan),
+    Continue(CSpan),
+    Break(CSpan),
+    Return(Option<Expr>, CSpan),
+    Label(String, Vec<CAttr>, Box<Stmt>, CSpan),
     Case {
         low: Expr,
         high: Option<Expr>,
         stmt: Box<Stmt>,
-        span: SourceSpan,
+        span: CSpan,
     },
-    Default(Box<Stmt>, SourceSpan),
+    Default(Box<Stmt>, CSpan),
     Asm(AsmStmt),
-    Error(SourceSpan),
+    Error(CSpan),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockItem {
     Decl(Declaration),
     StaticAssert(StaticAssert),
-    LocalLabels(Vec<String>, SourceSpan),
+    LocalLabels(Vec<String>, CSpan),
     Stmt(Stmt),
 }
 
@@ -2481,21 +2479,21 @@ pub enum ForInit {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Initializer {
     Expr(Expr),
-    List(Vec<InitItem>, SourceSpan),
+    List(Vec<InitItem>, CSpan),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InitItem {
     pub designators: Vec<Designator>,
     pub init: Initializer,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Designator {
-    Field(String, SourceSpan),
-    Index(Expr, SourceSpan),
-    IndexRange(Expr, Expr, SourceSpan),
+    Field(String, CSpan),
+    Index(Expr, CSpan),
+    IndexRange(Expr, Expr, CSpan),
 }
 
 /// Expressions with monotonic `expr_id`.
@@ -2503,7 +2501,7 @@ pub enum Designator {
 pub struct Expr {
     pub expr_id: usize,
     pub kind: ExprKind,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2560,7 +2558,7 @@ pub enum OffsetofStep {
 pub struct GenericAssoc {
     pub ty: Option<TypeName>,
     pub expr: Expr,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2625,7 +2623,7 @@ pub struct AsmStmt {
     pub inputs: Vec<AsmOperand>,
     pub clobbers: Vec<String>,
     pub goto_labels: Vec<String>,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2633,7 +2631,7 @@ pub struct AsmOperand {
     pub name: Option<String>,
     pub constraint: String,
     pub expr: Expr,
-    pub span: SourceSpan,
+    pub span: CSpan,
 }
 
 // ============================================================================
@@ -2645,7 +2643,7 @@ pub fn lex_c_source(file: &str, source: &str, standard: CStandard) -> (Vec<CToke
     let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
     let file_arc: Arc<str> = Arc::from(normalize_path(file));
     let pp_tokens = lex_pp_tokens(&file_arc, source, &mut diags);
-    let (toks, _) = convert_pp_tokens(&pp_tokens, standard, &mut diags);
+    let (toks, _, _) = convert_pp_tokens(&pp_tokens, standard, &mut diags);
     (toks, diags)
 }
 

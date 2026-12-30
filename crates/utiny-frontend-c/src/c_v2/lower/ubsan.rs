@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 use utiny_ir::ssa::{
     BinOp, GlobalData, GlobalId, GlobalInit, ICmpPred, Inst, Linkage, SsaType, SsaTypeTable,
     SymbolRef, TypeId as SsaTypeId, ValueId,
@@ -244,19 +244,20 @@ impl<'a> ModuleLowerer<'a> {
         )
     }
 
-    fn ubsan_source_location(&mut self, span: &SourceSpan) -> GlobalInit {
-        let file = if !span.file.is_empty() {
-            span.file.clone()
+    fn ubsan_source_location(&mut self, span: &CSpan) -> GlobalInit {
+        let raw_file = self.unit.files.path(span.file);
+        let file = if !raw_file.is_empty() {
+            raw_file.to_owned()
         } else {
             self.config
                 .source_file
                 .clone()
                 .unwrap_or_else(|| "<unknown>".to_owned())
         };
-        let (line, col) = if span.file.is_empty() && span.start == 0 {
+        let (line, col) = if raw_file.is_empty() && span.start == 0 {
             (0u32, 0u32)
         } else {
-            self.lookup_line_col(&file, span.start)
+            self.lookup_line_col(span.file, span.start)
         };
         let src_gid = self.ubsan_source_filename_global(&file);
         GlobalInit::Aggregate(vec![
@@ -291,12 +292,7 @@ impl<'a> ModuleLowerer<'a> {
         gid
     }
 
-    fn ubsan_overflow_data(
-        &mut self,
-        span: &SourceSpan,
-        c_ty: CTypeId,
-        ssa_ty: SsaTypeId,
-    ) -> GlobalId {
+    fn ubsan_overflow_data(&mut self, span: &CSpan, c_ty: CTypeId, ssa_ty: SsaTypeId) -> GlobalId {
         let loc = self.ubsan_source_location(span);
         let td = self.ubsan_type_descriptor(c_ty, ssa_ty);
         let data_ty = self.ubsan_overflow_data_type();
@@ -308,7 +304,7 @@ impl<'a> ModuleLowerer<'a> {
 
     fn ubsan_shift_data(
         &mut self,
-        span: &SourceSpan,
+        span: &CSpan,
         lhs_c_ty: CTypeId,
         lhs_ssa: SsaTypeId,
         rhs_c_ty: CTypeId,
@@ -330,7 +326,7 @@ impl<'a> ModuleLowerer<'a> {
 
     fn ubsan_mismatch_data(
         &mut self,
-        span: &SourceSpan,
+        span: &CSpan,
         c_ty: CTypeId,
         ssa_ty: SsaTypeId,
         log_align: u8,
@@ -358,12 +354,7 @@ impl<'a> ModuleLowerer<'a> {
 }
 
 impl<'a, 'b> FuncLower<'a, 'b> {
-    fn ubsan_to_value_handle(
-        &mut self,
-        val: ValueId,
-        ssa_ty: SsaTypeId,
-        span: &SourceSpan,
-    ) -> ValueId {
+    fn ubsan_to_value_handle(&mut self, val: ValueId, ssa_ty: SsaTypeId, span: &CSpan) -> ValueId {
         let vh_ty = self.ml.ptr_int_ty;
         if ssa_ty == vh_ty {
             val
@@ -378,7 +369,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         handler_name: &str,
         data_gid: GlobalId,
         args: &[ValueId],
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         let bad_bb = self.new_block("ubsan.bad");
         let cont_bb = self.new_block("ubsan.cont");
@@ -426,7 +417,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         res: ValueId,
         c_ty: CTypeId,
         ssa_ty: SsaTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         let Some(bits) = self.ml.type_cache.int_bits(ssa_ty) else {
             return;
@@ -515,7 +506,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         rhs: ValueId,
         c_ty: CTypeId,
         ssa_ty: SsaTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         let Some(bits) = self.ml.type_cache.int_bits(ssa_ty) else {
             return;
@@ -564,7 +555,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         operand: ValueId,
         c_ty: CTypeId,
         ssa_ty: SsaTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         let Some(bits) = self.ml.type_cache.int_bits(ssa_ty) else {
             return;
@@ -601,7 +592,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         rhs: ValueId,
         c_ty: CTypeId,
         ssa_ty: SsaTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         let Some(bits) = self.ml.type_cache.int_bits(ssa_ty) else {
             return;
@@ -694,7 +685,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         rhs: ValueId,
         rhs_c_ty: CTypeId,
         rhs_ssa: SsaTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         let (Some(lhs_bits), Some(rhs_bits)) = (
             self.ml.type_cache.int_bits(lhs_ssa),
@@ -809,7 +800,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     pub(super) fn ubsan_check_lvalue_bases(
         &mut self,
         bases: &[(ValueId, CTypeId, u32)],
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         for &(ptr, c_ty, align) in bases {
             // TypeCheckKind = 3 matches clang-18 member access check.
@@ -823,7 +814,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         c_ty: CTypeId,
         align: u32,
         is_store: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         self.ubsan_check_type_mismatch_kind(ptr, c_ty, align, u8::from(is_store), span);
     }
@@ -834,7 +825,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         c_ty: CTypeId,
         align: u32,
         check_kind: u8,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         if self.entry_allocas.contains(&ptr) {
             return;

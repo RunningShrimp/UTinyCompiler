@@ -13,12 +13,14 @@ mod exprs;
 mod stmts;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::diag::{bind_error, type_error};
-use utiny_frontend_kit::{DepthGuard, ScopeStack, TargetSpec};
+use utiny_frontend_kit::{DepthGuard, TargetSpec};
 
+use crate::c_v2::span::{CSpan, FastScopeStack, FileTable};
 use crate::c_v2::types::{CTypeArena, CTypeKind, EnumId, RecordId, TypeId};
 use crate::c_v2::{
     Expr, ExternalDecl, MacroOriginEntry, ParsedUnit, TranslationUnit, attach_macro_origins,
@@ -156,7 +158,7 @@ pub struct CSemaConfig {
     pub default_visibility: Visibility,
     pub pragma_packs: Vec<PragmaPackEvent>,
     pub macro_origins: Vec<MacroOriginEntry>,
-    pub source_text: Option<String>,
+    pub source_text: Option<Arc<str>>,
 }
 
 impl CSemaConfig {
@@ -268,7 +270,7 @@ struct AttrInfo {
     visibility: Option<Visibility>,
     section: Option<String>,
     alias_target: Option<String>,
-    cleanup_fn: Option<(String, SourceSpan)>,
+    cleanup_fn: Option<(String, CSpan)>,
     mode: Option<String>,
     min_align: u64,
 }
@@ -289,11 +291,12 @@ enum BreakTarget {
 
 struct TentativeEntry {
     sym_id: SymbolId,
-    span: SourceSpan,
+    span: CSpan,
 }
 
 struct Sema<'a> {
     config: &'a CSemaConfig,
+    files: &'a FileTable,
     record_pp_indices: &'a [usize],
     types: CTypeArena,
     symbols: Vec<SymbolInfo>,
@@ -307,14 +310,14 @@ struct Sema<'a> {
     enum_ids: Vec<Option<EnumId>>,
     const_values: BTreeMap<u32, ConstVal>,
     generic_selected: BTreeMap<u32, usize>,
-    sym_scopes: ScopeStack<SymbolId>,
-    tag_scopes: ScopeStack<TagId>,
+    sym_scopes: FastScopeStack<SymbolId>,
+    tag_scopes: FastScopeStack<TagId>,
     pragma_vis_stack: Vec<Visibility>,
     pack_stack: Vec<(Option<String>, Option<u32>)>,
     pack_current: Option<u32>,
     pack_cursor: usize,
     pending_tentative: Vec<TentativeEntry>,
-    tentative_spans: BTreeMap<SymbolId, SourceSpan>,
+    tentative_spans: BTreeMap<SymbolId, CSpan>,
     poisoned_locals: BTreeSet<SymbolId>,
     constexpr_syms: BTreeSet<SymbolId>,
     nodiscard_syms: BTreeSet<SymbolId>,
@@ -339,7 +342,7 @@ struct Sema<'a> {
     entering_after_terminated: bool,
     unevaluated_depth: usize,
     current_ret_type: Option<TypeId>,
-    current_fn_ret_span: Option<SourceSpan>,
+    current_fn_ret_span: Option<CSpan>,
     current_fn_is_main: bool,
     current_fn_params: Vec<SymbolId>,
     current_fn_locals: Vec<SymbolId>,
@@ -356,8 +359,8 @@ pub fn check_parsed(parsed: &ParsedUnit, config: &CSemaConfig) -> CheckedUnit {
     sema.check_unit(&parsed.tu);
     sema.finalize_tentative_definitions();
     attach_macro_origins(&mut sema.diags, &config.macro_origins);
-    let file_symbols = sema.sym_scopes.root().cloned().unwrap_or_default();
-    let file_tags = sema.tag_scopes.root().cloned().unwrap_or_default();
+    let file_symbols = sema.sym_scopes.to_root_btree();
+    let file_tags = sema.tag_scopes.to_root_btree();
     CheckedUnit {
         types: sema.types,
         symbols: sema.symbols,
@@ -380,9 +383,9 @@ pub fn check_parsed(parsed: &ParsedUnit, config: &CSemaConfig) -> CheckedUnit {
 impl<'a> Sema<'a> {
     fn new(tu: &'a TranslationUnit, config: &'a CSemaConfig) -> Self {
         let mut types = CTypeArena::new(config.target, config.char_unsigned, config.short_wchar);
-        let mut sym_scopes = ScopeStack::new();
+        let mut sym_scopes = FastScopeStack::new();
         sym_scopes.push();
-        let mut tag_scopes = ScopeStack::new();
+        let mut tag_scopes = FastScopeStack::new();
         tag_scopes.push();
 
         // Pre-seed builtin typedef `__builtin_va_list`.
@@ -480,6 +483,7 @@ impl<'a> Sema<'a> {
 
         Self {
             config,
+            files: &tu.files,
             record_pp_indices: &tu.record_pp_indices,
             types,
             symbols,
@@ -593,16 +597,22 @@ impl<'a> Sema<'a> {
         self.pack_current.map(u64::from)
     }
 
-    fn emit_type_error(&mut self, msg: impl Into<String>, span: SourceSpan, help: &str) {
-        self.diags
-            .push_boxed(type_error("E-C-TYPE", msg, span, help));
+    #[inline]
+    fn to_source_span(&self, span: CSpan) -> SourceSpan {
+        self.files.to_source_span(span)
     }
 
-    fn reject_opaque_builtin(&mut self, ty: TypeId, context: &str, span: &SourceSpan) -> bool {
+    fn emit_type_error(&mut self, msg: impl Into<String>, span: CSpan, help: &str) {
+        let ssp = self.to_source_span(span);
+        self.diags
+            .push_boxed(type_error("E-C-TYPE", msg, ssp, help));
+    }
+
+    fn reject_opaque_builtin(&mut self, ty: TypeId, context: &str, span: &CSpan) -> bool {
         if let Some(name) = self.types.opaque_builtin_name(ty).map(str::to_owned) {
             self.emit_type_error(
                 format!("{context} uses unsupported opaque builtin type `{name}`"),
-                span.clone(),
+                *span,
                 "use AArch64 NEON/SVE builtin types only in typedefs or unused prototypes",
             );
             return true;
@@ -610,12 +620,35 @@ impl<'a> Sema<'a> {
         false
     }
 
-    fn emit_sema_error(&mut self, msg: impl Into<String>, span: SourceSpan, help: &str) {
+    fn emit_sema_error(&mut self, msg: impl Into<String>, span: CSpan, help: &str) {
+        let ssp = self.to_source_span(span);
         self.diags
-            .push_boxed(bind_error("E-C-SEMA", msg, span, help));
+            .push_boxed(bind_error("E-C-SEMA", msg, ssp, help));
     }
 
-    fn emit_warning(&mut self, code: &str, msg: impl Into<String>, span: SourceSpan, help: &str) {
+    fn emit_warning(&mut self, code: &str, msg: impl Into<String>, span: CSpan, help: &str) {
+        let ssp = self.to_source_span(span);
+        self.diags.push_boxed(Diagnostic::warning_with_span(
+            code,
+            "type_check",
+            msg,
+            ssp,
+            help,
+        ));
+    }
+
+    fn emit_type_error_src(&mut self, msg: impl Into<String>, span: SourceSpan, help: &str) {
+        self.diags
+            .push_boxed(type_error("E-C-TYPE", msg, span, help));
+    }
+
+    fn emit_warning_src(
+        &mut self,
+        code: &str,
+        msg: impl Into<String>,
+        span: SourceSpan,
+        help: &str,
+    ) {
         self.diags.push_boxed(Diagnostic::warning_with_span(
             code,
             "type_check",
@@ -632,12 +665,13 @@ impl<'a> Sema<'a> {
         id
     }
 
-    fn enter_depth(&mut self, span: &SourceSpan) -> bool {
+    fn enter_depth(&mut self, span: &CSpan) -> bool {
         if !self.depth.enter() {
+            let ssp = self.to_source_span(*span);
             self.diags.push_boxed(bind_error(
                 "E-C-DEPTH-01",
                 format!("semantic nesting depth exceeded maximum ({MAX_SEMA_DEPTH})"),
-                span.clone(),
+                ssp,
                 "simplify deeply nested types or expressions",
             ));
             return false;

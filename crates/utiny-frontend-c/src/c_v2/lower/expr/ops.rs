@@ -1,9 +1,9 @@
 //! Assignment, increment/decrement, and binary operator lowering.
 
 use crate::c_v2::lower::{FuncLower, RValue};
+use crate::c_v2::span::CSpan;
 use crate::c_v2::types::{CTypeArena, CTypeKind, TypeId as CTypeId};
 use crate::c_v2::{AssignOp, BinaryOp, Expr};
-use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::ssa::{AtomicOrdering, BinOp, FCmpPred, GepIndex, ICmpPred, Inst, SsaTypeTable};
 
 impl<'a, 'b> FuncLower<'a, 'b> {
@@ -28,7 +28,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         inner: &Expr,
         is_inc: bool,
         is_pre: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let greg = self.lookup_global_reg(inner);
         let (lv_opt, old) = if let Some((ref reg, g_c_ty)) = greg {
@@ -195,7 +195,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         op: AssignOp,
         lhs: &Expr,
         rhs: &Expr,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         if let Some((reg, g_c_ty)) = self.lookup_global_reg(lhs) {
             if op == AssignOp::Assign {
@@ -310,7 +310,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         lhs: &Expr,
         rhs: &Expr,
         res_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
             return self.lower_short_circuit(op == BinaryOp::LogAnd, lhs, rhs, span);
@@ -326,7 +326,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         l: RValue,
         r: RValue,
         res_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         // Pointer arithmetic: ptr + int, int + ptr, ptr - int, ptr - ptr.
         let l_is_ptr = l.ssa_ty == SsaTypeTable::PTR;

@@ -2,8 +2,8 @@
 
 use crate::c_v2::Expr;
 use crate::c_v2::lower::{FuncLower, RValue};
+use crate::c_v2::span::CSpan;
 use crate::c_v2::types::{CTypeKind, TypeId as CTypeId};
-use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::ssa::{
     BinOp, FCmpPred, FpCastOp, GepIndex, ICmpPred, Inst, SsaType, SsaTypeTable,
     TypeId as SsaTypeId, ValueId,
@@ -15,7 +15,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         comp_ssa: SsaTypeId,
         re: ValueId,
         im: ValueId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> ValueId {
         let elem_ssa = match self.ml.type_cache.get(comp_ssa) {
             Some(SsaType::Struct { fields, .. }) => fields[0],
@@ -85,7 +85,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         val: ValueId,
         comp_ssa: SsaTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> (ValueId, ValueId, SsaTypeId) {
         let elem_ssa = match self.ml.type_cache.get(comp_ssa) {
             Some(SsaType::Struct { fields, .. }) => fields[0],
@@ -112,7 +112,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         (re, im, elem_ssa)
     }
 
-    pub(super) fn ensure_ptr(&mut self, rv: RValue, span: &SourceSpan) -> ValueId {
+    pub(super) fn ensure_ptr(&mut self, rv: RValue, span: &CSpan) -> ValueId {
         if rv.ssa_ty == SsaTypeTable::PTR {
             rv.val
         } else if self.ml.type_cache.is_int(rv.ssa_ty) {
@@ -134,7 +134,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.value_to_i1(rv, &expr.span)
     }
 
-    pub(super) fn value_to_i1(&mut self, rv: RValue, span: &SourceSpan) -> ValueId {
+    pub(super) fn value_to_i1(&mut self, rv: RValue, span: &CSpan) -> ValueId {
         if rv.ssa_ty == SsaTypeTable::I1 {
             rv.val
         } else if self.ml.type_cache.is_int(rv.ssa_ty) {
@@ -212,12 +212,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    pub(super) fn cast_value(
-        &mut self,
-        rv: RValue,
-        dst_c_ty: CTypeId,
-        span: &SourceSpan,
-    ) -> RValue {
+    pub(super) fn cast_value(&mut self, rv: RValue, dst_c_ty: CTypeId, span: &CSpan) -> RValue {
         let dst_ssa = self.ml.lower_value_type(dst_c_ty);
         let val = self.cast_to_ssa(rv, dst_c_ty, dst_ssa, Some(span));
         RValue {
@@ -232,13 +227,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         rv: RValue,
         dst_c_ty: CTypeId,
         dst_ssa: SsaTypeId,
-        span: Option<&SourceSpan>,
+        span: Option<&CSpan>,
     ) -> ValueId {
-        let dummy_span = SourceSpan {
-            file: String::new(),
-            start: 0,
-            end: 0,
-        };
+        let dummy_span = CSpan::empty();
         let sp = span.unwrap_or(&dummy_span);
 
         // _Bool normalization (non-zero -> 1, zero -> 0).
@@ -464,7 +455,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         dst_ssa: SsaTypeId,
         src_signed: bool,
         dst_signed: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> ValueId {
         if src_ssa == dst_ssa {
             return val;
@@ -532,7 +523,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         src_ssa: SsaTypeId,
         dst_ssa: SsaTypeId,
         src_signed: bool,
-        span: Option<&SourceSpan>,
+        span: Option<&CSpan>,
     ) -> ValueId {
         if src_ssa == dst_ssa {
             return val;

@@ -8,44 +8,8 @@ use std::sync::{Arc, OnceLock};
 
 use utiny_base::diagnostic::{Diagnostic, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::hash::FxBuildHasher;
 use utiny_frontend_kit::diag::syntax_error;
-
-/// Lookup-only deterministic fast hasher (FxHash-style) for interned PP-token text lookup.
-#[derive(Debug, Clone, Copy, Default)]
-struct PpStrBuildHasher;
-
-struct PpStrHasher(u64);
-
-impl std::hash::Hasher for PpStrHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        const K: u64 = 0x517c_c1b7_2722_0a95;
-        let mut h = self.0;
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            let w = u64::from_ne_bytes(c.try_into().expect("8 bytes"));
-            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
-        }
-        for &b in chunks.remainder() {
-            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
-        }
-        self.0 = h;
-    }
-}
-
-impl std::hash::BuildHasher for PpStrBuildHasher {
-    type Hasher = PpStrHasher;
-
-    #[inline]
-    fn build_hasher(&self) -> PpStrHasher {
-        PpStrHasher(0)
-    }
-}
 
 /// Lookup-only preprocessing token text interner (`HashSet<Arc<str>>`, never iterated).
 ///
@@ -54,7 +18,7 @@ impl std::hash::BuildHasher for PpStrBuildHasher {
 /// `Arc::ptr_eq` sharing across lex calls.
 #[derive(Debug, Default)]
 pub struct PpStrInterner {
-    local: HashSet<Arc<str>, PpStrBuildHasher>,
+    local: HashSet<Arc<str>, FxBuildHasher>,
 }
 
 struct CommonPpStrs {
@@ -67,7 +31,7 @@ struct CommonPpStrs {
     // Direct ASCII lookup for single-byte punctuators and digits (zero hashing).
     ascii: [Option<Arc<str>>; 128],
     // Lookup-only set for common multi-byte punctuators, keywords, and directives.
-    words: HashSet<Arc<str>, PpStrBuildHasher>,
+    words: HashSet<Arc<str>, FxBuildHasher>,
 }
 
 fn common_strs() -> &'static CommonPpStrs {
@@ -79,7 +43,7 @@ fn common_strs() -> &'static CommonPpStrs {
             let s = std::str::from_utf8(std::slice::from_ref(&ch)).expect("ascii");
             ascii[ch as usize] = Some(Arc::from(s));
         }
-        let mut words = HashSet::with_hasher(PpStrBuildHasher);
+        let mut words = HashSet::with_hasher(FxBuildHasher);
         for w in [
             "...",
             "<<=",
@@ -326,21 +290,48 @@ pub enum PpTokenKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PpLocation {
     pub file: Arc<str>,
-    pub line: usize,
-    pub col: usize,
-    pub byte_start: usize,
-    pub byte_end: usize,
+    pub line: u32,
+    pub col: u32,
+    pub byte_start: u32,
+    pub byte_end: u32,
     pub expansion_from: Option<Arc<PpLocation>>,
+}
+
+#[inline]
+pub(super) fn sat_u32(v: usize) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
 }
 
 impl PpLocation {
     pub fn to_source_span(&self) -> SourceSpan {
         SourceSpan {
             file: self.file.as_ref().to_owned(),
-            start: self.byte_start,
-            end: self.byte_end,
+            start: self.byte_start as usize,
+            end: self.byte_end as usize,
         }
     }
+}
+
+/// Zero-allocation fast path when attaching a pre-wrapped `Arc<PpLocation>` provenance node.
+pub(super) fn set_expansion_from_arc(loc: &mut PpLocation, origin: &Arc<PpLocation>) {
+    if loc.expansion_from.is_none() {
+        let mut depth = 0usize;
+        let mut cur = origin.expansion_from.as_deref();
+        let mut capped = false;
+        while let Some(next) = cur {
+            depth += 1;
+            if depth >= MAX_PROVENANCE_DEPTH {
+                capped = true;
+                break;
+            }
+            cur = next.expansion_from.as_deref();
+        }
+        if !capped {
+            loc.expansion_from = Some(Arc::clone(origin));
+            return;
+        }
+    }
+    set_expansion_from(loc, origin.as_ref());
 }
 
 /// Stamps macro callsite/definition provenance onto `loc` without creating unbounded chains.
@@ -740,10 +731,10 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                 text: interner.intern(slice),
                 loc: PpLocation {
                     file: Arc::clone(file),
-                    line: start.line,
-                    col: start.col,
-                    byte_start: start.byte_start,
-                    byte_end: end_byte,
+                    line: sat_u32(start.line),
+                    col: sat_u32(start.col),
+                    byte_start: sat_u32(start.byte_start),
+                    byte_end: sat_u32(end_byte),
                     expansion_from: None,
                 },
                 leading_space,
@@ -889,10 +880,10 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                 text: interner.intern(slice),
                 loc: PpLocation {
                     file: Arc::clone(file),
-                    line: start.line,
-                    col: start.col,
-                    byte_start: start.byte_start,
-                    byte_end: end_byte,
+                    line: sat_u32(start.line),
+                    col: sat_u32(start.col),
+                    byte_start: sat_u32(start.byte_start),
+                    byte_end: sat_u32(end_byte),
                     expansion_from: None,
                 },
                 leading_space,
@@ -946,10 +937,10 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
                 text: interner.intern(slice),
                 loc: PpLocation {
                     file: Arc::clone(file),
-                    line: start.line,
-                    col: start.col,
-                    byte_start: start.byte_start,
-                    byte_end: end_byte,
+                    line: sat_u32(start.line),
+                    col: sat_u32(start.col),
+                    byte_start: sat_u32(start.byte_start),
+                    byte_end: sat_u32(end_byte),
                     expansion_from: None,
                 },
                 leading_space,
@@ -982,10 +973,10 @@ pub fn lex_pp_tokens(file: &Arc<str>, src: &str, diagnostics: &mut DiagnosticBag
             text,
             loc: PpLocation {
                 file: Arc::clone(file),
-                line: start.line,
-                col: start.col,
-                byte_start: start.byte_start,
-                byte_end: end_byte,
+                line: sat_u32(start.line),
+                col: sat_u32(start.col),
+                byte_start: sat_u32(start.byte_start),
+                byte_end: sat_u32(end_byte),
                 expansion_from: None,
             },
             leading_space,
@@ -1094,10 +1085,10 @@ fn lex_quoted(
         text: interner.intern(slice),
         loc: PpLocation {
             file: Arc::clone(file),
-            line: start.line,
-            col: start.col,
-            byte_start: start.byte_start,
-            byte_end: end_byte,
+            line: sat_u32(start.line),
+            col: sat_u32(start.col),
+            byte_start: sat_u32(start.byte_start),
+            byte_end: sat_u32(end_byte),
             expansion_from: None,
         },
         leading_space,

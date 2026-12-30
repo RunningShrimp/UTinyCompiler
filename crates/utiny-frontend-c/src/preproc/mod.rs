@@ -11,13 +11,14 @@ pub mod lexer;
 pub mod macro_expand;
 pub mod predefined;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, RwLock};
 
 use utiny_base::diagnostic::DiagnosticLimits;
 use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::hash::FxBuildHasher;
 use utiny_frontend_kit::TargetSpec;
 
 pub use directives::{
@@ -179,14 +180,14 @@ impl HeaderProvider for FsHeaderProvider {
 /// Thread-safe cache wrapping any [`HeaderProvider`] to avoid re-lexing hot system/kernel headers.
 pub struct CachedHeaderProvider<P: HeaderProvider> {
     inner: P,
-    cache: RwLock<BTreeMap<String, Option<Arc<LexedHeader>>>>,
+    cache: RwLock<HashMap<String, Option<Arc<LexedHeader>>, FxBuildHasher>>,
 }
 
 impl<P: HeaderProvider> CachedHeaderProvider<P> {
     pub fn new(inner: P) -> Self {
         Self {
             inner,
-            cache: RwLock::new(BTreeMap::new()),
+            cache: RwLock::new(HashMap::with_hasher(FxBuildHasher)),
         }
     }
 }

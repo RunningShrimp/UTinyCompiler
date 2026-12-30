@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_base::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic::Diagnostic;
 use utiny_frontend_kit::diag::{bind_error, type_error};
+
+use crate::c_v2::span::CSpan;
 
 use crate::c_v2::types::{CTypeArena, CTypeKind, EnumId, FieldLayoutInput, RecordId, TypeId};
 use crate::c_v2::{
@@ -60,7 +62,7 @@ impl<'a> Sema<'a> {
                 }
                 "cleanup" => {
                     if let Some(AttrArg::Ident(name)) = attr.args.first() {
-                        info.cleanup_fn = Some((name.clone(), attr.span.clone()));
+                        info.cleanup_fn = Some((name.clone(), attr.span));
                     }
                 }
                 "mode" => {
@@ -145,7 +147,7 @@ impl<'a> Sema<'a> {
         &mut self,
         base: TypeId,
         q: TypeQualifiers,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> TypeId {
         let mut ty = base;
         if q.is_restrict {
@@ -153,7 +155,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(type_error(
                     "E-TYPE-RESTRICT-NON-PTR",
                     "`restrict` requires a pointer type",
-                    span.clone(),
+                    self.to_source_span(*span),
                     "remove `restrict` or declare a pointer type",
                 ));
             } else {
@@ -169,7 +171,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(type_error(
                     "E-TYPE-ATOMIC-INVALID",
                     "`_Atomic` cannot qualify an array or function type",
-                    span.clone(),
+                    self.to_source_span(*span),
                     "apply `_Atomic` to a scalar, struct, union, or pointer type",
                 ));
             } else if !matches!(kind, CTypeKind::Error) {
@@ -274,7 +276,7 @@ impl<'a> Sema<'a> {
                         } else {
                             self.emit_type_error(
                                 format!("`{name}` does not name a type"),
-                                specs.span.clone(),
+                                specs.span,
                                 "check that this identifier is a typedef name",
                             );
                             explicit_ty = Some(CTypeArena::ERROR);
@@ -282,7 +284,7 @@ impl<'a> Sema<'a> {
                     } else {
                         self.emit_type_error(
                             format!("unknown type name `{name}`"),
-                            specs.span.clone(),
+                            specs.span,
                             "declare the typedef before using it",
                         );
                         explicit_ty = Some(CTypeArena::ERROR);
@@ -294,14 +296,14 @@ impl<'a> Sema<'a> {
         if has_signed && has_unsigned {
             self.emit_type_error(
                 "cannot combine `signed` and `unsigned` type specifiers",
-                specs.span.clone(),
+                specs.span,
                 "specify at most one of `signed` or `unsigned`",
             );
         }
         if long_count > 2 {
             self.emit_type_error(
                 "type specifier `long` specified more than twice",
-                specs.span.clone(),
+                specs.span,
                 "use at most `long long`",
             );
         }
@@ -420,7 +422,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(bind_error(
                     "E-C-DEPTH-01",
                     format!("declarator nesting depth exceeded maximum ({MAX_SEMA_DEPTH})"),
-                    d.span.clone(),
+                    self.to_source_span(d.span),
                     "simplify deeply nested pointer/array/function declarators",
                 ));
                 self.leave_depth();
@@ -465,7 +467,7 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn resolve_func_type(&mut self, ret: TypeId, plist: &ParamList, span: &SourceSpan) -> TypeId {
+    fn resolve_func_type(&mut self, ret: TypeId, plist: &ParamList, span: &CSpan) -> TypeId {
         if !self.enter_depth(span) {
             return CTypeArena::ERROR;
         }
@@ -514,7 +516,7 @@ impl<'a> Sema<'a> {
                     min_align: 0,
                     const_val: None,
                     referenced: true,
-                    span: p.span.clone(),
+                    span: self.to_source_span(p.span),
                 });
                 self.sym_scopes.define(pname.to_owned(), pid);
             }
@@ -557,13 +559,13 @@ impl<'a> Sema<'a> {
                     if self.types.record(existing_rid).kind != rec.kind {
                         self.emit_type_error(
                             format!("`{tag}` defined as a different kind of tag"),
-                            rec.span.clone(),
+                            rec.span,
                             "use matching `struct`/`union` tag keywords",
                         );
                     } else if is_def && self.types.record(existing_rid).complete {
                         self.emit_type_error(
                             format!("redefinition of `{tag}`"),
-                            rec.span.clone(),
+                            rec.span,
                             "remove the duplicate struct/union definition",
                         );
                         duplicate_def = true;
@@ -573,7 +575,7 @@ impl<'a> Sema<'a> {
                 Some(TagId::Enum(_)) => {
                     self.emit_type_error(
                         format!("`{tag}` redeclared as a different kind of tag"),
-                        rec.span.clone(),
+                        rec.span,
                         "rename the tag to avoid colliding with the enum",
                     );
                     self.types.define_record(Some(tag.clone()), rec.kind)
@@ -618,7 +620,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(type_error(
                     "E-TYPE-EMPTY-STRUCT",
                     "empty struct/union is not permitted in strict ISO C",
-                    rec.span.clone(),
+                    self.to_source_span(rec.span),
                     "add at least one member or compile in GNU mode",
                 ));
             } else {
@@ -632,7 +634,7 @@ impl<'a> Sema<'a> {
                             self.diags.push_boxed(type_error(
                                 "E-TYPE-STRUCT-FIELD",
                                 format!("duplicate member `{fname}` in struct/union"),
-                                rec.span.clone(),
+                                self.to_source_span(rec.span),
                                 "rename or remove the duplicate member",
                             ));
                         }
@@ -650,7 +652,7 @@ impl<'a> Sema<'a> {
                                 format!(
                                     "bit-field width {bw} exceeds backing type width {max_bits}"
                                 ),
-                                rec.span.clone(),
+                                self.to_source_span(rec.span),
                                 format!("use a bit-field width <= {max_bits}"),
                             ));
                         }
@@ -665,7 +667,7 @@ impl<'a> Sema<'a> {
                             self.diags.push_boxed(type_error(
                                 "E-TYPE-FLEX-ARRAY",
                                 "flexible array member must be the last member of a struct with at least one named member",
-                                rec.span.clone(),
+                                self.to_source_span(rec.span),
                                 "place the flexible array member last after at least one named member",
                             ));
                         }
@@ -675,7 +677,7 @@ impl<'a> Sema<'a> {
                         self.diags.push_boxed(type_error(
                             "E-TYPE-STRUCT-FIELD",
                             "struct/union member has incomplete type",
-                            rec.span.clone(),
+                            self.to_source_span(rec.span),
                             "use a complete member type or a pointer to an incomplete type",
                         ));
                     }
@@ -699,7 +701,7 @@ impl<'a> Sema<'a> {
                     format!(
                         "by-value aggregate exceeds the 16 MiB ({MAX_AGGREGATE_BYTES}-byte) limit (got {rec_size} bytes)"
                     ),
-                    rec.span.clone(),
+                    self.to_source_span(rec.span),
                     "allocate large buffers dynamically on the heap or reduce the array/struct size below 16 MiB",
                 ));
             }
@@ -780,7 +782,7 @@ impl<'a> Sema<'a> {
                     if is_def && self.types.enum_info(existing_eid).complete {
                         self.emit_type_error(
                             format!("redefinition of enum `{tag}`"),
-                            en.span.clone(),
+                            en.span,
                             "remove the duplicate enum definition",
                         );
                         duplicate_def = true;
@@ -790,7 +792,7 @@ impl<'a> Sema<'a> {
                 Some(TagId::Record(_)) => {
                     self.emit_type_error(
                         format!("`{tag}` redeclared as a different kind of tag"),
-                        en.span.clone(),
+                        en.span,
                         "rename the enum tag",
                     );
                     self.types.define_enum(Some(tag.clone()), CTypeArena::INT)
@@ -842,7 +844,7 @@ impl<'a> Sema<'a> {
                                     "enumerator value for `{}` is not an integer constant",
                                     v.name
                                 ),
-                                expr.span.clone(),
+                                expr.span,
                                 "use an integer constant expression",
                             );
                             (next_val, None)
@@ -903,7 +905,7 @@ impl<'a> Sema<'a> {
                     min_align: 0,
                     const_val: Some(val),
                     referenced: false,
-                    span: v.span.clone(),
+                    span: self.to_source_span(v.span),
                 });
                 self.sym_scopes.define(v.name.clone(), sym_id);
             }
@@ -1134,7 +1136,7 @@ impl<'a> Sema<'a> {
             } else {
                 self.emit_type_error(
                     format!("`__auto_type` variable `{name}` requires a single initializer"),
-                    id_decl.declarator.span.clone(),
+                    id_decl.declarator.span,
                     "provide an initializer expression",
                 );
             }
@@ -1162,7 +1164,7 @@ impl<'a> Sema<'a> {
                 {
                     self.emit_sema_error(
                         format!("`cleanup` attribute ignored on non-automatic variable `{name}`"),
-                        cb_span.clone(),
+                        *cb_span,
                         "only automatic local variables may use `__attribute__((cleanup(...)))`",
                     );
                 } else {
@@ -1174,14 +1176,14 @@ impl<'a> Sema<'a> {
                         Some(_) => {
                             self.emit_sema_error(
                                 format!("`cleanup` target `{cb_name}` is not a function"),
-                                cb_span.clone(),
+                                *cb_span,
                                 "specify a function taking a pointer to the variable type",
                             );
                         }
                         None => {
                             self.emit_sema_error(
                                 format!("undeclared `cleanup` function `{cb_name}`"),
-                                cb_span.clone(),
+                                *cb_span,
                                 "declare the cleanup callback before referencing it",
                             );
                         }
@@ -1258,7 +1260,7 @@ impl<'a> Sema<'a> {
                 min_align: attrs.min_align,
                 const_val: None,
                 referenced: false,
-                span: id_decl.declarator.span.clone(),
+                span: self.to_source_span(id_decl.declarator.span),
             });
             if is_gnu_self_init && self.in_function {
                 self.initialized_locals.insert(id);
@@ -1278,7 +1280,7 @@ impl<'a> Sema<'a> {
                     if !self.types.record(rid).complete {
                         self.emit_type_error(
                             format!("variable `{name}` has incomplete type"),
-                            id_decl.declarator.span.clone(),
+                            id_decl.declarator.span,
                             "complete the struct/union definition before initializing it",
                         );
                         init_failed = true;
@@ -1313,7 +1315,7 @@ impl<'a> Sema<'a> {
                                 format!(
                                     "`constexpr` variable `{name}` initializer is not a constant expression"
                                 ),
-                                e.span.clone(),
+                                self.to_source_span(e.span),
                                 "initialize `constexpr` objects with a compile-time constant expression",
                             ));
                             init_failed = true;
@@ -1326,7 +1328,7 @@ impl<'a> Sema<'a> {
                     format!(
                         "`constexpr` variable `{name}` initializer is not a constant expression"
                     ),
-                    id_decl.declarator.span.clone(),
+                    self.to_source_span(id_decl.declarator.span),
                     "initialize `constexpr` objects with a compile-time constant expression",
                 ));
                 init_failed = true;
@@ -1372,7 +1374,7 @@ impl<'a> Sema<'a> {
                 min_align: attrs.min_align,
                 const_val: constexpr_val,
                 referenced: false,
-                span: id_decl.declarator.span.clone(),
+                span: self.to_source_span(id_decl.declarator.span),
             })
         };
 
@@ -1387,11 +1389,10 @@ impl<'a> Sema<'a> {
         }
 
         if is_tentative {
-            self.tentative_spans
-                .insert(sym_id, id_decl.declarator.span.clone());
+            self.tentative_spans.insert(sym_id, id_decl.declarator.span);
             self.pending_tentative.push(TentativeEntry {
                 sym_id,
-                span: id_decl.declarator.span.clone(),
+                span: id_decl.declarator.span,
             });
         }
 
@@ -1447,12 +1448,10 @@ impl<'a> Sema<'a> {
         let is_block_extern = !force_file_scope
             && !incoming.is_file_scope
             && incoming.storage == SymbolStorage::Extern;
-        let existing_id = if force_file_scope {
-            self.sym_scopes.root().and_then(|r| r.get(&name).copied())
+        let existing_id = if force_file_scope || is_block_extern {
+            self.sym_scopes.lookup_in_root(&name).copied()
         } else if incoming.is_file_scope {
             self.sym_scopes.lookup_in_current(&name).copied()
-        } else if is_block_extern {
-            self.sym_scopes.root().and_then(|r| r.get(&name).copied())
         } else {
             None
         };
@@ -1461,7 +1460,7 @@ impl<'a> Sema<'a> {
             let ex = self.symbols[eid.0 as usize].clone();
             // Conflicting symbol kinds (e.g. function vs variable, typedef vs variable).
             if ex.kind != incoming.kind {
-                self.emit_type_error(
+                self.emit_type_error_src(
                     format!("redefinition of `{name}` as a different kind of symbol"),
                     incoming.span.clone(),
                     "rename one of the conflicting declarations",
@@ -1477,7 +1476,7 @@ impl<'a> Sema<'a> {
                     && !matches!(self.types.get(ex.ty).kind, CTypeKind::Error)
                     && !matches!(self.types.get(incoming.ty).kind, CTypeKind::Error)
                 {
-                    self.emit_type_error(
+                    self.emit_type_error_src(
                         format!("typedef redefinition with different types for `{name}`"),
                         incoming.span.clone(),
                         "ensure duplicate typedefs refer to compatible types",
@@ -1495,7 +1494,7 @@ impl<'a> Sema<'a> {
                 // ISO C11 §6.2.2p4 / §6.2.2p7: `static` after non-static declaration is invalid.
                 if ex.storage != SymbolStorage::Static && incoming.storage == SymbolStorage::Static
                 {
-                    self.emit_type_error(
+                    self.emit_type_error_src(
                         format!("static declaration of `{name}` follows non-static declaration"),
                         incoming.span.clone(),
                         "add `static` to the earlier declaration or remove it here",
@@ -1538,16 +1537,20 @@ impl<'a> Sema<'a> {
 
         let id = self.alloc_symbol(incoming);
         if force_file_scope {
-            if let Some(root) = self.sym_scopes.root_mut() {
-                root.insert(name, id);
-            }
+            self.sym_scopes.define_in_root(name, id);
         } else {
             self.sym_scopes.define(name, id);
         }
         id
     }
 
-    fn merge_types(&mut self, a: TypeId, b: TypeId, span: &SourceSpan, name: &str) -> TypeId {
+    fn merge_types(
+        &mut self,
+        a: TypeId,
+        b: TypeId,
+        span: &utiny_base::diagnostic::SourceSpan,
+        name: &str,
+    ) -> TypeId {
         if a == b || matches!(self.types.get(a).kind, CTypeKind::Error) {
             return b;
         }
@@ -1563,7 +1566,7 @@ impl<'a> Sema<'a> {
                     let len = la.or(lb);
                     self.types.array_of(ea, len)
                 } else {
-                    self.emit_type_error(
+                    self.emit_type_error_src(
                         format!("conflicting array types for `{name}`"),
                         span.clone(),
                         "ensure all declarations have compatible element types",
@@ -1592,7 +1595,7 @@ impl<'a> Sema<'a> {
                 if self.types.types_compatible(a, b) {
                     a
                 } else {
-                    self.emit_type_error(
+                    self.emit_type_error_src(
                         format!("conflicting types for function `{name}`"),
                         span.clone(),
                         "match the prototype parameter and return types",
@@ -1604,7 +1607,7 @@ impl<'a> Sema<'a> {
                 if self.types.types_compatible(a, b) {
                     a
                 } else {
-                    self.emit_type_error(
+                    self.emit_type_error_src(
                         format!("conflicting types for `{name}`"),
                         span.clone(),
                         "ensure all declarations of this symbol have compatible types",
@@ -1619,7 +1622,7 @@ impl<'a> Sema<'a> {
         &mut self,
         target_ty: TypeId,
         init: &Initializer,
-        span: &SourceSpan,
+        span: &CSpan,
         name: &str,
     ) -> (TypeId, bool) {
         if !self.enter_depth(span) {
@@ -1634,7 +1637,7 @@ impl<'a> Sema<'a> {
         &mut self,
         target_ty: TypeId,
         init: &Initializer,
-        _span: &SourceSpan,
+        _span: &CSpan,
         _name: &str,
     ) -> (TypeId, bool) {
         match init {
@@ -1695,7 +1698,7 @@ impl<'a> Sema<'a> {
                                                 if iv < 0 {
                                                     self.emit_type_error(
                                                         "array designator index must be non-negative",
-                                                        dspan.clone(),
+                                                        *dspan,
                                                         "use a non-negative integer constant index",
                                                     );
                                                     designator_ok = false;
@@ -1733,7 +1736,7 @@ impl<'a> Sema<'a> {
                                         _ => {
                                             self.emit_type_error(
                                                 "invalid array designator range",
-                                                dspan.clone(),
+                                                *dspan,
                                                 "ensure range bounds are non-negative with lo <= hi",
                                             );
                                             designator_ok = false;
@@ -1758,7 +1761,7 @@ impl<'a> Sema<'a> {
                                             if self.types.record(rid).complete {
                                                 self.emit_type_error(
                                                     format!("record has no member named `{fname}`"),
-                                                    dspan.clone(),
+                                                    *dspan,
                                                     "check the field name on the struct/union",
                                                 );
                                             }
@@ -1769,7 +1772,7 @@ impl<'a> Sema<'a> {
                                     } else {
                                         self.emit_type_error(
                                             format!("field designator `.{fname}` used on non-record type"),
-                                            dspan.clone(),
+                                            *dspan,
                                             "use a field designator only on a struct or union",
                                         );
                                         active_ty = CTypeArena::ERROR;
@@ -1839,7 +1842,7 @@ impl<'a> Sema<'a> {
                                     format!(
                                         "excess elements in array initializer (array length is {arr_len})"
                                     ),
-                                    item.span.clone(),
+                                    self.to_source_span(item.span),
                                     format!(
                                         "provide at most {arr_len} element(s) or omit the array bound"
                                     ),
@@ -1855,7 +1858,7 @@ impl<'a> Sema<'a> {
                             None => {
                                 self.emit_type_error(
                                     "array designator index overflows addressable array size",
-                                    item.span.clone(),
+                                    item.span,
                                     "use a smaller array index constant",
                                 );
                                 max_idx = u64::MAX;
@@ -2116,7 +2119,7 @@ impl<'a> Sema<'a> {
         lhs_ty: TypeId,
         rhs_ty: TypeId,
         rhs_expr: &Expr,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> bool {
         if matches!(self.types.get(lhs_ty).kind, CTypeKind::Error)
             || matches!(self.types.get(rhs_ty).kind, CTypeKind::Error)
@@ -2140,7 +2143,7 @@ impl<'a> Sema<'a> {
         {
             self.emit_type_error(
                 "cannot implicitly convert `nullptr` to non-pointer type",
-                span.clone(),
+                *span,
                 "assign `nullptr` only to pointer types or `nullptr_t`",
             );
             return false;
@@ -2165,7 +2168,7 @@ impl<'a> Sema<'a> {
                             format!(
                                 "implicit pointer conversion discards `{qual}` qualifier from target type"
                             ),
-                            span.clone(),
+                            self.to_source_span(*span),
                             format!("preserve `{qual}` on the destination pointer type or cast explicitly"),
                         ));
                         return false;
@@ -2189,7 +2192,7 @@ impl<'a> Sema<'a> {
                 }
                 self.emit_type_error(
                     "incompatible record types in assignment or initialization",
-                    span.clone(),
+                    *span,
                     "assign values of the same struct/union type",
                 );
                 false
@@ -2207,7 +2210,7 @@ impl<'a> Sema<'a> {
                 }
                 self.emit_type_error(
                     "cannot assign scalar value to record type",
-                    span.clone(),
+                    *span,
                     "use a value or compound initializer of the record type",
                 );
                 false
@@ -2215,7 +2218,7 @@ impl<'a> Sema<'a> {
             (_, CTypeKind::Record(_)) => {
                 self.emit_type_error(
                     "cannot assign record value to scalar type",
-                    span.clone(),
+                    *span,
                     "extract a scalar field from the struct/union",
                 );
                 false
@@ -2231,7 +2234,7 @@ impl<'a> Sema<'a> {
                         self.emit_warning(
                             "W-C11-IMPLICIT-NARROWING",
                             "implicit conversion from floating-point to integer truncates fractional part",
-                            span.clone(),
+                            *span,
                             "add an explicit cast if truncation is intended",
                         );
                     } else if self.types.is_int(rhs_ty)
@@ -2244,7 +2247,7 @@ impl<'a> Sema<'a> {
                                 format!(
                                     "implicit narrowing conversion from {rhs_bits}-bit integer to {lhs_bits}-bit integer"
                                 ),
-                                span.clone(),
+                                *span,
                                 "add an explicit cast if truncation is intended",
                             );
                         }
@@ -2328,7 +2331,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(bind_error(
                     "E-C-DEPTH-01",
                     format!("declarator nesting depth exceeded maximum ({MAX_SEMA_DEPTH})"),
-                    fdef.declarator.span.clone(),
+                    self.to_source_span(fdef.declarator.span),
                     "simplify deeply nested declarators",
                 ));
                 func_ty = CTypeArena::ERROR;
@@ -2377,11 +2380,11 @@ impl<'a> Sema<'a> {
                                     }
                                 }
                                 match &d.name {
-                                    Some(n) => (n.clone(), d.span.clone(), false),
-                                    None => (String::new(), d.span.clone(), true),
+                                    Some(n) => (n.clone(), d.span, false),
+                                    None => (String::new(), d.span, true),
                                 }
                             } else {
-                                (String::new(), p.span.clone(), true)
+                                (String::new(), p.span, true)
                             };
                             let pid = self.alloc_symbol(SymbolInfo {
                                 id: SymbolId(0),
@@ -2409,7 +2412,7 @@ impl<'a> Sema<'a> {
                                 min_align: 0,
                                 const_val: None,
                                 referenced: false,
-                                span: pspan,
+                                span: self.to_source_span(pspan),
                             });
                             if !is_unnamed {
                                 self.sym_scopes.define(pname, pid);
@@ -2423,7 +2426,7 @@ impl<'a> Sema<'a> {
                     func_ty = self.resolve_func_type(func_ty, plist, &fdef.declarator.span);
                 }
                 DerivedDecl::IdentList(names) if idx == 0 => {
-                    let mut kr_map: BTreeMap<String, (TypeId, SourceSpan, bool, SymbolStorage)> =
+                    let mut kr_map: BTreeMap<String, (TypeId, CSpan, bool, SymbolStorage)> =
                         BTreeMap::new();
                     for kr in &fdef.kr_decls {
                         let (kr_base, _) = self.resolve_decl_specs(&kr.specs, false);
@@ -2454,12 +2457,7 @@ impl<'a> Sema<'a> {
                                 );
                                 kr_map.insert(
                                     pname.clone(),
-                                    (
-                                        pty,
-                                        id_decl.declarator.span.clone(),
-                                        pattrs.unused,
-                                        kr_storage,
-                                    ),
+                                    (pty, id_decl.declarator.span, pattrs.unused, kr_storage),
                                 );
                             }
                         }
@@ -2468,7 +2466,7 @@ impl<'a> Sema<'a> {
                     for (pname, pspan) in names {
                         let (pty, sp, is_unused, pstorage) = kr_map.remove(pname).unwrap_or((
                             CTypeArena::INT,
-                            pspan.clone(),
+                            *pspan,
                             false,
                             SymbolStorage::Auto,
                         ));
@@ -2499,7 +2497,7 @@ impl<'a> Sema<'a> {
                             min_align: 0,
                             const_val: None,
                             referenced: false,
-                            span: sp,
+                            span: self.to_source_span(sp),
                         });
                         self.sym_scopes.define(pname.clone(), pid);
                         param_sym_ids.push(pid);
@@ -2564,7 +2562,7 @@ impl<'a> Sema<'a> {
             min_align: attrs.min_align,
             const_val: None,
             referenced: false,
-            span: fdef.declarator.span.clone(),
+            span: self.to_source_span(fdef.declarator.span),
         });
         if attrs.nodiscard {
             self.nodiscard_syms.insert(sym_id);
@@ -2583,7 +2581,7 @@ impl<'a> Sema<'a> {
             CTypeKind::Func { ret, .. } => ret,
             _ => CTypeArena::INT,
         };
-        let prev_ret_span = self.current_fn_ret_span.replace(fdef.specs.span.clone());
+        let prev_ret_span = self.current_fn_ret_span.replace(fdef.specs.span);
         self.current_ret_type = Some(ret_ty);
 
         let errs_before = self.diags.error_count();
@@ -2606,13 +2604,13 @@ impl<'a> Sema<'a> {
                 "E-CHECK-MISSING-RETURN",
                 "type_check",
                 format!("non-void function `{fn_name}` does not return a value on all paths"),
-                fdef.declarator.span.clone(),
+                self.to_source_span(fdef.declarator.span),
                 "add a `return` statement covering all control-flow paths",
             );
             diag.related.push(utiny_base::diagnostic::RelatedSpan::new(
-                fdef.specs.span.file.clone(),
-                fdef.specs.span.start,
-                fdef.specs.span.end,
+                self.files.path(fdef.specs.span.file).to_owned(),
+                fdef.specs.span.start as usize,
+                fdef.specs.span.end as usize,
                 format!("return type declared here for `{fn_name}`"),
             ));
             self.diags.push_boxed(diag);
@@ -2666,7 +2664,7 @@ impl<'a> Sema<'a> {
                 {
                     let msg = format!("unused parameter `{}`", sym.name);
                     let span = sym.span.clone();
-                    self.emit_warning(
+                    self.emit_warning_src(
                         "W-UNUSED-PARAM",
                         msg,
                         span,
@@ -2689,7 +2687,7 @@ impl<'a> Sema<'a> {
             if !sym.referenced {
                 let msg = format!("unused local variable `{}`", sym.name);
                 let span = sym.span.clone();
-                self.emit_warning(
+                self.emit_warning_src(
                     "W-UNUSED-LOCAL",
                     msg,
                     span,
@@ -2698,7 +2696,7 @@ impl<'a> Sema<'a> {
             } else if self.written_locals.contains(&lid) && !self.read_locals.contains(&lid) {
                 let msg = format!("variable `{}` is written but never read", sym.name);
                 let span = sym.span.clone();
-                self.emit_warning(
+                self.emit_warning_src(
                     "W-WRITE-ONLY-LOCAL",
                     msg,
                     span,

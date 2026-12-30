@@ -1,6 +1,6 @@
 //! Local variable initialization, string literal fills, designated initializers, and byte GEPs.
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 use utiny_ir::ssa::{GepIndex, Inst, SsaTypeTable, SymbolRef, ValueId};
 
 use crate::c_v2::types::{CTypeKind, TypeId as CTypeId};
@@ -345,7 +345,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         align: u32,
         desigs: &[Designator],
         init: &Initializer,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         let Some((first, rest)) = desigs.split_first() else {
             self.lower_local_init_inner(slot, c_ty, align, init);
@@ -526,7 +526,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         &mut self,
         base: ValueId,
         byte_offset: u64,
-        span: Option<&SourceSpan>,
+        span: Option<&CSpan>,
     ) -> ValueId {
         if byte_offset == 0 {
             return base;

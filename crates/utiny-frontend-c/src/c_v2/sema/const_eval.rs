@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 
 use crate::c_v2::types::{CTypeArena, CTypeKind, TypeId};
 use crate::c_v2::{
@@ -1089,7 +1089,7 @@ impl<'a> Sema<'a> {
         &mut self,
         tn: &TypeName,
         steps: &[OffsetofStep],
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> Option<ConstVal> {
         let mut cur_ty = self.resolve_type_name(tn);
         let mut offset: u64 = 0;
@@ -1103,7 +1103,7 @@ impl<'a> Sema<'a> {
                     if found.bit_width.is_some() {
                         self.emit_type_error(
                             format!("cannot compute offset of bit-field `{name}`"),
-                            span.clone(),
+                            *span,
                             "`offsetof` cannot be applied to bit-field members",
                         );
                         return None;

@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_base::diagnostic::{Diagnostic, SourceSpan};
+use utiny_base::diagnostic::Diagnostic;
+
+use crate::c_v2::span::CSpan;
 use utiny_frontend_kit::diag::{bind_error, did_you_mean_message, type_error};
 
 use crate::c_v2::types::{CTypeArena, CTypeKind, TypeId};
@@ -217,7 +219,7 @@ impl<'a> Sema<'a> {
                     self.diags.push_boxed(type_error(
                         "E-CHECK-NULL-DEREF",
                         "dereference of null pointer",
-                        base.span.clone(),
+                        self.to_source_span(base.span),
                         "check that the pointer is non-null before dereferencing",
                     ));
                 }
@@ -230,7 +232,7 @@ impl<'a> Sema<'a> {
                             format!(
                                 "member access `->{field}` requires a pointer to struct or union"
                             ),
-                            expr.span.clone(),
+                            self.to_source_span(expr.span),
                             "use `->` only on a pointer to a struct or union",
                         ));
                     }
@@ -254,7 +256,7 @@ impl<'a> Sema<'a> {
                 {
                     self.emit_type_error(
                         "invalid application of `sizeof` to incomplete type `void`",
-                        expr.span.clone(),
+                        expr.span,
                         "pass a complete type to `sizeof` or compile in GNU mode",
                     );
                 }
@@ -347,7 +349,7 @@ impl<'a> Sema<'a> {
                             if found.bit_width.is_some() {
                                 self.emit_type_error(
                                     format!("cannot compute offset of bit-field `{name}`"),
-                                    expr.span.clone(),
+                                    expr.span,
                                     "`offsetof` cannot be applied to bit-field members",
                                 );
                                 valid = false;
@@ -412,7 +414,7 @@ impl<'a> Sema<'a> {
                     self.diags.push_boxed(bind_error(
                         "E-C-CONST",
                         "first argument to `__builtin_choose_expr` must be a constant expression",
-                        cond.span.clone(),
+                        self.to_source_span(cond.span),
                         "use an integer constant expression as the condition",
                     ));
                     CTypeArena::ERROR
@@ -464,13 +466,7 @@ impl<'a> Sema<'a> {
         } else {
             u32::MAX as u128
         };
-        let is_non_decimal = lit.raw.starts_with("0x")
-            || lit.raw.starts_with("0X")
-            || lit.raw.starts_with("0b")
-            || lit.raw.starts_with("0B")
-            || (lit.raw.starts_with('0')
-                && lit.raw.len() > 1
-                && lit.raw.as_bytes()[1].is_ascii_digit());
+        let is_non_decimal = lit.is_non_decimal;
         let v = lit.value;
         if lit.unsigned {
             if lit.long_count >= 2 {
@@ -588,7 +584,7 @@ impl<'a> Sema<'a> {
                 self.emit_warning(
                     "W-C23-DEPRECATED",
                     format!("use of deprecated symbol `{name}`"),
-                    expr.span.clone(),
+                    expr.span,
                     "migrate away from the deprecated symbol",
                 );
             }
@@ -616,7 +612,7 @@ impl<'a> Sema<'a> {
                             "E-CHECK-UNINIT-READ",
                             "type_check",
                             format!("read of uninitialized local variable `{name}`"),
-                            expr.span.clone(),
+                            self.to_source_span(expr.span),
                             "initialize the variable on all paths before reading it",
                         )
                     } else {
@@ -624,7 +620,7 @@ impl<'a> Sema<'a> {
                             "W-CHECK-MAYBE-UNINIT",
                             "type_check",
                             format!("variable `{name}` may be uninitialized on this path"),
-                            expr.span.clone(),
+                            self.to_source_span(expr.span),
                             "initialize the variable on all paths before reading it",
                         )
                     };
@@ -660,7 +656,7 @@ impl<'a> Sema<'a> {
         } else {
             "declare the identifier before referencing it".to_owned()
         };
-        let mut diag = bind_error("E-C-UNDEF", msg, expr.span.clone(), help);
+        let mut diag = bind_error("E-C-UNDEF", msg, self.to_source_span(expr.span), help);
         if let Some(sim) = suggestion.as_deref() {
             if let Some(&sim_id) = self.sym_scopes.lookup(sim) {
                 let s = &self.symbols[sim_id.0 as usize].span;
@@ -676,13 +672,13 @@ impl<'a> Sema<'a> {
         CTypeArena::ERROR
     }
 
-    fn check_modifiable(&mut self, ty: TypeId, span: &SourceSpan) {
+    fn check_modifiable(&mut self, ty: TypeId, span: &CSpan) {
         match self.types.get(ty).kind {
             CTypeKind::Error => return,
             CTypeKind::Array { .. } => {
                 self.emit_type_error(
                     "cannot modify expression of array type",
-                    span.clone(),
+                    *span,
                     "arrays are not modifiable lvalues",
                 );
                 return;
@@ -690,7 +686,7 @@ impl<'a> Sema<'a> {
             CTypeKind::Func { .. } => {
                 self.emit_type_error(
                     "cannot modify expression of function type",
-                    span.clone(),
+                    *span,
                     "functions are not modifiable lvalues",
                 );
                 return;
@@ -701,7 +697,7 @@ impl<'a> Sema<'a> {
             self.diags.push_boxed(type_error(
                 "E-TYPE-CONST-WRITE",
                 "cannot assign to const-qualified object",
-                span.clone(),
+                self.to_source_span(*span),
                 "remove `const` or assign to a non-const object",
             ));
         }
@@ -773,7 +769,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(type_error(
                     "E-CHECK-ARRAY-BOUNDS",
                     format!("array index {iv} is out of bounds for array of length {arr_len}"),
-                    idx.span.clone(),
+                    self.to_source_span(idx.span),
                     format!("use an index in range `0..{}`", arr_len.saturating_sub(1)),
                 ));
             }
@@ -871,7 +867,7 @@ impl<'a> Sema<'a> {
                     self.diags.push_boxed(type_error(
                         "E-C11-LVALUE",
                         "cannot take the address of an rvalue",
-                        expr.span.clone(),
+                        self.to_source_span(expr.span),
                         "take the address of an addressable lvalue",
                     ));
                 }
@@ -882,7 +878,7 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn check_unary(&mut self, op: UnaryOp, operand: &Expr, span: &SourceSpan) -> TypeId {
+    fn check_unary(&mut self, op: UnaryOp, operand: &Expr, span: &CSpan) -> TypeId {
         match op {
             UnaryOp::PreInc | UnaryOp::PreDec => {
                 let ty = self.check_expr_raw(operand);
@@ -920,7 +916,7 @@ impl<'a> Sema<'a> {
                                 self.diags.push_boxed(type_error(
                                     "E-TYPE-INCOMPLETE",
                                     "dereferencing pointer to incomplete type `void`",
-                                    span.clone(),
+                                    self.to_source_span(*span),
                                     "cast the `void*` to a pointer to a complete object type before dereferencing",
                                 ));
                                 CTypeArena::ERROR
@@ -930,7 +926,7 @@ impl<'a> Sema<'a> {
                                 self.diags.push_boxed(type_error(
                                     "E-CHECK-NULL-DEREF",
                                     "dereference of null pointer",
-                                    operand.span.clone(),
+                                    self.to_source_span(operand.span),
                                     "check that the pointer is non-null before dereferencing",
                                 ));
                             }
@@ -942,7 +938,7 @@ impl<'a> Sema<'a> {
                         self.diags.push_boxed(type_error(
                             "E-TYPE-OPERATOR",
                             "indirection requires pointer operand",
-                            span.clone(),
+                            self.to_source_span(*span),
                             "dereference a pointer expression",
                         ));
                         CTypeArena::ERROR
@@ -1043,7 +1039,7 @@ impl<'a> Sema<'a> {
             if l_complex || r_complex {
                 self.emit_type_error(
                     "ordered relational comparison is invalid on `_Complex` operands",
-                    lhs.span.clone(),
+                    lhs.span,
                     "compare `__real__` and `__imag__` components individually",
                 );
                 return CTypeArena::ERROR;
@@ -1055,7 +1051,7 @@ impl<'a> Sema<'a> {
                     self.diags.push_boxed(type_error(
                         "E-CHECK-DIV-ZERO",
                         "division or remainder by zero",
-                        rhs.span.clone(),
+                        self.to_source_span(rhs.span),
                         "ensure the divisor is non-zero",
                     ));
                 }
@@ -1083,7 +1079,7 @@ impl<'a> Sema<'a> {
                     self.emit_warning(
                         "W-C11-SIGN-COMPARE",
                         "comparison of integer expressions with different signedness",
-                        lhs.span.clone(),
+                        lhs.span,
                         "cast both operands explicitly to the same signedness",
                     );
                 }
@@ -1115,7 +1111,7 @@ impl<'a> Sema<'a> {
                             self.diags.push_boxed(type_error(
                                 "E-CHECK-CONST-OVERFLOW",
                                 format!("constant signed integer arithmetic overflow ({res})"),
-                                lhs.span.clone(),
+                                self.to_source_span(lhs.span),
                                 "use a wider integer type or reduce the constant operands",
                             ));
                         }
@@ -1138,7 +1134,7 @@ impl<'a> Sema<'a> {
                     self.diags.push_boxed(type_error(
                         "E-TYPE-PTR-ARITH",
                         "invalid operands to binary `+` (cannot add two pointers)",
-                        lhs.span.clone(),
+                        self.to_source_span(lhs.span),
                         "pointer addition requires one pointer and one integer operand",
                     ));
                     CTypeArena::ERROR
@@ -1183,12 +1179,7 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn reject_opaque_builtin_pointee(
-        &mut self,
-        ty: TypeId,
-        context: &str,
-        span: &SourceSpan,
-    ) -> bool {
+    fn reject_opaque_builtin_pointee(&mut self, ty: TypeId, context: &str, span: &CSpan) -> bool {
         let unq = self.types.unqual(ty);
         match self.types.get(unq).kind {
             CTypeKind::Ptr(inner) | CTypeKind::Array { elem: inner, .. } => {
@@ -1198,7 +1189,7 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn check_assign(&mut self, op: AssignOp, lhs: &Expr, rhs: &Expr, span: &SourceSpan) -> TypeId {
+    fn check_assign(&mut self, op: AssignOp, lhs: &Expr, rhs: &Expr, span: &CSpan) -> TypeId {
         let mut parens = Vec::new();
         let mut target = lhs;
         while let ExprKind::Paren(inner) = &target.kind {
@@ -1587,7 +1578,7 @@ impl<'a> Sema<'a> {
         }
     }
 
-    fn check_member_access(&mut self, base_ty: TypeId, field: &str, span: &SourceSpan) -> TypeId {
+    fn check_member_access(&mut self, base_ty: TypeId, field: &str, span: &CSpan) -> TypeId {
         if matches!(self.types.get(base_ty).kind, CTypeKind::Error) {
             return CTypeArena::ERROR;
         }
@@ -1601,7 +1592,7 @@ impl<'a> Sema<'a> {
                 self.diags.push_boxed(type_error(
                     "E-TYPE-UNKNOWN-FIELD",
                     format!("record has no member named `{field}`"),
-                    span.clone(),
+                    self.to_source_span(*span),
                     "check the field name on the struct/union definition",
                 ));
             }
@@ -1610,7 +1601,7 @@ impl<'a> Sema<'a> {
         self.diags.push_boxed(type_error(
             "E-TYPE-UNKNOWN-FIELD",
             format!("member access `.{field}` requires a struct or union"),
-            span.clone(),
+            self.to_source_span(*span),
             "use a record expression or `->` on a pointer to record",
         ));
         CTypeArena::ERROR
@@ -1621,7 +1612,7 @@ impl<'a> Sema<'a> {
         expr_id: usize,
         controlling: &Expr,
         assocs: &[crate::c_v2::GenericAssoc],
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> TypeId {
         let ctrl_raw = self.with_unevaluated(|s| s.check_expr_decayed(controlling));
         let ctrl_ty = self.types.unqual(ctrl_raw);
@@ -1646,7 +1637,7 @@ impl<'a> Sema<'a> {
         } else {
             self.emit_type_error(
                 "controlling expression type not compatible with any `_Generic` association",
-                span.clone(),
+                *span,
                 "add a matching type association or a `default:` branch",
             );
             CTypeArena::ERROR

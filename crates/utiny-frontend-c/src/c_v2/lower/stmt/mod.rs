@@ -8,7 +8,7 @@ pub(super) use labels::expr_has_target_label;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_base::diagnostic::SourceSpan;
+use crate::c_v2::span::CSpan;
 use utiny_ir::ssa::{
     GlobalData, GlobalInit, ICmpPred, Inst, Linkage, SsaTypeTable, SymbolRef, Term, TrapCode,
     ValueId,
@@ -25,7 +25,7 @@ use super::{
 };
 
 impl<'a, 'b> FuncLower<'a, 'b> {
-    fn emit_cleanup_call(&mut self, var_ptr: ValueId, fn_name: &str, span: Option<&SourceSpan>) {
+    fn emit_cleanup_call(&mut self, var_ptr: ValueId, fn_name: &str, span: Option<&CSpan>) {
         let fid = if let Some(f) = self.ml.ensure_func_id_by_name(fn_name) {
             f
         } else {
@@ -47,7 +47,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.emit(ret_ty, Inst::Call { callee: fid, args }, span);
     }
 
-    pub(super) fn emit_stack_save_into(&mut self, slot: ValueId, span: Option<&SourceSpan>) {
+    pub(super) fn emit_stack_save_into(&mut self, slot: ValueId, span: Option<&CSpan>) {
         if self.terminated {
             return;
         }
@@ -76,7 +76,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         );
     }
 
-    pub(super) fn emit_stack_restore(&mut self, slot: ValueId, span: Option<&SourceSpan>) {
+    pub(super) fn emit_stack_restore(&mut self, slot: ValueId, span: Option<&CSpan>) {
         if self.terminated {
             return;
         }
@@ -140,7 +140,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.switch_to_block(after_bb);
     }
 
-    pub(super) fn emit_cleanup_scope(&mut self, scope: &CleanupScope, span: Option<&SourceSpan>) {
+    pub(super) fn emit_cleanup_scope(&mut self, scope: &CleanupScope, span: Option<&CSpan>) {
         // Execute `__attribute__((cleanup))` callbacks FIRST in LIFO order, then restore VLAs LIFO.
         for (ptr, fn_name) in scope.items.iter().rev() {
             self.emit_cleanup_call(*ptr, fn_name, span);
@@ -150,14 +150,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    fn emit_all_cleanups(&mut self, span: Option<&SourceSpan>) {
+    fn emit_all_cleanups(&mut self, span: Option<&CSpan>) {
         let scopes = self.cleanup_stack.clone();
         for scope in scopes.iter().rev() {
             self.emit_cleanup_scope(scope, span);
         }
     }
 
-    fn emit_cleanups_down_to(&mut self, target_depth: usize, span: Option<&SourceSpan>) {
+    fn emit_cleanups_down_to(&mut self, target_depth: usize, span: Option<&CSpan>) {
         if self.cleanup_stack.len() <= target_depth {
             return;
         }
@@ -167,7 +167,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    fn emit_cleanups_for_break(&mut self, span: Option<&SourceSpan>) {
+    fn emit_cleanups_for_break(&mut self, span: Option<&CSpan>) {
         let scopes = self.cleanup_stack.clone();
         for scope in scopes.iter().rev() {
             self.emit_cleanup_scope(scope, span);
@@ -177,7 +177,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    fn emit_cleanups_for_continue(&mut self, span: Option<&SourceSpan>) {
+    fn emit_cleanups_for_continue(&mut self, span: Option<&CSpan>) {
         let scopes = self.cleanup_stack.clone();
         for scope in scopes.iter().rev() {
             self.emit_cleanup_scope(scope, span);
@@ -211,7 +211,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             align,
             section: sym.section.clone(),
             init: GlobalInit::ZeroInit,
-            span: Some(init_decl.span.clone()),
+            span: Some(self.ml.unit.files.to_source_span(init_decl.span)),
         });
         self.ml.global_types.insert(gid, ssa_ty);
         self.ml.sym_globals.insert(sym_id, gid);

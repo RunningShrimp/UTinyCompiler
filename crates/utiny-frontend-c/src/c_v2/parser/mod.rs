@@ -9,13 +9,12 @@ mod decl;
 mod expr;
 mod stmt;
 
-use std::collections::BTreeMap;
-
-use utiny_base::diagnostic::{DiagnosticLimits, SourceSpan};
+use utiny_base::diagnostic::DiagnosticLimits;
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::diag::syntax_error;
-use utiny_frontend_kit::{DepthGuard, RecoveryBudget, ScopeStack, TargetSpec, TokenStream};
+use utiny_frontend_kit::{DepthGuard, RecoveryBudget, TargetSpec, TokenStream};
 
+use crate::c_v2::span::{CSpan, FastScopeStack, FileTable};
 use crate::c_v2::{
     AttrArg, CAttr, CToken, CTokenKind, Declaration, Declarator, DerivedDecl, Expr, ExprKind,
     ExternalDecl, FuncDef, InitDeclarator, Keyword, MacroOriginEntry, ParsedUnit, Punct, Stmt,
@@ -52,10 +51,11 @@ pub(crate) fn parse_translation_unit_with_pragmas_deferred_origins(
     standard: CStandard,
 ) -> ParsedUnit {
     let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
-    let (tokens, pp_indices) = convert_pp_tokens(pp_tokens, standard, &mut diags);
+    let (tokens, pp_indices, files) = convert_pp_tokens(pp_tokens, standard, &mut diags);
     let mut unit = parse_c_tokens_internal(
         &tokens,
         &pp_indices,
+        files,
         pragma_visibilities,
         &[],
         target,
@@ -73,21 +73,37 @@ pub fn parse_c_tokens_with_origins(
     target: TargetSpec,
     standard: CStandard,
 ) -> ParsedUnit {
-    parse_c_tokens_internal(tokens, &[], &[], origins, target, standard)
+    parse_c_tokens_internal(
+        tokens,
+        &[],
+        FileTable::new(),
+        &[],
+        origins,
+        target,
+        standard,
+    )
 }
 
 fn parse_c_tokens_internal(
     tokens: &[CToken],
     pp_indices: &[usize],
+    files: FileTable,
     pragma_visibilities: &[PragmaVisibilityEvent],
     origins: &[MacroOriginEntry],
     target: TargetSpec,
     _standard: CStandard,
 ) -> ParsedUnit {
     let limits = DiagnosticLimits::default();
-    let mut parser = Parser::new(tokens, pp_indices, pragma_visibilities, target, limits);
+    let mut parser = Parser::new(
+        tokens,
+        pp_indices,
+        files,
+        pragma_visibilities,
+        target,
+        limits,
+    );
     let mut tu = parser.parse_tu();
-    tu.line_map = build_line_map(tokens);
+    tu.line_map = build_line_map(tokens, tu.files.len());
     attach_macro_origins(&mut parser.diags, origins);
     ParsedUnit {
         tu,
@@ -95,40 +111,34 @@ fn parse_c_tokens_internal(
     }
 }
 
-fn build_line_map(tokens: &[CToken]) -> BTreeMap<String, Vec<(usize, u32, u32)>> {
-    let mut map: BTreeMap<String, Vec<(usize, u32, u32)>> = BTreeMap::new();
-    let mut last_arc: Option<&std::sync::Arc<str>> = None;
-    let mut cur_entries: Vec<(usize, u32, u32)> = Vec::new();
+fn build_line_map(tokens: &[CToken], file_count: usize) -> Vec<Vec<(u32, u32, u32)>> {
+    let mut map: Vec<Vec<(u32, u32, u32)>> = vec![Vec::new(); file_count];
+    let mut sorted = vec![true; file_count];
     for tok in tokens {
         if matches!(tok.kind, CTokenKind::Eof) || tok.loc.line == 0 {
             continue;
         }
-        let line = tok.loc.line as u32;
-        let col = tok.loc.col.max(1) as u32;
-        let same_file = last_arc.is_some_and(|prev| std::sync::Arc::ptr_eq(prev, &tok.loc.file));
-        if same_file {
-            if cur_entries
-                .last()
-                .is_some_and(|&(b, l, _)| l == line && tok.loc.byte_start >= b)
-            {
+        let fi = tok.loc.file.0 as usize;
+        let Some(entries) = map.get_mut(fi) else {
+            continue;
+        };
+        let line = tok.loc.line;
+        let col = tok.loc.col.max(1);
+        let b = tok.loc.byte_start;
+        if let Some(&(prev_b, prev_l, _)) = entries.last() {
+            if prev_l == line && b >= prev_b {
                 continue;
             }
-            cur_entries.push((tok.loc.byte_start, line, col));
-            continue;
+            if b < prev_b {
+                sorted[fi] = false;
+            }
         }
-        if let Some(prev) = last_arc {
-            let slot = map.entry(prev.as_ref().to_owned()).or_default();
-            slot.append(&mut cur_entries);
+        entries.push((b, line, col));
+    }
+    for (entries, is_sorted) in map.iter_mut().zip(sorted) {
+        if !is_sorted {
+            entries.sort_by_key(|&(b, l, c)| (b, l, c));
         }
-        last_arc = Some(&tok.loc.file);
-        cur_entries.push((tok.loc.byte_start, line, col));
-    }
-    if let Some(prev) = last_arc {
-        let slot = map.entry(prev.as_ref().to_owned()).or_default();
-        slot.append(&mut cur_entries);
-    }
-    for entries in map.values_mut() {
-        entries.sort_by_key(|&(b, l, c)| (b, l, c));
         entries.dedup_by_key(|e| e.0);
     }
     map
@@ -137,13 +147,14 @@ fn build_line_map(tokens: &[CToken]) -> BTreeMap<String, Vec<(usize, u32, u32)>>
 struct Parser<'a> {
     ts: TokenStream<'a, CToken>,
     pp_indices: &'a [usize],
+    files: FileTable,
     pragma_visibilities: &'a [PragmaVisibilityEvent],
     vis_cursor: usize,
     _target: TargetSpec,
     diags: DiagnosticBag,
     depth: DepthGuard,
     budget: RecoveryBudget,
-    typedef_scopes: ScopeStack<bool>,
+    typedef_scopes: FastScopeStack<bool>,
     expr_count: usize,
     decl_count: usize,
     type_name_count: usize,
@@ -156,11 +167,12 @@ impl<'a> Parser<'a> {
     fn new(
         tokens: &'a [CToken],
         pp_indices: &'a [usize],
+        files: FileTable,
         pragma_visibilities: &'a [PragmaVisibilityEvent],
         target: TargetSpec,
         limits: DiagnosticLimits,
     ) -> Self {
-        let mut typedef_scopes = ScopeStack::new();
+        let mut typedef_scopes = FastScopeStack::new();
         typedef_scopes.push();
         // Compiler-builtin typedefs referenced directly in system headers.
         typedef_scopes.define("__builtin_va_list", true);
@@ -182,6 +194,7 @@ impl<'a> Parser<'a> {
         Self {
             ts: TokenStream::new(tokens),
             pp_indices,
+            files,
             pragma_visibilities,
             vis_cursor: 0,
             _target: target,
@@ -198,7 +211,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn alloc_expr(&mut self, kind: ExprKind, span: SourceSpan) -> Expr {
+    fn alloc_expr(&mut self, kind: ExprKind, span: CSpan) -> Expr {
         let expr_id = self.expr_count;
         self.expr_count += 1;
         Expr {
@@ -240,11 +253,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn cur_span(&self) -> SourceSpan {
+    fn cur_span(&self) -> CSpan {
         self.ts.peek().map(|t| t.span()).unwrap_or_else(empty_span)
     }
 
-    fn prev_span(&self) -> SourceSpan {
+    fn prev_span(&self) -> CSpan {
         let pos = self.ts.pos();
         if pos > 0 {
             let mut tmp = self.ts.clone();
@@ -256,16 +269,8 @@ impl<'a> Parser<'a> {
         self.cur_span()
     }
 
-    fn merge_span(&self, start: &SourceSpan, end: &SourceSpan) -> SourceSpan {
-        if start.file == end.file && end.end >= start.start {
-            SourceSpan {
-                file: start.file.clone(),
-                start: start.start,
-                end: end.end,
-            }
-        } else {
-            start.clone()
-        }
+    fn merge_span(&self, start: &CSpan, end: &CSpan) -> CSpan {
+        start.merge(end)
     }
 
     fn peek_kind(&self) -> Option<&'a CTokenKind> {
@@ -325,11 +330,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn error(&mut self, code: &str, msg: impl Into<String>, span: SourceSpan) {
+    fn error(&mut self, code: &str, msg: impl Into<String>, span: CSpan) {
         self.diags.push_boxed(syntax_error(
             code,
             msg,
-            span,
+            self.files.to_source_span(span),
             "check the C syntax at this location",
         ));
     }
@@ -458,7 +463,8 @@ impl<'a> Parser<'a> {
             record_count: self.record_count,
             record_pp_indices: self.record_pp_indices.clone(),
             enum_count: self.enum_count,
-            line_map: BTreeMap::new(),
+            files: std::mem::take(&mut self.files),
+            line_map: Vec::new(),
         }
     }
 
@@ -760,7 +766,7 @@ impl<'a> Parser<'a> {
     fn parse_single_attr(
         &mut self,
         namespace: Option<String>,
-        fallback_span: &SourceSpan,
+        fallback_span: &CSpan,
     ) -> Option<CAttr> {
         let tok_span = self.cur_span();
         let raw_name = self.take_attr_name_token()?;
@@ -835,7 +841,7 @@ impl<'a> Parser<'a> {
         let span = if tok_span.start <= end.end {
             self.merge_span(&tok_span, &end)
         } else {
-            fallback_span.clone()
+            *fallback_span
         };
         Some(CAttr {
             namespace,
@@ -877,10 +883,7 @@ fn normalize_attr_name(raw: &str) -> String {
     }
 }
 
-fn empty_span() -> SourceSpan {
-    SourceSpan {
-        file: String::new(),
-        start: 0,
-        end: 0,
-    }
+#[inline]
+fn empty_span() -> CSpan {
+    CSpan::empty()
 }

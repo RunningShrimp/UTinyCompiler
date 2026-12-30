@@ -7,14 +7,14 @@ mod ops;
 
 use crate::c_v2::lower::stmt::expr_has_target_label;
 use crate::c_v2::lower::{
-    CleanupScope, FuncLower, LValue, RValue, concat_string_lits, is_imaginary_raw, unwrap_paren,
+    CleanupScope, FuncLower, LValue, RValue, concat_string_lits, unwrap_paren,
 };
 use crate::c_v2::sema::SymbolKind;
+use crate::c_v2::span::CSpan;
 use crate::c_v2::types::{CTypeArena, CTypeKind, TypeId as CTypeId};
 use crate::c_v2::{
     BinaryOp, BlockItem, Expr, ExprKind, FloatSuffix, OffsetofStep, StringPrefix, UnaryOp,
 };
-use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::ssa::{
     BinOp, FpCastOp, Inst, SsaType, SsaTypeTable, SymbolRef, Term, UnaryOp as SsaUnaryOp, ValueId,
 };
@@ -113,7 +113,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
             }
             ExprKind::Float(f) => {
-                let is_imag = is_imaginary_raw(&f.raw);
+                let is_imag = f.imaginary;
                 if is_imag {
                     let elem_c = match f.suffix {
                         FloatSuffix::Float | FloatSuffix::Float32 => CTypeArena::FLOAT,
@@ -653,7 +653,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         op: UnaryOp,
         inner: &Expr,
         res_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         match op {
             UnaryOp::AddrOf => {
@@ -1130,7 +1130,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         is_and: bool,
         lhs: &Expr,
         rhs: &Expr,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         if let Some(lv) = self.ml.eval_const_bool(lhs) {
             if !expr_has_target_label(rhs) {
@@ -1249,7 +1249,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         then_expr: Option<&Expr>,
         else_expr: &Expr,
         res_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let is_void = matches!(self.ml.checked.types.get(res_c_ty).kind, CTypeKind::Void);
         let res_ssa = self.ml.lower_value_type(res_c_ty);
@@ -1418,7 +1418,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    fn promote_variadic_arg(&mut self, rv: RValue, span: &SourceSpan) -> ValueId {
+    fn promote_variadic_arg(&mut self, rv: RValue, span: &CSpan) -> ValueId {
         if rv.ssa_ty == SsaTypeTable::F32 {
             self.emit(
                 SsaTypeTable::F64,
@@ -1488,7 +1488,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         callee: &Expr,
         args: &[Expr],
         res_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         if let ExprKind::Ident(name) = &callee.kind {
             if let Some(rv) = self.try_lower_builtin(name, args, res_c_ty, span) {

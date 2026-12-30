@@ -2,8 +2,8 @@
 
 use crate::c_v2::Expr;
 use crate::c_v2::lower::{FuncLower, RValue, mask_to_bits};
+use crate::c_v2::span::CSpan;
 use crate::c_v2::types::{CTypeArena, CTypeKind, TypeId as CTypeId};
-use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::ssa::{
     AtomicOrdering, AtomicRmwOp, BinOp, FCmpPred, FpCastOp, GepIndex, ICmpPred, Inst, SsaType,
     SsaTypeTable, Term, TrapCode, TypeId as SsaTypeId, UnaryOp as SsaUnaryOp, VaOp, ValueId,
@@ -19,7 +19,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         desired_is_ptr: bool,
         succ_expr: Option<&Expr>,
         fail_expr: Option<&Expr>,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let ptr_rv = self.lower_expr_rvalue(ptr_expr);
         let ptr = self.ensure_ptr(ptr_rv, &ptr_expr.span);
@@ -140,7 +140,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         b_expr: &Expr,
         out_c: CTypeId,
         out_ptr_expr: Option<&Expr>,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let a = self.lower_expr_rvalue(a_expr);
         let b = self.lower_expr_rvalue(b_expr);
@@ -496,7 +496,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         name: &str,
         args: &[Expr],
         res_c_ty: CTypeId,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> Option<RValue> {
         let void_rv = |fl: &mut Self| {
             let z = fl.emit_const_int(SsaTypeTable::I8, 0, Some(span));
@@ -1943,7 +1943,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         res_c_ty: CTypeId,
         return_new: bool,
         scale_ptr: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         if args.len() < 2 {
             let z = self.emit_const_int(SsaTypeTable::I32, 0, Some(span));
@@ -2069,7 +2069,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         args: &[Expr],
         res_c_ty: CTypeId,
         return_new: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         if args.len() < 2 {
             let z = self.emit_const_int(SsaTypeTable::I32, 0, Some(span));
@@ -2234,7 +2234,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
-    fn emit_bswap32(&mut self, v: ValueId, span: &SourceSpan) -> ValueId {
+    fn emit_bswap32(&mut self, v: ValueId, span: &CSpan) -> ValueId {
         let m1 = self.emit_const_int(SsaTypeTable::I32, 0x00FF_00FF, Some(span));
         let s8 = self.emit_const_int(SsaTypeTable::I32, 8, Some(span));
         let s16 = self.emit_const_int(SsaTypeTable::I32, 16, Some(span));
@@ -2312,7 +2312,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         )
     }
 
-    fn emit_bswap64(&mut self, v: ValueId, span: &SourceSpan) -> ValueId {
+    fn emit_bswap64(&mut self, v: ValueId, span: &CSpan) -> ValueId {
         let s32 = self.emit_const_int(SsaTypeTable::I64, 32, Some(span));
         let lo32 = self.emit(
             SsaTypeTable::I32,
@@ -2377,13 +2377,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         )
     }
 
-    fn emit_popcount(
-        &mut self,
-        mut x: ValueId,
-        ty: SsaTypeId,
-        bits: u16,
-        span: &SourceSpan,
-    ) -> ValueId {
+    fn emit_popcount(&mut self, mut x: ValueId, ty: SsaTypeId, bits: u16, span: &CSpan) -> ValueId {
         let (m1, m2, m4) = if bits == 64 {
             (
                 0x5555_5555_5555_5555u128,
@@ -2561,7 +2555,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.cast_int(x, ty, SsaTypeTable::I32, false, Some(span))
     }
 
-    fn emit_clz(&mut self, mut x: ValueId, ty: SsaTypeId, bits: u16, span: &SourceSpan) -> ValueId {
+    fn emit_clz(&mut self, mut x: ValueId, ty: SsaTypeId, bits: u16, span: &CSpan) -> ValueId {
         let mut s = 1u128;
         while s < u128::from(bits) {
             let sv = self.emit_const_int(ty, s, Some(span));
@@ -2598,7 +2592,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         )
     }
 
-    fn emit_ctz(&mut self, x: ValueId, ty: SsaTypeId, bits: u16, span: &SourceSpan) -> ValueId {
+    fn emit_ctz(&mut self, x: ValueId, ty: SsaTypeId, bits: u16, span: &CSpan) -> ValueId {
         let one = self.emit_const_int(ty, 1, Some(span));
         let neg_x = {
             let z = self.emit_const_int(ty, 0, Some(span));

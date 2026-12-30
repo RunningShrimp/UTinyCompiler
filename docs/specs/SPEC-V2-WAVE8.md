@@ -166,3 +166,59 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
 | `use super::*;` / `*_fn.rs` | `0` / `0` | `0` / `0` | `rg` / `find` | PASS |
 | 保护文件 diff（`Cargo.toml` / `Cargo.lock` / `plugins/.../Cargo.toml` / `inst.rs`） | 空 | 空（`inst.rs = 33/35`） | `git diff main -- ...` | PASS |
 | `rustup default` | `stable-x86_64-unknown-linux-gnu` | `stable-x86_64-unknown-linux-gnu (default)` | `rustup default` | PASS |
+
+## 8. Track 8B 实测记录（2026-12-30）
+
+### 8.1 Tier 1+2+3 落地明细与关键偏差说明
+
+- **确定性 FxHash（零 `Cargo.lock` 变更）**：`crates/utiny-base/src/hash.rs` 已存在（含 `blake3_*` / `sha256_*` / `Sha256Builder`），故直接在其内追加 `FxHasher` / `FxBuildHasher`（`K = 0x517c_c1b7_2722_0a95`，seed `0`），移除 `preproc/lexer.rs` 中的 `PpStrBuildHasher` 与 `preproc/macro_expand.rs` 中的 `MacroBuildHasher`。因此 `crates/*/src` 源文件数为 **`139 → 140 <= 150`**（仅新增 `crates/utiny-frontend-c/src/c_v2/span.rs`）。
+- **`preproc/` 优化**：`PpLocation` 数值字段由 `usize` 收窄为 saturating `u32`；新增 `set_expansion_from_arc` 与 `MacroDef.body_loc_arc` 复用 `Arc<PpLocation>`（保留 `Arc::make_mut` CoW 隔离语义）；函数式宏参数改为 `Arc<str>`；新增 `can_trigger_expansion` 无宏前缀/分块零克隆直通（`output.extend_from_slice`）；`CondFrame` 改为保存 `loc_idx: usize`；`CachedHeaderProvider.cache` 改用只查 `FxBuildHasher`；预计算 `quote_include_len` / `unified_include_dirs` 并缓存非 `#include_next` 解析结果（含 `Arc<LexedHeader>` 复用，`#include_next` **永不缓存**）。
+- **`c_v2/` 优化**：新增 `c_v2/span.rs`（`FileId`、`CSpan`、`CTokenLoc`、`FileTable` 含 `Arc::ptr_eq` 单槽缓存、`FastScopeStack<V: Copy>` 两级 `FxBuildHasher` 映射 + undo trail + 排序去重 `find_similar_name`）；AST 全局由 `SourceSpan` 切换为 `Copy` `CSpan`，仅在诊断发射与 `lower/` 边缘惰性还原 `SourceSpan`；`TranslationUnit` 保存 `files: FileTable` 与按 `FileId` 索引的 `line_map: Vec<Vec<(u32, u32, u32)>>`（`build_line_map` 在单调有序时跳过排序）；`IntLit`/`FloatLit`/`CharLit`/`StringLit` 移除冗余 `raw: String`（仅保留 `is_non_decimal` / `imaginary`），删除 `lower/mod.rs` 中死函数 `is_imaginary_raw`，`decode_string_literal` 增加纯 ASCII 无反斜杠快速路径；为消除 `u128` 16B 对齐填充（`80B → <= 72B`），除 `Float`/`Str` 外同步装箱 `CTokenKind::Int(Box<IntLit>)`；`typedef_scopes` / `sym_scopes` / `tag_scopes` 切至 `FastScopeStack`（`check_parsed` 经 `to_root_btree()` 输出确定性 `BTreeMap`）；`adapters.rs` 处 `CSemaConfig.source_text` 改为 `Option<Arc<str>>` 消除整 TU `src.to_owned()`。
+- **零随机哈希泄漏审计**：`include_resolve_cache`、`CachedHeaderProvider.cache` 与 `FileTable.index` 均为只查映射，无对外无序迭代；`FastScopeStack::to_root_btree` 与 `find_similar_name` 均显式排序；无残留剖析钩子或环境变量。
+
+### 8.2 结构体 `size_of` 前后对比（x86_64 Linux）
+
+| 结构体 | 优化前 | 优化后 | 断言 / 依据 |
+|---|---:|---:|---|
+| `PpLocation` | `56 B` | **`40 B`** | `preproc_v3.rs:1680`（RED 实测 `56`，GREEN `assert_eq!(..., 40)`） |
+| `PpToken` | `88 B` | **`<= 72 B`**（字段布局 `72 B`） | `preproc_v3.rs:1686`（`PpLocation 40 + Arc<str> 16 + Option<Arc> 8 + 4×1B + 4B pad`） |
+| `SourceSpan` → `CSpan` | `40 B` + heap `String` | **`12 B`**（`Copy`，零堆分配） | `c_v2/span.rs:329`（`assert_eq!(..., 12)`） |
+| `CTokenLoc` | `56 B`（原 `PpLocation`） | **`20 B`**（`Copy`，零 `Arc`） | `c_v2/span.rs:330`（`assert_eq!(..., 20)`） |
+| `CToken` | `144 B` | **`<= 72 B`**（字段布局 `64 B`） | `c_v2/span.rs:331`（未装箱 `IntLit` 时 `80 B`；装箱后 `CTokenKind 24 + CTokenLoc 20 + Arc<str> 16 + bool 1 + 3B pad`） |
+
+### 8.3 空闲前后基准对比（冷构建 `--full`，零并发作业）
+
+基准脚本：`bench_w8b.py`；原始日志：`/tmp/utiny-w8b-bench-before.log`、`/tmp/utiny-w8b-bench-after.log`、`/tmp/utiny-w8b-linux-{before,after1,after2}.log`。
+
+| 基准项 | Wave 5B 基线 | BEFORE (`a710c5b`) | AFTER-1 (w8b) | AFTER-2 (w8b) | 加速比（vs W5B / vs BEFORE） | 产物与等价核验 |
+|---|---:|---:|---:|---:|---|---|
+| `Linux v6.6.70` 24-TU `-O2` `w=1` | `52.394s` | `39.294s` (`sum=39.260s`) | `36.142s` (`sum=36.106s`) | **`32.949s`** (`sum=32.908s`) | `1.45x` / `1.09x`（A1）；**`1.59x` / `1.19x`（A2）** | `24/24 PASS`，**`183,232 B`** |
+| `Linux v6.6.70` 24-TU `-O2` `w=4` | `13.555s` | `10.856s` (`sum=41.717s`) | `9.310s` (`sum=36.205s`) | **`9.172s`** (`sum=34.683s`) | `1.46x` / `1.17x`（A1）；**`1.48x` / `1.18x`（A2）**（`sum` `1.20x`） | `24/24 PASS`，**`183,232 B`** |
+| 单 TU `kernel/sysctl.c` `-O2`（3 次中位数） | — | `3.620s`（`3.951 / 3.564 / 3.620`） | **`3.268s`**（`3.529 / 3.268 / 3.154`） | `3.313s`（`3.148 / 3.439 / 3.313`） | vs BEFORE：`1.11x`（A1）/ `1.09x`（A2） | `31,432 B` 一致 |
+| `musl v1.2.5` clean-merge `N=250` `-O0` `j=1` | — | `2.814s` | **`2.437s`** | `2.513s` | vs BEFORE：`1.15x`（A1）/ `1.12x`（A2） | `rc=0`，**`367,400 B`** |
+| `musl v1.2.5` clean-merge `N=250` `-O0` `j=4` | — | `1.335s` | `1.285s` | **`1.278s`** | vs BEFORE：`1.04x`（A1/A2） | `rc=0`，**`367,400 B`** |
+
+- **24-TU 逐字节 SHA256 与警告等价性**：Python 逐 TU 比对 `before` / `after1` / `after2` 全部 24 个 `.o` → **`mismatches=0, warn_diffs=0, total_bytes=183232`**。
+- **目标达成诚实评估（R6）**：`w=1` 在 AFTER-2 达成 **`1.59x`** vs Wave 5B（AFTER-1 为 `1.45x`）；`w=4` 两轮分别为 `1.46x` / `1.48x` vs Wave 5B，距 `1.50x` 下界尚差 `0.02x–0.04x`（单次 wall-clock 抖动及残余后端/进程启动开销所致），如实记录不虚报。
+- **说明**：`cargo fmt --all` 与 71 处 `clippy::clone_on_copy`（仅移除 `Copy` 类型 `CSpan` 上的冗余 `.clone()`）及测试文件 `c_parser_v3.rs:1551`（`bracket_pos as u32`）在 AFTER 基准采样后完成，无任何语义变动；随后已重新构建 `target/release/utiny` 并通过 `7/7` 仓外 C 语料验收。
+
+### 8.4 R2 TDD、仓外 C 语料与出口门禁（2026-12-30）
+
+- **RED 态**（`/tmp/utiny-w8b-red.log`）：3 项测试全部如期失败（`E0433/E0425` 缺失 `FxHasher`/`FxBuildHasher`；`E0432` 缺失 `c_v2::span` 类型；`preproc_v3` 断言 `PpLocation` 为 `56B != 40B`）。
+- **GREEN 态**（`/tmp/utiny-w8b-green.log`）：3/3 全部通过（`utiny_base::hash::tests::test_v2_w8_perf_01_fx_hasher_deterministic`、`utiny_frontend_c::c_v2::span::tests::test_v2_w8_perf_01_cspan_file_table_and_fast_scope_stack`、`preproc_v3::test_v2_w8_perf_01_preproc_fast_path_and_include_cache_parity`）。
+- **7 项仓外 C 语料**（`/tmp/utiny-w8b-corpus.log`）：`cjson`、`lz4`、`xxhash`、`expat`、`libuv`、`musl`、`busybox` → **`passed=7 failed=0`**。
+
+| 门禁 / 棘轮项 | 阈值 | 实测值 | 日志 / 证据 | 结果 |
+|---|---|---|---|---|
+| `cargo fmt --all -- --check` | 退出码 `0` | 退出码 `0` | `/tmp/utiny-w8b-fmt.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `0` warning | 退出码 `0`（`0` warning） | `/tmp/utiny-w8b-clippy.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | `0` fail / `0` ignore | `137` suites / `1,054` passed / `0` failed / `0` ignored | `/tmp/utiny-w8b-tests.log` | PASS |
+| ARM64 QEMU（`v2_w6_track6b_arm64` + `v2_w7_track7c_arm64`） | `4/4 PASS` / `0 SKIP` | `4/4 PASS` / `0 SKIP`（含 `cjson`/`lz4`/`xxhash`/`expat`/`mixed C11+C++20` `BYTE_IDENTICAL`） | `/tmp/utiny-w8b-arm64.log` | PASS |
+| 仓外 C 语料（`v2-native-corpus.sh`） | `7/7 PASS` | `passed=7 failed=0` | `/tmp/utiny-w8b-corpus.log` | PASS |
+| `bash scripts/self-check.sh` | `4/4 PASS` | `4/4 PASS`（`PASS: self-check`） | `/tmp/utiny-w8b-selfcheck.log` | PASS |
+| `crates/*/src` 文件数 / 总 LOC | `<= 150` | `140` files / `101,456` LOC | `glob + splitlines` | PASS |
+| `crates/*/src` 最大单文件 | `<= 2,750` LOC | `ast_bridge.rs = 2,725`（`sema/stmts.rs = 2,721`、`sema/decls.rs = 2,715`、`c_v2/mod.rs = 2,710`、`lower/expr/builtins.rs = 2,683`、`lower/mod.rs = 2,571`） | `glob + splitlines` | PASS |
+| `plugins/*/src` 文件数 / 最大单文件 | `<= 2,500` LOC | `8` files / `8,020` LOC（最大 `intrinsics.rs = 2,240` LOC） | `glob + splitlines` | PASS |
+| `use super::*;` / `*_fn.rs` | `0` / `0` | `0` / `0` | `rg` / `find` | PASS |
+| 保护文件 diff（`Cargo.toml` / `Cargo.lock` / `plugins/.../Cargo.toml` / `inst.rs`） | 空 | 空（`inst.rs = 33/35`） | `git diff main -- ...` | PASS |
+| `rustup default` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu` / 未改动 | `stable-x86_64-unknown-linux-gnu (default)` / 未改动 | `rustup default` / `ls -la` | PASS |

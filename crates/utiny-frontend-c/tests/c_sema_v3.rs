@@ -698,11 +698,7 @@ fn test_v2_c_sema_16_helpers_and_const_val_api() {
     let _ = parse_preprocessed_owned;
     let _ = (
         ConstVal::Int(1),
-        ExternalDecl::Empty(utiny_base::diagnostic::SourceSpan {
-            file: "t.c".to_owned(),
-            start: 0,
-            end: 0,
-        }),
+        ExternalDecl::Empty(utiny_frontend_c::c_v2::span::CSpan::empty()),
         ExprKind::Nullptr,
         warning_codes(&checked),
     );

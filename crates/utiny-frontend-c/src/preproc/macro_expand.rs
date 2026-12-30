@@ -12,11 +12,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::hash::FxBuildHasher;
 use utiny_frontend_kit::diag::syntax_error;
 
 use crate::preproc::lexer::{
     PpLocation, PpToken, PpTokenKind, intern_small_num, intern_static_or_alloc, lex_pp_tokens,
-    set_expansion_from,
+    set_expansion_from, set_expansion_from_arc,
 };
 
 /// Kind of macro definition.
@@ -24,9 +25,9 @@ use crate::preproc::lexer::{
 pub enum MacroKind {
     Object,
     Function {
-        params: Vec<String>,
+        params: Vec<Arc<str>>,
         variadic: bool,
-        variadic_name: Option<String>,
+        variadic_name: Option<Arc<str>>,
     },
 }
 
@@ -36,45 +37,9 @@ pub struct MacroDef {
     pub name: Arc<str>,
     pub kind: MacroKind,
     pub body: Vec<PpToken>,
+    pub body_loc_arc: Option<Arc<PpLocation>>,
     pub def_loc: PpLocation,
     pub is_builtin: bool,
-}
-
-/// Lookup-only deterministic fast hasher (FxHash-style) for macro identifier lookup.
-#[derive(Clone, Copy, Default)]
-struct MacroBuildHasher;
-
-struct MacroHasher(u64);
-
-impl std::hash::Hasher for MacroHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        const K: u64 = 0x517c_c1b7_2722_0a95;
-        let mut h = self.0;
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            let w = u64::from_ne_bytes(c.try_into().expect("8 bytes"));
-            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
-        }
-        for &b in chunks.remainder() {
-            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
-        }
-        self.0 = h;
-    }
-}
-
-impl std::hash::BuildHasher for MacroBuildHasher {
-    type Hasher = MacroHasher;
-
-    #[inline]
-    fn build_hasher(&self) -> MacroHasher {
-        MacroHasher(0)
-    }
 }
 
 type MacroEntry = (MacroDef, Arc<Vec<Arc<str>>>);
@@ -82,7 +47,7 @@ type MacroEntry = (MacroDef, Arc<Vec<Arc<str>>>);
 /// Internal lookup-only table of active macro definitions (never iterated).
 #[derive(Debug, Clone, Default)]
 pub struct MacroTable {
-    defs: HashMap<Arc<str>, MacroEntry, MacroBuildHasher>,
+    defs: HashMap<Arc<str>, MacroEntry, FxBuildHasher>,
 }
 
 impl MacroTable {
@@ -105,7 +70,14 @@ impl MacroTable {
         self.defs.contains_key(name) || is_dynamic_macro(name)
     }
 
-    pub fn define(&mut self, def: MacroDef) {
+    pub fn define(&mut self, mut def: MacroDef) {
+        if def.body_loc_arc.is_none()
+            && matches!(def.kind, MacroKind::Object)
+            && def.body.len() == 1
+            && !def.body[0].placemarker
+        {
+            def.body_loc_arc = Some(Arc::new(def.body[0].loc.clone()));
+        }
         let key = Arc::clone(&def.name);
         let single_hide = Arc::new(vec![Arc::clone(&def.name)]);
         self.defs.insert(key, (def, single_hide));
@@ -135,6 +107,7 @@ impl MacroTable {
             name: Arc::from(name),
             kind: MacroKind::Object,
             body,
+            body_loc_arc: None,
             def_loc,
             is_builtin: true,
         });
@@ -174,6 +147,7 @@ impl MacroTable {
                         variadic_name,
                     },
                     body,
+                    body_loc_arc: None,
                     def_loc,
                     is_builtin: false,
                 });
@@ -184,13 +158,14 @@ impl MacroTable {
             name: Arc::from(spec),
             kind: MacroKind::Object,
             body,
+            body_loc_arc: None,
             def_loc,
             is_builtin: false,
         });
     }
 }
 
-fn parse_cli_params(raw: &str) -> (Vec<String>, bool, Option<String>) {
+fn parse_cli_params(raw: &str) -> (Vec<Arc<str>>, bool, Option<Arc<str>>) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return (Vec::new(), false, None);
@@ -205,16 +180,16 @@ fn parse_cli_params(raw: &str) -> (Vec<String>, bool, Option<String>) {
         } else if let Some(prefix) = p.strip_suffix("...") {
             variadic = true;
             if !prefix.trim().is_empty() {
-                variadic_name = Some(prefix.trim().to_owned());
+                variadic_name = Some(Arc::from(prefix.trim()));
             }
         } else if !p.is_empty() {
-            params.push(p.to_owned());
+            params.push(Arc::from(p));
         }
     }
     (params, variadic, variadic_name)
 }
 
-fn is_dynamic_macro(name: &str) -> bool {
+pub(super) fn is_dynamic_macro(name: &str) -> bool {
     name.starts_with("__")
         && matches!(
             name,
@@ -348,7 +323,11 @@ impl<'a> ExpandState<'a> {
                             {
                                 let b = &def.body[0];
                                 let mut loc = tok.loc.clone();
-                                set_expansion_from(&mut loc, &b.loc);
+                                if let Some(ref barc) = def.body_loc_arc {
+                                    set_expansion_from_arc(&mut loc, barc);
+                                } else {
+                                    set_expansion_from(&mut loc, &b.loc);
+                                }
                                 let mut c = PpToken {
                                     kind: b.kind,
                                     text: Arc::clone(&b.text),
@@ -693,7 +672,7 @@ impl<'a> ExpandState<'a> {
     fn instantiate_body(
         &mut self,
         def: &MacroDef,
-        params: &[String],
+        params: &[Arc<str>],
         fixed_args: &[Vec<PpToken>],
         va_args: Option<&[PpToken]>,
         has_va: bool,
@@ -705,7 +684,7 @@ impl<'a> ExpandState<'a> {
     ) -> Vec<PpToken> {
         let is_variadic = matches!(def.kind, MacroKind::Function { variadic: true, .. });
         let param_index = |name: &str| -> Option<ParamSlot> {
-            if let Some(p) = params.iter().position(|x| x == name) {
+            if let Some(p) = params.iter().position(|x| x.as_ref() == name) {
                 return Some(ParamSlot::Fixed(p));
             }
             if let MacroKind::Function {
@@ -814,6 +793,7 @@ impl<'a> ExpandState<'a> {
                     if raw.is_empty() {
                         vec![PpToken::new_placemarker(call_loc.clone())]
                     } else {
+                        let carc = call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
                         raw.iter()
                             .enumerate()
                             .map(|(ri, t)| {
@@ -821,7 +801,7 @@ impl<'a> ExpandState<'a> {
                                 if ri == 0 && out.last().is_some_and(|l| l.is_punct(",")) {
                                     c.leading_space = true;
                                 }
-                                set_expansion_from(&mut c.loc, call_loc);
+                                set_expansion_from_arc(&mut c.loc, carc);
                                 c
                             })
                             .collect()
@@ -829,7 +809,8 @@ impl<'a> ExpandState<'a> {
                 } else {
                     let mut c = rhs_tok.clone();
                     c.union_hide_arc(hide);
-                    set_expansion_from(&mut c.loc, call_loc);
+                    let carc = call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
+                    set_expansion_from_arc(&mut c.loc, carc);
                     vec![c]
                 };
                 let pasted = paste_token_lists(lhs_tokens, rhs_tokens, call_loc);
@@ -847,12 +828,14 @@ impl<'a> ExpandState<'a> {
                         if raw.is_empty() {
                             out.push(PpToken::new_placemarker(call_loc.clone()));
                         } else {
+                            let carc =
+                                call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
                             for (ri, rt) in raw.iter().enumerate() {
                                 let mut c = rt.clone();
                                 if ri == 0 {
                                     c.leading_space = tok.leading_space;
                                 }
-                                set_expansion_from(&mut c.loc, call_loc);
+                                set_expansion_from_arc(&mut c.loc, carc);
                                 out.push(c);
                             }
                         }
@@ -891,6 +874,7 @@ impl<'a> ExpandState<'a> {
                                 expanded_va.as_deref().unwrap_or(&[])
                             }
                         };
+                        let carc = call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
                         for (ei, et) in exp.iter().enumerate() {
                             let mut c = et.clone();
                             if ei == 0 {
@@ -898,13 +882,7 @@ impl<'a> ExpandState<'a> {
                             }
                             c.union_hide_arc(hide);
                             // Provenance rule: stamp expansion_from onto substituted normal argument tokens too.
-                            if c.loc.expansion_from.is_none() && call_loc.expansion_from.is_none() {
-                                let arc =
-                                    call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
-                                c.loc.expansion_from = Some(Arc::clone(arc));
-                            } else {
-                                set_expansion_from(&mut c.loc, call_loc);
-                            }
+                            set_expansion_from_arc(&mut c.loc, carc);
                             out.push(c);
                         }
                     }

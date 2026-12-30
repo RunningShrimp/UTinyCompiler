@@ -3,19 +3,15 @@
 use crate::c_v2::lower::{
     BitfieldAccess, FuncLower, LValue, RValue, bf_wide_bits, concat_string_lits, mask_to_bits,
 };
+use crate::c_v2::span::CSpan;
 use crate::c_v2::types::{CTypeKind, FieldLookup, TypeId as CTypeId};
 use crate::c_v2::{Expr, ExprKind, UnaryOp};
-use utiny_base::diagnostic::SourceSpan;
 use utiny_ir::ssa::{
     AtomicOrdering, BinOp, GepIndex, Inst, SsaTypeTable, SymbolRef, TypeId as SsaTypeId, ValueId,
 };
 
 impl<'a, 'b> FuncLower<'a, 'b> {
-    pub(in crate::c_v2::lower) fn load_from_lvalue(
-        &mut self,
-        lv: &LValue,
-        span: &SourceSpan,
-    ) -> RValue {
+    pub(in crate::c_v2::lower) fn load_from_lvalue(&mut self, lv: &LValue, span: &CSpan) -> RValue {
         if let Some(bf) = lv.bitfield {
             if self.ml.config.ubsan {
                 self.ubsan_check_lvalue_bases(&lv.member_bases, span);
@@ -89,7 +85,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         volatile: bool,
         is_atomic: bool,
         rv: RValue,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let dst_ssa_ty = self.ml.lower_value_type(dst_c_ty);
         let coerced = self.cast_to_ssa(rv, dst_c_ty, dst_ssa_ty, Some(span));
@@ -125,7 +121,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         bf: BitfieldAccess,
         field_c_ty: CTypeId,
         volatile: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let wide_bits = bf_wide_bits(bf.storage_unit_bytes);
         let wide_ty = self.ml.int_ssa_ty(wide_bits);
@@ -201,7 +197,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         field_c_ty: CTypeId,
         volatile: bool,
         rv: RValue,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> RValue {
         let wide_bits = bf_wide_bits(bf.storage_unit_bytes);
         let wide_ty = self.ml.int_ssa_ty(wide_bits);
@@ -310,7 +306,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         storage_unit_bytes: u64,
         wide_ty: SsaTypeId,
         volatile: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> ValueId {
         if matches!(storage_unit_bytes, 1 | 2 | 4 | 8) {
             return self.emit(
@@ -378,7 +374,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         wide_ty: SsaTypeId,
         val: ValueId,
         volatile: bool,
-        span: &SourceSpan,
+        span: &CSpan,
     ) {
         if matches!(storage_unit_bytes, 1 | 2 | 4 | 8) {
             self.emit(
@@ -792,7 +788,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         base_lv: &LValue,
         rec_c_ty: CTypeId,
         field_name: &str,
-        span: &SourceSpan,
+        span: &CSpan,
     ) -> Option<LValue> {
         let rid = self.ml.c_is_record(rec_c_ty)?;
         let found: FieldLookup = self.ml.checked.types.lookup_field(rid, field_name)?;

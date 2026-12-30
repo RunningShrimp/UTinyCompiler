@@ -1,20 +1,25 @@
 //! Preprocessor directive engine (`#include`, `#include_next`, `#define`, `#if`,
 //! `#elifdef`, `#pragma`, `#line`, `#error`, `#warning`) and builtin/attribute query tables.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use utiny_base::diagnostic::Diagnostic;
 use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::hash::FxBuildHasher;
 use utiny_frontend_kit::diag::syntax_error;
 
 use crate::preproc::if_eval::eval_if_expr;
-use crate::preproc::lexer::{PpLocation, PpToken, PpTokenKind, lex_pp_tokens};
+use crate::preproc::lexer::{LexedHeader, PpLocation, PpToken, PpTokenKind, lex_pp_tokens};
 use crate::preproc::macro_expand::{ExpandState, MacroDef, MacroKind, MacroTable};
 use crate::preproc::{
     HeaderProvider, PackAction, PragmaPackEvent, PragmaVisibilityEvent, PreprocConfig,
     VisibilityKind, normalize_path, parent_dir,
 };
+
+type IncludeResolveEntry = Option<(String, Option<usize>, Arc<LexedHeader>)>;
+type IncludeResolveCache =
+    HashMap<(String, bool, Option<String>), IncludeResolveEntry, FxBuildHasher>;
 
 /// Query parameters passed from `#if __has_include(...)` / `__has_include_next(...)`.
 pub struct IncludeQuery<'a> {
@@ -23,13 +28,13 @@ pub struct IncludeQuery<'a> {
     pub is_next: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct CondFrame {
     active: bool,
     any_taken: bool,
     parent_active: bool,
     saw_else: bool,
-    loc: PpLocation,
+    loc_idx: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +60,10 @@ pub struct Preprocessor<'a> {
     pub counter: u64,
     pub base_file: String,
     direct_user_includes: Vec<DirectInclude>,
+    quote_include_len: usize,
+    unified_include_dirs: Vec<String>,
+    // Lookup-only cache for non-`#include_next` resolutions (never iterated).
+    include_resolve_cache: IncludeResolveCache,
 }
 
 impl<'a> Preprocessor<'a> {
@@ -71,6 +80,17 @@ impl<'a> Preprocessor<'a> {
         for u in &config.undefs {
             macros.undef(u);
         }
+        let quote_include_len = config.quote_include_dirs.len();
+        let mut unified_include_dirs = Vec::with_capacity(
+            quote_include_len
+                + config.include_dirs.len()
+                + config.system_include_dirs.len()
+                + config.after_include_dirs.len(),
+        );
+        unified_include_dirs.extend(config.quote_include_dirs.iter().cloned());
+        unified_include_dirs.extend(config.include_dirs.iter().cloned());
+        unified_include_dirs.extend(config.system_include_dirs.iter().cloned());
+        unified_include_dirs.extend(config.after_include_dirs.iter().cloned());
         Self {
             config,
             provider,
@@ -85,19 +105,23 @@ impl<'a> Preprocessor<'a> {
             counter: 0,
             base_file: normalize_path(entry_file),
             direct_user_includes: Vec::new(),
+            quote_include_len,
+            unified_include_dirs,
+            include_resolve_cache: HashMap::with_hasher(FxBuildHasher),
         }
     }
 
     pub fn process_forced_includes(&mut self) {
         for raw_path in &self.config.forced_includes {
             let norm = normalize_path(raw_path);
-            let resolved = if self.provider.read_lexed_header(&norm).is_some() {
-                Some((norm, None))
+            let resolved = if let Some(hdr) = self.provider.read_lexed_header(&norm) {
+                Some((norm, None, hdr))
             } else {
-                self.resolve_include(raw_path, false, false, &self.base_file, None)
+                let base_file = self.base_file.clone();
+                self.resolve_include(raw_path, false, false, &base_file, None)
             };
-            if let Some((path, search_idx)) = resolved {
-                self.include_file(&path, search_idx, 1, None);
+            if let Some((path, search_idx, hdr)) = resolved {
+                self.include_file(&path, search_idx, 1, None, Some(hdr));
             } else {
                 self.diagnostics.push_boxed(syntax_error(
                     "E-C-PREPROC",
@@ -111,6 +135,13 @@ impl<'a> Preprocessor<'a> {
                 ));
             }
         }
+    }
+
+    #[inline]
+    fn can_trigger_expansion(&self, tok: &PpToken) -> bool {
+        tok.placemarker
+            || (tok.kind == PpTokenKind::Ident
+                && (self.macros.is_defined(tok.text.as_ref()) || tok.text.as_ref() == "_Pragma"))
     }
 
     pub fn process_tokens(
@@ -133,7 +164,8 @@ impl<'a> Preprocessor<'a> {
 
             // Directive lines start with `#` at beginning of logical line.
             if tokens[i].at_bol && tokens[i].is_punct("#") {
-                let hash_tok = &tokens[i];
+                let hash_idx = i;
+                let hash_tok = &tokens[hash_idx];
                 let line_end = find_line_end(tokens, i + 1);
                 let rest = &tokens[i + 1..line_end];
                 i = line_end;
@@ -187,7 +219,7 @@ impl<'a> Preprocessor<'a> {
                             any_taken: cond,
                             parent_active,
                             saw_else: false,
-                            loc: hash_tok.loc.clone(),
+                            loc_idx: hash_idx,
                         });
                     }
                     "ifdef" | "ifndef" => {
@@ -216,11 +248,11 @@ impl<'a> Preprocessor<'a> {
                             any_taken: cond,
                             parent_active,
                             saw_else: false,
-                            loc: hash_tok.loc.clone(),
+                            loc_idx: hash_idx,
                         });
                     }
                     "elif" | "elifdef" | "elifndef" => {
-                        let Some(frame) = cond_stack.last().cloned() else {
+                        let Some(frame) = cond_stack.last().copied() else {
                             self.diagnostics.push_boxed(syntax_error(
                                 "E-C-PREPROC",
                                 format!("`#{dname}` without matching `#if`"),
@@ -422,13 +454,35 @@ impl<'a> Preprocessor<'a> {
             while i < tokens.len() && !(tokens[i].at_bol && tokens[i].is_punct("#")) {
                 i += 1;
             }
-            for tok in &tokens[start..i] {
-                if tok.is_punct("(") {
-                    paren_depth += 1;
-                } else if tok.is_punct(")") {
-                    paren_depth = paren_depth.saturating_sub(1);
+            let slice = &tokens[start..i];
+            if pending_chunk.is_empty() && paren_depth == 0 {
+                let first_exp = slice
+                    .iter()
+                    .position(|tok| self.can_trigger_expansion(tok))
+                    .unwrap_or(slice.len());
+                if first_exp > 0 {
+                    self.output.extend_from_slice(&slice[..first_exp]);
                 }
-                pending_chunk.push(tok.clone());
+                if first_exp == slice.len() {
+                    continue;
+                }
+                for tok in &slice[first_exp..] {
+                    if tok.is_punct("(") {
+                        paren_depth += 1;
+                    } else if tok.is_punct(")") {
+                        paren_depth = paren_depth.saturating_sub(1);
+                    }
+                    pending_chunk.push(tok.clone());
+                }
+            } else {
+                for tok in slice {
+                    if tok.is_punct("(") {
+                        paren_depth += 1;
+                    } else if tok.is_punct(")") {
+                        paren_depth = paren_depth.saturating_sub(1);
+                    }
+                    pending_chunk.push(tok.clone());
+                }
             }
             if paren_depth == 0 {
                 self.flush_expanded_chunk(
@@ -455,7 +509,7 @@ impl<'a> Preprocessor<'a> {
             self.diagnostics.push_boxed(syntax_error(
                 "E-C-PREPROC",
                 "unterminated `#if` / `#ifdef` / `#ifndef` conditional directive",
-                frame.loc.to_source_span(),
+                tokens[frame.loc_idx].loc.to_source_span(),
                 "add a matching `#endif` before end of file",
             ));
         }
@@ -517,6 +571,9 @@ impl<'a> Preprocessor<'a> {
         let config = self.config;
         let provider = self.provider;
         let macros = &self.macros;
+        let quote_len = self.quote_include_len;
+        let unified_dirs = &self.unified_include_dirs;
+        let resolve_cache = &mut self.include_resolve_cache;
         let is_c23 = config.standard.is_c23();
         let char_unsigned = config.unsigned_char || config.target.arch == "aarch64";
         let mut ex = ExpandState {
@@ -531,8 +588,16 @@ impl<'a> Preprocessor<'a> {
             depth: 0,
         };
         let res = eval_if_expr(args, hash_loc, &mut ex, is_c23, char_unsigned, |q| {
-            resolve_include_with(
-                config, provider, q.name, q.is_angle, q.is_next, file, search_idx,
+            resolve_include_cached(
+                unified_dirs,
+                quote_len,
+                provider,
+                resolve_cache,
+                q.name,
+                q.is_angle,
+                q.is_next,
+                file,
+                search_idx,
             )
             .is_some()
         });
@@ -571,9 +636,9 @@ impl<'a> Preprocessor<'a> {
         // Function-like macro iff `(` immediately follows macro name with NO whitespace.
         if let Some(lp) = args.get(1) {
             if !lp.leading_space && lp.is_punct("(") {
-                let mut params: Vec<String> = Vec::new();
+                let mut params: Vec<Arc<str>> = Vec::new();
                 let mut variadic = false;
-                let mut variadic_name = None;
+                let mut variadic_name: Option<Arc<str>> = None;
                 let mut expect_comma = false;
                 let mut saw_trailing_comma = false;
                 let mut closed = false;
@@ -628,8 +693,8 @@ impl<'a> Preprocessor<'a> {
                         continue;
                     }
                     if cur.kind == PpTokenKind::Ident {
-                        let pname = cur.text.as_ref().to_owned();
-                        if params.iter().any(|p| p == &pname) {
+                        let pname = Arc::clone(&cur.text);
+                        if params.iter().any(|p| p.as_ref() == pname.as_ref()) {
                             self.diagnostics.push_boxed(syntax_error(
                                 "E-C-PREPROC",
                                 format!("duplicate macro parameter name `{pname}` in `{name}`"),
@@ -684,6 +749,7 @@ impl<'a> Preprocessor<'a> {
                         variadic_name,
                     },
                     body,
+                    body_loc_arc: None,
                     def_loc,
                     is_builtin: false,
                 });
@@ -700,6 +766,7 @@ impl<'a> Preprocessor<'a> {
             name,
             kind: MacroKind::Object,
             body,
+            body_loc_arc: None,
             def_loc,
             is_builtin: false,
         });
@@ -759,7 +826,7 @@ impl<'a> Preprocessor<'a> {
             return;
         };
 
-        if let Some((path, search_idx)) = self.resolve_include(
+        if let Some((path, search_idx, header)) = self.resolve_include(
             &hdr_name,
             is_angle,
             is_next,
@@ -767,7 +834,7 @@ impl<'a> Preprocessor<'a> {
             current_search_idx,
         ) {
             let out_start = self.output.len();
-            self.include_file(&path, search_idx, depth + 1, Some(hash_loc));
+            self.include_file(&path, search_idx, depth + 1, Some(hash_loc), Some(header));
             let out_end = self.output.len();
             if depth == 0 && !is_angle && !path.starts_with("/usr/") {
                 self.direct_user_includes.push(DirectInclude {
@@ -893,16 +960,18 @@ impl<'a> Preprocessor<'a> {
     }
 
     fn resolve_include(
-        &self,
+        &mut self,
         hdr_name: &str,
         is_angle: bool,
         is_next: bool,
         current_file: &str,
         current_search_idx: Option<usize>,
-    ) -> Option<(String, Option<usize>)> {
-        resolve_include_with(
-            self.config,
+    ) -> IncludeResolveEntry {
+        resolve_include_cached(
+            &self.unified_include_dirs,
+            self.quote_include_len,
             self.provider,
+            &mut self.include_resolve_cache,
             hdr_name,
             is_angle,
             is_next,
@@ -917,6 +986,7 @@ impl<'a> Preprocessor<'a> {
         search_idx: Option<usize>,
         depth: usize,
         call_loc: Option<&PpLocation>,
+        preloaded: Option<Arc<LexedHeader>>,
     ) {
         let norm = normalize_path(path);
         if self.pragma_once.contains(&norm) {
@@ -927,16 +997,22 @@ impl<'a> Preprocessor<'a> {
                 return;
             }
         }
-        let Some(header) = self.provider.read_lexed_header(&norm) else {
-            if let Some(loc) = call_loc {
-                self.diagnostics.push_boxed(syntax_error(
-                    "E-C-PREPROC",
-                    format!("failed to read included header `{norm}`"),
-                    loc.to_source_span(),
-                    "ensure the header file is readable",
-                ));
-            }
-            return;
+        let header = match preloaded {
+            Some(h) => h,
+            None => match self.provider.read_lexed_header(&norm) {
+                Some(h) => h,
+                None => {
+                    if let Some(loc) = call_loc {
+                        self.diagnostics.push_boxed(syntax_error(
+                            "E-C-PREPROC",
+                            format!("failed to read included header `{norm}`"),
+                            loc.to_source_span(),
+                            "ensure the header file is readable",
+                        ));
+                    }
+                    return;
+                }
+            },
         };
         for diag in &header.diagnostics {
             self.diagnostics.push_boxed(Box::new(diag.clone()));
@@ -1204,33 +1280,65 @@ fn unquote_simple(s: &str) -> String {
         .to_owned()
 }
 
-fn resolve_include_with(
-    config: &PreprocConfig,
+#[allow(clippy::too_many_arguments)]
+fn resolve_include_cached(
+    unified_dirs: &[String],
+    quote_len: usize,
+    provider: &dyn HeaderProvider,
+    cache: &mut IncludeResolveCache,
+    hdr_name: &str,
+    is_angle: bool,
+    is_next: bool,
+    current_file: &str,
+    current_search_idx: Option<usize>,
+) -> IncludeResolveEntry {
+    // Only cache non-`#include_next` resolutions keyed by `(hdr_name, is_angle, cur_dir_for_quote)`.
+    let cache_key = if is_next {
+        None
+    } else {
+        let cur_dir_for_quote = if is_angle || hdr_name.starts_with('/') {
+            None
+        } else {
+            Some(parent_dir(current_file))
+        };
+        let key = (hdr_name.to_owned(), is_angle, cur_dir_for_quote);
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+        Some(key)
+    };
+
+    let result = resolve_include_uncached(
+        unified_dirs,
+        quote_len,
+        provider,
+        hdr_name,
+        is_angle,
+        is_next,
+        current_file,
+        current_search_idx,
+    );
+    if let Some(key) = cache_key {
+        cache.insert(key, result.clone());
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_include_uncached(
+    unified_dirs: &[String],
+    quote_len: usize,
     provider: &dyn HeaderProvider,
     hdr_name: &str,
     is_angle: bool,
     is_next: bool,
     current_file: &str,
     current_search_idx: Option<usize>,
-) -> Option<(String, Option<usize>)> {
+) -> IncludeResolveEntry {
     if hdr_name.starts_with('/') {
         let abs = normalize_path(hdr_name);
-        return provider.read_lexed_header(&abs).map(|_| (abs, None));
+        return provider.read_lexed_header(&abs).map(|h| (abs, None, h));
     }
-
-    // Build unified ordered search path list matching GCC/Clang:
-    // quote dirs -> -I -> -isystem -> -idirafter
-    let quote_len = config.quote_include_dirs.len();
-    let mut dirs: Vec<&str> = Vec::with_capacity(
-        quote_len
-            + config.include_dirs.len()
-            + config.system_include_dirs.len()
-            + config.after_include_dirs.len(),
-    );
-    dirs.extend(config.quote_include_dirs.iter().map(String::as_str));
-    dirs.extend(config.include_dirs.iter().map(String::as_str));
-    dirs.extend(config.system_include_dirs.iter().map(String::as_str));
-    dirs.extend(config.after_include_dirs.iter().map(String::as_str));
 
     // For `#include "foo.h"` (non-next), check directory of current file first.
     if !is_angle && !is_next {
@@ -1240,8 +1348,8 @@ fn resolve_include_with(
         } else {
             normalize_path(&format!("{cur_dir}/{hdr_name}"))
         };
-        if provider.read_lexed_header(&candidate).is_some() {
-            return Some((candidate, None));
+        if let Some(hdr) = provider.read_lexed_header(&candidate) {
+            return Some((candidate, None, hdr));
         }
     }
 
@@ -1255,13 +1363,13 @@ fn resolve_include_with(
         0
     };
 
-    for (idx, dir) in dirs.iter().enumerate().skip(start_idx) {
+    for (idx, dir) in unified_dirs.iter().enumerate().skip(start_idx) {
         let candidate = normalize_path(&format!("{dir}/{hdr_name}"));
         if is_next && current_search_idx.is_none() && candidate == normalize_path(current_file) {
             continue;
         }
-        if provider.read_lexed_header(&candidate).is_some() {
-            return Some((candidate, Some(idx)));
+        if let Some(hdr) = provider.read_lexed_header(&candidate) {
+            return Some((candidate, Some(idx), hdr));
         }
     }
     None

@@ -676,7 +676,28 @@ def compute(x: float, y: int) -> float:
         emit_err.diagnostics
     );
 
-    // Unsupported Go target triple + Object build kind error paths.
+    // Unsupported Go target triple error path (`E-ABI-TARGET-UNSUPPORTED`).
+    let triple_err = Session::new()
+        .build_native_artifact(
+            &gok_input,
+            &gok.path("wasm_out.o"),
+            &NativeBuildRequest {
+                emit: EmitKind::Object,
+                target_triple: Some("wasm32-unknown-unknown".to_owned()),
+                ..NativeBuildRequest::default()
+            },
+        )
+        .expect_err("go unsupported target triple must fail");
+    assert!(
+        triple_err
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-ABI-TARGET-UNSUPPORTED"),
+        "expected E-ABI-TARGET-UNSUPPORTED for wasm32 Go target, got: {:?}",
+        triple_err.diagnostics
+    );
+
+    // Unsupported Object build kind error path.
     let obj_err = Session::new()
         .build_native_artifact(
             &gok_input,
@@ -786,7 +807,7 @@ def main() -> int:
     let run = Command::new(&exe).output().expect("run py_calc");
     assert!(run.status.success(), "py_calc exited {:?}", run.status);
 
-    // Non-strict LlvmIr on pure dynamic script (no typed def).
+    // Non-strict LlvmIr on pure dynamic script (no typed def): emits minimal verified module or fails with E-PY-AOT-UNSUPPORTED.
     let ddir = TempDir::new("py-dyn-ll");
     ddir.write("dyn.py", "x = 1 + 2\n");
     let dman = ddir.write(
@@ -794,14 +815,32 @@ def main() -> int:
         r#"{"language_profile":"py3/0.1","target":"native","files":["dyn.py"]}"#,
     );
     let dinput = ProjectInput::from_manifest_file(dman).expect("load py-dyn manifest");
-    let _ = sess.build_native_artifact(
+    let dyn_ll = ddir.path("dyn.ll");
+    match sess.build_native_artifact(
         &dinput,
-        &ddir.path("dyn.ll"),
+        &dyn_ll,
         &NativeBuildRequest {
             emit: EmitKind::LlvmIr,
             ..NativeBuildRequest::default()
         },
-    );
+    ) {
+        Ok(_) => {
+            let ir = fs::read_to_string(&dyn_ll).expect("read dyn.ll");
+            assert!(
+                ir.contains("target triple"),
+                "expected valid minimal LLVM IR module, got:\n{ir}"
+            );
+        }
+        Err(err) => {
+            assert!(
+                err.diagnostics
+                    .iter()
+                    .any(|d| d.code == "E-PY-AOT-UNSUPPORTED" || d.code == "E-PY-ABI-UNSUPPORTED"),
+                "unexpected dynamic Python LlvmIr error: {:?}",
+                err.diagnostics
+            );
+        }
+    }
 
     // Strict AOT error paths: reserved prefix, duplicate def, top-level stmt, empty SharedLib.
     let err_cases = [
@@ -881,12 +920,16 @@ int main(void) {
         "expected E-C-PREPROC for unterminated _Pragma, got {diags_p:?}"
     );
 
+    // Multi-argument nested macro expansion sanity check (DoS limit is tested in v2_w10_track10a).
     let (ok_rec, diags_rec) = check_c(
-        "pp-expand-limit",
+        "pp-expand-chain",
         "gnu11",
         "#define A(x) B(x, x)\n#define B(x, y) C(x, y)\n#define C(x, y) ((x) + (y))\nint main(void) { return A(3); }\n",
     );
-    assert!(ok_rec, "sanity macro ok: {diags_rec:?}");
+    assert!(
+        ok_rec,
+        "nested multi-arg macro expansion must succeed: {diags_rec:?}"
+    );
 }
 
 // TEST-V2-W9-9D-COV-C-COMPLEX-GLOBAL-01

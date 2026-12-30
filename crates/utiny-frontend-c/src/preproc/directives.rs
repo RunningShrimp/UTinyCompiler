@@ -11,7 +11,7 @@ use utiny_frontend_kit::diag::syntax_error;
 
 use crate::preproc::if_eval::eval_if_expr;
 use crate::preproc::lexer::{LexedHeader, PpLocation, PpToken, PpTokenKind, lex_pp_tokens};
-use crate::preproc::macro_expand::{ExpandState, MacroDef, MacroKind, MacroTable};
+use crate::preproc::macro_expand::{ExpandBudget, ExpandState, MacroDef, MacroKind, MacroTable};
 use crate::preproc::{
     HeaderProvider, PackAction, PragmaPackEvent, PragmaVisibilityEvent, PreprocConfig,
     VisibilityKind, normalize_path, parent_dir,
@@ -552,6 +552,7 @@ impl<'a> Preprocessor<'a> {
                 diagnostics: &mut self.diagnostics,
                 pragmas,
                 depth: 0,
+                budget: ExpandBudget::default(),
             };
             ex.expand_pending(pending_chunk, &mut self.output, base_len, false);
         }
@@ -593,6 +594,7 @@ impl<'a> Preprocessor<'a> {
             diagnostics: &mut self.diagnostics,
             pragmas: &mut pragmas,
             depth: 0,
+            budget: ExpandBudget::default(),
         };
         let res = eval_if_expr(args, hash_loc, &mut ex, is_c23, char_unsigned, |q| {
             resolve_include_cached(
@@ -817,6 +819,7 @@ impl<'a> Preprocessor<'a> {
                     diagnostics: &mut self.diagnostics,
                     pragmas: &mut pragmas,
                     depth: 0,
+                    budget: ExpandBudget::default(),
                 };
                 ex.expand_tokens(args.to_vec())
             };
@@ -1071,6 +1074,7 @@ impl<'a> Preprocessor<'a> {
                 diagnostics: &mut self.diagnostics,
                 pragmas: &mut pragmas,
                 depth: 0,
+                budget: ExpandBudget::default(),
             };
             ex.expand_tokens(args.to_vec())
         };
@@ -1120,6 +1124,7 @@ impl<'a> Preprocessor<'a> {
                 diagnostics: &mut self.diagnostics,
                 pragmas: &mut pragmas,
                 depth: 0,
+                budget: ExpandBudget::default(),
             };
             ex.expand_tokens(args.to_vec())
         } else {
@@ -1437,15 +1442,19 @@ pub fn is_known_builtin(name: &str) -> bool {
             | "__builtin_mul_overflow_p"
             | "__builtin_huge_val"
             | "__builtin_huge_valf"
+            | "__builtin_huge_vall"
             | "__builtin_inf"
             | "__builtin_inff"
+            | "__builtin_infl"
             | "__builtin_nan"
             | "__builtin_nanf"
+            | "__builtin_nanl"
             | "__builtin_isinf"
             | "__builtin_isnan"
             | "__builtin_signbit"
             | "__builtin_fabs"
             | "__builtin_fabsf"
+            | "__builtin_fabsl"
             | "__builtin_return_address"
             | "__builtin_frame_address"
             | "__builtin_prefetch"

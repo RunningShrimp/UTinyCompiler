@@ -409,7 +409,9 @@ pub(super) fn set_expansion_from_cached(
         return;
     };
     if let Some((_, cached)) = chain_cache.iter().find(|(k, _)| Arc::ptr_eq(k, head)) {
-        loc.expansion_from = Some(Arc::clone(cached));
+        if !Arc::ptr_eq(head, cached) {
+            loc.expansion_from = Some(Arc::clone(cached));
+        }
         return;
     }
     if chain_len_capped(head.as_ref()) {

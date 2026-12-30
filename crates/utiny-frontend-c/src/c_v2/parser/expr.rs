@@ -540,6 +540,21 @@ impl<'a> Parser<'a> {
     fn parse_primary_expr(&mut self) -> Expr {
         let start = self.cur_span();
         match self.peek_kind() {
+            Some(CTokenKind::Ident(name))
+                if name.as_ref() == "__builtin_bit_cast" && self.at_punct_n(1, Punct::LParen) =>
+            {
+                let _ = self.ts.bump();
+                let _ = self.expect_punct(Punct::LParen, "(");
+                let ty = self.parse_type_name();
+                let _ = self.expect_punct(Punct::Comma, ",");
+                let val = self.parse_expr_no_comma();
+                let _ = self.expect_punct(Punct::RParen, ")");
+                let end = self.prev_span();
+                self.alloc_expr(
+                    ExprKind::BitCast(Box::new(ty), Box::new(val)),
+                    self.merge_span(&start, &end),
+                )
+            }
             Some(CTokenKind::Ident(_)) => {
                 let tok = self.ts.bump().unwrap();
                 let name = match &tok.kind {

@@ -1092,19 +1092,36 @@ impl<'a> ModuleLowerer<'a> {
                         match cv {
                             ConstVal::Int(i) => i as u128,
                             ConstVal::UInt(u) => u,
-                            ConstVal::Float(v) if v.is_finite() => {
-                                if self.c_is_signed(f.ty) {
-                                    (v as i128) as u128
-                                } else {
-                                    v as u128
+                            ConstVal::Float(v) => {
+                                if !v.is_finite() {
+                                    self.emit_global_init_error(
+                                        "non-finite floating-point bitfield global initializer",
+                                        &e.span,
+                                    );
+                                    return;
                                 }
-                            }
-                            ConstVal::Float(_) => {
-                                self.emit_global_init_error(
-                                    "non-finite floating-point bitfield global initializer",
-                                    &e.span,
-                                );
-                                return;
+                                let t = v.trunc();
+                                let bits = self.checked.types.int_bit_width(f.ty).clamp(1, 128);
+                                let signed = self.c_is_signed(f.ty);
+                                let in_range = if signed {
+                                    let bound = 2.0_f64.powi(bits as i32 - 1);
+                                    t >= -bound && t < bound
+                                } else {
+                                    let bound = 2.0_f64.powi(bits as i32);
+                                    t >= 0.0 && t < bound
+                                };
+                                if !in_range {
+                                    self.emit_global_init_error(
+                                        "floating-point bitfield global initializer is out of range of target type",
+                                        &e.span,
+                                    );
+                                    return;
+                                }
+                                if signed {
+                                    (t as i128) as u128
+                                } else {
+                                    t as u128
+                                }
                             }
                         }
                     };
@@ -1918,14 +1935,50 @@ impl<'a> ModuleLowerer<'a> {
         matches!(self.checked.types.get(dst_c_ty).kind, CTypeKind::Ptr(_))
             || (self.checked.types.is_int(dst_c_ty)
                 && !matches!(self.checked.types.get(dst_c_ty).kind, CTypeKind::Bool)
-                && self.c_sizeof(dst_c_ty) >= u64::from(self.config.target.pointer_width)
+                && self.c_sizeof(dst_c_ty) == u64::from(self.config.target.pointer_width)
                 && self.checked.types.int_bit_width(dst_c_ty)
-                    >= u32::from(self.config.target.pointer_width) * 8)
+                    == u32::from(self.config.target.pointer_width) * 8)
+    }
+
+    fn unwrap_scalar_ptr_compound_literal<'x>(
+        &self,
+        e: &'x Expr,
+    ) -> Option<Result<Option<&'x Expr>, ()>> {
+        let ExprKind::CompoundLiteral(_, init) = &e.kind else {
+            return None;
+        };
+        if !matches!(
+            self.checked
+                .types
+                .get(self.checked.expr_type(e.expr_id))
+                .kind,
+            CTypeKind::Ptr(_)
+        ) {
+            return None;
+        }
+        let mut cur = init.as_ref();
+        while let Initializer::List(items, _) = cur {
+            match items.as_slice() {
+                [] => return Some(Ok(None)),
+                [only] if only.designators.is_empty() => cur = &only.init,
+                _ => return Some(Err(())),
+            }
+        }
+        match cur {
+            Initializer::Expr(inner) => Some(Ok(Some(inner))),
+            _ => Some(Err(())),
+        }
     }
 
     fn try_resolve_global_sym_offset(&mut self, e: &Expr) -> Option<(SymbolRef, i64)> {
         match &e.kind {
             ExprKind::Paren(inner) => self.try_resolve_global_sym_offset(inner),
+            ExprKind::CompoundLiteral(..) => {
+                if let Some(Ok(Some(inner))) = self.unwrap_scalar_ptr_compound_literal(e) {
+                    return self.try_resolve_global_sym_offset(inner);
+                }
+                None
+            }
             ExprKind::Cast(tn, inner) => {
                 let dst_c_ty = self.checked.type_name_type(tn.type_name_id);
                 if !self.is_ptr_preserving_cast(dst_c_ty) {
@@ -2038,6 +2091,18 @@ impl<'a> ModuleLowerer<'a> {
                 Ok((SymbolRef::Global(gid), 0))
             }
             ExprKind::CompoundLiteral(..) => {
+                if let Some(res) = self.unwrap_scalar_ptr_compound_literal(e) {
+                    return match res {
+                        Ok(Some(inner)) => self.resolve_global_ptr_offset(inner),
+                        _ => {
+                            self.emit_global_init_error(
+                                "invalid scalar pointer compound literal in global initializer",
+                                &e.span,
+                            );
+                            Err(())
+                        }
+                    };
+                }
                 let Some(gid) = self.intern_compound_literal_global(e) else {
                     self.emit_global_init_error(
                         "failed to materialize compound literal in global initializer",
@@ -2341,16 +2406,31 @@ impl<'a> ModuleLowerer<'a> {
                 let gid = self.intern_string_literal(&bytes, prefix);
                 GlobalInit::SymbolAddr(SymbolRef::Global(gid))
             }
-            ExprKind::CompoundLiteral(..) => match self.intern_compound_literal_global(e) {
-                Some(gid) => GlobalInit::SymbolAddr(SymbolRef::Global(gid)),
-                None => {
-                    self.emit_global_init_error(
-                        "failed to materialize compound literal in global pointer initializer",
-                        &e.span,
-                    );
-                    GlobalInit::ZeroInit
+            ExprKind::CompoundLiteral(..) => {
+                if let Some(res) = self.unwrap_scalar_ptr_compound_literal(e) {
+                    return match res {
+                        Ok(None) => GlobalInit::ZeroInit,
+                        Ok(Some(inner)) => self.lower_global_ptr_init(inner),
+                        Err(()) => {
+                            self.emit_global_init_error(
+                                "invalid scalar pointer compound literal in global initializer",
+                                &e.span,
+                            );
+                            GlobalInit::ZeroInit
+                        }
+                    };
                 }
-            },
+                match self.intern_compound_literal_global(e) {
+                    Some(gid) => GlobalInit::SymbolAddr(SymbolRef::Global(gid)),
+                    None => {
+                        self.emit_global_init_error(
+                            "failed to materialize compound literal in global pointer initializer",
+                            &e.span,
+                        );
+                        GlobalInit::ZeroInit
+                    }
+                }
+            }
             ExprKind::Unary(UnaryOp::AddrOf, inner) => {
                 if let Some(addr) = self.try_eval_const_lvalue_addr_int(inner) {
                     return self.const_ptr_global_init(addr);

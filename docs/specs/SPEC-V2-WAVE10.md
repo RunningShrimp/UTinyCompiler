@@ -135,3 +135,58 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
    - `bash scripts/self-check.sh`（`4/4 PASS`）
 4. **独立只读审计**：每一轨（`10A / 10B / 10C / 10D / 10E`）完成后须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可推进下一轨。
 5. **终审与合入守卫**：Wave 10 全轨完成后须完成全分支独立只读终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 `INSTANCE.md <= 80` 行）并获得**用户签核**，此前严禁合入 `main`。
+
+## 7. Track 10A 实测记录（2026-12-30）
+
+### 7.1 无损拆分：`builtins.rs`（`2,683` LOC）→ `builtins/{mod,atomics,float_meta}.rs`（`145 → 147 / 150`）
+
+| 文件 | LOC | 职责 |
+|---|---:|---|
+| `crates/utiny-frontend-c/src/c_v2/lower/expr/builtins/mod.rs` | `856` | 统一分发、`lower_overflow_builtin`、mem/str/varargs/control 及新增 `__builtin_bzero` |
+| `crates/utiny-frontend-c/src/c_v2/lower/expr/builtins/atomics.rs` | `962` | `__atomic_*`、`__c11_atomic_*`、`__sync_*`、`lower_atomic_rmw`、`lower_atomic_nand`、`cmpxchg`、fences |
+| `crates/utiny-frontend-c/src/c_v2/lower/expr/builtins/float_meta.rs` | `1,175` | 位操作、浮点分类与常量、`fabs{,f,l}`、`expect_with_probability`、`assume_aligned`、`launder`、`classify_type` |
+
+显式导入，`use super::*; = 0`，`*_fn.rs = 0`，零新增 `Inst` 变体（`inst.rs = 33/35`）。
+
+### 7.2 4 项真实缺陷修复与 4 处微抛光
+
+- **Bug 1（18 项内建闭环 + 浮点常量求值 + 未知 `__builtin_*` 发 `E-C-UNDEF`）**：
+  - `preproc/directives.rs` 注册 4 个 `l` 变体（`__builtin_huge_vall`、`__builtin_infl`、`__builtin_nanl`、`__builtin_fabsl`），与现行 14 项缺失内建组成完整 18 项闭环；
+  - `c_v2/mod.rs` 新增 `ExprKind::BitCast`（`+1` LOC → `2,711 <= 2,720`），`parser/expr.rs` 解析 `__builtin_bit_cast(type-name, expr)`，`lower/expr/mod.rs` 通过等宽 `Inst::BitCast` 或临时 `alloca` +（`f80`/异宽清零）`Store` + `Load` 降低；
+  - `sema/const_eval.rs`、`lower/const_eval.rs` 与 `builtins/float_meta.rs` 共享 `nan_tag_from_expr`、`parse_nan_payload_tag`、`classify_c_type`，补齐浮点内建常量求值及 80-bit `f80` 折叠；
+  - 修复 `crates/utiny-backend-llvm/src/emit/fmt.rs` `format_float_const` 对 `F32` NaN 丢失符号与 23-bit payload 的缺陷（按 LLVM hex 规则展开至 `f64` 位模式，对齐 `clang-18` `0x7FF8000020000000` / `__builtin_nanf("1") == 0x7fc00001`）；
+  - 移除 `sema/exprs.rs` 对未知 `__builtin_*` 的静默放行，未知 `__builtin_*` 统一发射 `E-C-UNDEF`。9/9 C 语料与 Linux 24-TU `-O2` 均无回归。
+- **Bug 2（指数级宏展开 DoS 防护）**：
+  - `preproc/macro_expand.rs` 新增共享 `ExpandBudget { steps, tokens, tripped }`（`MAX_EXPAND_STEPS = 200_000`、`MAX_EXPAND_TOKENS = 524_288`），接入 `directives.rs` 全部 5 处 `ExpandState` 与单元测试 2 处；在 `try_expand_macro` 之前校验预算，并在 `instantiate_body` 按参数拷贝累加 token 预算，超限立即停机且仅发单条 `E-C-PREPROC`；
+  - `E20(1)` 在 debug 构建下 `< 2s` 终止（全套件 `v2_w10_track10a` `1.53s`–`1.78s`），100 层链式宏与 4,096-token 扁平初始化器正常通过；`sqlite3.c` 与 `Linux v6.6.70` 24-TU（含 `kernel/sysctl.c`）均零限流诊断通过（注：精确单 flush 峰值 token 数本轨未单独插桩采集，标 `UNKNOWN`）。
+- **Bug 3（C11 §6.3.1.4p1 位域浮点范围校验）**：
+  - `lower/global_init.rs` 先做 `v.trunc()`，再按 `f.ty` 的精确 `int_bit_width`（`1..=128`）与符号性执行精确 2 的幂边界检查，越界/非有限统一发 `E-C-INIT`；
+  - `lower/const_eval.rs` `f80_bits_to_const_val` 同步校验 `w` 位目标整型范围，覆盖 `long double` 越界（如 `18446744073709551616.0L`、`unsigned a : 3 = -1.0L`），15 项越界用例均发 `E-C-INIT`，4 项合法边界（`-0.9`、`-2^63`、`18446744073709549568.0`、`18446744073709551615.0L`）与 `clang-18` 逐字节一致。
+- **Bug 4 与 4 处微抛光**：
+  - `lower/global_init.rs` 新增 `unwrap_scalar_ptr_compound_literal` 直降标量指针 `CompoundLiteral`（`@p`/`@p2`/`@p3 = global ptr @g`，消除 `.compound.N` 间接层，保留数组/结构体物化），并将 `is_ptr_preserving_cast` 收紧为精确指针位宽 `==`（`(int *)(unsigned __int128)&g` 发 `E-C-INIT`）；
+  - `preproc/lexer.rs` `set_expansion_from_cached` 缓存命中且 `Arc::ptr_eq(head, cached)` 时跳过冗余写回；
+  - `preproc/macro_expand.rs` 提取 `get_call_loc_arc` 消除 4 处重复 `call_loc_arc.get_or_insert_with`；
+  - `sema/stmts/dataflow.rs` 提取 `unwrap_paren_member` 统一 `Assign` 与 `AddrOf` 剥壳（`c_sema_v3` `TEST-V2-W9-9C-SQLITE-SEMA-01` 通过）；
+  - `tests/v2_w9_track9d_coverage.rs` 收紧 3 处断言/注释（显式校验 Go `wasm32-unknown-unknown` 返回 `E-ABI-TARGET-UNSUPPORTED`、动态 Python `LlvmIr` 返回值校验、`pp-expand-chain` 注释与断言对齐）。
+
+### 7.3 R2 TDD 与全量门禁证据（2026-12-30）
+
+| 门禁 / 证据 | 结果 | 日志路径 |
+|---|---|---|
+| R2 RED（`tests/v2_w10_track10a.rs`） | `4` 用例全部红态失败（`builtins`、`bitfield`、`ptrinit` 断言失败，`E20(1)` `timeout 8` `RC_MACRO=124`，`EXIT=101`） | `/tmp/utiny-w10a-red.log` |
+| R2 GREEN（`v2_w10_track10a`） | `4/4 PASS`（`1.78s`，`EXIT=0`） | `/tmp/utiny-w10a-green.log` |
+| `cargo fmt --all -- --check` + `gofmt -l analyzer.go` | `PASS`（`EXIT=0`） | `/tmp/utiny-w10a-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `PASS`（`0` warnings，`EXIT=0`） | `/tmp/utiny-w10a-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（因主机 `load≈4.87` 下 `v03_m6_go1_large` 单测抖动至 `185s`，分 `part1` `134` suites `342s` + `part2` `11` suites `224s` 零重叠执行） | **`145` suites / `1,106` passed / `0` failed / `0` ignored / `0` dup / `0` SKIP**（较 `w9e` `+1` suite / `+4` tests，`566s`，`EXIT=0`） | `/tmp/utiny-w10a-tests.log`（及 `-part1.log` / `-part2.log`） |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`） | **`23/23 PASS`**（`0 SKIP`、`0` warnings，`117.28s`，`EXIT=0`） | `/tmp/utiny-w10a-plugin.log` |
+| 仓外 C 语料 `9/9`（release `utiny` `-O2`） | **`passed=9 failed=0`**（`sqlite3.c` `sha256:aeb50f61ff4a78b0cb818202f4230b40f07ffaf76f20026687b5abb1f1fecc8e`，`EXIT=0`） | `/tmp/utiny-w10a-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2`（`w=4`，隔离硬链副本） | **`24/24 PASS`**（`wall=11.981s`，`sum=46.747s`，`183,128 B`，24 个 `.o` SHA256 前 16 位全部对齐 `w9e`，`EXIT=0`） | `/tmp/utiny-w10a-linux.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10a-selfcheck.log` |
+
+### 7.4 棘轮核验
+
+- `crates/*/src`：**`147 <= 150`** `.rs` 文件（`102,615` `.rs` + `1,649` `analyzer.go` = **`104,264`** LOC）；Top-3：`c_v2/mod.rs = 2,711 <= 2,720`、`c_v2/lower/mod.rs = 2,636`、`c_v2/lower/global_init.rs = 2,615`。
+- `plugins/*/src`：**`10`** `.rs` 文件（`9,056` LOC）；最大单文件 `intrinsics/mod.rs = 1,647 <= 1,800`。
+- 保护文件零变更（`git diff --name-only main` 为空）：`Cargo.toml`、`Cargo.lock`（`71/71`）、`plugins/rustc_codegen_utiny/Cargo.toml`、`crates/utiny-ir/src/ssa/inst.rs`（`33/35`）。
+- 卫生：`use super::*; = 0`、`*_fn.rs = 0`、零入库第三方源码、零遗留追踪/未追踪 `*.profraw`/`lcov.info`/`*.o`、`rustup default = stable-x86_64-unknown-linux-gnu`。
+

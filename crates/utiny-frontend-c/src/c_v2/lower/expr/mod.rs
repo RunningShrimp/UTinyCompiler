@@ -637,6 +637,127 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     ssa_ty: dst_ssa,
                 }
             }
+            ExprKind::BitCast(tn, src_expr) => {
+                let dst_c_ty = self.ml.checked.type_name_type(tn.type_name_id);
+                let dst_ssa = self.ml.lower_value_type(dst_c_ty);
+                let src_rv = self.lower_expr_rvalue(src_expr);
+                let src_sz = self.ml.c_sizeof(src_rv.c_ty);
+                let dst_sz = self.ml.c_sizeof(dst_c_ty);
+                let src_is_f80 = self.ml.type_cache.float_bits(src_rv.ssa_ty) == Some(80);
+                let src_is_scalar = self.ml.type_cache.is_int(src_rv.ssa_ty)
+                    || self
+                        .ml
+                        .type_cache
+                        .float_bits(src_rv.ssa_ty)
+                        .is_some_and(|b| b != 80);
+                let dst_is_scalar = self.ml.type_cache.is_int(dst_ssa)
+                    || self
+                        .ml
+                        .type_cache
+                        .float_bits(dst_ssa)
+                        .is_some_and(|b| b != 80);
+                let val = if src_is_scalar && dst_is_scalar && src_sz == dst_sz {
+                    self.emit(
+                        dst_ssa,
+                        Inst::BitCast {
+                            val: src_rv.val,
+                            to: dst_ssa,
+                        },
+                        Some(&expr.span),
+                    )
+                } else {
+                    let align = self
+                        .ml
+                        .c_alignof(src_rv.c_ty)
+                        .max(self.ml.c_alignof(dst_c_ty))
+                        .max(1);
+                    let slot_sz = src_sz.max(dst_sz).max(1);
+                    let slot = if src_sz == dst_sz {
+                        self.emit_entry_alloca(dst_ssa, align)
+                    } else {
+                        let cnt = self.emit_const_int(
+                            SsaTypeTable::I64,
+                            u128::from(slot_sz),
+                            Some(&expr.span),
+                        );
+                        self.emit(
+                            SsaTypeTable::PTR,
+                            Inst::Alloca {
+                                ty: SsaTypeTable::I8,
+                                align,
+                                count: Some(cnt),
+                            },
+                            Some(&expr.span),
+                        )
+                    };
+                    if src_is_f80 || src_sz != dst_sz {
+                        let z8 = self.emit_const_int(SsaTypeTable::I8, 0, Some(&expr.span));
+                        let len = self.emit_const_int(
+                            SsaTypeTable::I64,
+                            u128::from(slot_sz),
+                            Some(&expr.span),
+                        );
+                        self.emit(
+                            SsaTypeTable::VOID,
+                            Inst::Memset {
+                                dst: slot,
+                                val: z8,
+                                len,
+                                volatile: false,
+                            },
+                            Some(&expr.span),
+                        );
+                    }
+                    if src_rv.ssa_ty == SsaTypeTable::PTR
+                        && self.ml.c_is_record(src_rv.c_ty).is_some()
+                    {
+                        let len = self.emit_const_int(
+                            SsaTypeTable::I64,
+                            u128::from(src_sz),
+                            Some(&expr.span),
+                        );
+                        self.emit(
+                            SsaTypeTable::VOID,
+                            Inst::Memcpy {
+                                dst: slot,
+                                src: src_rv.val,
+                                len,
+                                volatile: false,
+                                allow_overlap: false,
+                            },
+                            Some(&expr.span),
+                        );
+                    } else {
+                        self.emit(
+                            SsaTypeTable::VOID,
+                            Inst::Store {
+                                ptr: slot,
+                                val: src_rv.val,
+                                align,
+                                volatile: false,
+                                atomic: None,
+                            },
+                            Some(&expr.span),
+                        );
+                    }
+                    self.emit(
+                        dst_ssa,
+                        Inst::Load {
+                            ptr: slot,
+                            ty: dst_ssa,
+                            align,
+                            volatile: false,
+                            atomic: None,
+                        },
+                        Some(&expr.span),
+                    )
+                };
+                RValue {
+                    val,
+                    c_ty: dst_c_ty,
+                    ssa_ty: dst_ssa,
+                }
+            }
             ExprKind::Error => {
                 let v = self.emit_const_int(SsaTypeTable::I32, 0, Some(&expr.span));
                 RValue {

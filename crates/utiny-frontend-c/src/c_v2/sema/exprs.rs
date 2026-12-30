@@ -327,6 +327,29 @@ impl<'a> Sema<'a> {
                 let _ = self.check_expr_raw(ap);
                 self.resolve_type_name(tn)
             }
+            ExprKind::BitCast(tn, val) => {
+                let src_ty = self.check_expr_raw(val);
+                let dst_ty = self.resolve_type_name(tn);
+                if !matches!(self.types.get(src_ty).kind, CTypeKind::Error)
+                    && !matches!(self.types.get(dst_ty).kind, CTypeKind::Error)
+                {
+                    if let (Some(ss), Some(ds)) =
+                        (self.sizeof_for_expr(src_ty), self.sizeof_for_expr(dst_ty))
+                    {
+                        if ss != ds {
+                            self.emit_type_error(
+                                format!(
+                                    "`__builtin_bit_cast` size mismatch: source is {ss} bytes, target is {ds} bytes"
+                                ),
+                                expr.span,
+                                "cast between types of identical size",
+                            );
+                            return CTypeArena::ERROR;
+                        }
+                    }
+                }
+                dst_ty
+            }
             ExprKind::Offsetof(tn, steps) => {
                 let mut cur_ty = self.resolve_type_name(tn);
                 let mut const_off: u64 = 0;
@@ -640,9 +663,6 @@ impl<'a> Sema<'a> {
                 return CTypeArena::ERROR;
             }
             return self.symbols[sym_id.0 as usize].ty;
-        }
-        if name.starts_with("__builtin_") {
-            return CTypeArena::ERROR;
         }
         let suggestion = self.sym_scopes.find_similar_name(name).map(str::to_owned);
         let suffix = did_you_mean_message(suggestion.as_deref());
@@ -1429,11 +1449,66 @@ impl<'a> Sema<'a> {
 
     fn check_builtin_call_type(&mut self, name: &str, args: &[Expr]) -> Option<TypeId> {
         match name {
-            "__builtin_expect" => {
+            "__builtin_expect" | "__builtin_expect_with_probability" => {
                 let first_ty = args
                     .first()
                     .map(|a| self.check_expr_decayed(a))
                     .unwrap_or(CTypeArena::LONG);
+                for a in args.iter().skip(1) {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(first_ty)
+            }
+            "__builtin_classify_type" => {
+                for a in args {
+                    let _ = self.with_unevaluated(|s| s.check_expr_decayed(a));
+                }
+                Some(CTypeArena::INT)
+            }
+            "__builtin_huge_val" | "__builtin_inf" => Some(CTypeArena::DOUBLE),
+            "__builtin_huge_valf" | "__builtin_inff" => Some(CTypeArena::FLOAT),
+            "__builtin_huge_vall" | "__builtin_infl" => Some(CTypeArena::LONG_DOUBLE),
+            "__builtin_nan" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::DOUBLE)
+            }
+            "__builtin_nanf" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::FLOAT)
+            }
+            "__builtin_nanl" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::LONG_DOUBLE)
+            }
+            "__builtin_fabs" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::DOUBLE)
+            }
+            "__builtin_fabsf" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::FLOAT)
+            }
+            "__builtin_fabsl" => {
+                for a in args {
+                    let _ = self.check_expr_decayed(a);
+                }
+                Some(CTypeArena::LONG_DOUBLE)
+            }
+            "__builtin_launder" => {
+                let first_ty = args
+                    .first()
+                    .map(|a| self.check_expr_decayed(a))
+                    .unwrap_or(CTypeArena::VOID_PTR);
                 for a in args.iter().skip(1) {
                     let _ = self.check_expr_decayed(a);
                 }
@@ -1528,6 +1603,7 @@ impl<'a> Sema<'a> {
             | "__builtin_abort"
             | "__builtin_prefetch"
             | "__builtin_assume"
+            | "__builtin_bzero"
             | "__builtin_va_end"
             | "__atomic_load"
             | "__atomic_store_n"
@@ -1550,6 +1626,7 @@ impl<'a> Sema<'a> {
             | "__builtin_memcpy"
             | "__builtin_memmove"
             | "__builtin_memset"
+            | "__builtin_assume_aligned"
             | "__builtin_return_address"
             | "__builtin_frame_address"
             | "__builtin_extract_return_addr"

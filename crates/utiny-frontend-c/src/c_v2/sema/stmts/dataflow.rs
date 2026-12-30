@@ -344,7 +344,8 @@ impl<'a> Sema<'a> {
             | ExprKind::Cast(_, e)
             | ExprKind::Member(e, _)
             | ExprKind::PtrMember(e, _)
-            | ExprKind::VaArg(e, _) => {
+            | ExprKind::VaArg(e, _)
+            | ExprKind::BitCast(_, e) => {
                 self.walk_reachability_expr(e, labels, has_addr_label, next);
             }
             ExprKind::Binary(_, l, r)
@@ -665,10 +666,7 @@ impl<'a> Sema<'a> {
         shadowed: &[BTreeSet<String>],
         out: &mut BTreeSet<SymbolId>,
     ) {
-        let mut inner = expr;
-        while let ExprKind::Paren(e) = &inner.kind {
-            inner = e;
-        }
+        let inner = unwrap_paren_member(expr);
         if let ExprKind::Ident(name) = &inner.kind
             && !shadowed.iter().any(|s| s.contains(name))
             && let Some(&sid) = self.sym_scopes.lookup(name)
@@ -700,11 +698,7 @@ impl<'a> Sema<'a> {
                 self.collect_pure_written_syms_in_expr(rhs, shadowed, out, next);
             }
             ExprKind::Unary(UnaryOp::AddrOf, sub) => {
-                let mut inner = sub.as_ref();
-                while let ExprKind::Paren(e) | ExprKind::Member(e, _) = &inner.kind {
-                    inner = e;
-                }
-                self.record_pure_write_ident(inner, shadowed, out);
+                self.record_pure_write_ident(sub, shadowed, out);
                 self.collect_pure_written_syms_in_expr(sub, shadowed, out, next);
             }
             ExprKind::Assign(_, lhs, rhs)
@@ -721,7 +715,8 @@ impl<'a> Sema<'a> {
             | ExprKind::Cast(_, sub)
             | ExprKind::Member(sub, _)
             | ExprKind::PtrMember(sub, _)
-            | ExprKind::VaArg(sub, _) => {
+            | ExprKind::VaArg(sub, _)
+            | ExprKind::BitCast(_, sub) => {
                 self.collect_pure_written_syms_in_expr(sub, shadowed, out, next);
             }
             ExprKind::Conditional {
@@ -1010,11 +1005,7 @@ impl<'a> Sema<'a> {
             | ExprKind::AlignofType(_)
             | ExprKind::TypesCompatibleP(_, _) => {}
             ExprKind::Assign(AssignOp::Assign, lhs, rhs) => {
-                let mut inner = lhs.as_ref();
-                while let ExprKind::Paren(e) = &inner.kind {
-                    inner = e;
-                }
-                if let ExprKind::Ident(name) = &inner.kind {
+                if let ExprKind::Ident(name) = &unwrap_paren_member(lhs).kind {
                     if let Some(&key) = scopes.lookup(name) {
                         out.insert(key);
                     }
@@ -1030,11 +1021,7 @@ impl<'a> Sema<'a> {
                 self.prescan_uninit_expr(rhs, scopes, out, has_goto, next);
             }
             ExprKind::Unary(UnaryOp::AddrOf, sub) => {
-                let mut inner = sub.as_ref();
-                while let ExprKind::Paren(e) | ExprKind::Member(e, _) = &inner.kind {
-                    inner = e;
-                }
-                if let ExprKind::Ident(name) = &inner.kind {
+                if let ExprKind::Ident(name) = &unwrap_paren_member(sub).kind {
                     if let Some(&key) = scopes.lookup(name) {
                         out.insert(key);
                     }
@@ -1048,7 +1035,8 @@ impl<'a> Sema<'a> {
             | ExprKind::Cast(_, sub)
             | ExprKind::Member(sub, _)
             | ExprKind::PtrMember(sub, _)
-            | ExprKind::VaArg(sub, _) => {
+            | ExprKind::VaArg(sub, _)
+            | ExprKind::BitCast(_, sub) => {
                 self.prescan_uninit_expr(sub, scopes, out, has_goto, next);
             }
             ExprKind::Conditional {
@@ -1611,4 +1599,11 @@ pub(super) fn stmt_has_goto(stmt: &Stmt) -> bool {
         }
         _ => false,
     }
+}
+
+fn unwrap_paren_member(mut expr: &Expr) -> &Expr {
+    while let ExprKind::Paren(e) | ExprKind::Member(e, _) = &expr.kind {
+        expr = e;
+    }
+    expr
 }

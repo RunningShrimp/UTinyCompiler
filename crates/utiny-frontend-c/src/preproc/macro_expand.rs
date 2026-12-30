@@ -203,6 +203,14 @@ pub(super) fn is_dynamic_macro(name: &str) -> bool {
         )
 }
 
+/// Shared step/token budget across recursive macro expansion calls in one flush.
+#[derive(Debug, Default)]
+pub struct ExpandBudget {
+    pub steps: usize,
+    pub tokens: usize,
+    pub tripped: bool,
+}
+
 /// Mutable state shared across macro expansion calls during preprocessing.
 pub struct ExpandState<'a> {
     pub macros: &'a MacroTable,
@@ -214,12 +222,59 @@ pub struct ExpandState<'a> {
     pub diagnostics: &'a mut DiagnosticBag,
     pub pragmas: &'a mut Vec<(usize, String, PpLocation)>,
     pub depth: usize,
+    pub budget: ExpandBudget,
 }
 
 const MAX_EXPAND_DEPTH: usize = 256;
 const MAX_EXPAND_STEPS: usize = 200_000;
+const MAX_EXPAND_TOKENS: usize = 524_288;
+
+fn get_call_loc_arc<'c>(
+    slot: &'c mut Option<(Arc<PpLocation>, bool)>,
+    call_loc: &PpLocation,
+) -> &'c (Arc<PpLocation>, bool) {
+    slot.get_or_insert_with(|| {
+        (
+            Arc::new(call_loc.clone()),
+            provenance_depth_capped(call_loc),
+        )
+    })
+}
 
 impl<'a> ExpandState<'a> {
+    fn trip_expand_limit(&mut self, msg: String, loc: &PpLocation) {
+        if !self.budget.tripped {
+            self.budget.tripped = true;
+            self.diagnostics.push_boxed(syntax_error(
+                "E-C-PREPROC",
+                msg,
+                loc.to_source_span(),
+                "simplify recursive or explosive macro expansions",
+            ));
+        }
+    }
+
+    fn check_token_budget(
+        &mut self,
+        add_tokens: usize,
+        live_tokens: usize,
+        name: &str,
+        loc: &PpLocation,
+    ) -> bool {
+        let next_total = self.budget.tokens.saturating_add(add_tokens);
+        if next_total > MAX_EXPAND_TOKENS
+            || live_tokens.saturating_add(add_tokens) > MAX_EXPAND_TOKENS
+        {
+            self.trip_expand_limit(
+                format!("macro expansion token limit ({MAX_EXPAND_TOKENS}) exceeded at `{name}`"),
+                loc,
+            );
+            return false;
+        }
+        self.budget.tokens = next_total;
+        true
+    }
+
     /// Expands all macros in `tokens`, leaving non-macro tokens and hide-set protected tokens intact.
     pub fn expand_tokens(&mut self, tokens: Vec<PpToken>) -> Vec<PpToken> {
         let mut out = Vec::with_capacity(tokens.len());
@@ -258,9 +313,11 @@ impl<'a> ExpandState<'a> {
         preserve_defined: bool,
     ) {
         let base_out = out.len();
-        let mut steps = 0usize;
         let macros: &'a MacroTable = self.macros;
         while let Some(tok) = pending.pop() {
+            if self.budget.tripped {
+                break;
+            }
             if tok.placemarker {
                 continue;
             }
@@ -313,14 +370,36 @@ impl<'a> ExpandState<'a> {
                     if let Some((def, single_hide)) = macros.get_entry(text_ref) {
                         if matches!(def.kind, MacroKind::Object) {
                             if def.body.is_empty() && self.depth < MAX_EXPAND_DEPTH {
-                                steps += 1;
-                                if steps <= MAX_EXPAND_STEPS {
-                                    continue;
+                                if self.budget.steps >= MAX_EXPAND_STEPS {
+                                    self.trip_expand_limit(
+                                        format!(
+                                            "macro expansion step limit ({MAX_EXPAND_STEPS}) exceeded at `{}`",
+                                            def.name
+                                        ),
+                                        &tok.loc,
+                                    );
+                                    break;
                                 }
+                                self.budget.steps += 1;
+                                continue;
                             } else if def.body.len() == 1
                                 && !def.body[0].placemarker
                                 && self.depth < MAX_EXPAND_DEPTH
                             {
+                                if self.budget.steps >= MAX_EXPAND_STEPS {
+                                    self.trip_expand_limit(
+                                        format!(
+                                            "macro expansion step limit ({MAX_EXPAND_STEPS}) exceeded at `{}`",
+                                            def.name
+                                        ),
+                                        &tok.loc,
+                                    );
+                                    break;
+                                }
+                                let live = pending.len().saturating_add(out.len() - base_out);
+                                if !self.check_token_budget(1, live, &def.name, &tok.loc) {
+                                    break;
+                                }
                                 let b = &def.body[0];
                                 let mut loc = tok.loc.clone();
                                 if let Some(ref barc) = def.body_loc_arc {
@@ -344,12 +423,25 @@ impl<'a> ExpandState<'a> {
                                         c.add_hide(Arc::clone(&def.name));
                                     }
                                 }
-                                steps += 1;
-                                if steps <= MAX_EXPAND_STEPS {
-                                    pending.push(c);
-                                    continue;
-                                }
+                                self.budget.steps += 1;
+                                pending.push(c);
+                                continue;
                             }
+                        }
+                        let will_invoke = matches!(def.kind, MacroKind::Object)
+                            || pending.last().is_some_and(|t| t.is_punct("("));
+                        if will_invoke {
+                            if self.budget.steps >= MAX_EXPAND_STEPS {
+                                self.trip_expand_limit(
+                                    format!(
+                                        "macro expansion step limit ({MAX_EXPAND_STEPS}) exceeded at `{}`",
+                                        def.name
+                                    ),
+                                    &tok.loc,
+                                );
+                                break;
+                            }
+                            self.budget.steps += 1;
                         }
                         if let Some((expanded, consumed)) = self.try_expand_macro(
                             def,
@@ -358,26 +450,29 @@ impl<'a> ExpandState<'a> {
                             pending,
                             pragma_base + (out.len() - base_out),
                         ) {
-                            steps += 1;
-                            if steps > MAX_EXPAND_STEPS {
-                                self.diagnostics.push_boxed(syntax_error(
-                                    "E-C-PREPROC",
-                                    format!(
-                                        "macro expansion step limit ({MAX_EXPAND_STEPS}) exceeded at `{}`",
-                                        def.name
-                                    ),
-                                    tok.loc.to_source_span(),
-                                    "simplify recursive or explosive macro expansions",
-                                ));
-                                out.push(tok);
-                                continue;
+                            if self.budget.tripped {
+                                break;
                             }
                             let new_len = pending.len().saturating_sub(consumed);
+                            let live = new_len.saturating_add(out.len() - base_out);
+                            if !expanded.is_empty()
+                                && !self.check_token_budget(
+                                    expanded.len(),
+                                    live,
+                                    &def.name,
+                                    &tok.loc,
+                                )
+                            {
+                                break;
+                            }
                             pending.truncate(new_len);
                             if !expanded.is_empty() {
                                 pending.extend(expanded.into_iter().rev());
                             }
                             continue;
+                        }
+                        if self.budget.tripped {
+                            break;
                         }
                     }
                 }
@@ -739,6 +834,9 @@ impl<'a> ExpandState<'a> {
         let mut out: Vec<PpToken> = Vec::with_capacity(body_tokens.len());
         let mut i = 0usize;
         while i < body_tokens.len() {
+            if self.budget.tripped {
+                break;
+            }
             let tok = &body_tokens[i];
 
             // Handle `#param` stringification.
@@ -795,12 +893,7 @@ impl<'a> ExpandState<'a> {
                     if raw.is_empty() {
                         vec![PpToken::new_placemarker(call_loc.clone())]
                     } else {
-                        let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
-                            (
-                                Arc::new(call_loc.clone()),
-                                provenance_depth_capped(call_loc),
-                            )
-                        });
+                        let (carc, capped) = get_call_loc_arc(&mut call_loc_arc, call_loc);
                         raw.iter()
                             .enumerate()
                             .map(|(ri, t)| {
@@ -822,12 +915,7 @@ impl<'a> ExpandState<'a> {
                 } else {
                     let mut c = rhs_tok.clone();
                     c.union_hide_arc(hide);
-                    let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
-                        (
-                            Arc::new(call_loc.clone()),
-                            provenance_depth_capped(call_loc),
-                        )
-                    });
+                    let (carc, capped) = get_call_loc_arc(&mut call_loc_arc, call_loc);
                     set_expansion_from_cached(
                         &mut c.loc,
                         carc,
@@ -852,12 +940,7 @@ impl<'a> ExpandState<'a> {
                         if raw.is_empty() {
                             out.push(PpToken::new_placemarker(call_loc.clone()));
                         } else {
-                            let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
-                                (
-                                    Arc::new(call_loc.clone()),
-                                    provenance_depth_capped(call_loc),
-                                )
-                            });
+                            let (carc, capped) = get_call_loc_arc(&mut call_loc_arc, call_loc);
                             for (ri, rt) in raw.iter().enumerate() {
                                 let mut c = rt.clone();
                                 if ri == 0 {
@@ -908,12 +991,13 @@ impl<'a> ExpandState<'a> {
                                 expanded_va.as_deref().unwrap_or(&[])
                             }
                         };
-                        let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
-                            (
-                                Arc::new(call_loc.clone()),
-                                provenance_depth_capped(call_loc),
-                            )
-                        });
+                        if self.budget.tripped {
+                            break;
+                        }
+                        if !self.check_token_budget(exp.len(), out.len(), &def.name, call_loc) {
+                            break;
+                        }
+                        let (carc, capped) = get_call_loc_arc(&mut call_loc_arc, call_loc);
                         for (ei, et) in exp.iter().enumerate() {
                             let mut c = et.clone();
                             if ei == 0 {
@@ -1227,7 +1311,7 @@ mod tests {
     use utiny_base::diagnostic_bag::DiagnosticBag;
 
     use crate::preproc::lexer::{PpLocation, PpToken, PpTokenKind, lex_pp_tokens};
-    use crate::preproc::macro_expand::{ExpandState, MacroTable};
+    use crate::preproc::macro_expand::{ExpandBudget, ExpandState, MacroTable};
 
     #[test]
     fn test_v2_w6_6c_02_union_hide_arc_cow_and_expand_into_offset() {
@@ -1305,6 +1389,7 @@ mod tests {
             diagnostics: &mut diag,
             pragmas: &mut pragmas,
             depth: 0,
+            budget: ExpandBudget::default(),
         };
         ex.expand_tokens_into(chunk, &mut out, pre_len);
         assert_eq!(pragmas.len(), 1);
@@ -1325,6 +1410,7 @@ mod tests {
             diagnostics: &mut diag,
             pragmas: &mut pragmas,
             depth: 0,
+            budget: ExpandBudget::default(),
         };
         ex2.expand_tokens_into(chunk2, &mut out, 0);
         assert_eq!(pragmas.len(), 1);

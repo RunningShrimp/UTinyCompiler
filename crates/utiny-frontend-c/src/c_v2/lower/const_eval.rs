@@ -183,6 +183,29 @@ impl<'a> ModuleLowerer<'a> {
                     self.eval_f80_bits_depth(else_expr, depth + 1)
                 }
             }
+            ExprKind::Call(callee, args) => {
+                let ExprKind::Ident(name) = &callee.kind else {
+                    return None;
+                };
+                match name.as_str() {
+                    "__builtin_infl" | "__builtin_huge_vall" => Some(0x7fff_8000_0000_0000_0000),
+                    "__builtin_nanl" => {
+                        let tag = crate::c_v2::sema::nan_tag_from_expr(args.first())?;
+                        let payload = crate::c_v2::sema::parse_nan_payload_tag(&tag)?;
+                        Some(
+                            0x7fff_c000_0000_0000_0000
+                                | (u128::from(payload) & ((1u128 << 62) - 1)),
+                        )
+                    }
+                    "__builtin_fabsl" => self
+                        .eval_f80_bits_depth(args.first()?, depth + 1)
+                        .map(|b| b & !(1u128 << 79)),
+                    "__builtin_expect" | "__builtin_expect_with_probability" => {
+                        self.eval_f80_bits_depth(args.first()?, depth + 1)
+                    }
+                    _ => None,
+                }
+            }
             _ => self
                 .eval_const_expr_depth(e, depth)
                 .map(Self::const_val_to_f80_bits),
@@ -306,12 +329,24 @@ impl<'a> ModuleLowerer<'a> {
             CTypeKind::Float => Some(ConstVal::Float(f64::from(crate::c_v2::f80_to_f32(bits)))),
             CTypeKind::Double => Some(ConstVal::Float(crate::c_v2::f80_to_f64(bits))),
             _ if self.checked.types.is_int(dst_c_ty) => {
-                let w = self.checked.types.int_bit_width(dst_c_ty);
+                let w = self.checked.types.int_bit_width(dst_c_ty).clamp(1, 128);
                 let signed = self.c_is_signed(dst_c_ty);
                 let raw = if signed {
-                    crate::c_v2::f80_to_i128(bits)? as u128
+                    let i = crate::c_v2::f80_to_i128(bits)?;
+                    if w < 128 {
+                        let min_i = -(1i128 << (w - 1));
+                        let max_i = (1i128 << (w - 1)) - 1;
+                        if i < min_i || i > max_i {
+                            return None;
+                        }
+                    }
+                    i as u128
                 } else {
-                    crate::c_v2::f80_to_u128(bits)?
+                    let u = crate::c_v2::f80_to_u128(bits)?;
+                    if w < 128 && u > ((1u128 << w) - 1) {
+                        return None;
+                    }
+                    u
                 };
                 Some(Self::wrap_const_int(w, signed, raw))
             }

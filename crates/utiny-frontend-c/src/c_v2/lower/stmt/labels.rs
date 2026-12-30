@@ -164,7 +164,8 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             | ExprKind::PostInc(e)
             | ExprKind::PostDec(e)
             | ExprKind::Cast(_, e)
-            | ExprKind::VaArg(e, _) => self.prescan_labels_in_expr(e, depth),
+            | ExprKind::VaArg(e, _)
+            | ExprKind::BitCast(_, e) => self.prescan_labels_in_expr(e, depth),
             ExprKind::Binary(_, a, b)
             | ExprKind::Assign(_, a, b)
             | ExprKind::Comma(a, b)
@@ -410,6 +411,7 @@ fn expr_has_target_label_depth(expr: &Expr, depth: usize) -> bool {
         | ExprKind::PostDec(e)
         | ExprKind::Cast(_, e)
         | ExprKind::VaArg(e, _)
+        | ExprKind::BitCast(_, e)
         | ExprKind::Member(e, _)
         | ExprKind::PtrMember(e, _) => expr_has_target_label_depth(e, next),
         ExprKind::Binary(_, a, b)

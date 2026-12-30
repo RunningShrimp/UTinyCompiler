@@ -253,13 +253,14 @@ pub(super) fn code_label(code: TrapCode) -> &'static str {
 pub(super) fn format_float_const(tt: &SsaTypeTable, ty: TypeId, bits: u128) -> String {
     match tt.get(ty) {
         Some(SsaType::Float(FloatKind::F32)) => {
-            let f = f32::from_bits(bits as u32);
-            let d = if f.is_nan() {
-                f64::from_bits(0x7FF8_0000_0000_0000)
+            let u = bits as u32;
+            let f = f32::from_bits(u);
+            let d_bits = if f.is_nan() {
+                (u64::from(u >> 31) << 63) | (0x7FFu64 << 52) | (u64::from(u & 0x007F_FFFF) << 29)
             } else {
-                f as f64
+                (f as f64).to_bits()
             };
-            format!("0x{:016X}", d.to_bits())
+            format!("0x{d_bits:016X}")
         }
         Some(SsaType::Float(FloatKind::F80)) => {
             format!("0xK{:020X}", bits & ((1u128 << 80) - 1))

@@ -2542,6 +2542,7 @@ pub enum ExprKind {
     },
     StmtExpr(Vec<BlockItem>),
     VaArg(Box<Expr>, Box<TypeName>),
+    BitCast(Box<TypeName>, Box<Expr>),
     Offsetof(Box<TypeName>, Vec<OffsetofStep>),
     TypesCompatibleP(Box<TypeName>, Box<TypeName>),
     ChooseExpr(Box<Expr>, Box<Expr>, Box<Expr>),

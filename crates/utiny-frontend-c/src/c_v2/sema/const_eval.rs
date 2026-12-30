@@ -1306,6 +1306,94 @@ impl<'a> Sema<'a> {
                     CTypeArena::ULLONG,
                 ))
             }
+            "__builtin_expect_with_probability" => self.eval_const_typed(args.first()?),
+            "__builtin_huge_val" | "__builtin_inf" => {
+                Some((ConstVal::Float(f64::INFINITY), CTypeArena::DOUBLE))
+            }
+            "__builtin_huge_valf" | "__builtin_inff" => {
+                Some((ConstVal::Float(f64::INFINITY), CTypeArena::FLOAT))
+            }
+            "__builtin_huge_vall" | "__builtin_infl" => {
+                Some((ConstVal::Float(f64::INFINITY), CTypeArena::LONG_DOUBLE))
+            }
+            "__builtin_nan" => {
+                let tag = nan_tag_from_expr(args.first())?;
+                let payload = parse_nan_payload_tag(&tag)? & ((1u64 << 51) - 1);
+                Some((
+                    ConstVal::Float(f64::from_bits(0x7ff8_0000_0000_0000 | payload)),
+                    CTypeArena::DOUBLE,
+                ))
+            }
+            "__builtin_nanf" => {
+                let tag = nan_tag_from_expr(args.first())?;
+                let payload = (parse_nan_payload_tag(&tag)? as u32) & ((1u32 << 22) - 1);
+                Some((
+                    ConstVal::Float(f64::from(f32::from_bits(0x7fc0_0000 | payload))),
+                    CTypeArena::FLOAT,
+                ))
+            }
+            "__builtin_nanl" => {
+                let tag = nan_tag_from_expr(args.first())?;
+                let payload = parse_nan_payload_tag(&tag)? & ((1u64 << 51) - 1);
+                Some((
+                    ConstVal::Float(f64::from_bits(0x7ff8_0000_0000_0000 | payload)),
+                    CTypeArena::LONG_DOUBLE,
+                ))
+            }
+            "__builtin_fabs" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64();
+                Some((
+                    ConstVal::Float(f64::from_bits(f.to_bits() & 0x7fff_ffff_ffff_ffff)),
+                    CTypeArena::DOUBLE,
+                ))
+            }
+            "__builtin_fabsf" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64() as f32;
+                Some((
+                    ConstVal::Float(f64::from(f32::from_bits(f.to_bits() & 0x7fff_ffff))),
+                    CTypeArena::FLOAT,
+                ))
+            }
+            "__builtin_fabsl" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64();
+                Some((
+                    ConstVal::Float(f64::from_bits(f.to_bits() & 0x7fff_ffff_ffff_ffff)),
+                    CTypeArena::LONG_DOUBLE,
+                ))
+            }
+            "__builtin_isinf" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64();
+                Some((ConstVal::Int(i128::from(f.is_infinite())), CTypeArena::INT))
+            }
+            "__builtin_isinf_sign" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64();
+                let s = if f.is_infinite() {
+                    if (f.to_bits() >> 63) != 0 { -1 } else { 1 }
+                } else {
+                    0
+                };
+                Some((ConstVal::Int(s), CTypeArena::INT))
+            }
+            "__builtin_isfinite" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64();
+                Some((ConstVal::Int(i128::from(f.is_finite())), CTypeArena::INT))
+            }
+            "__builtin_isnan" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64();
+                Some((ConstVal::Int(i128::from(f.is_nan())), CTypeArena::INT))
+            }
+            "__builtin_signbit" => {
+                let f = self.eval_const_expr(args.first()?)?.as_f64();
+                Some((ConstVal::Int((f.to_bits() >> 63) as i128), CTypeArena::INT))
+            }
+            "__builtin_classify_type" => {
+                let a = args.first()?;
+                let ty = self.with_unevaluated(|s| s.check_expr_decayed(a));
+                Some((
+                    ConstVal::Int(classify_c_type(&self.types, ty)),
+                    CTypeArena::INT,
+                ))
+            }
             _ => None,
         }
     }
@@ -1594,4 +1682,70 @@ pub(super) fn string_code_unit_count(parts: &[crate::c_v2::StringLit]) -> u64 {
         }
     }
     total
+}
+
+pub(crate) fn nan_tag_from_expr(expr: Option<&Expr>) -> Option<String> {
+    let mut cur = expr?;
+    while let ExprKind::Paren(inner) = &cur.kind {
+        cur = inner;
+    }
+    let ExprKind::Str(parts) = &cur.kind else {
+        return None;
+    };
+    let mut bytes = Vec::new();
+    for p in parts {
+        bytes.extend_from_slice(&p.bytes);
+    }
+    std::str::from_utf8(&bytes).ok().map(str::to_owned)
+}
+
+pub(crate) fn parse_nan_payload_tag(tag: &str) -> Option<u64> {
+    if tag.is_empty() {
+        return Some(0);
+    }
+    if !tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if let Some(hex) = tag.strip_prefix("0x").or_else(|| tag.strip_prefix("0X")) {
+        (!hex.is_empty())
+            .then(|| u64::from_str_radix(hex, 16).ok())
+            .flatten()
+    } else if let Some(oct) = tag.strip_prefix('0') {
+        if oct.is_empty() {
+            Some(0)
+        } else {
+            u64::from_str_radix(oct, 8).ok()
+        }
+    } else {
+        tag.parse::<u64>().ok()
+    }
+}
+
+pub(crate) fn classify_c_type(types: &CTypeArena, ty: TypeId) -> i128 {
+    match types.get(ty).kind {
+        CTypeKind::Void | CTypeKind::VaList | CTypeKind::OpaqueBuiltin(_) | CTypeKind::Error => 0,
+        CTypeKind::Char
+        | CTypeKind::SChar
+        | CTypeKind::UChar
+        | CTypeKind::Short
+        | CTypeKind::UShort
+        | CTypeKind::Int
+        | CTypeKind::UInt
+        | CTypeKind::Long
+        | CTypeKind::ULong
+        | CTypeKind::LLong
+        | CTypeKind::ULLong
+        | CTypeKind::Int128
+        | CTypeKind::UInt128
+        | CTypeKind::Enum(_)
+        | CTypeKind::BitInt { .. } => 1,
+        CTypeKind::Bool => 4,
+        CTypeKind::Ptr(_) | CTypeKind::Array { .. } | CTypeKind::Func { .. } => 5,
+        CTypeKind::Float | CTypeKind::Double | CTypeKind::LongDouble | CTypeKind::Float128 => 8,
+        CTypeKind::ComplexFloat | CTypeKind::ComplexDouble | CTypeKind::ComplexLongDouble => 9,
+        CTypeKind::Record(rid) => match types.record(rid).kind {
+            crate::c_v2::RecordKind::Struct => 12,
+            crate::c_v2::RecordKind::Union => 13,
+        },
+    }
 }

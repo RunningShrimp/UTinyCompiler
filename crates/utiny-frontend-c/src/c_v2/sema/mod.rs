@@ -12,6 +12,8 @@ mod decls;
 mod exprs;
 mod stmts;
 
+pub(crate) use const_eval::{classify_c_type, nan_tag_from_expr, parse_nan_payload_tag};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

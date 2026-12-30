@@ -187,25 +187,32 @@ fn validate_cache_path(
     }
 }
 
-fn probe_cache_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("UTINY_TOOLCHAIN_CACHE_DIR").filter(|v| !v.is_empty()) {
+fn probe_cache_dir_with(
+    mut get_env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    temp_dir: impl FnOnce() -> PathBuf,
+) -> Option<PathBuf> {
+    if let Some(dir) = get_env("UTINY_TOOLCHAIN_CACHE_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    if let Some(xdg) = env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+    if let Some(xdg) = get_env("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(xdg).join("utiny"));
     }
-    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+    if let Some(home) = get_env("HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(home).join(".cache").join("utiny"));
     }
     #[cfg(unix)]
     {
         let euid = cache_owner_uid()?;
-        Some(env::temp_dir().join(format!("utiny-toolchain-probe-v1-{euid}")))
+        Some(temp_dir().join(format!("utiny-toolchain-probe-v1-{euid}")))
     }
     #[cfg(not(unix))]
     {
-        Some(env::temp_dir().join("utiny-toolchain-probe-v1"))
+        Some(temp_dir().join("utiny-toolchain-probe-v1"))
     }
+}
+
+fn probe_cache_dir() -> Option<PathBuf> {
+    probe_cache_dir_with(|k| env::var_os(k), env::temp_dir)
 }
 
 fn load_probe_cache_l2(
@@ -771,8 +778,8 @@ mod tests {
 
     use super::{
         CachedProbeEntry, MAX_PROBE_CACHE_ENTRIES, TestTempDir, clear_probe_cache_l1,
-        encode_probe_cache_json, insert_probe_cache_entry, parse_probe_cache_json, probe_cache_dir,
-        probe_file_key,
+        encode_probe_cache_json, insert_probe_cache_entry, parse_probe_cache_json,
+        probe_cache_dir_with, probe_file_key,
     };
     use crate::toolchain::{HostToolchain, ToolchainCmd, ToolchainOutput, ToolchainPort};
 
@@ -1115,58 +1122,134 @@ mod tests {
 
     #[test]
     fn test_v2_w5_perf_01_cache_dir_fallback_priority() {
-        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = TestTempDir::new("utiny-w5b-cache-prio");
+        use std::ffi::{OsStr, OsString};
+        use std::path::PathBuf;
+
+        let dir = PathBuf::from("/virtual/utiny-w5b-cache-prio");
         let explicit = dir.join("explicit");
         let xdg = dir.join("xdg");
         let home = dir.join("home");
+        let tmp = dir.join("tmp");
 
-        {
-            let _env = EnvGuard::set(&[
-                ("UTINY_TOOLCHAIN_CACHE_DIR", Some(explicit.as_os_str())),
-                ("XDG_CACHE_HOME", Some(xdg.as_os_str())),
-                ("HOME", Some(home.as_os_str())),
-            ]);
-            assert_eq!(probe_cache_dir(), Some(explicit));
-        }
-        {
-            let _env = EnvGuard::set(&[
-                ("UTINY_TOOLCHAIN_CACHE_DIR", None),
-                ("XDG_CACHE_HOME", Some(xdg.as_os_str())),
-                ("HOME", Some(home.as_os_str())),
-            ]);
-            assert_eq!(probe_cache_dir(), Some(xdg.join("utiny")));
-        }
-        {
-            let _env = EnvGuard::set(&[
-                ("UTINY_TOOLCHAIN_CACHE_DIR", None),
-                ("XDG_CACHE_HOME", None),
-                ("HOME", Some(home.as_os_str())),
-            ]);
-            assert_eq!(probe_cache_dir(), Some(home.join(".cache").join("utiny")));
-        }
-        {
-            let tmp = dir.join("tmp");
-            let _env = EnvGuard::set(&[
-                ("UTINY_TOOLCHAIN_CACHE_DIR", None),
-                ("XDG_CACHE_HOME", None),
-                ("HOME", None),
-                ("TMPDIR", Some(tmp.as_os_str())),
-            ]);
-            let got = probe_cache_dir().expect("fallback cache dir");
-            #[cfg(unix)]
-            {
-                let name = got.file_name().unwrap().to_string_lossy();
-                let suffix = name
-                    .strip_prefix("utiny-toolchain-probe-v1-")
-                    .expect("fallback dir must be UID-scoped");
-                assert!(
-                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()),
-                    "expected numeric euid suffix, got {got:?}"
-                );
-                assert_eq!(got.parent(), Some(tmp.as_path()));
+        fn lookup<'a>(pairs: &'a [(&'a str, &'a OsStr)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| OsString::from(*v))
             }
         }
+
+        assert_eq!(
+            probe_cache_dir_with(
+                lookup(&[
+                    ("UTINY_TOOLCHAIN_CACHE_DIR", explicit.as_os_str()),
+                    ("XDG_CACHE_HOME", xdg.as_os_str()),
+                    ("HOME", home.as_os_str()),
+                ]),
+                || tmp.clone(),
+            ),
+            Some(explicit)
+        );
+        assert_eq!(
+            probe_cache_dir_with(
+                lookup(&[
+                    ("XDG_CACHE_HOME", xdg.as_os_str()),
+                    ("HOME", home.as_os_str()),
+                ]),
+                || tmp.clone(),
+            ),
+            Some(xdg.join("utiny"))
+        );
+        assert_eq!(
+            probe_cache_dir_with(lookup(&[("HOME", home.as_os_str())]), || tmp.clone()),
+            Some(home.join(".cache").join("utiny"))
+        );
+        let got = probe_cache_dir_with(lookup(&[]), || tmp.clone()).expect("fallback cache dir");
+        #[cfg(unix)]
+        {
+            let name = got.file_name().unwrap().to_string_lossy();
+            let suffix = name
+                .strip_prefix("utiny-toolchain-probe-v1-")
+                .expect("fallback dir must be UID-scoped");
+            assert!(
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()),
+                "expected numeric euid suffix, got {got:?}"
+            );
+            assert_eq!(got.parent(), Some(tmp.as_path()));
+        }
+        #[cfg(not(unix))]
+        assert_eq!(got, tmp.join("utiny-toolchain-probe-v1"));
+    }
+
+    #[test]
+    fn test_v2_w8_8a_01_probe_cache_dir_with_fallback_priority_no_env_race() {
+        use std::ffi::{OsStr, OsString};
+        use std::path::PathBuf;
+
+        let dir = PathBuf::from("/virtual/utiny-w8a");
+        let explicit = dir.join("explicit");
+        let xdg = dir.join("xdg");
+        let home = dir.join("home");
+        let tmp = dir.join("tmp");
+
+        fn lookup<'a>(pairs: &'a [(&'a str, &'a OsStr)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| OsString::from(*v))
+            }
+        }
+
+        assert_eq!(
+            probe_cache_dir_with(
+                lookup(&[
+                    ("UTINY_TOOLCHAIN_CACHE_DIR", explicit.as_os_str()),
+                    ("XDG_CACHE_HOME", xdg.as_os_str()),
+                    ("HOME", home.as_os_str()),
+                ]),
+                || tmp.clone(),
+            ),
+            Some(explicit)
+        );
+        assert_eq!(
+            probe_cache_dir_with(
+                lookup(&[
+                    ("UTINY_TOOLCHAIN_CACHE_DIR", OsStr::new("")),
+                    ("XDG_CACHE_HOME", xdg.as_os_str()),
+                    ("HOME", home.as_os_str()),
+                ]),
+                || tmp.clone(),
+            ),
+            Some(xdg.join("utiny"))
+        );
+        assert_eq!(
+            probe_cache_dir_with(
+                lookup(&[
+                    ("XDG_CACHE_HOME", OsStr::new("")),
+                    ("HOME", home.as_os_str()),
+                ]),
+                || tmp.clone(),
+            ),
+            Some(home.join(".cache").join("utiny"))
+        );
+        let got = probe_cache_dir_with(lookup(&[("HOME", OsStr::new(""))]), || tmp.clone())
+            .expect("fallback cache dir");
+        #[cfg(unix)]
+        {
+            let name = got.file_name().unwrap().to_string_lossy();
+            let suffix = name
+                .strip_prefix("utiny-toolchain-probe-v1-")
+                .expect("fallback dir must be UID-scoped");
+            assert!(
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()),
+                "expected numeric euid suffix, got {got:?}"
+            );
+            assert_eq!(got.parent(), Some(tmp.as_path()));
+        }
+        #[cfg(not(unix))]
+        assert_eq!(got, tmp.join("utiny-toolchain-probe-v1"));
     }
 
     #[cfg(unix)]

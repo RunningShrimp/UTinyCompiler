@@ -117,3 +117,52 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
    - `bash scripts/self-check.sh`（`4/4 PASS`）
 4. **独立只读审计**：每一轨（`8A / 8B / 8C / 8D`）完成后须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可推进下一轨。
 5. **终审与合入守卫**：Wave 8 全轨完成后须完成独立终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 [INSTANCE.md](../project/INSTANCE.md)）并获得**用户签核**，此前严禁合入 `main`。
+
+## 7. Track 8A 实测记录（2026-12-30）
+
+### 7.1 无损 DDD 拆分明细与符号/测试守恒
+
+- **拆分 1**：`crates/utiny-ir/src/ssa/verify.rs`（`2,945` LOC，`fn = 43`，`#[test] = 2`）→ `crates/utiny-ir/src/ssa/verify/`（净增 `+4` 文件；对外 API `utiny_ir::ssa::verify::{SsaCfg, verify_ssa}` 与 `utiny_ir::ssa::verify_ssa` 零变更）。
+- **拆分 2**：`crates/utiny-frontend-c/src/c_v2/lower/stmt.rs`（`2,920` LOC，`fn = 51`，`#[test] = 0`）→ `crates/utiny-frontend-c/src/c_v2/lower/stmt/`（净增 `+3` 文件；`crates/utiny-frontend-c/src/c_v2/lower/expr/mod.rs:8` 导入 `use crate::c_v2::lower::stmt::expr_has_target_label;` 无需改动）。
+
+| 模块 / 文件 | 拆分前 LOC | 拆分后 LOC | `fn` 计数 | `#[test]` 计数 |
+|---|---:|---:|---:|---:|
+| `crates/utiny-ir/src/ssa/verify.rs`（已移除） | `2,945` | — | `43` | `2` |
+| `crates/utiny-ir/src/ssa/verify/mod.rs` | — | `617` | `18` | `0` |
+| `crates/utiny-ir/src/ssa/verify/cfg.rs` | — | `176` | `5` | `0` |
+| `crates/utiny-ir/src/ssa/verify/module_checks.rs` | — | `450` | `6` | `0` |
+| `crates/utiny-ir/src/ssa/verify/inst_checks.rs` | — | `829` | `8` | `0` |
+| `crates/utiny-ir/src/ssa/verify/tests.rs` | — | `916` | `6` | `2` |
+| **`verify/` 小计（守恒）** | **`2,945`** | **`2,988`** | **`43` = `43`** | **`2` = `2`** |
+| `crates/utiny-frontend-c/src/c_v2/lower/stmt.rs`（已移除） | `2,920` | — | `51` | `0` |
+| `crates/utiny-frontend-c/src/c_v2/lower/stmt/mod.rs` | — | `1,011` | `14` | `0` |
+| `crates/utiny-frontend-c/src/c_v2/lower/stmt/labels.rs` | — | `453` | `16` | `0` |
+| `crates/utiny-frontend-c/src/c_v2/lower/stmt/local_init.rs` | — | `545` | `7` | `0` |
+| `crates/utiny-frontend-c/src/c_v2/lower/stmt/inline_asm.rs` | — | `957` | `14` | `0` |
+| **`lower/stmt/` 小计（守恒）** | **`2,920`** | **`2,966`** | **`51` = `51`** | **`0` = `0`** |
+
+注：`lower/stmt/labels.rs` 中被 `lower/expr/mod.rs` 访问的 `push_local_labels` 与经 `lower/stmt/mod.rs` 重导出的 `expr_has_target_label` 设为 `pub(in crate::c_v2::lower)`；`lower/stmt/mod.rs` 以 `pub(super) use labels::expr_has_target_label;` 对外保持原签名与可见性。`crates/utiny-backend-llvm/src/toolchain/probe_cache.rs` 由 `1,303` LOC 增至 `1,386` LOC。
+
+### 7.2 `probe_cache` `TMPDIR` 全局竞态根除（R2 TDD 与压测证据）
+
+- **依赖注入重构**：`crates/utiny-backend-llvm/src/toolchain/probe_cache.rs` 提取 `probe_cache_dir_with(get_env, temp_dir)`（严格保持 `UTINY_TOOLCHAIN_CACHE_DIR` > `XDG_CACHE_HOME` > `HOME` > `temp_dir` + Unix `euid` 后缀 / 非 Unix 回退顺序与非空过滤语义），`probe_cache_dir()` 委托调用之。
+- **消除全局环境变更**：`test_v2_w5_perf_01_cache_dir_fallback_priority` 与新增 `test_v2_w8_8a_01_probe_cache_dir_with_fallback_priority_no_env_race` 均通过 `probe_cache_dir_with` 覆盖全部 4 级回退优先级与空串过滤，零 `EnvGuard::set` / `TMPDIR` / `HOME` 进程全局变更。
+- **残余 `EnvGuard::set` 审计**：文件中其余 8 处 `EnvGuard::set`（行 `859`、`897`、`974`、`1022`、`1052`、`1086`、`1109`、`1271`）均持有 `TEST_ENV_LOCK` 且仅修改 `UTINY_TOOLCHAIN_CACHE_DIR` / `UTINY_NO_TOOLCHAIN_CACHE`，**零**测试修改 `TMPDIR`、`XDG_CACHE_HOME` 或 `HOME`。
+- **RED 态**（`/tmp/utiny-w8a-red.log`）：`cargo test --locked -p utiny-backend-llvm --lib test_v2_w8_8a_01` → 退出码 `101`，4 处 `error[E0425]: cannot find function probe_cache_dir_with in module super`。
+- **GREEN 态**（`/tmp/utiny-w8a-green.log`）：`cargo test --locked -p utiny-backend-llvm --lib 'toolchain::probe_cache::tests'` → `7 passed; 0 failed; 0 ignored`（`0.05s`）。
+- **20 轮并行压测**（`/tmp/utiny-w8a-race-stress.log`）：`cargo test --locked -p utiny-backend-llvm --lib toolchain:: -- --test-threads=8` 循环 20 轮 → **`20/20 PASS`**。
+
+### 7.3 出口门禁与棘轮核验（2026-12-30）
+
+| 门禁 / 棘轮项 | 阈值 | 实测值 | 日志 / 证据 | 结果 |
+|---|---|---|---|---|
+| `cargo fmt --all -- --check` | 退出码 `0` | 退出码 `0` | `/tmp/utiny-w8a-fmt.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `0` warning | 退出码 `0`（`0` warning） | `/tmp/utiny-w8a-clippy.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | `0` fail / `0` ignore | `137` suites / `1,051` passed / `0` failed / `0` ignored | `/tmp/utiny-w8a-tests.log` | PASS |
+| `bash scripts/self-check.sh` | `4/4 PASS` | `4/4 PASS`（`PASS: self-check`） | `/tmp/utiny-w8a-selfcheck.log` | PASS |
+| `crates/*/src` 文件数 | `<= 150` | `139`（`+7` 净增，`100,908` LOC） | `find crates -path '*/src/*.rs'` | PASS |
+| `crates/*/src` 最大单文件 | `<= 2,750` LOC | `ast_bridge.rs = 2,725` LOC | `glob + splitlines` | PASS |
+| `plugins/*/src` 文件数 / 最大单文件 | `<= 2,500` LOC | `8` files / `8,020` LOC（最大 `intrinsics.rs = 2,240` LOC） | `glob + splitlines` | PASS |
+| `use super::*;` / `*_fn.rs` | `0` / `0` | `0` / `0` | `rg` / `find` | PASS |
+| 保护文件 diff（`Cargo.toml` / `Cargo.lock` / `plugins/.../Cargo.toml` / `inst.rs`） | 空 | 空（`inst.rs = 33/35`） | `git diff main -- ...` | PASS |
+| `rustup default` | `stable-x86_64-unknown-linux-gnu` | `stable-x86_64-unknown-linux-gnu (default)` | `rustup default` | PASS |

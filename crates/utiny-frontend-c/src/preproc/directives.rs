@@ -124,6 +124,7 @@ impl<'a> Preprocessor<'a> {
         let mut virtual_file: Option<String> = None;
         let mut line_offset: i64 = 0;
         let mut pending_chunk: Vec<PpToken> = Vec::new();
+        let mut scratch_pragmas: Vec<(usize, String, PpLocation)> = Vec::new();
         let mut paren_depth: usize = 0;
         let mut i = 0usize;
 
@@ -143,6 +144,7 @@ impl<'a> Preprocessor<'a> {
                 if head.kind == PpTokenKind::Number && is_active {
                     self.flush_expanded_chunk(
                         &mut pending_chunk,
+                        &mut scratch_pragmas,
                         &mut paren_depth,
                         depth,
                         virtual_file.as_deref(),
@@ -313,6 +315,7 @@ impl<'a> Preprocessor<'a> {
                     {
                         self.flush_expanded_chunk(
                             &mut pending_chunk,
+                            &mut scratch_pragmas,
                             &mut paren_depth,
                             depth,
                             virtual_file.as_deref(),
@@ -398,6 +401,7 @@ impl<'a> Preprocessor<'a> {
                 {
                     self.flush_expanded_chunk(
                         &mut pending_chunk,
+                        &mut scratch_pragmas,
                         &mut paren_depth,
                         depth,
                         virtual_file.as_deref(),
@@ -429,6 +433,7 @@ impl<'a> Preprocessor<'a> {
             if paren_depth == 0 {
                 self.flush_expanded_chunk(
                     &mut pending_chunk,
+                    &mut scratch_pragmas,
                     &mut paren_depth,
                     depth,
                     virtual_file.as_deref(),
@@ -439,6 +444,7 @@ impl<'a> Preprocessor<'a> {
 
         self.flush_expanded_chunk(
             &mut pending_chunk,
+            &mut scratch_pragmas,
             &mut paren_depth,
             depth,
             virtual_file.as_deref(),
@@ -455,9 +461,11 @@ impl<'a> Preprocessor<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn flush_expanded_chunk(
         &mut self,
         pending_chunk: &mut Vec<PpToken>,
+        pragmas: &mut Vec<(usize, String, PpLocation)>,
         paren_depth: &mut usize,
         depth: usize,
         virtual_file: Option<&str>,
@@ -467,10 +475,11 @@ impl<'a> Preprocessor<'a> {
             *paren_depth = 0;
             return;
         }
-        let chunk = std::mem::take(pending_chunk);
         *paren_depth = 0;
         let base_len = self.output.len();
-        let mut pragmas = Vec::new();
+        self.output.reserve(pending_chunk.len());
+        pending_chunk.reverse();
+        pragmas.clear();
         {
             let mut ex = ExpandState {
                 macros: &self.macros,
@@ -480,12 +489,13 @@ impl<'a> Preprocessor<'a> {
                 virtual_file,
                 line_offset,
                 diagnostics: &mut self.diagnostics,
-                pragmas: &mut pragmas,
+                pragmas,
                 depth: 0,
             };
-            ex.expand_tokens_into(chunk, &mut self.output, base_len);
+            ex.expand_pending(pending_chunk, &mut self.output, base_len, false);
         }
-        for (tok_idx, ptext, ploc) in pragmas {
+        pending_chunk.clear();
+        for (tok_idx, ptext, ploc) in pragmas.drain(..) {
             let target_file = ploc.file.as_ref();
             let tok_idx = tok_idx.min(self.output.len());
             self.dispatch_pragma_string(&ptext, tok_idx, target_file, Some(&ploc));

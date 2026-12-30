@@ -275,12 +275,97 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | 格式 | `cargo fmt --all -- --check` | `PASS` |
 | Lint | `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`（`/tmp/utiny-w7c-clippy.log`） | `PASS`（`0` warnings） |
 | ARM64 专项 | `CARGO_INCREMENTAL=0 cargo test --locked --test v2_w7_track7c_arm64 -- --nocapture`（`/tmp/utiny-w7c-arm64.log`） | **`2/2 PASS`** / `0` `SKIP` |
-| 工作区全量测试 | `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（`/tmp/utiny-w7c-tests.log`） | **`137` suites / `1,045` passed / `0` failed / `0` ignored** |
+| 工作区全量测试 | `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（`/tmp/utiny-w7c-tests.log`；`7C-fix` 终态见 §9.3 注） | `7C`：`137` suites / `1,045` passed；**`7C-fix`：`137` suites / `1,047` passed / `0` failed / `0` ignored** |
 | Nightly 插件 | `+nightly-2026-12-28` `build` + `test`（`/tmp/utiny-w7c-plugin.log`） | **`19/19` passed** / `0` failed / `0` ignored / `0` `SKIP`（`debug_allocas=27,439`, `release_allocas=10,977`, `delta=17,398`, `stdout_bytes=773`） |
-| 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w7c-lcov.info --fail-under-lines 80` | **LH/LF `64,693/73,502`（`88.02% >= 88.0%`）** / **DA `64,330/72,480`（`88.76%`）**；`target/llvm-cov-target` 已清理 |
+| 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov`（`/tmp/utiny-w7c-lcov.info` → `/tmp/utiny-w7c-fix-lcov.info`） | `7C`：`64,693/73,502`（`88.02%`）；**`7C-fix`：LH/LF `64,971/73,798`（`88.04% >= 88.0%`） / DA `64,602/72,772`（`88.77%`）**；`target/llvm-cov-target` 已清理 |
 | 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7c-selfcheck.log`） | **`4/4 PASS`** |
 | `SRC_FILES` | `crates/*/src` `.rs` 文件数 | **`132 <= 150`**（`plugins/*/src = 8`） |
-| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `stmt.rs = 2,920 <= 2,950`（总 `99,812` LOC）/ `intrinsics.rs = 2,240 <= 2,500` |
+| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `stmt.rs = 2,920 <= 2,950`（`7C` `99,812` → `7C-fix` `100,155` LOC）/ `intrinsics.rs = 2,240 <= 2,500` |
 | `use super::*;` / `*_fn.rs` | `rg`（`crates plugins`）/ `find` | `0` / `0` |
 | 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff（`0`）；`inst.rs = 33/35` |
 | 默认工具链与仓内/语料卫生 | `rustup default` / `git ls-files` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留；`/tmp/utiny-corpus/` 未修改 |
+
+## 10. Track 7D 实测记录（2026-12-30）
+
+`Track 7D` 已在分支 `feat/v2-wave7` 完成（基于 `86cdaeb`），无损且 100% 确定性地优化了 `verify_ssa`、`emit` 与热路径前端分配，修复了 `scripts/acceptance/v2-native-corpus.sh` 遗留参数并跑通全量 `7/7` 仓外 C 语料，并同步更新本规格与 [INSTANCE.md](../project/INSTANCE.md)。**不直接合入 `main`**，待用户签核。
+
+### 10.1 空闲基线剖析与瓶颈定位（`86cdaeb`，`UTINY_W7D_PROF` 临时探针已全部清除）
+
+在零并发 Cargo 作业环境下对 `kernel/sysctl.c`（`total=3,986.4ms`、`rc=0`、`bytes=31,432 B`、`toks=901,716`、`types=294`、`fns=5,630`）与 `Linux v6.6.70` 24-TU（`w=1`, `wall=40,599.1ms`）分阶段耗时测量如下（`/tmp/utiny-w7d-prof-before.log`）：
+
+| 阶段 | `kernel/sysctl.c` 耗时（占比） | `24-TU w=1` 累计耗时 | 说明 |
+|---|---:|---:|---|
+| `preproc` | `1,338.1ms`（`33.6%`） | — | `process_tokens` 占绝大部分（含 850 次 `#include`、`901,716` tokens、每 token 多 `Arc` clone/drop） |
+| `parse` | `782.8ms`（`19.6%`） | `7,949.0ms` | 另次采样：`convert_pp_tokens=239.4ms`、`parse_tu=416.0ms`、`build_line_map=89.1ms`、`drop(tokens)=~83ms` |
+| `sema` | `400.2ms`（`10.0%`） | `3,984.9ms` | 语义类型检查 |
+| `lower` | `146.9ms`（`3.7%`） | `1,332.3ms` | 含 `verify_ssa=13.7ms`（`24-TU` `48` 次总计 `151.3ms`） |
+| `compile_unit_ir` 序列化 | `13.0ms`（`0.3%`） | `112.0ms` | `3,858,739 B` JSON |
+| `backend_emit`（`clone` / `optimize_ssa` / `emit_ssa_module`） | `56.5ms`（`1.4%`） | `432.0ms` | `clone=4.9ms`、`optimize_ssa=36.8ms`（含 `verify_ssa=5.3ms`、`r1..r4`）、`emit_ssa_module=14.8ms` |
+| `drop_pp_ast_sema`（另次采样） / `clang -x ir -O2` | `~306.5ms` / `~348.9ms` | — | 其余为驱动与文件 I/O 开销 |
+
+**关键结论（R6 诚实记录）**：在当前架构下，`verify_ssa` + `optimize_ssa` + `emit_ssa_module` + `clone` 仅占 `kernel/sysctl.c` 的 **`1.4%`（`56.5ms`）** 与 24-TU 的 **`1.1%`（`432.0ms`）**；真正主导墙钟耗时的是 **`preproc`（`~33.6%`）+ `parse`（`~19.6%`）+ `sema`（`~10.0%`）+ 大体量 `Arc` token 树释放**（合计 `> 63%`）。因此仅靠优化后端 `verify_ssa`/`emit` 无法单独将整体加速比推至 `>= 1.4x–1.5x`。
+
+### 10.2 已落地的无损确定性优化
+
+- **`utiny-ir`（`crates/utiny-ir/src/ssa/verify.rs` `2,945 <= 2,950` LOC、`types.rs`）**：
+  - `SsaCfg` 新增 `tin`/`tout: Vec<u32>`，在 `SsaCfg::build` 中以扁平 `first_child`/`next_sibling` 迭代 DFS 构造 Euler tour，将 `SsaCfg::dominates` 从沿 `idom` 链回溯改为 **`O(1)`** 区间判断（`tin[a] <= tin[b] && tout[b] <= tout[a]`），且深链 CFG 零栈溢出。
+  - 复用 `BlockRefCollector`、零分配 `DomCheckVisitor`、稠密 `SeenDefs`（`Vec<bool>` + 回退 `BTreeSet`）、按需构造 `reach_preds`、借用 `&str` 名称及零 `Vec` 分配 `verify_call_sig_iter`。
+  - `types.rs` 为标量 `size_of`/`align_of` 新增 `scalar_layout` 快速路径，避免无谓 `BTreeMap` 分配。
+- **`utiny-backend-llvm`（`crates/utiny-backend-llvm/src/emit/{fmt,mod,abi,inst}.rs`）**：
+  - 模块级预计算 `ty_strs: Vec<String>`（按 `TypeId` O(1) 借用 `&str`），消除海量 `llvm_ty -> String` 临时分配；`asm_tokens` 改为 `BTreeSet<&str>` 零克隆借用。
+  - 新增 `push_u128`/`push_u32`/`write_val_id`/`write_llvm_global_name`/`write_escaped_llvm_str` 直写格式化；`inst.rs` 使用稠密 `Vec<Option<ValRepr>>`、预估容量与跨块缓冲复用，零 `HashMap` 迭代依赖。
+- **`utiny-frontend-c`（热路径克制优化）**：
+  - `CTokenKind::Ident(String) → CTokenKind::Ident(Arc<str>)`（`c_v2/mod.rs`、`parser/{mod,decl,expr,stmt}.rs`、`tests/c_parser_v3.rs`），直接复用 `PpToken.text` `Arc<str>` 消除标识符堆字符串重复拷贝。
+  - `parser/mod.rs::build_line_map` 使用 `Arc::ptr_eq` 活跃文件缓冲快速路径；`preproc/mod.rs::normalize_path` 增加干净路径字节扫描快路径；`preproc/lexer.rs` 为只查不迭代的 `PpStrInterner` 接入确定性 `PpStrBuildHasher`。
+  - `preproc/macro_expand.rs` 暴露 `pub(super) fn expand_pending`，`preproc/directives.rs` 跨 chunk 复用 `pending_chunk` 与 `scratch_pragmas` 缓冲。
+
+### 10.3 空闲 BEFORE / AFTER 基准对比（零并发作业）
+
+| 基准 | Wave 5B 基线 | Wave 6C | Track 7D BEFORE（`86cdaeb`） | Track 7D AFTER-1 | Track 7D AFTER-2 | 累计加速比（vs 5B / vs 7D BEFORE） | 字节数一致性 |
+|---|---:|---:|---:|---:|---:|---|---|
+| `Linux v6.6.70` 24-TU `--emit obj -O2` `w=1` | `52.394s` | `41.946s` | `41.045s`（`sum=41.017s`） | `41.352s`（`sum=41.323s`） | `41.343s`（`sum=41.310s`） | **`1.27x`** / `0.99x`（`+0.7%`） | `24/24 PASS`，**`183,232 B`**（与 BEFORE 逐 TU 一致；Wave 6C 为 `183,248 B`） |
+| `Linux v6.6.70` 24-TU `--emit obj -O2` `w=4` | `13.555s` | `11.078s` | `12.091s`（`sum=45.855s`） | `10.745s`（`sum=41.363s`） | **`10.596s`**（`sum=41.076s`） | **`1.28x`** / **`1.14x`**（`sum -10.4%`） | `24/24 PASS`，**`183,232 B`**（`ELF64 REL x86-64`） |
+| `musl v1.2.5` clean-merge `N=250` `-O0` `j=1` | — | — | `3.048s`（`82.02 TU/s`） | `3.496s`（`71.51 TU/s`） | `3.153s`（`79.28 TU/s`） | — / `0.97x`（另次复跑 `3.165s–3.241s`） | `rc=0`，**`367,400 B`**（完全一致） |
+| `musl v1.2.5` clean-merge `N=250` `-O0` `j=4` | — | — | `1.435s`（`174.19 TU/s`） | `1.502s`（`166.47 TU/s`） | `1.551s`（`161.20 TU/s`） | — / `0.93x`（另次复跑 `1.458s–1.520s`） | `rc=0`，**`367,400 B`**（完全一致） |
+
+- 单 TU `kernel/sysctl.c`（release，3 次实测）：`3.721s` / `3.827s` / `3.854s`（`llvm-ir`: `3.471s`），相对带探针基线 `3.986s`–`4.088s` 下降约 `3%–9%`。
+- **关于 `w=4` vs `w=1` 差异的诚实分析**：降低大量堆分配/释放使 4 并发进程下的 CPU 总和从 `45.855s` 骤降至 `41.076s`（`-4.779s`，`-10.4%`），`w=4` 墙钟优于 Wave 6C（`11.078s → 10.596s`）与 Track 7D BEFORE（`12.091s → 10.596s`）；单线程 `w=1`（`41.343s` vs `41.045s`）与 `musl` `-O0`（`3.153s` vs `3.048s`）波动在 `±3.5%` 内，且距离 Wave 5B `1.4x–1.5x` 目标（`37.4s–34.9s` `w=1` / `9.68s–9.04s` `w=4`）仍有差距，**`AC-W7-07` 如实判定为「部分达成」**。后续若推进 `1.5x+`，应将重心放在 `preproc` 零拷贝 token / `FileId` 索引化 `PpLocation` 与 `parse`/`sema` 结构精简。
+
+### 10.4 严格 R2 TDD 红/绿证据与全量仓外语料 `7/7`
+
+| 验证项 | RED / 修复前证据 | GREEN / 实测结果 |
+|---|---|---|
+| `utiny-ir::ssa_passes::test_v2_w7_perf_01_cfg_euler_tour_dominators_match_idom_walk` | `/tmp/utiny-w7d-red.log`：纯 `E0609`（`no field tin/tout on type SsaCfg`，8 处） | `PASS`（`0.00s`；覆盖菱形/嵌套循环/多前驱 switch/不可达块/`600` 块深链无栈溢出，与暴力 `idom` 链逐对等价） |
+| `utiny-backend-llvm::backend_llvm_v3::test_v2_w7_perf_01_emit_type_cache_deterministic` | 新建确定性回归用例（`/tmp/utiny-w7d-green.log`） | `PASS`（`0.00s`；重复 `emit_ssa_module` 输出 `ir1 == ir2` 逐字节一致） |
+| `scripts/acceptance/v2-native-corpus.sh cjson lz4 xxhash expat libuv musl busybox` | 首次实跑 `4/7`（`libuv` 缺 `_GNU_SOURCE`/`_POSIX_C_SOURCE=200112`、`musl` 缺 `obj/include` 与 `_XOPEN_SOURCE=700`、`busybox` 缺 `forced_includes: ["include/autoconf.h"]` 与 `c11-native/0.5`） | 修复脚本参数后 **`7/7 PASS`**（`/tmp/utiny-w7d-corpus.log`，未修改 `/tmp/utiny-corpus/`） |
+
+### 10.5 出口门禁与棘轮实测（2026-12-30）
+
+| 门禁 / 棘轮 | 命令 / 产物 | 实测结果 |
+|---|---|---|
+| 格式 | `cargo fmt --all -- --check` | `PASS` |
+| Lint | `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`（`/tmp/utiny-w7d-clippy.log`） | `PASS`（`0` warnings，`17.74s`） |
+| 工作区全量测试 | `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（`/tmp/utiny-w7d-tests.log`） | **`137` suites / `1,049` passed / `0` failed / `0` ignored** |
+| ARM64 专项 | `v2_w6_track6b_arm64` + `v2_w7_track7c_arm64` `--nocapture`（`/tmp/utiny-w7d-arm64.log`） | **`4/4 PASS`** / `0` `SKIP`（`23.71s` + `20.09s`；`expat 1,379 B`、`mixed C11+C++20 80 B` 均 `BYTE_IDENTICAL`） |
+| Nightly 插件 | `+nightly-2026-12-28` `build` + `test`（`/tmp/utiny-w7d-plugin.log`） | **`19/19 PASS`** / `0` failed / `0` ignored / `0` `SKIP`（`50.14s`；`no_opt_allocas=28,375`、`release_allocas=10,977`、`delta=17,398`、`stdout_bytes=773`） |
+| 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w7d-lcov.info --fail-under-lines 80` | **LH/LF `65,420/74,267`（`88.09% >= 88.0%`）** / **DA `65,058/73,239`（`88.83%`）**；`target/llvm-cov-target` 已清理 |
+| 全量 C 语料 | `v2-native-corpus.sh cjson lz4 xxhash expat libuv musl busybox`（`/tmp/utiny-w7d-corpus.log`） | **`7/7 PASS`** |
+| 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7d-selfcheck.log`） | **`4/4 PASS`**（文档同步后复跑确认） |
+| `SRC_FILES` | `crates/*/src` `.rs` 文件数 | **`132 <= 150`**（`plugins/*/src = 8`） |
+| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `verify.rs = 2,945 <= 2,950`（次大 `stmt.rs = 2,920`；总 `100,713` LOC）/ `intrinsics.rs = 2,240 <= 2,500`（总 `8,020` LOC） |
+| `use super::*;` / `*_fn.rs` | `rg`（`crates plugins`）/ `find` | `0` / `0` |
+| 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff（`0`）；`inst.rs = 33/35` |
+| 默认工具链与仓内/语料卫生 | `rustup default` / `git ls-files` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留；`/tmp/utiny-corpus/` 未修改；`UTINY_W7D_PROF` 残留 `0` |
+
+## 11. Wave 7 验收准则总表（`AC-W7-01..08`）
+
+| ID | 归属 | 实测摘要 | 结论（R6） |
+|---|---|---|---|
+| `AC-W7-01` | 7A | `parser/`、`toolchain/`、`lower/` 拆分完成，`SRC_FILES=132<=150`、`verify.rs=2,945<=2,950`、`intrinsics.rs=2,240<=2,500`、`use super::*;=0`、`*_fn.rs=0` | **PASS** |
+| `AC-W7-02` | 7A | `OpaqueBuiltin` `Index`/`PreInc`/`PostInc`/复合 `Assign` fail-closed `E-C-TYPE` | **PASS** |
+| `AC-W7-03` | 7B | 扁平 `Struct` 字节偏移 + `[N x i8]` 离散切片 `SroaPass`，隔离 C11 `%Point` `0` allocas | **PASS** |
+| `AC-W7-04` | 7B | `[SimplifyCfg, Sroa, Mem2Reg, InstCombine, ConstProp, Cse, Dce]`（`max_rounds=4`），`inst.rs=33/35`，Rust 隔离归因 `28,375 → 10,977`（`delta=17,398`） | **PASS** |
+| `AC-W7-05` | 7C | 全工作区 `llvm-cov` LH/LF `88.02%`（7C）→ `88.04%`（7C-fix）→ **`88.09%`**（7D，`65,420/74,267 >= 88.0%`） | **PASS** |
+| `AC-W7-06` | 7C | ARM64 `qemu-aarch64-static` 仓外 `expat`（`1,379 B`）与混合 C11+C++20（`80 B`）`BYTE_IDENTICAL`；全套 `4/4 PASS` / `0 SKIP` | **PASS** |
+| `AC-W7-07` | 7D | `verify_ssa` Euler tour + `emit` 类型缓存与直写格式化落地，产物逐 TU 字节一致（`183,232 B`）；`Linux` 24-TU 相对 Wave 5B 为 **`1.27x`**（`w=1` `41.343s`）/ **`1.28x`**（`w=4` `10.596s`，`sum -10.4%`），未达 `>= 1.4x–1.5x`（已定位真实瓶颈在 `preproc`/`parse`/`sema` 占 `>63%` 而后端仅 `1.4%`） | **部分达成（诚实记录瓶颈）** |
+| `AC-W7-08` | 7D / 全局 | `7/7` C 语料、`4/4` ARM64、`19/19` 插件、`1,049` 工作区测试、`88.09%` 覆盖率、`self-check.sh` `4/4 PASS`、受保护文件空 diff 与文档同步已完成；**待独立终审确认与用户签署合入 `main`** | **待签核合入 `main`** |

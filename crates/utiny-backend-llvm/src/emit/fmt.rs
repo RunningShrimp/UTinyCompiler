@@ -1,7 +1,6 @@
 //! Pure formatting, naming, and scalar/opcode classification helpers for LLVM IR emission.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use utiny_abi::TargetSpec;
 use utiny_ir::ssa::arena::TypeId;
@@ -269,32 +268,87 @@ pub(super) fn format_float_const(tt: &SsaTypeTable, ty: TypeId, bits: u128) -> S
     }
 }
 
-fn llvm_ident_inner(name: &str) -> String {
-    let bare = !name.is_empty()
+pub(super) fn push_u128(out: &mut String, mut val: u128) {
+    if val == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 39];
+    let mut i = buf.len();
+    while val > 0 {
+        i -= 1;
+        buf[i] = b'0' + (val % 10) as u8;
+        val /= 10;
+    }
+    // SAFETY: buf[i..] contains strictly ASCII digits b'0'..=b'9'.
+    out.push_str(std::str::from_utf8(&buf[i..]).expect("ascii digits"));
+}
+
+#[inline]
+pub(super) fn push_u32(out: &mut String, val: u32) {
+    push_u128(out, u128::from(val));
+}
+
+#[inline]
+pub(super) fn write_val_id(out: &mut String, id: utiny_ir::ssa::arena::ValueId) {
+    out.push_str("%v");
+    push_u32(out, id.0);
+}
+
+fn is_bare_llvm_ident(name: &str) -> bool {
+    !name.is_empty()
         && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-'))
-        && !name.as_bytes()[0].is_ascii_digit();
-    if bare {
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'-'))
+        && !name.as_bytes()[0].is_ascii_digit()
+}
+
+fn llvm_ident_inner(name: &str) -> String {
+    if is_bare_llvm_ident(name) {
         name.to_owned()
     } else {
-        format!("\"{}\"", escape_llvm_str(name.as_bytes()))
+        let mut out = String::with_capacity(name.len() + 2);
+        out.push('"');
+        write_escaped_llvm_str(&mut out, name.as_bytes());
+        out.push('"');
+        out
+    }
+}
+
+pub(super) fn write_llvm_global_name(out: &mut String, name: &str) {
+    out.push('@');
+    if is_bare_llvm_ident(name) {
+        out.push_str(name);
+    } else {
+        out.push('"');
+        write_escaped_llvm_str(out, name.as_bytes());
+        out.push('"');
     }
 }
 
 pub(super) fn llvm_global_name(name: &str) -> String {
-    format!("@{}", llvm_ident_inner(name))
+    let mut out = String::with_capacity(name.len() + 3);
+    write_llvm_global_name(&mut out, name);
+    out
 }
 
-pub(super) fn escape_llvm_str(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
+pub(super) fn write_escaped_llvm_str(out: &mut String, bytes: &[u8]) {
+    out.reserve(bytes.len());
     for &b in bytes {
         match b {
             0x20..=0x21 | 0x23..=0x5b | 0x5d..=0x7e => out.push(b as char),
             _ => {
-                let _ = write!(out, "\\{b:02X}");
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push('\\');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0xF) as usize] as char);
             }
         }
     }
+}
+
+pub(super) fn escape_llvm_str(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    write_escaped_llvm_str(&mut out, bytes);
     out
 }

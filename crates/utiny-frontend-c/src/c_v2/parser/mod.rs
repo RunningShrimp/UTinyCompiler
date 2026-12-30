@@ -96,29 +96,42 @@ fn parse_c_tokens_internal(
 }
 
 fn build_line_map(tokens: &[CToken]) -> BTreeMap<String, Vec<(usize, u32, u32)>> {
-    let mut map: BTreeMap<&str, Vec<(usize, u32, u32)>> = BTreeMap::new();
+    let mut map: BTreeMap<String, Vec<(usize, u32, u32)>> = BTreeMap::new();
+    let mut last_arc: Option<&std::sync::Arc<str>> = None;
+    let mut cur_entries: Vec<(usize, u32, u32)> = Vec::new();
     for tok in tokens {
         if matches!(tok.kind, CTokenKind::Eof) || tok.loc.line == 0 {
             continue;
         }
         let line = tok.loc.line as u32;
         let col = tok.loc.col.max(1) as u32;
-        let entry = map.entry(tok.loc.file.as_ref()).or_default();
-        if entry
-            .last()
-            .is_some_and(|&(b, l, _)| l == line && tok.loc.byte_start >= b)
-        {
+        let same_file = last_arc.is_some_and(|prev| std::sync::Arc::ptr_eq(prev, &tok.loc.file));
+        if same_file {
+            if cur_entries
+                .last()
+                .is_some_and(|&(b, l, _)| l == line && tok.loc.byte_start >= b)
+            {
+                continue;
+            }
+            cur_entries.push((tok.loc.byte_start, line, col));
             continue;
         }
-        entry.push((tok.loc.byte_start, line, col));
+        if let Some(prev) = last_arc {
+            let slot = map.entry(prev.as_ref().to_owned()).or_default();
+            slot.append(&mut cur_entries);
+        }
+        last_arc = Some(&tok.loc.file);
+        cur_entries.push((tok.loc.byte_start, line, col));
     }
-    map.into_iter()
-        .map(|(k, mut entries)| {
-            entries.sort_by_key(|&(b, l, c)| (b, l, c));
-            entries.dedup_by_key(|e| e.0);
-            (k.to_owned(), entries)
-        })
-        .collect()
+    if let Some(prev) = last_arc {
+        let slot = map.entry(prev.as_ref().to_owned()).or_default();
+        slot.append(&mut cur_entries);
+    }
+    for entries in map.values_mut() {
+        entries.sort_by_key(|&(b, l, c)| (b, l, c));
+        entries.dedup_by_key(|e| e.0);
+    }
+    map
 }
 
 struct Parser<'a> {
@@ -707,7 +720,7 @@ impl<'a> Parser<'a> {
         let mut default_ns: Option<String> = None;
 
         // Handle `[[using ns : attr1, attr2]]`.
-        if matches!(self.peek_kind(), Some(CTokenKind::Ident(s)) if s == "using") {
+        if matches!(self.peek_kind(), Some(CTokenKind::Ident(s)) if s.as_ref() == "using") {
             let _ = self.ts.bump();
             if let Some(ns) = self.take_attr_name_token() {
                 default_ns = Some(ns);
@@ -779,7 +792,7 @@ impl<'a> Parser<'a> {
                         }
                     }
                     Some(CTokenKind::Ident(s)) => {
-                        let id = s.clone();
+                        let id = s.as_ref().to_owned();
                         if matches!(
                             self.peek_n_kind(1),
                             Some(CTokenKind::Punct(Punct::Comma | Punct::RParen))

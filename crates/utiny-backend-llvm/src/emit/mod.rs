@@ -38,15 +38,15 @@ impl IrVisitor for RefCollector {
     }
 }
 
-fn collect_asm_tokens(text: &str, out: &mut BTreeSet<String>) {
+fn collect_asm_tokens<'a>(text: &'a str, out: &mut BTreeSet<&'a str>) {
     for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
         if !tok.is_empty() {
-            out.insert(tok.to_owned());
+            out.insert(tok);
         }
     }
 }
 
-fn collect_referenced_symbols(data: &SsaModuleData) -> (BTreeSet<SymbolRef>, BTreeSet<String>) {
+fn collect_referenced_symbols(data: &SsaModuleData) -> (BTreeSet<SymbolRef>, BTreeSet<&str>) {
     let mut collector = RefCollector {
         syms: BTreeSet::new(),
     };
@@ -81,6 +81,65 @@ fn collect_referenced_symbols(data: &SsaModuleData) -> (BTreeSet<SymbolRef>, BTr
         collector.syms.insert(sym);
     }
     (collector.syms, asm_tokens)
+}
+
+fn format_ssa_type(
+    tt: &SsaTypeTable,
+    struct_names: &BTreeMap<TypeId, String>,
+    cache: &mut [Option<String>],
+    ty: TypeId,
+) -> String {
+    if let Some(Some(hit)) = cache.get(ty.0 as usize) {
+        return hit.clone();
+    }
+    let s = match tt.get(ty) {
+        Some(SsaType::Void) => "void".to_owned(),
+        Some(SsaType::Int { bits }) => format!("i{bits}"),
+        Some(SsaType::Float(FloatKind::F32)) => "float".to_owned(),
+        Some(SsaType::Float(FloatKind::F64)) => "double".to_owned(),
+        Some(SsaType::Float(FloatKind::F80)) => "x86_fp80".to_owned(),
+        Some(SsaType::Ptr) => "ptr".to_owned(),
+        Some(SsaType::Array { elem, len }) => {
+            let e = format_ssa_type(tt, struct_names, cache, *elem);
+            format!("[{len} x {e}]")
+        }
+        Some(SsaType::Struct { fields, packed, .. }) => {
+            if let Some(name) = struct_names.get(&ty) {
+                format!("%{name}")
+            } else {
+                let mut out = String::with_capacity(fields.len() * 6 + 6);
+                out.push_str(if *packed { "<{ " } else { "{ " });
+                for (i, &f) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    let fs = format_ssa_type(tt, struct_names, cache, f);
+                    out.push_str(&fs);
+                }
+                out.push_str(if *packed { " }>" } else { " }" });
+                out
+            }
+        }
+        Some(SsaType::Func { .. }) | None => "ptr".to_owned(),
+    };
+    if let Some(slot) = cache.get_mut(ty.0 as usize) {
+        *slot = Some(s.clone());
+    }
+    s
+}
+
+fn build_ty_strs(tt: &SsaTypeTable, struct_names: &BTreeMap<TypeId, String>) -> Vec<String> {
+    let n = tt.len();
+    let mut cache: Vec<Option<String>> = vec![None; n];
+    for raw_id in 0..n {
+        if cache[raw_id].is_none() {
+            let _ = format_ssa_type(tt, struct_names, &mut cache, TypeId(raw_id as u32));
+        }
+    }
+    cache
+        .into_iter()
+        .map(|o| o.unwrap_or_else(|| "ptr".to_owned()))
+        .collect()
 }
 
 /// Emits deterministic LLVM 18 textual IR from a verified SSA module.
@@ -124,12 +183,14 @@ pub fn emit_ssa_module(
     let data = module.data();
     let (referenced_syms, asm_tokens) = collect_referenced_symbols(data);
     let struct_names = build_struct_llvm_names(&data.types);
+    let ty_strs = build_ty_strs(&data.types, &struct_names);
     let source_file = data.source_file.as_deref().unwrap_or(&data.module_id);
     let dwarf = opts.debug.then(|| DwarfEmitter::new(source_file));
     let mut ctx = ModuleEmitter {
         data,
         target,
         struct_names,
+        ty_strs,
         sanitizers,
         dso_local,
         no_red_zone,
@@ -153,13 +214,25 @@ pub fn emit_ssa_module(
     };
 
     let alias_names: BTreeSet<&str> = data.aliases.iter().map(|a| a.name.as_str()).collect();
-    let mut body = String::new();
+    let est_globals = ctx.struct_names.len() * 64 + data.globals.len() * 96;
+    let mut body = String::with_capacity(est_globals);
     ctx.emit_struct_typedefs(&mut body);
     ctx.emit_globals(&mut body, &alias_names, &mut bag);
     if bag.has_errors() {
         return Err(bag);
     }
-    let mut fn_body = String::new();
+    let est_insts: usize = data
+        .functions
+        .iter()
+        .map(|(_, f)| {
+            if f.is_declaration {
+                64
+            } else {
+                f.blocks.iter().map(|(_, b)| b.insts.len() * 44 + 48).sum()
+            }
+        })
+        .sum();
+    let mut fn_body = String::with_capacity(est_insts);
     for (raw_id, func) in data.functions.iter() {
         if func.is_declaration && alias_names.contains(func.name.as_str()) {
             continue;
@@ -181,7 +254,7 @@ pub fn emit_ssa_module(
         return Err(bag);
     }
 
-    let mut out = String::new();
+    let mut out = String::with_capacity(body.len() + fn_body.len() + 512);
     let _ = writeln!(
         out,
         "source_filename = \"{}\"",
@@ -262,11 +335,12 @@ struct ModuleEmitter<'a> {
     data: &'a SsaModuleData,
     target: TargetSpec,
     struct_names: BTreeMap<TypeId, String>,
+    ty_strs: Vec<String>,
     sanitizers: Vec<String>,
     dso_local: bool,
     no_red_zone: bool,
     referenced_syms: BTreeSet<SymbolRef>,
-    asm_tokens: BTreeSet<String>,
+    asm_tokens: BTreeSet<&'a str>,
     cur_const_exprs: BTreeMap<ValueId, String>,
     dwarf: Option<DwarfEmitter>,
     intrinsics: BTreeSet<String>,
@@ -288,32 +362,25 @@ impl<'a> ModuleEmitter<'a> {
     fn next_tmp(&mut self) -> String {
         let id = self.scratch_seq;
         self.scratch_seq += 1;
-        format!("%t_abi_{id}")
+        let mut s = String::with_capacity(14);
+        s.push_str("%t_abi_");
+        crate::emit::fmt::push_u32(&mut s, id);
+        s
     }
 
-    fn ty_str(&self, ty: TypeId) -> String {
-        match self.data.types.get(ty) {
-            Some(SsaType::Void) => "void".to_owned(),
-            Some(SsaType::Int { bits }) => format!("i{bits}"),
-            Some(SsaType::Float(FloatKind::F32)) => "float".to_owned(),
-            Some(SsaType::Float(FloatKind::F64)) => "double".to_owned(),
-            Some(SsaType::Float(FloatKind::F80)) => "x86_fp80".to_owned(),
-            Some(SsaType::Ptr) => "ptr".to_owned(),
-            Some(SsaType::Array { elem, len }) => format!("[{len} x {}]", self.ty_str(*elem)),
-            Some(SsaType::Struct { fields, packed, .. }) => {
-                if let Some(name) = self.struct_names.get(&ty) {
-                    format!("%{name}")
-                } else {
-                    let inner: Vec<String> = fields.iter().map(|&f| self.ty_str(f)).collect();
-                    if *packed {
-                        format!("<{{ {} }}>", inner.join(", "))
-                    } else {
-                        format!("{{ {} }}", inner.join(", "))
-                    }
-                }
-            }
-            Some(SsaType::Func { .. }) | None => "ptr".to_owned(),
+    #[inline]
+    fn insert_intrinsic(&mut self, decl: &str) {
+        if !self.intrinsics.contains(decl) {
+            self.intrinsics.insert(decl.to_owned());
         }
+    }
+
+    #[inline]
+    fn ty_str(&self, ty: TypeId) -> &str {
+        self.ty_strs
+            .get(ty.0 as usize)
+            .map(String::as_str)
+            .unwrap_or("ptr")
     }
 
     fn sym_name(&self, sym: SymbolRef) -> String {
@@ -337,17 +404,21 @@ impl<'a> ModuleEmitter<'a> {
         let mut any = false;
         for (&ty_id, name) in &self.struct_names {
             if let Some(SsaType::Struct { fields, packed, .. }) = self.data.types.get(ty_id) {
-                let inner: Vec<String> = fields.iter().map(|&f| self.ty_str(f)).collect();
-                if *packed {
-                    let _ = writeln!(out, "%{name} = type <{{ {} }}>", inner.join(", "));
-                } else {
-                    let _ = writeln!(out, "%{name} = type {{ {} }}", inner.join(", "));
+                out.push('%');
+                out.push_str(name);
+                out.push_str(if *packed { " = type <{ " } else { " = type { " });
+                for (i, &f) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(self.ty_str(f));
                 }
+                out.push_str(if *packed { " }>\n" } else { " }\n" });
                 any = true;
             }
         }
         if any {
-            let _ = writeln!(out);
+            out.push('\n');
         }
     }
 

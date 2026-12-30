@@ -6473,3 +6473,195 @@ fn test_v2_w7_cse_01_dominator_scoped_and_sibling_safety() {
         "FAdd(fa, fb) and FAdd(fb, fa) must NOT be merged by CsePass"
     );
 }
+
+#[test]
+fn test_v2_w7_perf_01_cfg_euler_tour_dominators_match_idom_walk() {
+    use utiny_ir::ssa::arena::BlockId;
+    use utiny_ir::ssa::verify::SsaCfg;
+
+    fn brute_dom(cfg: &SsaCfg, a: BlockId, b: BlockId) -> bool {
+        let (ai, bi) = (a.0 as usize, b.0 as usize);
+        if ai >= cfg.reachable.len()
+            || bi >= cfg.reachable.len()
+            || !cfg.reachable[ai]
+            || !cfg.reachable[bi]
+        {
+            return false;
+        }
+        let mut cur = b;
+        loop {
+            if cur == a {
+                return true;
+            }
+            match cfg.idom[cur.0 as usize] {
+                Some(p) if p != cur => cur = p,
+                _ => return false,
+            }
+        }
+    }
+
+    fn check_all_pairs(func: &utiny_ir::ssa::module::SsaFunction, label: &str) {
+        let cfg = SsaCfg::build(func);
+        let n = func.blocks.len();
+        assert_eq!(cfg.tin.len(), n, "{label}: tin length");
+        assert_eq!(cfg.tout.len(), n, "{label}: tout length");
+        for a in 0..n {
+            for b in 0..n {
+                let (ba, bb) = (BlockId(a as u32), BlockId(b as u32));
+                let expected = brute_dom(&cfg, ba, bb);
+                assert_eq!(
+                    cfg.dominates(ba, bb),
+                    expected,
+                    "{label}: dominates({a}, {b}) mismatch"
+                );
+                assert_eq!(
+                    cfg.strictly_dominates(ba, bb),
+                    a != b && expected,
+                    "{label}: strictly_dominates({a}, {b}) mismatch"
+                );
+                if cfg.reachable[a] && cfg.reachable[b] {
+                    let euler = cfg.tin[a] <= cfg.tin[b] && cfg.tout[b] <= cfg.tout[a];
+                    assert_eq!(euler, expected, "{label}: Euler tour({a}, {b}) mismatch");
+                }
+            }
+        }
+        assert!(!cfg.dominates(BlockId(0), BlockId(n as u32 + 5)));
+        assert!(!cfg.dominates(BlockId(n as u32 + 5), BlockId(0)));
+    }
+
+    // 1. Complex CFG: diamond + nested loop + multi-pred switch + unreachable blocks
+    let mut b = SsaModuleBuilder::new("cfg_euler", "x86_64-unknown-linux-gnu");
+    let mut f = b.begin_function(
+        "complex",
+        Linkage::External,
+        CallingConv::C,
+        vec![("n", SsaTypeTable::I32)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let n_val = f.param_value(0);
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    let d_then = f.new_block("d_then");
+    let d_else = f.new_block("d_else");
+    let d_merge = f.new_block("d_merge");
+    let sw_b0 = f.new_block("sw0");
+    let sw_b1 = f.new_block("sw1");
+    let sw_b2 = f.new_block("sw2");
+    let sw_def = f.new_block("sw_def");
+    let outer_hdr = f.new_block("outer_hdr");
+    let inner_hdr = f.new_block("inner_hdr");
+    let inner_body = f.new_block("inner_body");
+    let outer_latch = f.new_block("outer_latch");
+    let exit_bb = f.new_block("exit");
+    let dead_a = f.new_block("dead_a");
+    let dead_b = f.new_block("dead_b");
+
+    let zero = f.emit(
+        entry,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 0,
+        },
+    );
+    let cmp0 = f.emit(
+        entry,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Eq,
+            lhs: n_val,
+            rhs: zero,
+        },
+    );
+    f.terminate(
+        entry,
+        Term::CondBr {
+            cond: cmp0,
+            then_bb: d_then,
+            else_bb: d_else,
+        },
+    );
+    f.terminate(d_then, Term::Br(d_merge));
+    f.terminate(d_else, Term::Br(d_merge));
+    f.terminate(
+        d_merge,
+        Term::Switch {
+            scrutinee: n_val,
+            default_bb: sw_def,
+            cases: vec![(0, sw_b0), (1, sw_b1), (2, sw_b2), (3, outer_hdr)],
+        },
+    );
+    for bb in [sw_b0, sw_b1, sw_b2, sw_def] {
+        f.terminate(bb, Term::Br(outer_hdr));
+    }
+    let cmp1 = f.emit(
+        outer_hdr,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Sgt,
+            lhs: n_val,
+            rhs: zero,
+        },
+    );
+    f.terminate(
+        outer_hdr,
+        Term::CondBr {
+            cond: cmp1,
+            then_bb: inner_hdr,
+            else_bb: exit_bb,
+        },
+    );
+    f.terminate(
+        inner_hdr,
+        Term::CondBr {
+            cond: cmp1,
+            then_bb: inner_body,
+            else_bb: outer_latch,
+        },
+    );
+    f.terminate(inner_body, Term::Br(inner_hdr));
+    f.terminate(
+        outer_latch,
+        Term::CondBr {
+            cond: cmp0,
+            then_bb: outer_hdr,
+            else_bb: exit_bb,
+        },
+    );
+    f.terminate(exit_bb, Term::Ret(Some(n_val)));
+    f.terminate(dead_a, Term::Br(dead_b));
+    f.terminate(dead_b, Term::Ret(Some(zero)));
+    let fid = b.finish_function(f);
+    let verified = verify_ssa(b.finish()).expect("complex cfg verifies");
+    check_all_pairs(verified.data().functions.get(fid.0).unwrap(), "complex");
+
+    // 2. Deep linear chain (600 blocks) verifying iterative Euler-tour DFS (no stack overflow)
+    let mut b2 = SsaModuleBuilder::new("cfg_deep", "x86_64-unknown-linux-gnu");
+    let mut f2 = b2.begin_function(
+        "deep",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let mut prev = f2.new_block("c0");
+    f2.set_entry(prev);
+    let chain_len = 600_usize;
+    for i in 1..chain_len {
+        let next = f2.new_block(format!("c{i}"));
+        f2.terminate(prev, Term::Br(next));
+        prev = next;
+    }
+    f2.terminate(prev, Term::Ret(None));
+    let fid2 = b2.finish_function(f2);
+    let v2 = verify_ssa(b2.finish()).expect("deep chain verifies");
+    let func2 = v2.data().functions.get(fid2.0).unwrap();
+    let cfg2 = SsaCfg::build(func2);
+    assert_eq!(cfg2.tin.len(), chain_len);
+    assert_eq!(cfg2.tout.len(), chain_len);
+    assert!(cfg2.dominates(BlockId(0), BlockId((chain_len - 1) as u32)));
+    assert!(cfg2.strictly_dominates(BlockId(123), BlockId(456)));
+    assert!(!cfg2.dominates(BlockId(456), BlockId(123)));
+}

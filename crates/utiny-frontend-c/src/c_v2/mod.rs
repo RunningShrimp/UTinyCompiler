@@ -390,7 +390,7 @@ pub struct StringLit {
 /// Post-preprocessor C token.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CTokenKind {
-    Ident(String),
+    Ident(Arc<str>),
     Kw(Keyword),
     Int(IntLit),
     Float(FloatLit),
@@ -677,7 +677,7 @@ pub fn convert_pp_tokens(
         let kind = match tok.kind {
             PpTokenKind::Ident => match Keyword::from_ident(&tok.text, standard) {
                 Some(kw) => CTokenKind::Kw(kw),
-                None => CTokenKind::Ident(tok.text.as_ref().to_owned()),
+                None => CTokenKind::Ident(Arc::clone(&tok.text)),
             },
             PpTokenKind::Number => match decode_pp_number(&tok.text, standard) {
                 Ok(num) => num,

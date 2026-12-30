@@ -5680,3 +5680,335 @@ fn test_v2_link_input_02_darwin_orders_objects_before_archives_without_group() {
         "Darwin must not emit GNU --start-group/--end-group: {args:?}"
     );
 }
+
+#[test]
+fn test_v2_w7_perf_01_emit_type_cache_deterministic() {
+    use utiny_ir::ssa::arena::SymbolRef;
+    use utiny_ir::ssa::inst::{
+        AsmDialect, CallingConv, GepIndex, ICmpPred, InlineAsmPayload, Inst,
+    };
+    use utiny_ir::ssa::module::{GlobalData, GlobalInit, SymbolAlias, SymbolVisibility};
+
+    let mut b = SsaModuleBuilder::new("perf_emit_det", "x86_64-unknown-linux-gnu");
+    let pair_ty = b.intern_type(SsaType::Struct {
+        name: Some("Pair".to_owned()),
+        fields: vec![SsaTypeTable::I32, SsaTypeTable::I64],
+        packed: false,
+    });
+    let packed_ty = b.intern_type(SsaType::Struct {
+        name: Some("Packed".to_owned()),
+        fields: vec![SsaTypeTable::I8, SsaTypeTable::I32],
+        packed: true,
+    });
+    let arr_ty = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I32,
+        len: 4,
+    });
+    let ext_g = b.add_global(GlobalData {
+        name: "asm_ref_sym".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let def_g = b.add_global(GlobalData {
+        name: "g_arr".to_owned(),
+        ty: arr_ty,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 4,
+        section: None,
+        init: GlobalInit::Aggregate(vec![
+            GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 1,
+            },
+            GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 2,
+            },
+            GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 3,
+            },
+            GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 4,
+            },
+        ]),
+        span: None,
+    });
+    let _ = b.add_global(GlobalData {
+        name: "g_pair".to_owned(),
+        ty: pair_ty,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+    let _ = b.add_global(GlobalData {
+        name: "g_packed".to_owned(),
+        ty: packed_ty,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::ZeroInit,
+        span: None,
+    });
+
+    let mut fb = b.begin_function(
+        "compute",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I32), ("p", SsaTypeTable::PTR)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let x = fb.param_value(0);
+    let p = fb.param_value(1);
+    let entry = fb.new_block("entry");
+    fb.set_entry(entry);
+    let then_bb = fb.new_block("then_bb");
+    let else_bb = fb.new_block("else_bb");
+    let merge_bb = fb.new_block("merge_bb");
+    let g_addr = fb.emit(
+        entry,
+        SsaTypeTable::PTR,
+        Inst::ConstAddr {
+            sym: SymbolRef::Global(def_g),
+        },
+    );
+    let elem_p = fb.emit(
+        entry,
+        SsaTypeTable::PTR,
+        Inst::Gep {
+            base: g_addr,
+            base_ty: arr_ty,
+            indices: vec![GepIndex::Elem(x)],
+        },
+    );
+    let ld = fb.emit(
+        entry,
+        SsaTypeTable::I32,
+        Inst::Load {
+            ptr: elem_p,
+            ty: SsaTypeTable::I32,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let slot = fb.emit(
+        entry,
+        SsaTypeTable::PTR,
+        Inst::Alloca {
+            ty: pair_ty,
+            align: 8,
+            count: None,
+        },
+    );
+    let f0 = fb.emit(
+        entry,
+        SsaTypeTable::PTR,
+        Inst::Gep {
+            base: slot,
+            base_ty: pair_ty,
+            indices: vec![GepIndex::Field(0)],
+        },
+    );
+    fb.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::Store {
+            ptr: f0,
+            val: ld,
+            align: 4,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let agg = fb.emit(
+        entry,
+        pair_ty,
+        Inst::Load {
+            ptr: slot,
+            ty: pair_ty,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let ev = fb.emit(
+        entry,
+        SsaTypeTable::I32,
+        Inst::ExtractValue {
+            agg,
+            agg_ty: pair_ty,
+            indices: vec![0],
+        },
+    );
+    let ins = fb.emit(
+        entry,
+        pair_ty,
+        Inst::InsertValue {
+            agg,
+            agg_ty: pair_ty,
+            val: x,
+            indices: vec![0],
+        },
+    );
+    fb.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::Store {
+            ptr: p,
+            val: ins,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let zero = fb.emit(
+        entry,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 0,
+        },
+    );
+    let cond = fb.emit(
+        entry,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Sge,
+            lhs: ev,
+            rhs: zero,
+        },
+    );
+    fb.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::InlineAsm(InlineAsmPayload {
+            template: "/* asm_ref_sym */".to_owned(),
+            constraints: String::new(),
+            args: Vec::new(),
+            arg_types: Vec::new(),
+            arg_elem_types: Vec::new(),
+            side_effects: true,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    fb.terminate(
+        entry,
+        Term::CondBr {
+            cond,
+            then_bb,
+            else_bb,
+        },
+    );
+    let one = fb.emit(
+        then_bb,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    let v1 = fb.emit(
+        then_bb,
+        SsaTypeTable::I32,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: ev,
+            rhs: one,
+        },
+    );
+    fb.terminate(then_bb, Term::Br(merge_bb));
+    let one2 = fb.emit(
+        else_bb,
+        SsaTypeTable::I32,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    let v2 = fb.emit(
+        else_bb,
+        SsaTypeTable::I32,
+        Inst::BinOp {
+            op: BinOp::Sub,
+            lhs: ev,
+            rhs: one2,
+        },
+    );
+    fb.terminate(else_bb, Term::Br(merge_bb));
+    let phi = fb.emit(
+        merge_bb,
+        SsaTypeTable::I32,
+        Inst::Phi {
+            incoming: vec![(then_bb, v1), (else_bb, v2)],
+        },
+    );
+    fb.terminate(merge_bb, Term::Ret(Some(phi)));
+    let fid = b.finish_function(fb);
+    b.add_alias(SymbolAlias {
+        name: "compute_alias".to_owned(),
+        target: SymbolRef::Func(fid),
+        linkage: Linkage::Weak,
+        span: None,
+    });
+    b.set_symbol_visibility(SymbolRef::Global(ext_g), SymbolVisibility::Hidden);
+
+    let verified = verify_ssa(b.finish()).expect("module verifies");
+    let opts_nodebug = EmitOpts {
+        debug: false,
+        opt_level: 2,
+        target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+        ..EmitOpts::default()
+    };
+    let ir1 = LlvmSsaEmitter
+        .emit(&verified, &opts_nodebug)
+        .expect("emit 1")
+        .llvm_ir;
+    let ir2 = LlvmSsaEmitter
+        .emit(&verified, &opts_nodebug)
+        .expect("emit 2")
+        .llvm_ir;
+    assert_eq!(ir1, ir2, "LLVM IR emission must be 100% deterministic");
+    assert!(ir1.contains("%Pair = type { i32, i64 }"));
+    assert!(ir1.contains("%Packed = type <{ i8, i32 }>"));
+    assert!(
+        ir1.contains("hidden global i32"),
+        "borrowed asm_tokens must preserve visibility: {ir1}"
+    );
+    assert!(ir1.contains("= phi i32 ["));
+    assert!(ir1.contains("= getelementptr"));
+    assert!(ir1.contains("= extractvalue %Pair"));
+    assert!(ir1.contains("= insertvalue %Pair"));
+
+    let opts_dbg = EmitOpts {
+        debug: true,
+        opt_level: 0,
+        target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+        ..EmitOpts::default()
+    };
+    let dbg1 = LlvmSsaEmitter
+        .emit(&verified, &opts_dbg)
+        .expect("dbg emit 1")
+        .llvm_ir;
+    let dbg2 = LlvmSsaEmitter
+        .emit(&verified, &opts_dbg)
+        .expect("dbg emit 2")
+        .llvm_ir;
+    assert_eq!(
+        dbg1, dbg2,
+        "debug LLVM IR emission must be 100% deterministic"
+    );
+}

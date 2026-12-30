@@ -300,6 +300,9 @@ impl SsaTypeTable {
 
     /// Byte size of `ty` for the explicit `target` specification (memoized O(V+E)).
     pub fn size_of(&self, target: &TargetSpec, ty: TypeId) -> Option<u64> {
+        if let Some((sz, _)) = self.scalar_layout(target, ty) {
+            return Some(sz);
+        }
         let mut memo = BTreeMap::new();
         self.layout_at(target, ty, 0, &mut memo)
             .map(|(size, _)| size)
@@ -307,9 +310,39 @@ impl SsaTypeTable {
 
     /// Byte alignment of `ty` for the explicit `target` specification (memoized O(V+E)).
     pub fn align_of(&self, target: &TargetSpec, ty: TypeId) -> Option<u64> {
+        if let Some((_, al)) = self.scalar_layout(target, ty) {
+            return Some(al);
+        }
         let mut memo = BTreeMap::new();
         self.layout_at(target, ty, 0, &mut memo)
             .map(|(_, align)| align)
+    }
+
+    #[inline]
+    fn scalar_layout(&self, target: &TargetSpec, ty: TypeId) -> Option<(u64, u64)> {
+        let ptr_bytes = u64::from(target.pointer_width);
+        match self.get(ty)? {
+            SsaType::Int { bits } => {
+                let bytes = match *bits {
+                    1..=8 => 1,
+                    9..=16 => 2,
+                    17..=32 => 4,
+                    33..=64 => 8,
+                    65..=128 => 16,
+                    _ => return None,
+                };
+                Some((bytes, bytes))
+            }
+            SsaType::Float(FloatKind::F32) => Some((4, 4)),
+            SsaType::Float(FloatKind::F64) => Some((8, 8)),
+            SsaType::Float(FloatKind::F80) => Some(if target.pointer_width >= 8 {
+                (16, 16)
+            } else {
+                (12, 4)
+            }),
+            SsaType::Ptr => Some((ptr_bytes, ptr_bytes)),
+            _ => None,
+        }
     }
 
     /// Byte offset of `field_idx` inside a `Struct` type for `target`.

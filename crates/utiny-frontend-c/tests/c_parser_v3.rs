@@ -67,9 +67,9 @@ fn test_v2_c_lex_01_standard_gated_keywords() {
         .filter(|t| !matches!(t.kind, CTokenKind::Eof))
         .map(|t| &t.kind)
         .collect();
-    assert!(matches!(gnu_kinds[0], CTokenKind::Ident(s) if s == "bool"));
+    assert!(matches!(gnu_kinds[0], CTokenKind::Ident(s) if s.as_ref() == "bool"));
     assert!(matches!(gnu_kinds[9], CTokenKind::Kw(Keyword::Typeof)));
-    assert!(matches!(gnu_kinds[10], CTokenKind::Ident(s) if s == "typeof_unqual"));
+    assert!(matches!(gnu_kinds[10], CTokenKind::Ident(s) if s.as_ref() == "typeof_unqual"));
     assert!(matches!(gnu_kinds[11], CTokenKind::Kw(Keyword::Asm)));
 
     // In C23 the C23 keywords are keywords, while bare `asm` stays an Ident.
@@ -91,7 +91,7 @@ fn test_v2_c_lex_01_standard_gated_keywords() {
     assert!(matches!(c23_kws[8], CTokenKind::Kw(Keyword::ThreadLocal)));
     assert!(matches!(c23_kws[9], CTokenKind::Kw(Keyword::Typeof)));
     assert!(matches!(c23_kws[10], CTokenKind::Kw(Keyword::TypeofUnqual)));
-    assert!(matches!(c23_kws[11], CTokenKind::Ident(s) if s == "asm"));
+    assert!(matches!(c23_kws[11], CTokenKind::Ident(s) if s.as_ref() == "asm"));
 }
 
 #[test]

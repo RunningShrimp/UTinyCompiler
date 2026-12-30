@@ -65,6 +65,11 @@ build_object() {
   if [[ -z "${defines_json}" ]]; then
     defines_json='{}'
   fi
+  local forced_json="${7:-}"
+  if [[ -z "${forced_json}" ]]; then
+    forced_json='[]'
+  fi
+  local profile="${8:-c11/0.3}"
   local out_obj="${WORK_DIR}/${label}.o"
   local manifest="${WORK_DIR}/${label}.project.json"
   local rel_from_work
@@ -80,11 +85,12 @@ build_object() {
   cp -a "${manifest_dir}/." "${stage}/"
   cat > "${manifest}" <<EOF
 {
-  "language_profile": "c11/0.3",
+  "language_profile": "${profile}",
   "target": "native",
   "stdlib": ${stdlib_bool},
   "files": ["${rel_src}"],
   "include_dirs": ${include_json},
+  "forced_includes": ${forced_json},
   "defines": ${defines_json}
 }
 EOF
@@ -126,9 +132,9 @@ for name in "${TARGETS[@]}"; do
     xxhash)  rc=0; build_object "xxhash"  "${dir}" "xxhash.c"           '[]' true  '{"XXH_VECTOR":"0"}' || rc=$? ;;
     lz4)     rc=0; build_object "lz4"     "${dir}" "lib/lz4.c"          '["lib"]' true '{}' || rc=$? ;;
     expat)   rc=0; build_object "expat"   "${dir}" "expat/lib/xmltok.c" '["expat","expat/lib"]' true '{}' || rc=$? ;;
-    libuv)   rc=0; build_object "libuv"   "${dir}" "src/strscpy.c"      '["include","src"]' true || rc=$? ;;
-    musl)    rc=0; build_object "musl"    "${dir}" "src/string/strlen.c" '["include","src/include","src/internal","arch/x86_64"]' false || rc=$? ;;
-    busybox) rc=0; build_object "busybox" "${dir}" "libbb/xfuncs.c"     '["include"]' true || rc=$? ;;
+    libuv)   rc=0; build_object "libuv"   "${dir}" "src/strscpy.c"       '["include","src"]' true '{"_GNU_SOURCE":"1","_POSIX_C_SOURCE":"200112"}' || rc=$? ;;
+    musl)    rc=0; build_object "musl"    "${dir}" "src/string/strlen.c" '["arch/x86_64","arch/generic","obj/src/internal","src/include","src/internal","obj/include","include"]' false '{"_XOPEN_SOURCE":"700"}' '[]' 'c11-native/0.5' || rc=$? ;;
+    busybox) rc=0; build_object "busybox" "${dir}" "libbb/xfuncs.c"      '["include","libbb"]' true '{"_GNU_SOURCE":"1","BB_VER":"\"1.36.1\"","BB_BT":"AUTOCONF_TIMESTAMP"}' '["include/autoconf.h"]' 'c11-native/0.5' || rc=$? ;;
     linux)
       echo "[v2-native-corpus] [SKIP] linux requires tinyconfig kbuild flags; run dedicated Wave 4B kernel driver"
       continue

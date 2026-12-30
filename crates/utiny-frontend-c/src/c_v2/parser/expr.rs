@@ -344,8 +344,8 @@ impl<'a> Parser<'a> {
                 Some(CTokenKind::Punct(Punct::Minus)) => Some(UnaryOp::Minus),
                 Some(CTokenKind::Punct(Punct::Tilde)) => Some(UnaryOp::BitNot),
                 Some(CTokenKind::Punct(Punct::Bang)) => Some(UnaryOp::LogNot),
-                Some(CTokenKind::Ident(s)) if s == "__real__" => Some(UnaryOp::RealPart),
-                Some(CTokenKind::Ident(s)) if s == "__imag__" => Some(UnaryOp::ImagPart),
+                Some(CTokenKind::Ident(s)) if s.as_ref() == "__real__" => Some(UnaryOp::RealPart),
+                Some(CTokenKind::Ident(s)) if s.as_ref() == "__imag__" => Some(UnaryOp::ImagPart),
                 _ => None,
             };
             if let Some(op) = unary {
@@ -543,7 +543,7 @@ impl<'a> Parser<'a> {
             Some(CTokenKind::Ident(_)) => {
                 let tok = self.ts.bump().unwrap();
                 let name = match &tok.kind {
-                    CTokenKind::Ident(s) => s.clone(),
+                    CTokenKind::Ident(s) => s.as_ref().to_owned(),
                     _ => String::new(),
                 };
                 self.alloc_expr(ExprKind::Ident(name), tok.span())

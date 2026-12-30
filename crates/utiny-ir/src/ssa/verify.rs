@@ -27,6 +27,8 @@ pub struct SsaCfg {
     pub reachable: Vec<bool>,
     pub rpo: Vec<BlockId>,
     pub idom: Vec<Option<BlockId>>,
+    pub tin: Vec<u32>,
+    pub tout: Vec<u32>,
 }
 
 struct BlockRefCollector(Vec<BlockId>);
@@ -36,23 +38,38 @@ impl IrVisitor for BlockRefCollector {
     }
 }
 
-struct ValueRefCollector(Vec<ValueId>);
-impl IrVisitor for ValueRefCollector {
+struct DomCheckVisitor<'a> {
+    func: &'a SsaFunction,
+    cfg: &'a SsaCfg,
+    use_bb: BlockId,
+    use_idx: u32,
+    bag: &'a mut DiagnosticBag,
+}
+
+impl IrVisitor for DomCheckVisitor<'_> {
     fn visit_value(&mut self, val: ValueId) {
-        self.0.push(val);
+        check_dom_inst(
+            self.func,
+            self.cfg,
+            val,
+            self.use_bb,
+            self.use_idx,
+            self.bag,
+        );
     }
 }
 
 impl SsaCfg {
-    /// Builds CFG edges, reachability, RPO ordering, and iterative dominators.
+    /// Builds CFG edges, reachability, RPO ordering, iterative dominators, and Euler tour timestamps.
     pub fn build(func: &SsaFunction) -> Self {
         let count = func.blocks.len();
         let mut successors = vec![Vec::new(); count];
         let mut predecessors = vec![Vec::new(); count];
+        let mut refs = BlockRefCollector(Vec::new());
         for (raw, block) in func.blocks.iter() {
-            let mut refs = BlockRefCollector(Vec::new());
+            refs.0.clear();
             walk_term(&mut refs, &block.term);
-            for target in refs.0 {
+            for &target in &refs.0 {
                 if (target.0 as usize) < count {
                     successors[raw as usize].push(target);
                     predecessors[target.0 as usize].push(BlockId(raw));
@@ -64,7 +81,7 @@ impl SsaCfg {
             .filter(|b| (b.0 as usize) < count)
             .unwrap_or(BlockId(0));
         let mut reachable = vec![false; count];
-        let mut postorder = Vec::new();
+        let mut postorder = Vec::with_capacity(count);
         if count > 0 {
             let mut stack = vec![(entry.0 as usize, 0_usize)];
             reachable[entry.0 as usize] = true;
@@ -112,6 +129,39 @@ impl SsaCfg {
                 }
             }
         }
+        // Build flat linked-list dominator tree and run iterative Euler-tour DFS.
+        let mut tin = vec![0_u32; count];
+        let mut tout = vec![0_u32; count];
+        if !rpo.is_empty() {
+            let mut first_child = vec![u32::MAX; count];
+            let mut next_sibling = vec![u32::MAX; count];
+            for (i, parent_opt) in idom.iter().enumerate().rev() {
+                if let Some(p) = parent_opt {
+                    let pi = p.0 as usize;
+                    if pi != i {
+                        next_sibling[i] = first_child[pi];
+                        first_child[pi] = i as u32;
+                    }
+                }
+            }
+            let mut timer = 0_u32;
+            let e = entry.0 as usize;
+            timer += 1;
+            tin[e] = timer;
+            let mut stack = vec![(e, first_child[e])];
+            while let Some((node, next_c)) = stack.last_mut() {
+                if *next_c != u32::MAX {
+                    let child = *next_c as usize;
+                    *next_c = next_sibling[child];
+                    timer += 1;
+                    tin[child] = timer;
+                    stack.push((child, first_child[child]));
+                } else {
+                    tout[*node] = timer;
+                    stack.pop();
+                }
+            }
+        }
         Self {
             entry,
             successors,
@@ -119,9 +169,12 @@ impl SsaCfg {
             reachable,
             rpo,
             idom,
+            tin,
+            tout,
         }
     }
 
+    #[inline]
     pub fn dominates(&self, a: BlockId, b: BlockId) -> bool {
         let (ai, bi) = (a.0 as usize, b.0 as usize);
         if ai >= self.reachable.len()
@@ -131,18 +184,10 @@ impl SsaCfg {
         {
             return false;
         }
-        let mut cur = b;
-        loop {
-            if cur == a {
-                return true;
-            }
-            match self.idom[cur.0 as usize] {
-                Some(parent) if parent != cur => cur = parent,
-                _ => return false,
-            }
-        }
+        self.tin[ai] <= self.tin[bi] && self.tout[bi] <= self.tout[ai]
     }
 
+    #[inline]
     pub fn strictly_dominates(&self, a: BlockId, b: BlockId) -> bool {
         a != b && self.dominates(a, b)
     }
@@ -203,7 +248,7 @@ pub fn verify_ssa(module: SsaModule<Unverified>) -> Result<SsaModule<Verified>, 
     verify_globals(&data, &mut bag);
     let mut fn_names = BTreeSet::new();
     for (raw_fid, func) in data.functions.iter() {
-        if !fn_names.insert(func.name.clone()) {
+        if !fn_names.insert(func.name.as_str()) {
             err(
                 &mut bag,
                 "E-SSA-FUNC",
@@ -490,7 +535,7 @@ fn verify_aliases(data: &SsaModuleData, bag: &mut DiagnosticBag) {
 fn verify_globals(data: &SsaModuleData, bag: &mut DiagnosticBag) {
     let mut names = BTreeSet::new();
     for (raw_gid, g) in data.globals.iter() {
-        if !names.insert(g.name.clone()) {
+        if !names.insert(g.name.as_str()) {
             err(
                 bag,
                 "E-SSA-GLOBAL",
@@ -685,7 +730,7 @@ fn verify_function(
             "pair is_declaration=true exclusively with Linkage::ExternDecl/ExternWeak",
         );
     }
-    let mut seen_defs = BTreeMap::new();
+    let mut seen_defs = SeenDefs::new(func.values.len());
     for (idx, p) in func.params.iter().enumerate() {
         if !tt.is_sized(p.ty) {
             err(
@@ -737,9 +782,10 @@ fn verify_function(
         );
         return;
     }
+    let mut bb_refs = BlockRefCollector(Vec::new());
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
-        let mut bb_refs = BlockRefCollector(Vec::new());
+        bb_refs.0.clear();
         for (idx, node) in block.insts.iter().enumerate() {
             if tt.get(node.result_ty).is_none()
                 || matches!(tt.get(node.result_ty), Some(SsaType::Func { .. }))
@@ -768,7 +814,7 @@ fn verify_function(
             walk_inst(&mut bb_refs, &node.inst);
         }
         walk_term(&mut bb_refs, &block.term);
-        for t in bb_refs.0 {
+        for &t in &bb_refs.0 {
             if (t.0 as usize) >= func.blocks.len() {
                 err(
                     bag,
@@ -803,26 +849,24 @@ fn verify_function(
     check_no_orphan_defs(func, &seen_defs, bag);
 
     let cfg = SsaCfg::build(func);
-    let entry_preds: BTreeSet<BlockId> =
-        cfg.predecessors[entry.0 as usize].iter().copied().collect();
-    for pred in entry_preds {
-        err(
-            bag,
-            "E-SSA-ENTRY-PRED",
-            format!(
-                "func `{}`: entry block b{} has incoming predecessor b{}",
-                func.name, entry.0, pred.0
-            ),
-            "do not branch to the entry block; insert a separate header block",
-        );
+    if !cfg.predecessors[entry.0 as usize].is_empty() {
+        let entry_preds: BTreeSet<BlockId> =
+            cfg.predecessors[entry.0 as usize].iter().copied().collect();
+        for pred in entry_preds {
+            err(
+                bag,
+                "E-SSA-ENTRY-PRED",
+                format!(
+                    "func `{}`: entry block b{} has incoming predecessor b{}",
+                    func.name, entry.0, pred.0
+                ),
+                "do not branch to the entry block; insert a separate header block",
+            );
+        }
     }
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
-        let reach_preds: BTreeSet<BlockId> = cfg.predecessors[raw_bb as usize]
-            .iter()
-            .copied()
-            .filter(|p| cfg.reachable[p.0 as usize])
-            .collect();
+        let mut reach_preds: Option<BTreeSet<BlockId>> = None;
         let mut saw_non_phi = false;
         for (idx, node) in block.insts.iter().enumerate() {
             if let Inst::Phi { incoming } = &node.inst {
@@ -837,32 +881,62 @@ fn verify_function(
                         "group Phis at top of block",
                     );
                 }
-                verify_phi(
-                    tt,
-                    func,
-                    &cfg,
-                    bb,
-                    &reach_preds,
-                    node.result_ty,
-                    incoming,
-                    bag,
-                );
+                let preds = reach_preds.get_or_insert_with(|| {
+                    cfg.predecessors[raw_bb as usize]
+                        .iter()
+                        .copied()
+                        .filter(|p| cfg.reachable[p.0 as usize])
+                        .collect()
+                });
+                verify_phi(tt, func, &cfg, bb, preds, node.result_ty, incoming, bag);
             } else {
                 saw_non_phi = true;
-                let mut uses = ValueRefCollector(Vec::new());
-                walk_inst(&mut uses, &node.inst);
-                for u in uses.0 {
-                    check_dom_inst(func, &cfg, u, bb, idx as u32, bag);
-                }
+                let mut dom_chk = DomCheckVisitor {
+                    func,
+                    cfg: &cfg,
+                    use_bb: bb,
+                    use_idx: idx as u32,
+                    bag,
+                };
+                walk_inst(&mut dom_chk, &node.inst);
                 verify_inst_types(data, target, func, node, bag);
             }
         }
-        let mut term_uses = ValueRefCollector(Vec::new());
-        walk_term(&mut term_uses, &block.term);
-        for u in term_uses.0 {
-            check_dom_inst(func, &cfg, u, bb, block.insts.len() as u32, bag);
-        }
+        let mut dom_chk = DomCheckVisitor {
+            func,
+            cfg: &cfg,
+            use_bb: bb,
+            use_idx: block.insts.len() as u32,
+            bag,
+        };
+        walk_term(&mut dom_chk, &block.term);
         verify_term_types(data, func, bb, &block.term, bag);
+    }
+}
+
+struct SeenDefs {
+    dense: Vec<bool>,
+    extra: BTreeSet<ValueId>,
+}
+
+impl SeenDefs {
+    fn new(len: usize) -> Self {
+        Self {
+            dense: vec![false; len],
+            extra: BTreeSet::new(),
+        }
+    }
+    fn mark(&mut self, val: ValueId) -> bool {
+        if let Some(slot) = self.dense.get_mut(val.0 as usize) {
+            let dup = *slot;
+            *slot = true;
+            dup
+        } else {
+            !self.extra.insert(val)
+        }
+    }
+    fn has(&self, raw: u32) -> bool {
+        self.dense.get(raw as usize).copied().unwrap_or(false)
     }
 }
 
@@ -871,10 +945,10 @@ fn check_value_def(
     val: ValueId,
     ty: TypeId,
     expected: ValueKind,
-    seen: &mut BTreeMap<ValueId, ValueKind>,
+    seen: &mut SeenDefs,
     bag: &mut DiagnosticBag,
 ) {
-    if seen.insert(val, expected).is_some() {
+    if seen.mark(val) {
         err(
             bag,
             "E-SSA-FUNC",
@@ -902,13 +976,9 @@ fn check_value_def(
     }
 }
 
-fn check_no_orphan_defs(
-    func: &SsaFunction,
-    seen: &BTreeMap<ValueId, ValueKind>,
-    bag: &mut DiagnosticBag,
-) {
+fn check_no_orphan_defs(func: &SsaFunction, seen: &SeenDefs, bag: &mut DiagnosticBag) {
     for (raw, _) in func.values.iter() {
-        if !seen.contains_key(&ValueId(raw)) {
+        if !seen.has(raw) {
             err(
                 bag,
                 "E-SSA-FUNC",
@@ -1642,11 +1712,11 @@ fn verify_inst_types(
                 );
                 return;
             };
-            let params: Vec<_> = target_fn.params.iter().map(|p| p.ty).collect();
-            verify_call_sig(
+            verify_call_sig_iter(
                 tt,
                 func,
-                &params,
+                target_fn.params.len(),
+                |i| target_fn.params[i].ty,
                 target_fn.ret_ty,
                 target_fn.variadic,
                 args,
@@ -1677,7 +1747,17 @@ fn verify_inst_types(
                 );
                 return;
             };
-            verify_call_sig(tt, func, params, *ret, *variadic, args, res, bag);
+            verify_call_sig_iter(
+                tt,
+                func,
+                params.len(),
+                |i| params[i],
+                *ret,
+                *variadic,
+                args,
+                res,
+                bag,
+            );
         }
         Inst::Phi { .. } => {}
         Inst::VaCtl { op, ap, src } => {
@@ -1819,10 +1899,11 @@ fn resolve_agg_indices(tt: &SsaTypeTable, mut cur: TypeId, indices: &[u32]) -> O
 }
 
 #[allow(clippy::too_many_arguments)]
-fn verify_call_sig(
+fn verify_call_sig_iter(
     tt: &SsaTypeTable,
     func: &SsaFunction,
-    params: &[TypeId],
+    param_len: usize,
+    param_ty: impl Fn(usize) -> TypeId,
     ret: TypeId,
     variadic: bool,
     args: &[ValueId],
@@ -1830,9 +1911,9 @@ fn verify_call_sig(
     bag: &mut DiagnosticBag,
 ) {
     let arity_ok = if variadic {
-        args.len() >= params.len()
+        args.len() >= param_len
     } else {
-        args.len() == params.len()
+        args.len() == param_len
     };
     if !arity_ok || res != ret {
         err(
@@ -1843,8 +1924,8 @@ fn verify_call_sig(
         );
         return;
     }
-    for (i, (&arg, &expected)) in args.iter().zip(params).enumerate() {
-        if val_ty(func, arg) != Some(expected) {
+    for (i, &arg) in args.iter().take(param_len).enumerate() {
+        if val_ty(func, arg) != Some(param_ty(i)) {
             err(
                 bag,
                 "E-SSA-CALL",
@@ -1853,7 +1934,7 @@ fn verify_call_sig(
             );
         }
     }
-    for (i, &extra) in args.iter().enumerate().skip(params.len()) {
+    for (i, &extra) in args.iter().enumerate().skip(param_len) {
         if !val_ty(func, extra).is_some_and(|t| tt.is_sized(t)) {
             err(
                 bag,
@@ -2243,46 +2324,20 @@ mod tests {
             fields: vec![SsaTypeTable::I32, SsaTypeTable::F32],
             packed: false,
         });
-        let bad_globals = vec![
-            (
-                "g_dup",
-                SsaTypeTable::I32,
-                Linkage::External,
-                4,
-                GlobalInit::ZeroInit,
-            ),
-            (
-                "g_dup",
-                SsaTypeTable::I32,
-                Linkage::External,
-                3,
-                GlobalInit::Extern,
-            ),
-            (
-                "g_void",
-                SsaTypeTable::VOID,
-                Linkage::External,
-                1,
-                GlobalInit::ZeroInit,
-            ),
+        for (name, ty, align, init) in [
+            ("g_dup", SsaTypeTable::I32, 4, GlobalInit::ZeroInit),
+            ("g_dup", SsaTypeTable::I32, 3, GlobalInit::Extern),
+            ("g_void", SsaTypeTable::VOID, 1, GlobalInit::ZeroInit),
             (
                 "g_ext_in_agg",
                 arr2_i32,
-                Linkage::External,
                 4,
                 GlobalInit::Aggregate(vec![GlobalInit::Extern]),
             ),
-            (
-                "g_bytes",
-                arr2_i8,
-                Linkage::External,
-                1,
-                GlobalInit::Bytes(vec![1, 2, 3]),
-            ),
+            ("g_bytes", arr2_i8, 1, GlobalInit::Bytes(vec![1, 2, 3])),
             (
                 "g_int",
                 SsaTypeTable::I8,
-                Linkage::External,
                 1,
                 GlobalInit::Int {
                     ty: SsaTypeTable::I8,
@@ -2292,7 +2347,6 @@ mod tests {
             (
                 "g_flt",
                 SsaTypeTable::F32,
-                Linkage::External,
                 4,
                 GlobalInit::Float {
                     ty: SsaTypeTable::F64,
@@ -2302,14 +2356,12 @@ mod tests {
             (
                 "g_sym",
                 SsaTypeTable::I8,
-                Linkage::External,
                 1,
                 GlobalInit::SymbolAddr(SymbolRef::Func(FuncId(77))),
             ),
             (
                 "g_struct",
                 st_pair,
-                Linkage::External,
                 4,
                 GlobalInit::Aggregate(vec![GlobalInit::Int {
                     ty: SsaTypeTable::I32,
@@ -2319,26 +2371,23 @@ mod tests {
             (
                 "g_agg_bad",
                 SsaTypeTable::I32,
-                Linkage::External,
                 4,
                 GlobalInit::Aggregate(vec![]),
             ),
             (
                 "g_ptr_int",
                 SsaTypeTable::PTR,
-                Linkage::External,
                 8,
                 GlobalInit::Int {
                     ty: SsaTypeTable::PTR,
                     value: 0x1_0000_0000_0000_0000,
                 },
             ),
-        ];
-        for (name, ty, linkage, align, init) in bad_globals {
+        ] {
             gmod.globals.alloc(GlobalData {
                 name: name.to_owned(),
                 ty,
-                linkage,
+                linkage: Linkage::External,
                 is_const: false,
                 align,
                 section: None,

@@ -213,7 +213,27 @@ impl<P: HeaderProvider> HeaderProvider for CachedHeaderProvider<P> {
 
 /// Lexically normalizes a path (forward slashes, collapses `.` and `..`).
 pub fn normalize_path(path: &str) -> String {
-    let is_abs = path.starts_with('/');
+    let bytes = path.as_bytes();
+    let is_abs = bytes.first() == Some(&b'/');
+    if !bytes.is_empty() && bytes[bytes.len() - 1] != b'/' && !bytes.contains(&b'\\') {
+        let mut clean = true;
+        let mut i = usize::from(is_abs);
+        while i < bytes.len() {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'/' {
+                i += 1;
+            }
+            let seg = &bytes[start..i];
+            if seg.is_empty() || seg == b"." || seg == b".." {
+                clean = false;
+                break;
+            }
+            i += 1;
+        }
+        if clean {
+            return path.to_owned();
+        }
+    }
     let mut parts: Vec<&str> = Vec::new();
     for seg in path.split(['/', '\\']) {
         match seg {

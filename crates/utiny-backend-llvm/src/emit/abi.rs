@@ -104,7 +104,7 @@ impl<'a> ModuleEmitter<'a> {
             self.classify_ret_agg(ret_ty)?
         } else {
             RetAbi::Direct {
-                llvm_ty: self.ty_str(ret_ty),
+                llvm_ty: self.ty_str(ret_ty).to_owned(),
             }
         };
         let mut rem_gpr: usize = if matches!(ret, RetAbi::Indirect { .. }) {
@@ -129,7 +129,7 @@ impl<'a> ModuleEmitter<'a> {
                     consume_sysv64_scalar(&self.data.types, pty, &mut rem_gpr, &mut rem_xmm);
                 }
                 pabis.push(ParamAbi::Direct {
-                    llvm_ty: self.ty_str(pty),
+                    llvm_ty: self.ty_str(pty).to_owned(),
                 });
             }
         }
@@ -157,7 +157,7 @@ impl<'a> ModuleEmitter<'a> {
                     "pass large or unsupported aggregates by pointer",
                 )
             })?;
-        let agg_llvm = self.ty_str(ty);
+        let agg_llvm = self.ty_str(ty).to_owned();
         let default_min_align = if self.target.is_wasm() { 4 } else { 8 };
         let byval_align = layout
             .align
@@ -256,7 +256,7 @@ impl<'a> ModuleEmitter<'a> {
                     "return large or unsupported aggregates via out-pointer",
                 )
             })?;
-        let agg_llvm = self.ty_str(ty);
+        let agg_llvm = self.ty_str(ty).to_owned();
         if layout.align > 16 {
             return Ok(RetAbi::Indirect {
                 agg_llvm,

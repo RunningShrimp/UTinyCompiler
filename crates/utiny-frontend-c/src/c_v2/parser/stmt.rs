@@ -41,7 +41,7 @@ impl<'a> Parser<'a> {
             loop {
                 if let Some(CTokenKind::Ident(name)) = self.peek_kind().cloned() {
                     let _ = self.ts.bump();
-                    names.push(name);
+                    names.push(name.as_ref().to_owned());
                 } else {
                     let sp = self.cur_span();
                     let found = self.describe_cur();

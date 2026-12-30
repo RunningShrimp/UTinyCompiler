@@ -10,6 +10,43 @@ use utiny_base::diagnostic::{Diagnostic, SourceSpan};
 use utiny_base::diagnostic_bag::DiagnosticBag;
 use utiny_frontend_kit::diag::syntax_error;
 
+/// Lookup-only deterministic fast hasher (FxHash-style) for interned PP-token text lookup.
+#[derive(Debug, Clone, Copy, Default)]
+struct PpStrBuildHasher;
+
+struct PpStrHasher(u64);
+
+impl std::hash::Hasher for PpStrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let w = u64::from_ne_bytes(c.try_into().expect("8 bytes"));
+            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+}
+
+impl std::hash::BuildHasher for PpStrBuildHasher {
+    type Hasher = PpStrHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> PpStrHasher {
+        PpStrHasher(0)
+    }
+}
+
 /// Lookup-only preprocessing token text interner (`HashSet<Arc<str>>`, never iterated).
 ///
 /// Pre-seeded common C punctuators, keywords, and directives are served from a
@@ -17,7 +54,7 @@ use utiny_frontend_kit::diag::syntax_error;
 /// `Arc::ptr_eq` sharing across lex calls.
 #[derive(Debug, Default)]
 pub struct PpStrInterner {
-    local: HashSet<Arc<str>>,
+    local: HashSet<Arc<str>, PpStrBuildHasher>,
 }
 
 struct CommonPpStrs {
@@ -30,7 +67,7 @@ struct CommonPpStrs {
     // Direct ASCII lookup for single-byte punctuators and digits (zero hashing).
     ascii: [Option<Arc<str>>; 128],
     // Lookup-only set for common multi-byte punctuators, keywords, and directives.
-    words: HashSet<Arc<str>>,
+    words: HashSet<Arc<str>, PpStrBuildHasher>,
 }
 
 fn common_strs() -> &'static CommonPpStrs {
@@ -42,7 +79,7 @@ fn common_strs() -> &'static CommonPpStrs {
             let s = std::str::from_utf8(std::slice::from_ref(&ch)).expect("ascii");
             ascii[ch as usize] = Some(Arc::from(s));
         }
-        let mut words = HashSet::new();
+        let mut words = HashSet::with_hasher(PpStrBuildHasher);
         for w in [
             "...",
             "<<=",

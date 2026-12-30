@@ -275,7 +275,7 @@ impl<'a> ExpandState<'a> {
         out
     }
 
-    fn expand_pending(
+    pub(super) fn expand_pending(
         &mut self,
         pending: &mut Vec<PpToken>,
         out: &mut Vec<PpToken>,

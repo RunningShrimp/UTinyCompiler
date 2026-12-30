@@ -400,7 +400,7 @@ impl<'a> Parser<'a> {
                     _ => break,
                 },
                 Some(CTokenKind::Ident(name)) if !has_type_spec && self.is_typedef_name(name) => {
-                    let n = name.clone();
+                    let n = name.as_ref().to_owned();
                     let _ = self.ts.bump();
                     specs.type_specs.push(TypeSpec::TypedefName(n));
                     has_type_spec = true;
@@ -419,7 +419,7 @@ impl<'a> Parser<'a> {
         let _ = self.ts.bump(); // struct | union
         let mut attrs = self.parse_attrs();
         let tag = if let Some(CTokenKind::Ident(name)) = self.peek_kind() {
-            let n = name.clone();
+            let n = name.as_ref().to_owned();
             let _ = self.ts.bump();
             Some(n)
         } else {
@@ -527,7 +527,7 @@ impl<'a> Parser<'a> {
         let _ = self.ts.bump(); // enum
         let mut attrs = self.parse_attrs();
         let tag = if let Some(CTokenKind::Ident(name)) = self.peek_kind() {
-            let n = name.clone();
+            let n = name.as_ref().to_owned();
             let _ = self.ts.bump();
             Some(n)
         } else {
@@ -548,7 +548,7 @@ impl<'a> Parser<'a> {
                 let v_start = self.cur_span();
                 let name = match self.peek_kind() {
                     Some(CTokenKind::Ident(s)) => {
-                        let n = s.clone();
+                        let n = s.as_ref().to_owned();
                         let _ = self.ts.bump();
                         n
                     }
@@ -699,7 +699,7 @@ impl<'a> Parser<'a> {
         let mut outer_derived: Vec<DerivedDecl> = Vec::new();
 
         if let Some(CTokenKind::Ident(s)) = self.peek_kind() {
-            let n = s.clone();
+            let n = s.as_ref().to_owned();
             let tok = self.ts.bump();
             name = Some(n);
             if let Some(t) = tok {
@@ -910,7 +910,7 @@ impl<'a> Parser<'a> {
             {
                 let mut names = Vec::new();
                 while let Some(CTokenKind::Ident(id)) = self.peek_kind() {
-                    let n = id.clone();
+                    let n = id.as_ref().to_owned();
                     let sp = self.ts.bump().map(|t| t.span()).unwrap_or_else(empty_span);
                     names.push((n, sp));
                     if self.eat_punct(Punct::Comma).is_none() {
@@ -1017,7 +1017,7 @@ impl<'a> Parser<'a> {
                 let d_start = self.cur_span();
                 if self.eat_punct(Punct::Dot).is_some() {
                     if let Some(CTokenKind::Ident(name)) = self.peek_kind() {
-                        let n = name.clone();
+                        let n = name.as_ref().to_owned();
                         let sp = self.ts.bump().map(|t| t.span()).unwrap_or_else(empty_span);
                         designators.push(Designator::Field(n, sp));
                     } else {

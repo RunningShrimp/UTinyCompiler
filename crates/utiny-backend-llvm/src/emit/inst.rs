@@ -23,9 +23,34 @@ use crate::emit::abi::{
 use crate::emit::fmt::{
     asm_constraint_allows_imm, binop_str, cc_prefix, code_label, escape_llvm_str, fcmp_str,
     format_float_const, fpcast_str, icmp_str, is_aggregate, llvm_global_name, llvm_vis_prefix,
-    mask_bits, ordering_str, rmw_str, scalar_bit_width, sext_bits,
+    mask_bits, ordering_str, push_u32, push_u128, rmw_str, scalar_bit_width, sext_bits,
+    write_llvm_global_name, write_val_id,
 };
 use crate::spi::backend_codegen_error;
+
+#[derive(Clone)]
+enum ValRepr {
+    Reg,
+    ConstInt(u128),
+    Text(String),
+}
+
+#[inline]
+fn write_val(out: &mut String, vals: &[Option<ValRepr>], val: ValueId) {
+    match vals.get(val.0 as usize).and_then(Option::as_ref) {
+        Some(ValRepr::Reg) | None => write_val_id(out, val),
+        Some(ValRepr::ConstInt(n)) => push_u128(out, *n),
+        Some(ValRepr::Text(s)) => out.push_str(s),
+    }
+}
+
+#[inline]
+fn write_dbg(out: &mut String, dbg: Option<u32>) {
+    if let Some(id) = dbg {
+        out.push_str(", !dbg !");
+        push_u32(out, id);
+    }
+}
 
 impl<'a> ModuleEmitter<'a> {
     fn sanitizer_attrs(&self) -> String {
@@ -50,18 +75,15 @@ impl<'a> ModuleEmitter<'a> {
         func: &SsaFunction,
     ) -> DiagnosticResult<()> {
         if func.name == "llvm.returnaddress" || func.name == "llvm.frameaddress.p0" {
-            let _ = writeln!(out, "declare ptr @{}(i32 immarg)", func.name);
-            let _ = writeln!(out);
+            let _ = writeln!(out, "declare ptr @{}(i32 immarg)\n", func.name);
             return Ok(());
         }
         if func.name == "llvm.stacksave.p0" {
-            let _ = writeln!(out, "declare ptr @llvm.stacksave.p0()");
-            let _ = writeln!(out);
+            out.push_str("declare ptr @llvm.stacksave.p0()\n\n");
             return Ok(());
         }
         if func.name == "llvm.stackrestore.p0" {
-            let _ = writeln!(out, "declare void @llvm.stackrestore.p0(ptr)");
-            let _ = writeln!(out);
+            out.push_str("declare void @llvm.stackrestore.p0(ptr)\n\n");
             return Ok(());
         }
         let param_tys: Vec<TypeId> = func.params.iter().map(|p| p.ty).collect();
@@ -100,12 +122,19 @@ impl<'a> ModuleEmitter<'a> {
         };
         let cc = cc_prefix(func.calling_conv);
         let nr = if func.is_noreturn { " noreturn" } else { "" };
-        let _ = writeln!(
-            out,
-            "declare {link}{dso}{vis}{cc}{ret} {}({params}){nr}",
-            llvm_global_name(&func.name)
-        );
-        let _ = writeln!(out);
+        out.push_str("declare ");
+        out.push_str(link);
+        out.push_str(dso);
+        out.push_str(vis);
+        out.push_str(cc);
+        out.push_str(&ret);
+        out.push(' ');
+        write_llvm_global_name(out, &func.name);
+        out.push('(');
+        out.push_str(&params);
+        out.push(')');
+        out.push_str(nr);
+        out.push_str("\n\n");
         Ok(())
     }
 
@@ -140,8 +169,14 @@ impl<'a> ModuleEmitter<'a> {
             func.ret_ty,
             func.variadic,
         )?;
-        let raw_param_names: Vec<String> =
-            (0..func.params.len()).map(|i| format!("%__p{i}")).collect();
+        let raw_param_names: Vec<String> = (0..func.params.len())
+            .map(|i| {
+                let mut s = String::with_capacity(8);
+                s.push_str("%__p");
+                push_u32(&mut s, i as u32);
+                s
+            })
+            .collect();
         let ret = self.sig_ret_llvm(&sig);
         let params = self
             .sig_param_types_llvm(&sig, Some(&raw_param_names))
@@ -192,7 +227,7 @@ impl<'a> ModuleEmitter<'a> {
         );
 
         let cfg = SsaCfg::build(func);
-        let mut value_repr: BTreeMap<ValueId, String> = BTreeMap::new();
+        let mut value_repr: Vec<Option<ValRepr>> = vec![None; func.values.len()];
         let mut const_ints: BTreeMap<ValueId, (u32, u128)> = BTreeMap::new();
         self.cur_const_exprs.clear();
         let mut allocas = String::new();
@@ -203,30 +238,41 @@ impl<'a> ModuleEmitter<'a> {
             for node in &block.insts {
                 match &node.inst {
                     Inst::ConstInt { ty, value } => {
-                        let repr = format!("{value}");
-                        value_repr.insert(node.result, repr.clone());
+                        let repr = value.to_string();
+                        if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
+                            *slot = Some(ValRepr::ConstInt(*value));
+                        }
                         self.cur_const_exprs.insert(node.result, repr);
                         if let Some(SsaType::Int { bits }) = self.data.types.get(*ty) {
                             const_ints.insert(node.result, (u32::from(*bits), *value));
                         }
                     }
                     Inst::ConstFloat { ty, bits } => {
-                        value_repr.insert(
-                            node.result,
-                            format_float_const(&self.data.types, *ty, *bits),
-                        );
+                        if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
+                            *slot = Some(ValRepr::Text(format_float_const(
+                                &self.data.types,
+                                *ty,
+                                *bits,
+                            )));
+                        }
                     }
                     Inst::ConstNull => {
-                        value_repr.insert(node.result, "null".to_owned());
+                        if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
+                            *slot = Some(ValRepr::Text("null".to_owned()));
+                        }
                         self.cur_const_exprs.insert(node.result, "null".to_owned());
                     }
                     Inst::ConstAddr { sym } => {
                         let repr = self.sym_name(*sym);
-                        value_repr.insert(node.result, repr.clone());
+                        if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
+                            *slot = Some(ValRepr::Text(repr.clone()));
+                        }
                         self.cur_const_exprs.insert(node.result, repr);
                     }
                     other if self.call_returns_empty_agg(other, node.result_ty) => {
-                        value_repr.insert(node.result, "zeroinitializer".to_owned());
+                        if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
+                            *slot = Some(ValRepr::Text("zeroinitializer".to_owned()));
+                        }
                     }
                     _ => {}
                 }
@@ -330,63 +376,72 @@ impl<'a> ModuleEmitter<'a> {
         // Unmarshal incoming ABI parameters into SSA value representations.
         for (idx, param) in func.params.iter().enumerate() {
             let pabi = &sig.params[idx];
-            let ssa_ty = self.ty_str(param.ty);
             let align = self.effective_type_align(param.ty);
             match pabi {
                 ParamAbi::Direct { .. } => {
-                    value_repr.insert(param.value, raw_param_names[idx].clone());
+                    if let Some(slot) = value_repr.get_mut(param.value.0 as usize) {
+                        *slot = Some(ValRepr::Text(raw_param_names[idx].clone()));
+                    }
                 }
                 ParamAbi::Empty => {
-                    value_repr.insert(param.value, "zeroinitializer".to_owned());
+                    if let Some(slot) = value_repr.get_mut(param.value.0 as usize) {
+                        *slot = Some(ValRepr::Text("zeroinitializer".to_owned()));
+                    }
                 }
                 ParamAbi::Indirect { align: p_align, .. } => {
-                    let v = format!("%v{}", param.value.0);
+                    let ssa_ty = self.ty_str(param.ty);
                     let eff_align = (*p_align).max(align);
                     let _ = writeln!(
                         entry_prologue,
-                        "  {v} = load {ssa_ty}, ptr {}, align {eff_align}",
-                        raw_param_names[idx]
+                        "  %v{} = load {ssa_ty}, ptr {}, align {eff_align}",
+                        param.value.0, raw_param_names[idx]
                     );
-                    value_repr.insert(param.value, v);
+                    if let Some(slot) = value_repr.get_mut(param.value.0 as usize) {
+                        *slot = Some(ValRepr::Reg);
+                    }
                 }
                 ParamAbi::DirectScalar { llvm_ty } | ParamAbi::Hfa { llvm_ty } => {
-                    let slot = self.next_tmp();
-                    let _ = writeln!(allocas, "  {slot} = alloca {ssa_ty}, align {align}");
+                    let tmp_slot = self.next_tmp();
+                    let ssa_ty = self.ty_str(param.ty);
+                    let _ = writeln!(allocas, "  {tmp_slot} = alloca {ssa_ty}, align {align}");
                     let _ = writeln!(
                         entry_prologue,
-                        "  store {llvm_ty} {}, ptr {slot}, align 1",
+                        "  store {llvm_ty} {}, ptr {tmp_slot}, align 1",
                         raw_param_names[idx]
                     );
-                    let v = format!("%v{}", param.value.0);
                     let _ = writeln!(
                         entry_prologue,
-                        "  {v} = load {ssa_ty}, ptr {slot}, align {align}"
+                        "  %v{} = load {ssa_ty}, ptr {tmp_slot}, align {align}",
+                        param.value.0
                     );
-                    value_repr.insert(param.value, v);
+                    if let Some(slot) = value_repr.get_mut(param.value.0 as usize) {
+                        *slot = Some(ValRepr::Reg);
+                    }
                 }
                 ParamAbi::Split {
                     chunks,
                     buf_bytes,
                     agg_size,
                 } => {
-                    let slot = self.next_tmp();
+                    let tmp_slot = self.next_tmp();
                     if buf_bytes > agg_size {
                         let slot_align = align.max(8);
                         let _ = writeln!(
                             allocas,
-                            "  {slot} = alloca [{buf_bytes} x i8], align {slot_align}"
+                            "  {tmp_slot} = alloca [{buf_bytes} x i8], align {slot_align}"
                         );
                     } else {
-                        let _ = writeln!(allocas, "  {slot} = alloca {ssa_ty}, align {align}");
+                        let ssa_ty = self.ty_str(param.ty);
+                        let _ = writeln!(allocas, "  {tmp_slot} = alloca {ssa_ty}, align {align}");
                     }
                     for (ci, (off, cty)) in chunks.iter().enumerate() {
                         let ptr_tmp = if *off == 0 {
-                            slot.clone()
+                            tmp_slot.clone()
                         } else {
                             let gep = self.next_tmp();
                             let _ = writeln!(
                                 entry_prologue,
-                                "  {gep} = getelementptr i8, ptr {slot}, i64 {off}"
+                                "  {gep} = getelementptr i8, ptr {tmp_slot}, i64 {off}"
                             );
                             gep
                         };
@@ -396,12 +451,15 @@ impl<'a> ModuleEmitter<'a> {
                             raw_param_names[idx]
                         );
                     }
-                    let v = format!("%v{}", param.value.0);
+                    let ssa_ty = self.ty_str(param.ty);
                     let _ = writeln!(
                         entry_prologue,
-                        "  {v} = load {ssa_ty}, ptr {slot}, align {align}"
+                        "  %v{} = load {ssa_ty}, ptr {tmp_slot}, align {align}",
+                        param.value.0
                     );
-                    value_repr.insert(param.value, v);
+                    if let Some(slot) = value_repr.get_mut(param.value.0 as usize) {
+                        *slot = Some(ValRepr::Reg);
+                    }
                 }
             }
         }
@@ -411,14 +469,21 @@ impl<'a> ModuleEmitter<'a> {
             let entry_loc = dwarf.location(scope, None);
             for (idx, var_id) in &scope.param_vars {
                 let param = &func.params[*idx];
-                if let Some(repr) = value_repr.get(&param.value) {
+                if value_repr
+                    .get(param.value.0 as usize)
+                    .is_some_and(Option::is_some)
+                {
                     self.intrinsics.insert(
                         "declare void @llvm.dbg.value(metadata, metadata, metadata)".to_owned(),
                     );
                     let pty = self.ty_str(param.ty);
+                    entry_prologue.push_str("  call void @llvm.dbg.value(metadata ");
+                    entry_prologue.push_str(pty);
+                    entry_prologue.push(' ');
+                    write_val(&mut entry_prologue, &value_repr, param.value);
                     let _ = writeln!(
                         entry_prologue,
-                        "  call void @llvm.dbg.value(metadata {pty} {repr}, metadata !{var_id}, metadata !DIExpression()), !dbg !{entry_loc}"
+                        ", metadata !{var_id}, metadata !DIExpression()), !dbg !{entry_loc}"
                     );
                 }
             }
@@ -427,26 +492,41 @@ impl<'a> ModuleEmitter<'a> {
         // Map all remaining non-constant instruction and CallBr results ahead of block emission.
         for (_, block) in func.blocks.iter() {
             for node in &block.insts {
-                if !value_repr.contains_key(&node.result) && node.result_ty != SsaTypeTable::VOID {
-                    value_repr.insert(node.result, format!("%v{}", node.result.0));
+                if node.result_ty != SsaTypeTable::VOID {
+                    if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
+                        if slot.is_none() {
+                            *slot = Some(ValRepr::Reg);
+                        }
+                    }
                 }
             }
             if let Term::CallBr { result, ret_ty, .. } = &block.term {
                 if *ret_ty != SsaTypeTable::VOID {
-                    value_repr.insert(*result, format!("%v{}", result.0));
+                    if let Some(slot) = value_repr.get_mut(result.0 as usize) {
+                        *slot = Some(ValRepr::Reg);
+                    }
                 }
             }
         }
 
-        let mut blocks_out = String::new();
+        let est_fn: usize = func
+            .blocks
+            .iter()
+            .map(|(_, b)| b.insts.len() * 44 + 32)
+            .sum();
+        let mut blocks_out = String::with_capacity(est_fn);
+        let mut phis_out = String::new();
+        let mut body_out = String::new();
         let mut alloca_insert_pos: Option<usize> = None;
         for (rpo_idx, &bb) in cfg.rpo.iter().enumerate() {
             let Some(block) = func.blocks.get(bb.0) else {
                 continue;
             };
-            let _ = writeln!(blocks_out, "b{}:", bb.0);
-            let mut phis_out = String::new();
-            let mut body_out = String::new();
+            blocks_out.push('b');
+            push_u32(&mut blocks_out, bb.0);
+            blocks_out.push_str(":\n");
+            phis_out.clear();
+            body_out.clear();
             for node in &block.insts {
                 if matches!(
                     node.inst,
@@ -498,8 +578,7 @@ impl<'a> ModuleEmitter<'a> {
             blocks_out.insert_str(pos, &allocas);
         }
         out.push_str(&blocks_out);
-        let _ = writeln!(out, "}}");
-        let _ = writeln!(out);
+        out.push_str("}\n\n");
 
         if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope) {
             dwarf.finish_function(scope);
@@ -507,12 +586,13 @@ impl<'a> ModuleEmitter<'a> {
         Ok(())
     }
 
-    fn val_str(&self, map: &BTreeMap<ValueId, String>, val: ValueId) -> String {
-        map.get(&val)
-            .cloned()
-            .unwrap_or_else(|| format!("%v{}", val.0))
+    fn val_str(&self, vals: &[Option<ValRepr>], val: ValueId) -> String {
+        let mut s = String::new();
+        write_val(&mut s, vals, val);
+        s
     }
 
+    #[inline]
     fn val_ty_id(&self, func: &SsaFunction, val: ValueId) -> TypeId {
         func.values
             .get(val.0)
@@ -520,17 +600,15 @@ impl<'a> ModuleEmitter<'a> {
             .unwrap_or(SsaTypeTable::VOID)
     }
 
-    fn dbg_suffix(
+    #[inline]
+    fn dbg_loc_id(
         &mut self,
         scope: Option<&DebugFnScope>,
         loc: Option<&utiny_ir::ssa::inst::DebugLoc>,
-    ) -> String {
+    ) -> Option<u32> {
         match (self.dwarf.as_mut(), scope) {
-            (Some(dwarf), Some(s)) => {
-                let id = dwarf.location(s, loc);
-                format!(", !dbg !{id}")
-            }
-            _ => String::new(),
+            (Some(dwarf), Some(s)) => Some(dwarf.location(s, loc)),
+            _ => None,
         }
     }
 
@@ -540,12 +618,12 @@ impl<'a> ModuleEmitter<'a> {
         allocas: &mut String,
         func: &SsaFunction,
         node: &InstNode,
-        vals: &BTreeMap<ValueId, String>,
+        vals: &[Option<ValRepr>],
         dbg_scope: &mut Option<DebugFnScope>,
     ) -> DiagnosticResult<()> {
-        let res = self.val_str(vals, node.result);
-        let res_ty = self.ty_str(node.result_ty);
-        let dbg = self.dbg_suffix(dbg_scope.as_ref(), node.debug_loc.as_ref());
+        let dbg_id = self.dbg_loc_id(dbg_scope.as_ref(), node.debug_loc.as_ref());
+        let dbg_owned = dbg_id.map(|id| format!(", !dbg !{id}"));
+        let dbg = dbg_owned.as_deref().unwrap_or("");
 
         match &node.inst {
             Inst::ConstInt { .. }
@@ -553,66 +631,120 @@ impl<'a> ModuleEmitter<'a> {
             | Inst::ConstNull
             | Inst::ConstAddr { .. } => {}
             Inst::BinOp { op, lhs, rhs } => {
-                let op_str = binop_str(*op);
-                let l = self.val_str(vals, *lhs);
-                let r = self.val_str(vals, *rhs);
-                let _ = writeln!(out, "  {res} = {op_str} {res_ty} {l}, {r}{dbg}");
+                let res_ty = self.ty_str(node.result_ty);
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = ");
+                out.push_str(binop_str(*op));
+                out.push(' ');
+                out.push_str(res_ty);
+                out.push(' ');
+                write_val(out, vals, *lhs);
+                out.push_str(", ");
+                write_val(out, vals, *rhs);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::UnaryOp { op, operand } => {
-                let v = self.val_str(vals, *operand);
+                let res_ty = self.ty_str(node.result_ty);
+                out.push_str("  ");
+                write_val(out, vals, node.result);
                 match op {
                     UnaryOp::FNeg => {
-                        let _ = writeln!(out, "  {res} = fneg {res_ty} {v}{dbg}");
+                        out.push_str(" = fneg ");
+                        out.push_str(res_ty);
+                        out.push(' ');
+                        write_val(out, vals, *operand);
                     }
                     UnaryOp::BitNot => {
-                        let _ = writeln!(out, "  {res} = xor {res_ty} {v}, -1{dbg}");
+                        out.push_str(" = xor ");
+                        out.push_str(res_ty);
+                        out.push(' ');
+                        write_val(out, vals, *operand);
+                        out.push_str(", -1");
                     }
                 }
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::ICmp { pred, lhs, rhs } => {
                 let ty = self.ty_str(self.val_ty_id(func, *lhs));
-                let l = self.val_str(vals, *lhs);
-                let r = self.val_str(vals, *rhs);
-                let _ = writeln!(out, "  {res} = icmp {} {ty} {l}, {r}{dbg}", icmp_str(*pred));
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = icmp ");
+                out.push_str(icmp_str(*pred));
+                out.push(' ');
+                out.push_str(ty);
+                out.push(' ');
+                write_val(out, vals, *lhs);
+                out.push_str(", ");
+                write_val(out, vals, *rhs);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::FCmp { pred, lhs, rhs } => {
                 let ty = self.ty_str(self.val_ty_id(func, *lhs));
-                let l = self.val_str(vals, *lhs);
-                let r = self.val_str(vals, *rhs);
-                let _ = writeln!(out, "  {res} = fcmp {} {ty} {l}, {r}{dbg}", fcmp_str(*pred));
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = fcmp ");
+                out.push_str(fcmp_str(*pred));
+                out.push(' ');
+                out.push_str(ty);
+                out.push(' ');
+                write_val(out, vals, *lhs);
+                out.push_str(", ");
+                write_val(out, vals, *rhs);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::Select {
                 cond,
                 then_val,
                 else_val,
             } => {
-                let c = self.val_str(vals, *cond);
-                let tv = self.val_str(vals, *then_val);
-                let ev = self.val_str(vals, *else_val);
-                let _ = writeln!(
-                    out,
-                    "  {res} = select i1 {c}, {res_ty} {tv}, {res_ty} {ev}{dbg}"
-                );
+                let res_ty = self.ty_str(node.result_ty);
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = select i1 ");
+                write_val(out, vals, *cond);
+                out.push_str(", ");
+                out.push_str(res_ty);
+                out.push(' ');
+                write_val(out, vals, *then_val);
+                out.push_str(", ");
+                out.push_str(res_ty);
+                out.push(' ');
+                write_val(out, vals, *else_val);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::Trunc { val, to } => {
-                self.emit_cast(out, &res, "trunc", func, *val, *to, vals, &dbg)
+                self.emit_cast(out, node.result, "trunc", func, *val, *to, vals, dbg_id)
             }
             Inst::ZExt { val, to } => {
-                self.emit_cast(out, &res, "zext", func, *val, *to, vals, &dbg)
+                self.emit_cast(out, node.result, "zext", func, *val, *to, vals, dbg_id)
             }
             Inst::SExt { val, to } => {
-                self.emit_cast(out, &res, "sext", func, *val, *to, vals, &dbg)
+                self.emit_cast(out, node.result, "sext", func, *val, *to, vals, dbg_id)
             }
-            Inst::FpCast { op, val, to } => {
-                self.emit_cast(out, &res, fpcast_str(*op), func, *val, *to, vals, &dbg)
-            }
+            Inst::FpCast { op, val, to } => self.emit_cast(
+                out,
+                node.result,
+                fpcast_str(*op),
+                func,
+                *val,
+                *to,
+                vals,
+                dbg_id,
+            ),
             Inst::PtrToInt { val, to } => {
-                self.emit_cast(out, &res, "ptrtoint", func, *val, *to, vals, &dbg)
+                self.emit_cast(out, node.result, "ptrtoint", func, *val, *to, vals, dbg_id)
             }
             Inst::IntToPtr { val, to } => {
-                self.emit_cast(out, &res, "inttoptr", func, *val, *to, vals, &dbg)
+                self.emit_cast(out, node.result, "inttoptr", func, *val, *to, vals, dbg_id)
             }
             Inst::BitCast { val, to } => {
+                let res = self.val_str(vals, node.result);
                 let from_id = self.val_ty_id(func, *val);
                 if self.data.types.size_of(&self.target, from_id)
                     != self.data.types.size_of(&self.target, *to)
@@ -639,12 +771,17 @@ impl<'a> ModuleEmitter<'a> {
                     let align = self
                         .effective_type_align(from_id)
                         .max(self.effective_type_align(*to));
+                    let from_ty_s = from_ty.to_owned();
+                    let to_ty_s = to_ty.to_owned();
                     let slot = self.next_tmp();
-                    let _ = writeln!(allocas, "  {slot} = alloca {from_ty}, align {align}");
-                    let _ = writeln!(out, "  store {from_ty} {v}, ptr {slot}, align {align}{dbg}");
+                    let _ = writeln!(allocas, "  {slot} = alloca {from_ty_s}, align {align}");
                     let _ = writeln!(
                         out,
-                        "  {res} = load {to_ty}, ptr {slot}, align {align}{dbg}"
+                        "  store {from_ty_s} {v}, ptr {slot}, align {align}{dbg}"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  {res} = load {to_ty_s}, ptr {slot}, align {align}{dbg}"
                     );
                 } else {
                     if scalar_bit_width(&self.data.types, &self.target, from_id)
@@ -671,27 +808,46 @@ impl<'a> ModuleEmitter<'a> {
                 };
                 if let Some(cnt) = count {
                     let cnt_ty = self.ty_str(self.val_ty_id(func, *cnt));
-                    let cnt_v = self.val_str(vals, *cnt);
-                    let _ = writeln!(
-                        out,
-                        "  {res} = alloca {alloc_ty}, {cnt_ty} {cnt_v}, align {eff_align}{dbg}"
-                    );
+                    out.push_str("  ");
+                    write_val(out, vals, node.result);
+                    out.push_str(" = alloca ");
+                    out.push_str(alloc_ty);
+                    out.push_str(", ");
+                    out.push_str(cnt_ty);
+                    out.push(' ');
+                    write_val(out, vals, *cnt);
+                    out.push_str(", align ");
+                    push_u32(out, eff_align);
+                    write_dbg(out, dbg_id);
+                    out.push('\n');
                 } else {
                     // Omit body debug_loc on hoisted entry allocas so stepping doesn't jump to prologue.
-                    let _ = writeln!(allocas, "  {res} = alloca {alloc_ty}, align {eff_align}");
+                    allocas.push_str("  ");
+                    write_val(allocas, vals, node.result);
+                    allocas.push_str(" = alloca ");
+                    allocas.push_str(alloc_ty);
+                    allocas.push_str(", align ");
+                    push_u32(allocas, eff_align);
+                    allocas.push('\n');
                 }
-                if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope.as_mut()) {
-                    let var_id = dwarf.add_local_alloca(
-                        scope,
-                        &format!("v{}", node.result.0),
-                        *ty,
-                        node.debug_loc.as_ref(),
-                        &self.data.types,
-                        &self.target,
-                    );
-                    let loc_id = dwarf.location(scope, node.debug_loc.as_ref());
-                    self.intrinsics.insert(
-                        "declare void @llvm.dbg.declare(metadata, metadata, metadata)".to_owned(),
+                if self.dwarf.is_some() && dbg_scope.is_some() {
+                    let res = self.val_str(vals, node.result);
+                    let (var_id, loc_id) = {
+                        let dwarf = self.dwarf.as_mut().expect("dwarf");
+                        let scope = dbg_scope.as_mut().expect("scope");
+                        let var_id = dwarf.add_local_alloca(
+                            scope,
+                            &format!("v{}", node.result.0),
+                            *ty,
+                            node.debug_loc.as_ref(),
+                            &self.data.types,
+                            &self.target,
+                        );
+                        let loc_id = dwarf.location(scope, node.debug_loc.as_ref());
+                        (var_id, loc_id)
+                    };
+                    self.insert_intrinsic(
+                        "declare void @llvm.dbg.declare(metadata, metadata, metadata)",
                     );
                     let _ = writeln!(
                         out,
@@ -706,22 +862,35 @@ impl<'a> ModuleEmitter<'a> {
                 volatile,
                 atomic,
             } => {
-                let p = self.val_str(vals, *ptr);
                 let lty = self.ty_str(*ty);
-                let vol = if *volatile { " volatile" } else { "" };
                 let eff_align = effective_align(&self.data.types, &self.target, *ty, *align);
+                out.push_str("  ");
+                write_val(out, vals, node.result);
                 if let Some(ord) = atomic {
-                    let _ = writeln!(
-                        out,
-                        "  {res} = load atomic{vol} {lty}, ptr {p} {}, align {eff_align}{dbg}",
-                        ordering_str(*ord)
-                    );
+                    out.push_str(" = load atomic");
+                    if *volatile {
+                        out.push_str(" volatile");
+                    }
+                    out.push(' ');
+                    out.push_str(lty);
+                    out.push_str(", ptr ");
+                    write_val(out, vals, *ptr);
+                    out.push(' ');
+                    out.push_str(ordering_str(*ord));
                 } else {
-                    let _ = writeln!(
-                        out,
-                        "  {res} = load{vol} {lty}, ptr {p}, align {eff_align}{dbg}"
-                    );
+                    out.push_str(" = load");
+                    if *volatile {
+                        out.push_str(" volatile");
+                    }
+                    out.push(' ');
+                    out.push_str(lty);
+                    out.push_str(", ptr ");
+                    write_val(out, vals, *ptr);
                 }
+                out.push_str(", align ");
+                push_u32(out, eff_align);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::Store {
                 ptr,
@@ -730,24 +899,38 @@ impl<'a> ModuleEmitter<'a> {
                 volatile,
                 atomic,
             } => {
-                let p = self.val_str(vals, *ptr);
-                let v = self.val_str(vals, *val);
                 let vty_id = self.val_ty_id(func, *val);
                 let vty = self.ty_str(vty_id);
-                let vol = if *volatile { " volatile" } else { "" };
                 let eff_align = effective_align(&self.data.types, &self.target, vty_id, *align);
                 if let Some(ord) = atomic {
-                    let _ = writeln!(
-                        out,
-                        "  store atomic{vol} {vty} {v}, ptr {p} {}, align {eff_align}{dbg}",
-                        ordering_str(*ord)
-                    );
+                    out.push_str("  store atomic");
+                    if *volatile {
+                        out.push_str(" volatile");
+                    }
+                    out.push(' ');
+                    out.push_str(vty);
+                    out.push(' ');
+                    write_val(out, vals, *val);
+                    out.push_str(", ptr ");
+                    write_val(out, vals, *ptr);
+                    out.push(' ');
+                    out.push_str(ordering_str(*ord));
                 } else {
-                    let _ = writeln!(
-                        out,
-                        "  store{vol} {vty} {v}, ptr {p}, align {eff_align}{dbg}"
-                    );
+                    out.push_str("  store");
+                    if *volatile {
+                        out.push_str(" volatile");
+                    }
+                    out.push(' ');
+                    out.push_str(vty);
+                    out.push(' ');
+                    write_val(out, vals, *val);
+                    out.push_str(", ptr ");
+                    write_val(out, vals, *ptr);
                 }
+                out.push_str(", align ");
+                push_u32(out, eff_align);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::AtomicRmw {
                 op,
@@ -755,6 +938,8 @@ impl<'a> ModuleEmitter<'a> {
                 val,
                 ordering,
             } => {
+                let res = self.val_str(vals, node.result);
+                let res_ty = self.ty_str(node.result_ty);
                 let p = self.val_str(vals, *ptr);
                 let v = self.val_str(vals, *val);
                 let align = effective_align(&self.data.types, &self.target, node.result_ty, 0);
@@ -772,6 +957,8 @@ impl<'a> ModuleEmitter<'a> {
                 success,
                 failure,
             } => {
+                let res = self.val_str(vals, node.result);
+                let res_ty = self.ty_str(node.result_ty);
                 let p = self.val_str(vals, *ptr);
                 let e = self.val_str(vals, *expected);
                 let nv = self.val_str(vals, *new_val);
@@ -784,23 +971,28 @@ impl<'a> ModuleEmitter<'a> {
                         Some(SsaType::Struct { packed: true, .. })
                     );
                 if needs_wrap {
+                    let res_ty_s = res_ty.to_owned();
+                    let ety_s = ety.to_owned();
                     let raw = self.next_tmp();
                     let v0 = self.next_tmp();
                     let v1 = self.next_tmp();
                     let tmp = self.next_tmp();
                     let _ = writeln!(
                         out,
-                        "  {raw} = cmpxchg ptr {p}, {ety} {e}, {ety} {nv} {} {}, align {align}{dbg}",
+                        "  {raw} = cmpxchg ptr {p}, {ety_s} {e}, {ety_s} {nv} {} {}, align {align}{dbg}",
                         ordering_str(*success),
                         ordering_str(*failure)
                     );
-                    let _ = writeln!(out, "  {v0} = extractvalue {{ {ety}, i1 }} {raw}, 0{dbg}");
-                    let _ = writeln!(out, "  {v1} = extractvalue {{ {ety}, i1 }} {raw}, 1{dbg}");
+                    let _ = writeln!(out, "  {v0} = extractvalue {{ {ety_s}, i1 }} {raw}, 0{dbg}");
+                    let _ = writeln!(out, "  {v1} = extractvalue {{ {ety_s}, i1 }} {raw}, 1{dbg}");
                     let _ = writeln!(
                         out,
-                        "  {tmp} = insertvalue {res_ty} poison, {ety} {v0}, 0{dbg}"
+                        "  {tmp} = insertvalue {res_ty_s} poison, {ety_s} {v0}, 0{dbg}"
                     );
-                    let _ = writeln!(out, "  {res} = insertvalue {res_ty} {tmp}, i1 {v1}, 1{dbg}");
+                    let _ = writeln!(
+                        out,
+                        "  {res} = insertvalue {res_ty_s} {tmp}, i1 {v1}, 1{dbg}"
+                    );
                 } else {
                     let _ = writeln!(
                         out,
@@ -825,40 +1017,51 @@ impl<'a> ModuleEmitter<'a> {
                 base_ty,
                 indices,
             } => {
-                let b = self.val_str(vals, *base);
                 let bty = self.ty_str(*base_ty);
-                let mut idx_parts = Vec::with_capacity(indices.len() + 1);
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = getelementptr ");
+                out.push_str(bty);
+                out.push_str(", ptr ");
+                write_val(out, vals, *base);
                 if matches!(indices.first(), Some(GepIndex::Field(_))) {
-                    idx_parts.push("i32 0".to_owned());
+                    out.push_str(", i32 0");
                 }
                 for idx in indices {
+                    out.push_str(", ");
                     match idx {
-                        GepIndex::Field(f) => idx_parts.push(format!("i32 {f}")),
+                        GepIndex::Field(f) => {
+                            out.push_str("i32 ");
+                            push_u32(out, *f);
+                        }
                         GepIndex::Elem(v) => {
-                            let vty = self.ty_str(self.val_ty_id(func, *v));
-                            idx_parts.push(format!("{vty} {}", self.val_str(vals, *v)));
+                            out.push_str(self.ty_str(self.val_ty_id(func, *v)));
+                            out.push(' ');
+                            write_val(out, vals, *v);
                         }
                     }
                 }
-                let _ = writeln!(
-                    out,
-                    "  {res} = getelementptr {bty}, ptr {b}, {}{dbg}",
-                    idx_parts.join(", ")
-                );
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::ExtractValue {
                 agg,
                 agg_ty,
                 indices,
             } => {
-                let a = self.val_str(vals, *agg);
                 let aty = self.ty_str(*agg_ty);
-                let idxs: Vec<String> = indices.iter().map(u32::to_string).collect();
-                let _ = writeln!(
-                    out,
-                    "  {res} = extractvalue {aty} {a}, {}{dbg}",
-                    idxs.join(", ")
-                );
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = extractvalue ");
+                out.push_str(aty);
+                out.push(' ');
+                write_val(out, vals, *agg);
+                for &idx in indices {
+                    out.push_str(", ");
+                    push_u32(out, idx);
+                }
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::InsertValue {
                 agg,
@@ -866,16 +1069,24 @@ impl<'a> ModuleEmitter<'a> {
                 val,
                 indices,
             } => {
-                let a = self.val_str(vals, *agg);
                 let aty = self.ty_str(*agg_ty);
-                let v = self.val_str(vals, *val);
                 let vty = self.ty_str(self.val_ty_id(func, *val));
-                let idxs: Vec<String> = indices.iter().map(u32::to_string).collect();
-                let _ = writeln!(
-                    out,
-                    "  {res} = insertvalue {aty} {a}, {vty} {v}, {}{dbg}",
-                    idxs.join(", ")
-                );
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = insertvalue ");
+                out.push_str(aty);
+                out.push(' ');
+                write_val(out, vals, *agg);
+                out.push_str(", ");
+                out.push_str(vty);
+                out.push(' ');
+                write_val(out, vals, *val);
+                for &idx in indices {
+                    out.push_str(", ");
+                    push_u32(out, idx);
+                }
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::Memcpy {
                 dst,
@@ -886,17 +1097,19 @@ impl<'a> ModuleEmitter<'a> {
             } => {
                 let ptr_bits = u16::from(self.target.pointer_width) * 8;
                 let intrinsic = if *allow_overlap {
-                    self.intrinsics.insert(format!(
+                    let decl = format!(
                         "declare void @llvm.memmove.p0.p0.i{ptr_bits}(ptr writeonly, ptr readonly, i{ptr_bits}, i1 immarg)"
-                    ));
+                    );
+                    self.insert_intrinsic(&decl);
                     "memmove"
                 } else {
-                    self.intrinsics.insert(format!(
+                    let decl = format!(
                         "declare void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr noalias writeonly, ptr noalias readonly, i{ptr_bits}, i1 immarg)"
-                    ));
+                    );
+                    self.insert_intrinsic(&decl);
                     "memcpy"
                 };
-                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, &dbg);
+                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, dbg);
                 let d = self.val_str(vals, *dst);
                 let s = self.val_str(vals, *src);
                 let _ = writeln!(
@@ -911,10 +1124,11 @@ impl<'a> ModuleEmitter<'a> {
                 volatile,
             } => {
                 let ptr_bits = u16::from(self.target.pointer_width) * 8;
-                self.intrinsics.insert(format!(
+                let decl = format!(
                     "declare void @llvm.memset.p0.i{ptr_bits}(ptr writeonly, i8, i{ptr_bits}, i1 immarg)"
-                ));
-                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, &dbg);
+                );
+                self.insert_intrinsic(&decl);
+                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, dbg);
                 let d = self.val_str(vals, *dst);
                 let v = self.val_str(vals, *val);
                 let _ = writeln!(
@@ -952,7 +1166,7 @@ impl<'a> ModuleEmitter<'a> {
                     node.result,
                     node.result_ty,
                     vals,
-                    &dbg,
+                    dbg,
                 )?;
             }
             Inst::CallIndirect { callee, sig, args } => {
@@ -981,15 +1195,28 @@ impl<'a> ModuleEmitter<'a> {
                     node.result,
                     node.result_ty,
                     vals,
-                    &dbg,
+                    dbg,
                 )?;
             }
             Inst::Phi { incoming } => {
-                let parts: Vec<String> = incoming
-                    .iter()
-                    .map(|(pred, v)| format!("[ {}, %b{} ]", self.val_str(vals, *v), pred.0))
-                    .collect();
-                let _ = writeln!(out, "  {res} = phi {res_ty} {}{dbg}", parts.join(", "));
+                let res_ty = self.ty_str(node.result_ty);
+                out.push_str("  ");
+                write_val(out, vals, node.result);
+                out.push_str(" = phi ");
+                out.push_str(res_ty);
+                out.push(' ');
+                for (i, &(pred, v)) in incoming.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str("[ ");
+                    write_val(out, vals, v);
+                    out.push_str(", %b");
+                    push_u32(out, pred.0);
+                    out.push_str(" ]");
+                }
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::VaCtl { op, ap, src } => {
                 let ap_v = self.val_str(vals, *ap);
@@ -1023,8 +1250,9 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
             Inst::VaArg { ap, ty } => {
+                let res = self.val_str(vals, node.result);
                 let ap_v = self.val_str(vals, *ap);
-                let arg_ty = self.ty_str(*ty);
+                let arg_ty = self.ty_str(*ty).to_owned();
                 let sysv_x64 = self.target.cc_id == CcId::Sysv64;
                 let aapcs64_linux = self.target.cc_id == CcId::Aapcs64 && self.target.is_linux();
                 if !is_aggregate(&self.data.types, *ty) {
@@ -1445,10 +1673,11 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
             Inst::InlineAsm(asm) => {
+                let res_ty = self.ty_str(node.result_ty);
                 let assign = if node.result_ty == SsaTypeTable::VOID {
                     String::new()
                 } else {
-                    format!("{res} = ")
+                    format!("{} = ", self.val_str(vals, node.result))
                 };
                 let expr = self.format_inline_asm(asm, vals);
                 let _ = writeln!(out, "  {assign}call {res_ty} {expr}{dbg}");
@@ -1464,7 +1693,6 @@ impl<'a> ModuleEmitter<'a> {
         allocas: &mut String,
         call_args: &mut Vec<String>,
         arg_ty_id: TypeId,
-        arg_llvm: &str,
         arg_repr: &str,
         pabi: &ParamAbi,
         dbg: &str,
@@ -1472,7 +1700,10 @@ impl<'a> ModuleEmitter<'a> {
         let align = self.effective_type_align(arg_ty_id);
         match pabi {
             ParamAbi::Empty => {}
-            ParamAbi::Direct { .. } => call_args.push(format!("{arg_llvm} {arg_repr}")),
+            ParamAbi::Direct { .. } => {
+                let arg_llvm = self.ty_str(arg_ty_id);
+                call_args.push(format!("{arg_llvm} {arg_repr}"));
+            }
             ParamAbi::Indirect {
                 agg_llvm,
                 byval,
@@ -1493,6 +1724,7 @@ impl<'a> ModuleEmitter<'a> {
             }
             ParamAbi::DirectScalar { llvm_ty } | ParamAbi::Hfa { llvm_ty } => {
                 let slot = self.next_tmp();
+                let arg_llvm = self.ty_str(arg_ty_id);
                 let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
                 let _ = writeln!(
                     out,
@@ -1508,6 +1740,7 @@ impl<'a> ModuleEmitter<'a> {
                 agg_size,
             } => {
                 let slot = self.next_tmp();
+                let arg_llvm = self.ty_str(arg_ty_id);
                 if buf_bytes > agg_size {
                     let slot_align = align.max(8);
                     let _ = writeln!(
@@ -1556,10 +1789,10 @@ impl<'a> ModuleEmitter<'a> {
         args: &[ValueId],
         result: ValueId,
         result_ty: TypeId,
-        vals: &BTreeMap<ValueId, String>,
+        vals: &[Option<ValRepr>],
         dbg: &str,
     ) -> DiagnosticResult<()> {
-        let mut call_args = Vec::new();
+        let mut call_args = Vec::with_capacity(args.len() + 1);
         let mut sret_slot = None;
         if let RetAbi::Indirect { agg_llvm, align } = &sig.ret {
             let slot = self.next_tmp();
@@ -1573,7 +1806,6 @@ impl<'a> ModuleEmitter<'a> {
         let is_sysv64 = Self::uses_c_abi(cc) && self.target.cc_id == CcId::Sysv64;
         for (idx, &arg) in args.iter().enumerate() {
             let arg_ty_id = self.val_ty_id(func, arg);
-            let arg_llvm = self.ty_str(arg_ty_id);
             let arg_repr = self.val_str(vals, arg);
             if let Some(pabi) = sig.params.get(idx) {
                 self.emit_call_arg(
@@ -1581,7 +1813,6 @@ impl<'a> ModuleEmitter<'a> {
                     allocas,
                     &mut call_args,
                     arg_ty_id,
-                    &arg_llvm,
                     &arg_repr,
                     pabi,
                     dbg,
@@ -1594,7 +1825,6 @@ impl<'a> ModuleEmitter<'a> {
                     allocas,
                     &mut call_args,
                     arg_ty_id,
-                    &arg_llvm,
                     &arg_repr,
                     &extra_abi,
                     dbg,
@@ -1603,6 +1833,7 @@ impl<'a> ModuleEmitter<'a> {
                 if is_sysv64 {
                     consume_sysv64_scalar(&self.data.types, arg_ty_id, &mut rem_gpr, &mut rem_xmm);
                 }
+                let arg_llvm = self.ty_str(arg_ty_id);
                 call_args.push(format!("{arg_llvm} {arg_repr}"));
             }
         }
@@ -1615,7 +1846,6 @@ impl<'a> ModuleEmitter<'a> {
         };
         let cc_str = cc_prefix(cc);
         let res_repr = self.val_str(vals, result);
-        let res_ssa_ty = self.ty_str(result_ty);
         match &sig.ret {
             RetAbi::Void | RetAbi::Empty => {
                 let _ = writeln!(
@@ -1647,6 +1877,7 @@ impl<'a> ModuleEmitter<'a> {
                 let raw = self.next_tmp();
                 let align = self.effective_type_align(result_ty);
                 let slot = self.next_tmp();
+                let res_ssa_ty = self.ty_str(result_ty);
                 let _ = writeln!(allocas, "  {slot} = alloca {res_ssa_ty}, align {align}");
                 let _ = writeln!(
                     out,
@@ -1668,6 +1899,7 @@ impl<'a> ModuleEmitter<'a> {
                 let raw = self.next_tmp();
                 let align = self.effective_type_align(result_ty);
                 let slot = self.next_tmp();
+                let res_ssa_ty = self.ty_str(result_ty);
                 if buf_bytes > agg_size {
                     let slot_align = align.max(8);
                     let _ = writeln!(
@@ -1702,6 +1934,7 @@ impl<'a> ModuleEmitter<'a> {
                     };
                     let _ = writeln!(out, "  store {cty} {piece}, ptr {ptr_tmp}, align 1{dbg}");
                 }
+                let res_ssa_ty = self.ty_str(result_ty);
                 let _ = writeln!(
                     out,
                     "  {res_repr} = load {res_ssa_ty}, ptr {slot}, align {align}{dbg}"
@@ -1719,25 +1952,32 @@ impl<'a> ModuleEmitter<'a> {
         func: &SsaFunction,
         ret_abi: &RetAbi,
         term: &Term,
-        vals: &BTreeMap<ValueId, String>,
+        vals: &[Option<ValRepr>],
         dbg_scope: Option<&DebugFnScope>,
     ) -> DiagnosticResult<()> {
-        let dbg = self.dbg_suffix(dbg_scope, None);
+        let dbg_id = self.dbg_loc_id(dbg_scope, None);
+        let dbg_owned = dbg_id.map(|id| format!(", !dbg !{id}"));
+        let dbg = dbg_owned.as_deref().unwrap_or("");
         match term {
             Term::Br(bb) => {
-                let _ = writeln!(out, "  br label %b{}{dbg}", bb.0);
+                out.push_str("  br label %b");
+                push_u32(out, bb.0);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Term::CondBr {
                 cond,
                 then_bb,
                 else_bb,
             } => {
-                let c = self.val_str(vals, *cond);
-                let _ = writeln!(
-                    out,
-                    "  br i1 {c}, label %b{}, label %b{}{dbg}",
-                    then_bb.0, else_bb.0
-                );
+                out.push_str("  br i1 ");
+                write_val(out, vals, *cond);
+                out.push_str(", label %b");
+                push_u32(out, then_bb.0);
+                out.push_str(", label %b");
+                push_u32(out, else_bb.0);
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Term::Switch {
                 scrutinee,
@@ -1745,16 +1985,24 @@ impl<'a> ModuleEmitter<'a> {
                 cases,
             } => {
                 let st = self.ty_str(self.val_ty_id(func, *scrutinee));
-                let sv = self.val_str(vals, *scrutinee);
-                let mut entries = String::new();
-                for (val, bb) in cases {
-                    let _ = write!(entries, " {st} {val}, label %b{}", bb.0);
+                out.push_str("  switch ");
+                out.push_str(st);
+                out.push(' ');
+                write_val(out, vals, *scrutinee);
+                out.push_str(", label %b");
+                push_u32(out, default_bb.0);
+                out.push_str(" [");
+                for &(val, bb) in cases {
+                    out.push(' ');
+                    out.push_str(st);
+                    out.push(' ');
+                    push_u128(out, val);
+                    out.push_str(", label %b");
+                    push_u32(out, bb.0);
                 }
-                let _ = writeln!(
-                    out,
-                    "  switch {st} {sv}, label %b{} [{entries} ]{dbg}",
-                    default_bb.0
-                );
+                out.push_str(" ]");
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Term::CallBr {
                 asm,
@@ -1782,32 +2030,44 @@ impl<'a> ModuleEmitter<'a> {
                 );
             }
             Term::Ret(None) => {
-                let _ = writeln!(out, "  ret void{dbg}");
+                out.push_str("  ret void");
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Term::Ret(Some(val)) => {
-                let v = self.val_str(vals, *val);
                 let vty_id = self.val_ty_id(func, *val);
-                let vty = self.ty_str(vty_id);
                 let align = self.effective_type_align(vty_id);
                 match ret_abi {
                     RetAbi::Void | RetAbi::Empty => {
-                        let _ = writeln!(out, "  ret void{dbg}");
+                        out.push_str("  ret void");
+                        write_dbg(out, dbg_id);
+                        out.push('\n');
                     }
                     RetAbi::Direct { llvm_ty } => {
-                        let _ = writeln!(out, "  ret {llvm_ty} {v}{dbg}");
+                        out.push_str("  ret ");
+                        out.push_str(llvm_ty);
+                        out.push(' ');
+                        write_val(out, vals, *val);
+                        write_dbg(out, dbg_id);
+                        out.push('\n');
                     }
                     RetAbi::Indirect {
                         agg_llvm,
                         align: s_align,
                     } => {
+                        let v = self.val_str(vals, *val);
                         let _ = writeln!(
                             out,
                             "  store {agg_llvm} {v}, ptr %__sret, align {s_align}{dbg}"
                         );
-                        let _ = writeln!(out, "  ret void{dbg}");
+                        out.push_str("  ret void");
+                        write_dbg(out, dbg_id);
+                        out.push('\n');
                     }
                     RetAbi::DirectScalar { llvm_ty } | RetAbi::Hfa { llvm_ty } => {
+                        let v = self.val_str(vals, *val);
                         let slot = self.next_tmp();
+                        let vty = self.ty_str(vty_id);
                         let _ = writeln!(allocas, "  {slot} = alloca {vty}, align {align}");
                         let _ = writeln!(out, "  store {vty} {v}, ptr {slot}, align {align}{dbg}");
                         let loaded = self.next_tmp();
@@ -1821,7 +2081,9 @@ impl<'a> ModuleEmitter<'a> {
                         buf_bytes,
                         agg_size,
                     } => {
+                        let v = self.val_str(vals, *val);
                         let slot = self.next_tmp();
+                        let vty = self.ty_str(vty_id);
                         if buf_bytes > agg_size {
                             let slot_align = align.max(8);
                             let _ = writeln!(
@@ -1874,14 +2136,17 @@ impl<'a> ModuleEmitter<'a> {
                 }
             }
             Term::Unreachable => {
-                let _ = writeln!(out, "  unreachable{dbg}");
+                out.push_str("  unreachable");
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Term::Trap(code) => {
                 let _ = code_label(*code);
-                self.intrinsics
-                    .insert("declare void @llvm.trap()".to_owned());
+                self.insert_intrinsic("declare void @llvm.trap()");
                 let _ = writeln!(out, "  call void @llvm.trap(){dbg}");
-                let _ = writeln!(out, "  unreachable{dbg}");
+                out.push_str("  unreachable");
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
         }
         Ok(())
@@ -1891,18 +2156,28 @@ impl<'a> ModuleEmitter<'a> {
     fn emit_cast(
         &self,
         out: &mut String,
-        res: &str,
+        res: ValueId,
         op: &str,
         func: &SsaFunction,
         val: ValueId,
         to: TypeId,
-        vals: &BTreeMap<ValueId, String>,
-        dbg: &str,
+        vals: &[Option<ValRepr>],
+        dbg_id: Option<u32>,
     ) {
         let from_ty = self.ty_str(self.val_ty_id(func, val));
         let to_ty = self.ty_str(to);
-        let v = self.val_str(vals, val);
-        let _ = writeln!(out, "  {res} = {op} {from_ty} {v} to {to_ty}{dbg}");
+        out.push_str("  ");
+        write_val(out, vals, res);
+        out.push_str(" = ");
+        out.push_str(op);
+        out.push(' ');
+        out.push_str(from_ty);
+        out.push(' ');
+        write_val(out, vals, val);
+        out.push_str(" to ");
+        out.push_str(to_ty);
+        write_dbg(out, dbg_id);
+        out.push('\n');
     }
 
     fn coerce_int_width(
@@ -1911,7 +2186,7 @@ impl<'a> ModuleEmitter<'a> {
         func: &SsaFunction,
         val: ValueId,
         target_bits: u16,
-        vals: &BTreeMap<ValueId, String>,
+        vals: &[Option<ValRepr>],
         dbg: &str,
     ) -> String {
         let repr = self.val_str(vals, val);
@@ -1936,11 +2211,7 @@ impl<'a> ModuleEmitter<'a> {
         tmp
     }
 
-    fn format_inline_asm(
-        &self,
-        asm: &InlineAsmPayload,
-        vals: &BTreeMap<ValueId, String>,
-    ) -> String {
+    fn format_inline_asm(&self, asm: &InlineAsmPayload, vals: &[Option<ValRepr>]) -> String {
         let mut flags = String::new();
         if asm.side_effects {
             flags.push_str(" sideeffect");

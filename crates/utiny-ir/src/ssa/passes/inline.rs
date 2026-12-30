@@ -20,6 +20,9 @@ const MAX_CALLER_GROWTH_INSTS: usize = 256;
 /// to the call site so debug subprograms never leak across function boundaries.
 /// Budgets are tracked cumulatively per caller across all `PassManager` rounds and
 /// cleared by [`SsaPass::reset_state`] at the start of each [`PassManager::run`].
+/// Because per-run cumulative budget state is stored via interior mutability (`Mutex`),
+/// a `PassManager` containing `InlinePass` is single-run-at-a-time and must not be
+/// shared across concurrent `PassManager::run()` calls.
 #[derive(Debug, Default)]
 pub struct InlinePass {
     budgets: Mutex<BTreeMap<FuncId, (usize, usize)>>,

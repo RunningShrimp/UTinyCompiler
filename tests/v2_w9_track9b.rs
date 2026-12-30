@@ -1,4 +1,4 @@
-//! Wave 9 Track 9B (`TEST-V2-W9-9B-01`, `TEST-V2-W9-9B-02`):
+//! Wave 9 Track 9B (`TEST-V2-W9-9B-01`, `TEST-V2-W9-9B-02`, `TEST-V2-W9-9B-04`):
 //! strict `E-C-INIT` diagnostics for non-constant global initializers while
 //! preserving valid C11/GNU11/C23 constant forms, plus end-to-end C11
 //! `__attribute__((noinline|always_inline))` lowering into LLVM IR and
@@ -309,5 +309,190 @@ int entry(int x) {
     assert!(
         !entry_body.contains("@alw_inl("),
         "small internal always_inline leaf alw_inl should be inlined into entry at -O2:\n{entry_body}"
+    );
+}
+
+// TEST-V2-W9-9B-04
+#[test]
+fn test_v2_w9_9b_04_audit_regressions_global_init() {
+    // P1-1: non-array member/subscript pointer initializers must emit E-C-INIT.
+    assert_emits_e_c_init(
+        "p1-1-null-ptr-member",
+        "struct S { int *p; int f; };\nint *x = ((struct S *)0)->p;\nint main(void) { return x != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p1-1-null-int-member",
+        "struct S { int *p; int f; };\nint *x = (int *)((struct S *)0)->f;\nint main(void) { return x != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p1-1-global-ptr-member",
+        "struct S { int *p; int f; };\nstruct S s;\nint *x = s.p;\nint main(void) { return x != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p1-1-global-ptr-index",
+        "int *arr_p[2];\nint *x = arr_p[0];\nint main(void) { return x != 0; }\n",
+    );
+
+    // P1-1 valid array-decay cases with exact LLVM IR checks.
+    let ir_decay = emit_llvm_ir(
+        "p1-1-valid-decay",
+        "0",
+        r#"
+struct S1 { int a; int buf[4]; };
+struct S1 s;
+int *p1 = s.buf;
+int g[2][4];
+int *p2 = g[1];
+struct S2 { int a; int buf[4]; int f; };
+int *p3 = ((struct S2 *)0)->buf;
+char *p4 = (char *)&((struct S2 *)0)->f;
+int *p5 = ((struct S2 *)0)->buf + 1;
+"#,
+    );
+    let find_global = |name: &str| -> &str {
+        ir_decay
+            .lines()
+            .find(|l| l.starts_with(&format!("@{name} = ")))
+            .unwrap_or_else(|| panic!("missing global @{name} in IR:\n{ir_decay}"))
+    };
+    assert!(
+        find_global("p1").contains("getelementptr (i8, ptr @s, i64 4)"),
+        "expected @p1 GEP to @s+4, got: {}",
+        find_global("p1")
+    );
+    assert!(
+        find_global("p2").contains("getelementptr (i8, ptr @g, i64 16)"),
+        "expected @p2 GEP to @g+16, got: {}",
+        find_global("p2")
+    );
+    assert!(
+        find_global("p3").contains("inttoptr (i64 4 to ptr)"),
+        "expected @p3 inttoptr 4, got: {}",
+        find_global("p3")
+    );
+    assert!(
+        find_global("p4").contains("inttoptr (i64 20 to ptr)"),
+        "expected @p4 inttoptr 20, got: {}",
+        find_global("p4")
+    );
+    assert!(
+        find_global("p5").contains("inttoptr (i64 8 to ptr)"),
+        "expected @p5 inttoptr 8, got: {}",
+        find_global("p5")
+    );
+
+    // P2-1: cast truncation for integer/offset addresses and narrowing symbol-address rejection.
+    let ir_casts = emit_llvm_ir(
+        "p2-1-valid-casts",
+        "0",
+        r#"
+struct Pad { char pad[260]; int f; };
+int *c_u8_lit = (int *)(unsigned char)0x1004;
+char *c_u8_off = (char *)(unsigned char)&((struct Pad *)0)->f;
+int *c_s8_neg = (int *)(signed char)0xff;
+"#,
+    );
+    let find_cast_global = |name: &str| -> &str {
+        ir_casts
+            .lines()
+            .find(|l| l.starts_with(&format!("@{name} = ")))
+            .unwrap_or_else(|| panic!("missing global @{name} in IR:\n{ir_casts}"))
+    };
+    assert!(
+        find_cast_global("c_u8_lit").contains("inttoptr (i64 4 to ptr)"),
+        "expected @c_u8_lit truncated to 4, got: {}",
+        find_cast_global("c_u8_lit")
+    );
+    assert!(
+        find_cast_global("c_u8_off").contains("inttoptr (i64 4 to ptr)"),
+        "expected @c_u8_off truncated to 4, got: {}",
+        find_cast_global("c_u8_off")
+    );
+    let s8_line = find_cast_global("c_s8_neg");
+    assert!(
+        s8_line.contains("inttoptr (i64 -1 to ptr)")
+            || s8_line.contains("inttoptr (i64 18446744073709551615 to ptr)"),
+        "expected @c_s8_neg sign-extended to -1/u64::MAX, got: {s8_line}"
+    );
+    assert_emits_e_c_init(
+        "p2-1-narrow-uint",
+        "int g;\nint *x = (int *)(unsigned int)&g;\nint main(void) { return x != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-1-narrow-ulong-uint",
+        "int g;\nint *x = (int *)(unsigned long)(unsigned int)&g;\nint main(void) { return x != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-1-narrow-bool",
+        "int g;\nint *x = (int *)(_Bool)&g;\nint main(void) { return x != 0; }\n",
+    );
+
+    // P2-2: resolve_global_ptr_offset must reject non-const pointer bases.
+    assert_emits_e_c_init(
+        "p2-2-ptr-ident-add",
+        "int g;\nint *q = &g;\nint *p = q + 1;\nint main(void) { return p != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-2-ptr-ident-index",
+        "int g;\nint *q = &g;\nint *p = &q[1];\nint main(void) { return p != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-2-nonconst-cast-ptrmember",
+        "struct S { int a; int f; };\nlong x = 1;\nint *p = &((struct S *)x)->f;\nint main(void) { return p != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-2-ptr-var-ptrmember",
+        "struct S { int a; int f; };\nstruct S *q = 0;\nint *p = &q->f;\nint main(void) { return p != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-2-member-ptr-add",
+        "struct S { int *p; };\nstruct S s;\nint *x = s.p + 1;\nint main(void) { return x != 0; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-2-null-member-ptr-add",
+        "struct S { int *p; };\nint *x = ((struct S *)0)->p + 1;\nint main(void) { return x != 0; }\n",
+    );
+
+    let (p22_ok, p22_diags) = check_c(
+        "p2-2-valid-bases",
+        "gnu11",
+        r#"
+struct S { int a; int buf[4]; };
+int g;
+int *q = &g;
+int arr[4] = { 1, 2, 3, 4 };
+struct S s;
+int *v1 = arr + 1;
+int *v2 = &arr[1];
+int *v3 = s.buf + 1;
+int *v4 = &s.buf[1];
+int **v5 = &q;
+int main(void) {
+    return (v1 != 0) + (v2 != 0) + (v3 != 0) + (v4 != 0) + (v5 != 0);
+}
+"#,
+    );
+    assert!(
+        p22_ok,
+        "valid pointer base forms must compile cleanly, got: {p22_diags:?}"
+    );
+
+    // P2-4: non-const bitfield initializers in fill_global_field_bytes must emit E-C-INIT.
+    assert_emits_e_c_init(
+        "p2-4-bitfield-nonconst",
+        "int g = 1;\nstruct B { unsigned a : 3; } b = { g };\nint main(void) { return b.a; }\n",
+    );
+    assert_emits_e_c_init(
+        "p2-4-bitfield-nonconst-braced",
+        "int g = 1;\nstruct B { unsigned a : 3; } b = { { g } };\nint main(void) { return b.a; }\n",
+    );
+    let (p24_ok, p24_diags) = check_c(
+        "p2-4-bitfield-valid",
+        "gnu11",
+        "struct B { unsigned a : 3; unsigned b : 5; } b = { 5, 17 };\nint main(void) { return b.a + b.b; }\n",
+    );
+    assert!(
+        p24_ok,
+        "valid bitfield initializer must compile cleanly, got: {p24_diags:?}"
     );
 }

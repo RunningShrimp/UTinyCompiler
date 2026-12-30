@@ -1070,7 +1070,21 @@ impl<'a> ModuleLowerer<'a> {
         let big_endian = self.config.target.endianness == "big";
         let ptr_w = usize::from(self.config.target.pointer_width).max(4);
         if let Some(bw) = f.bit_width {
-            if let Initializer::Expr(e) = init {
+            let mut cur = init;
+            while let Initializer::List(items, _) = cur {
+                match items.as_slice() {
+                    [] => return,
+                    [only] if only.designators.is_empty() => cur = &only.init,
+                    _ => {
+                        self.emit_global_init_error(
+                            "invalid brace-enclosed bitfield global initializer",
+                            &items[0].span,
+                        );
+                        return;
+                    }
+                }
+            }
+            if let Initializer::Expr(e) = cur {
                 if let Some(cv) = self.eval_global_const_for_type(e, f.ty) {
                     let bit_off = f.bit_offset.unwrap_or(0) as usize;
                     let byte_start = off + bit_off / 8;
@@ -1083,6 +1097,11 @@ impl<'a> ModuleLowerer<'a> {
                         bw,
                         cv.as_u128().unwrap_or(0),
                         big_endian,
+                    );
+                } else {
+                    self.emit_global_init_error(
+                        "non-constant bitfield global initializer",
+                        &e.span,
                     );
                 }
             }
@@ -1847,14 +1866,54 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn apply_const_addr_cast(&self, raw: u128, dst_c_ty: CTypeId) -> Option<u128> {
+        match self.checked.types.get(dst_c_ty).kind {
+            CTypeKind::Bool => Some(u128::from(raw != 0)),
+            CTypeKind::Ptr(_) => {
+                let ptr_bits = (u32::from(self.config.target.pointer_width) * 8).clamp(1, 128);
+                let mask = if ptr_bits >= 128 {
+                    u128::MAX
+                } else {
+                    (1u128 << ptr_bits) - 1
+                };
+                Some(raw & mask)
+            }
+            _ if self.checked.types.is_int(dst_c_ty) => {
+                let bits = self.checked.types.int_bit_width(dst_c_ty);
+                if bits == 0 {
+                    return None;
+                }
+                if bits >= 128 {
+                    return Some(raw);
+                }
+                let mask = (1u128 << bits) - 1;
+                let masked = raw & mask;
+                if self.checked.types.is_signed_int(dst_c_ty) {
+                    let shift = 128 - bits;
+                    Some(((masked << shift) as i128 >> shift) as u128)
+                } else {
+                    Some(masked)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn is_ptr_preserving_cast(&self, dst_c_ty: CTypeId) -> bool {
+        matches!(self.checked.types.get(dst_c_ty).kind, CTypeKind::Ptr(_))
+            || (self.checked.types.is_int(dst_c_ty)
+                && !matches!(self.checked.types.get(dst_c_ty).kind, CTypeKind::Bool)
+                && self.c_sizeof(dst_c_ty) >= u64::from(self.config.target.pointer_width)
+                && self.checked.types.int_bit_width(dst_c_ty)
+                    >= u32::from(self.config.target.pointer_width) * 8)
+    }
+
     fn try_resolve_global_sym_offset(&mut self, e: &Expr) -> Option<(SymbolRef, i64)> {
         match &e.kind {
             ExprKind::Paren(inner) => self.try_resolve_global_sym_offset(inner),
             ExprKind::Cast(tn, inner) => {
                 let dst_c_ty = self.checked.type_name_type(tn.type_name_id);
-                if self.checked.types.is_int(dst_c_ty)
-                    && self.c_sizeof(dst_c_ty) < u64::from(self.config.target.pointer_width)
-                {
+                if !self.is_ptr_preserving_cast(dst_c_ty) {
                     return None;
                 }
                 self.try_resolve_global_sym_offset(inner)
@@ -1946,7 +2005,16 @@ impl<'a> ModuleLowerer<'a> {
 
     fn resolve_global_ptr_offset(&mut self, e: &Expr) -> Result<(SymbolRef, i64), ()> {
         match &e.kind {
-            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
+            ExprKind::Paren(inner) => self.resolve_global_ptr_offset(inner),
+            ExprKind::Cast(tn, inner) => {
+                let dst_c_ty = self.checked.type_name_type(tn.type_name_id);
+                if !self.is_ptr_preserving_cast(dst_c_ty) {
+                    self.emit_global_init_error(
+                        "narrowing or non-pointer cast of address constant in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                }
                 self.resolve_global_ptr_offset(inner)
             }
             ExprKind::Str(parts) => {
@@ -1966,6 +2034,17 @@ impl<'a> ModuleLowerer<'a> {
             }
             ExprKind::Unary(UnaryOp::AddrOf, inner) => self.resolve_global_addr(inner),
             ExprKind::Ident(_) => {
+                let ty = self.checked.expr_type(e.expr_id);
+                if !matches!(
+                    self.checked.types.get(ty).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Func { .. }
+                ) {
+                    self.emit_global_init_error(
+                        "non-constant pointer identifier in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                }
                 if let Some(sym_ref) = self.resolve_expr_sym_ref(e) {
                     Ok((sym_ref, 0))
                 } else {
@@ -1977,6 +2056,14 @@ impl<'a> ModuleLowerer<'a> {
                 }
             }
             ExprKind::Member(..) | ExprKind::PtrMember(..) | ExprKind::Index(..) => {
+                let ty = self.checked.expr_type(e.expr_id);
+                if !matches!(self.checked.types.get(ty).kind, CTypeKind::Array { .. }) {
+                    self.emit_global_init_error(
+                        "non-constant member or subscript pointer in global initializer",
+                        &e.span,
+                    );
+                    return Err(());
+                }
                 self.resolve_global_addr(e)
             }
             ExprKind::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), lhs, rhs) => {
@@ -2065,8 +2152,12 @@ impl<'a> ModuleLowerer<'a> {
 
     fn try_eval_const_ptr_diff(&mut self, e: &Expr) -> Option<i128> {
         match &e.kind {
-            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
-                self.try_eval_const_ptr_diff(inner)
+            ExprKind::Paren(inner) => self.try_eval_const_ptr_diff(inner),
+            ExprKind::Cast(tn, inner) => {
+                let dst = self.checked.type_name_type(tn.type_name_id);
+                let v = self.try_eval_const_ptr_diff(inner)?;
+                self.apply_const_addr_cast(v as u128, dst)
+                    .map(|u| u as i128)
             }
             ExprKind::Binary(BinaryOp::Sub, lhs, rhs) => {
                 let lhs_ty = self.checked.expr_type(lhs.expr_id);
@@ -2160,12 +2251,23 @@ impl<'a> ModuleLowerer<'a> {
 
     fn try_eval_const_addr_int(&mut self, e: &Expr) -> Option<u128> {
         match &e.kind {
-            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
-                self.try_eval_const_addr_int(inner)
+            ExprKind::Paren(inner) => self.try_eval_const_addr_int(inner),
+            ExprKind::Cast(tn, inner) => {
+                let dst = self.checked.type_name_type(tn.type_name_id);
+                let raw = self.try_eval_const_addr_int(inner)?;
+                self.apply_const_addr_cast(raw, dst)
             }
             ExprKind::Nullptr => Some(0),
             ExprKind::Int(lit) => Some(lit.value),
             ExprKind::Unary(UnaryOp::AddrOf, inner) => self.try_eval_const_lvalue_addr_int(inner),
+            ExprKind::Member(..) | ExprKind::PtrMember(..) | ExprKind::Index(..) => {
+                let ty = self.checked.expr_type(e.expr_id);
+                if matches!(self.checked.types.get(ty).kind, CTypeKind::Array { .. }) {
+                    self.try_eval_const_lvalue_addr_int(e)
+                } else {
+                    None
+                }
+            }
             ExprKind::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), lhs, rhs) => {
                 if let Some(cv) = self.eval_const_expr(e) {
                     return cv.as_u128();
@@ -2202,7 +2304,21 @@ impl<'a> ModuleLowerer<'a> {
 
     fn lower_global_ptr_init(&mut self, e: &Expr) -> GlobalInit {
         match &e.kind {
-            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => self.lower_global_ptr_init(inner),
+            ExprKind::Paren(inner) => self.lower_global_ptr_init(inner),
+            ExprKind::Cast(tn, inner) => {
+                if let Some(raw) = self.try_eval_const_addr_int(e) {
+                    return self.const_ptr_global_init(raw);
+                }
+                let dst_c_ty = self.checked.type_name_type(tn.type_name_id);
+                if !self.is_ptr_preserving_cast(dst_c_ty) {
+                    self.emit_global_init_error(
+                        "narrowing or non-pointer cast of address constant in global initializer",
+                        &e.span,
+                    );
+                    return GlobalInit::ZeroInit;
+                }
+                self.lower_global_ptr_init(inner)
+            }
             ExprKind::Nullptr => GlobalInit::ZeroInit,
             ExprKind::Int(lit) => self.const_ptr_global_init(lit.value),
             ExprKind::Str(parts) => {
@@ -2250,6 +2366,14 @@ impl<'a> ModuleLowerer<'a> {
                 GlobalInit::ZeroInit
             }
             ExprKind::Member(..) | ExprKind::PtrMember(..) | ExprKind::Index(..) => {
+                let ty = self.checked.expr_type(e.expr_id);
+                if !matches!(self.checked.types.get(ty).kind, CTypeKind::Array { .. }) {
+                    self.emit_global_init_error(
+                        "non-constant member or subscript pointer in global initializer",
+                        &e.span,
+                    );
+                    return GlobalInit::ZeroInit;
+                }
                 if let Some(addr) = self.try_eval_const_lvalue_addr_int(e) {
                     return self.const_ptr_global_init(addr);
                 }

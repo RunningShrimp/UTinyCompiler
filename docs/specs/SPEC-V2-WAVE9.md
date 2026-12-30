@@ -210,4 +210,32 @@ Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`�
 
 - **棘轮与卫生核验**：`crates/*/src = 145 <= 150`（`101,404` LOC，最大 `c_v2/mod.rs = 2,710 <= 2,720`，`lower/mod.rs = 2,636`、`sema/decls.rs = 2,513`、`global_init.rs = 2,396`）；`plugins/*/src = 10`（`8,536` LOC，最大 `intrinsics/mod.rs = 1,647 <= 1,800`）；`use super::*; = 0`；`*_fn.rs = 0`；保护文件（`Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml`/`inst.rs`）相对 `main` 零 diff；`inst.rs = 33/35`；`rustup default = stable-x86_64-unknown-linux-gnu`（`rustc 1.100.0`）。
 
+### 8.5 Track 9B-fix 收口注（2026-12-30）
 
+针对独立审计 `46b3cc9c936c70cdcaf1e8f6a7a2cbb3` 报告的 5 项问题（`P1-1`、`P2-1`、`P2-2`、`P2-3`、`P2-4`），在基线 `feat/v2-wave9 @ 95ca620` 上完成闭环修复：
+
+1. **五项修复清单**：
+   - **`P1-1`（非数组成员/下标指针初始化拒收）**：`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs`（`lower_global_ptr_init` `L2305`、`try_eval_const_addr_int` `L2252`）对 `Member`/`PtrMember`/`Index` 仅在表达式类型为 `CTypeKind::Array { .. }` 时允许数组衰变常量地址/偏移折叠，其余（如 `((struct S *)0)->p`、`s.p`、`arr_p[0]`）统一发 `E-C-INIT`；同时保留 `s.buf`、`g[1]`、`((struct S *)0)->buf`、`(char *)&((struct S *)0)->f`、`((struct S *)0)->buf + 1` 并以 emitted LLVM IR 校验。
+   - **`P2-1`（类型转换截断/符号扩展与窄化/非指针地址转换拒收）**：新增 `apply_const_addr_cast`（`L1869`）与 `is_ptr_preserving_cast`（`L1902`），在 `try_eval_const_addr_int`（`L2252`）与 `try_eval_const_ptr_diff`（`L2153`）中按目标整数/指针位宽与符号性（含 `_Bool`）执行掩码截断与符号扩展（与 `clang-18 -std=gnu11` 对齐）；在 `try_resolve_global_sym_offset`（`L1911`）、`resolve_global_ptr_offset`（`L2006`）与 `lower_global_ptr_init`（`L2305`）中用 `is_ptr_preserving_cast` 拒绝 `_Bool`/窄整型（如 `(unsigned int)&g`、`(unsigned long)(unsigned int)&g`）与非整数/指针类型对符号地址的转换并发 `E-C-INIT`。
+   - **`P2-2`（`resolve_global_ptr_offset` 非常量指针基址拒收）**：`resolve_global_ptr_offset`（`L2006`）拆开 `Paren`/`Cast`（先校验 `is_ptr_preserving_cast`），将 `Ident` 限制为 `CTypeKind::Array { .. } | CTypeKind::Func { .. }`，将 `Member`/`PtrMember`/`Index` 限制为 `CTypeKind::Array { .. }`，对 `q + 1`、`&q[1]`、`&((struct S *)x)->f`、`&q->f`、`s.p + 1`、`((struct S *)0)->p + 1` 发 `E-C-INIT`，并保留 `arr + 1`、`&arr[1]`、`s.buf + 1`、`&s.buf[1]`、`&q`。
+   - **`P2-3`（`InlinePass` 并发约束显式文档化）**：`crates/utiny-ir/src/ssa/passes/inline.rs`（`L23-25`）在 `InlinePass` 文档注释中明确说明其通过 `Mutex` 持有每轮累积预算状态，包含 `InlinePass` 的 `PassManager` 仅限单次运行使用，不可在并发 `PassManager::run()` 调用间共享。
+   - **`P2-4`（位域非常量全局初始化拒收）**：`fill_global_field_bytes`（`L1062`）在 `f.bit_width.is_some()` 分支解包单元素无设计器 `{ ... }` 嵌套（保留空 `{}` 为零初始化），对非常量表达式及非法多元素/带设计器花括号初始化统一发 `E-C-INIT`。
+
+2. **R2 TDD 红/绿证据（`TEST-V2-W9-9B-04`，`tests/v2_w9_track9b.rs` `498` LOC）**：
+   - **红态**（`/tmp/utiny-w9b-fix-red.log`，`EXIT=101`）：`test_v2_w9_9b_04_audit_regressions_global_init` 失败于 `tests/v2_w9_track9b.rs:75:5`（`case p1-1-null-ptr-member must fail with E-C-INIT, but succeeded`）。
+   - **绿态**（`/tmp/utiny-w9b-fix-green.log`，`EXIT=0`）：`v2_w9_track9b` `3 passed; 0 failed; 0 ignored`（`0.25s`）。
+
+3. **全量门禁与棘轮实测**：
+
+| 门禁 / 指标 | 结果 | 证据日志 |
+|---|---|---|
+| `cargo fmt --all -- --check` | PASS（`EXIT=0`） | `/tmp/utiny-w9b-fix-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | PASS（`0` warnings，`EXIT=0`） | `/tmp/utiny-w9b-fix-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | PASS（**`140` unique suites / `0` dup / `1,081` passed / `0` failed / `0` ignored**，`EXIT=0`） | `/tmp/utiny-w9b-fix-tests.log` |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`, `SYSROOT_LIB`, `CARGO_INCREMENTAL=0`） | PASS（**`22/22 PASS` / `0` warnings**，`114.44s`，`EXIT=0`） | `/tmp/utiny-w9b-fix-plugin.log` |
+| ARM64 QEMU（`v2_w6_track6b_arm64` + `v2_w7_track7c_arm64` + `v2_w8_track8d_arm64` `--nocapture`） | PASS（**`6/6 PASS` / `0 SKIP`**，`BYTE_IDENTICAL`，`EXIT=0`） | `/tmp/utiny-w9b-fix-arm64.log` |
+| `8/8` 仓外 C 语料（release `utiny`：`cjson`/`xxhash`/`lz4`/`expat`/`libuv`/`musl`/`busybox`/`zlib`） | PASS（**`passed=8 failed=0`**，`EXIT=0`） | `/tmp/utiny-w9b-fix-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2`（`w=4`，硬链隔离副本，未触碰 `/tmp/utiny-corpus/`） | PASS（**`24/24 PASS`**，`wall=9.508s`，`sum=36.447s`，`183,128 B`，`EXIT=0`） | `/tmp/utiny-w9b-fix-linux.log` |
+| `bash scripts/self-check.sh` | PASS（**`4/4 PASS`**，`EXIT=0`） | `/tmp/utiny-w9b-fix-selfcheck.log` |
+
+- **文件规模与卫生核验**：`crates/*/src = 145 <= 150`（`101,531` LOC，最大 `c_v2/mod.rs = 2,710 <= 2,720`，`global_init.rs = 2,520`、`inline.rs = 494`）；`plugins/*/src = 10`（`8,536` LOC，最大 `intrinsics/mod.rs = 1,647 <= 1,800`）；`use super::*; = 0`（仅 `tests/crate_file_layout.rs` 注释/测试夹具字面量）；`*_fn.rs = 0`；仓内零遗留 `*.profraw`/`lcov.info`/`*.o`；保护文件（`Cargo.toml`/`Cargo.lock` `71/71`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs` `33/35`）相对 `main` 零 diff；`rustup default = stable-x86_64-unknown-linux-gnu`。

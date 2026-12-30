@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE9 · UTinyCompiler Wave 9 主计划规格（9A → 9B → 9C → 9D → 9E）
 
-- **状态**：已批准（用户于 2026-12-30 签核生效；开发分支 `feat/v2-wave9`）
+- **状态**：已合入 main（2026-12-30，全分支终审 PASS WITH NOTES 0 P0 / 0 P1 / 4 P2 并获用户签核，fast-forward 合入 main）
 - **基线提交**：`main @ 7431f163c92b7a9158e295d447f7029d765df5e3`（短 SHA：`7431f16`）
 - **上游规格**：[SPEC-V2-WAVE8](./SPEC-V2-WAVE8.md)、[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
 - **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5）。
@@ -403,7 +403,7 @@ Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`�
 | 基准项（release `utiny`，隔离硬链目录，未触碰 `/tmp/utiny-corpus/`） | BEFORE（`/tmp/utiny-w9e-bench-before.log`） | AFTER（`/tmp/utiny-w9e-bench-after.log`） | 变化 / 加速比 | 产物字节与 SHA256 校验 |
 |---|---|---|---|---|
 | `Linux v6.6.70` 24-TU `-O2` **`w=1`** | `wall=35.110s` (`sum=35.018s`) | **`wall=32.710s`** (`sum=32.599s`) | **`-6.8%` (`1.07x`)**（vs 5B `52.394s`：`1.60x`） | `183,128 B`；`24/24 IDENTICAL`（`598891f0794e5762...`） |
-| `Linux v6.6.70` 24-TU `-O2` **`w=4`** | `wall=9.330s` (`sum=36.090s`) | **`wall=8.191s`** (`sum=30.846s`) | **`-12.2%` wall / `-14.5%` sum（`1.14x` wall / `1.17x` sum）**（vs 5B `13.555s`：`1.66x`；vs 8B-fix `8.992s`：`-8.9%`） | `183,128 B`；`24/24 IDENTICAL`（`w=1 == w=4`） |
+| `Linux v6.6.70` 24-TU `-O2` **`w=4`** | `wall=9.330s` (`sum=36.090s`) | **`wall=8.191s`** (`sum=30.846s`) | **`-12.2%` wall / `-14.5%` sum（`1.14x` wall / `1.17x` sum）**（vs 5B `13.555s`：`1.65x`；vs 8B-fix `8.992s`：`-8.9%`） | `183,128 B`；`24/24 IDENTICAL`（`w=1 == w=4`） |
 | 其中 `kernel/sysctl.c`（`w=1` / `w=4`） | `3.46s` / `4.68s` | **`2.78s` / `2.90s`** | **`-19.7%` (`1.24x`) / `-38.0%` (`1.61x`)** | `31,408 B`；`sha256=024b79a7dde15b1a` |
 | `sqlite3.c` release `--emit obj -O2` | `wall=39.312s` | `wall=39.148s` | `-0.4%`（`clang_obj` 占 ~80%，符合预期） | `1,572,152 B`；`IDENTICAL`（`aeb50f61ff4a78b0...`） |
 
@@ -437,5 +437,6 @@ SHA256 逐文件校验：`diff -u /tmp/utiny-w9e-linux-before.sha256 /tmp/utiny-
 | `AC-W9-06` | ✅ 完成（9C/9E） | §9/§11：`blake3-1.8.9` + `crc32fast-1.5.6` `BYTE_IDENTICAL` (`820 B`)；插件 **`23/23 PASS` / `0 SKIP` / `0` warnings** `/tmp/utiny-w9e-plugin.log` |
 | `AC-W9-07` | ✅ 完成（9D/9E） | §10/§11：clean `llvm-cov` **`90.2850%` LH/LF**（`67,962/75,275`）、**`91.0607%` DA**（`67,598/74,234`） `/tmp/utiny-w9e-lcov.info` |
 | `AC-W9-08` | ✅ 完成（9E） | §11：`set_expansion_from` / `set_expansion_from_cached` 优化、Linux 24-TU `-O2` `w=4 9.330s → 8.191s (-12.2%)`、`24/24` + `sqlite3` SHA256 `IDENTICAL`、`TEST-V2-W9-9E-PERF-01` |
-| `AC-W9-09` | ⏳ 待终审与用户签核合入 `main` | 保护文件零 diff、五轨门禁与 `self-check.sh` 绿态就绪；**尚未合入 `main`**，待独立终审（`0 P0 / 0 P1`）与用户签核 |
+| `AC-W9-09` | ✅ PASS（已签核并合入 `main`） | 保护文件零 diff（`inst.rs = 33/35`）、零入库第三方源码、五轨门禁与 `self-check.sh` `4/4 PASS`（`/tmp/utiny-w9-merge-selfcheck.log`）；全分支终审 `a1d78aa9` 结论 `PASS WITH NOTES (0 P0 / 0 P1 / 4 P2)`，已修正 `P2-1`（`13.555 / 8.191 = 1.6549`，四舍五入修正为 `1.65x`）并获用户签核，fast-forward 合入 `main` |
 
+Wave 9 五轨及全分支终审收口（`a1d78aa9`，`PASS WITH NOTES 0 P0 / 0 P1 / 4 P2`，含 `P2-1` 加速比舍入修正至 `1.65x`）已获用户签核并 fast-forward 合入 `main`。

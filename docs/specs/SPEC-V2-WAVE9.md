@@ -1,0 +1,117 @@
+# SPEC-V2-WAVE9 · UTinyCompiler Wave 9 主计划规格（9A → 9B → 9C → 9D → 9E）
+
+- **状态**：已批准（用户于 2026-12-30 签核生效；开发分支 `feat/v2-wave9`）
+- **基线提交**：`main @ 7431f163c92b7a9158e295d447f7029d765df5e3`（短 SHA：`7431f16`）
+- **上游规格**：[SPEC-V2-WAVE8](./SPEC-V2-WAVE8.md)、[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
+- **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5）。
+
+## 1. 背景与定量基线（`main @ 7431f16`，2026-12-30）
+
+Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`，现行实测基线如下：
+
+- **文件与代码规模**：`SRC_FILES = 142 <= 150`（`crates/*/src = 102,616 LOC`）。
+  - `crates/*/src` Top-5 单文件：`crates/utiny-bridge-go/src/abi.rs = 2,727`、`crates/utiny-bridge-python/src/ast_bridge.rs = 2,725`、`crates/utiny-frontend-c/src/c_v2/sema/stmts.rs = 2,721`、`crates/utiny-frontend-c/src/c_v2/sema/decls.rs = 2,715`、`crates/utiny-frontend-c/src/c_v2/mod.rs = 2,710`。
+  - `plugins/*/src = 8` files / `8,513 LOC`（最大 `plugins/rustc_codegen_utiny/src/intrinsics.rs = 2,456 <= 2,500`，仅余 `44` 行）。
+- **测试与语料基线**：`139` suites / `1,076` passed / `0` failed / `0` ignored；ARM64 `6/6 PASS` / `0 SKIP`；nightly 插件 `22/22 PASS` / `0 SKIP` / `0` warnings；仓外 C 语料 `8/8 PASS`。
+- **干净覆盖率基线**（`/tmp/utiny-w8d-fix-lcov.info`）：LH/LF `66,510/74,710`（`89.02%`），DA `66,127/73,677`（`89.75%`）。
+- **IR 与依赖卫生**：`crates/utiny-ir/src/ssa/inst.rs = 33/35`、`Cargo.lock = 71/71` 外部 crates、`use super::*; = 0`、`*_fn.rs = 0`。
+- **性能基线**（`Linux v6.6.70` 24-TU `-O2`）：`w=1 35.598s–36.195s (1.45x–1.59x)` / `w=4 8.992s–9.390s (1.44x–1.51x)` vs Wave 5B `52.394s` / `13.555s`。
+
+## 2. R5 与宪法硬约束（2026-12-30）
+
+| 约束项 | 范围与阈值 | 第三方 `Cargo.lock` 影响 | 状态 |
+|---|---|---|---|
+| 第三方依赖清单冻结 | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml`：`0` 变更（`71/71`） | `0` | **硬约束（R5）** |
+| `inst.rs` 变体上限 | `crates/utiny-ir/src/ssa/inst.rs`：维持 `33/35`（`0` 新增 `Inst` 变体） | `0` | **硬约束** |
+| 零入库第三方源码 | 所有外部语料仅存 `/tmp/utiny-corpus/`（记录上游版本与哈希） | `0` | **硬约束** |
+| 源文件数与单文件棘轮 | `SRC_FILES <= 150`（`crates/*/src`，Track 9A 后 `145 <= 150`）；Track 9A 后单文件上限收紧至 **`crates/*/src <= 2,720` LOC**、**`plugins/*/src <= 1,800` LOC** | `0` | **硬约束** |
+| 代码与仓库卫生 | `use super::*; = 0`、`*_fn.rs = 0`、仓内零遗留 `*.profraw`/`lcov.info`/`*.o`（输出至 `/tmp/utiny-w9*-lcov.info` 并删 `target/llvm-cov-target`） | `0` | **硬约束** |
+
+## 3. 五轨路线图与任务分解（`9A → 9B → 9C → 9D → 9E`，用户已全部签核）
+
+### Track 9A：插件/前端/桥接无损拆分与单文件棘轮收紧
+
+按领域职责执行无损拆分与内联代码提取（显式导入，零 `use super::*;`，零 `*_fn.rs`，符号与测试计数 100% 守恒），将单文件棘轮收紧至 **`crates/*/src <= 2,720` LOC**、**`plugins/*/src <= 1,800` LOC**：
+
+- **插件拆分（`0` crate 槽位）**：`plugins/rustc_codegen_utiny/src/intrinsics.rs`（`2,456` LOC）→ `plugins/rustc_codegen_utiny/src/intrinsics/{mod,simd,atomic_float}.rs`；
+- **内嵌 Go 分析器外置（`0` `.rs` 槽位）**：提取 `crates/utiny-bridge-go/src/abi.rs:819` 的 `GO_ANALYZER_SRC`（`1,652` LOC）至 `crates/utiny-bridge-go/src/analyzer.go` 并用 `include_str!` 引入（支持 `gofmt`）；
+- **常量求值归位（`0` `.rs` 槽位）**：将 `crates/utiny-frontend-c/src/c_v2/sema/decls.rs:1893` 的 `eval_null_ptr_int_const`（`761` LOC）迁入 `crates/utiny-frontend-c/src/c_v2/sema/const_eval.rs`；
+- **Python 桥接拆分（`+2`）**：`crates/utiny-bridge-python/src/ast_bridge.rs`（`2,725` LOC）→ `crates/utiny-bridge-python/src/ast_bridge/{mod,types_scope,checker}.rs`；
+- **C 语义语句拆分（`+1`）**：`crates/utiny-frontend-c/src/c_v2/sema/stmts.rs`（`2,721` LOC）→ `crates/utiny-frontend-c/src/c_v2/sema/stmts/{mod,dataflow}.rs`。
+
+净增 `+3` 文件（`crates/*/src`：`142 → 145 <= 150`），`crates/*/src` 最大单文件由 `crates/utiny-frontend-c/src/c_v2/mod.rs = 2,710` LOC 锚定于 `<= 2,720` LOC 上限内。
+
+### Track 9B：全局常量初始化严格诊错与 `InlineHint` 全链路贯通（暂缓 `musttail`）
+
+- **`global_init.rs` 非常量静默回退闭环**：全量修复 `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs` 指针（行 `2021`/`2031`/`2057`）与标量（行 `422`/`449`/`464`/`466`/`1153`）非常量初始化静默回退 `GlobalInit::ZeroInit` 缺陷，改发 `E-C-INIT`，并完整保留所有合法 C11/GNU11 常量地址、常量标量形式及空 `{}` 初始化。
+- **`InlineHint` 全链路贯通**：新增 `InlineHint`（`None`/`NoInline`/`AlwaysInline`，`NoInline` 优先，`#[serde(default)]`），完整打通 C11 `__attribute__((noinline|always_inline))` → `SsaFunction` → `crates/utiny-ir/src/ssa/linker.rs` → `crates/utiny-ir/src/ssa/text.rs` → `crates/utiny-ir/src/ssa/passes/inline.rs`（`InlinePass`）→ `crates/utiny-backend-llvm/src/emit/inst.rs`。
+- **修复 Track 8C `P2-2` 累积内联预算**：在 `InlinePass` 中修复跨 `max_rounds=4` 累积内联预算（上限 `16` 次 / `256` 条指令，通过 `reset_state()` 复位）。
+- **范围边界**：Wave 9 暂缓 `musttail`，`crates/utiny-ir/src/ssa/inst.rs` 维持 `33/35`。
+
+### Track 9C：超大规模仓外语料与跨架构/离线 Rust 插件验证
+
+- **`sqlite3` amalgamation 差分**：拉取锁定版仓外 **`sqlite3` amalgamation**（~250k LOC 单文件，存 `/tmp/utiny-corpus/sqlite3/`，记录上游精确版本与哈希，零入库第三方源码），完成 x86_64 与 ARM64 `qemu-aarch64-static` 差分验证（`BYTE_IDENTICAL`）。
+- **盘上 C++ 语料零下载 ARM64 交叉验证**：复用盘上已有 **`cpp/fmt`** 与 **`nlohmann/json`** 完成 ARM64 `qemu-aarch64-static` 交叉差分验证（`BYTE_IDENTICAL`）。
+- **离线 Rust 插件语料验证**：离线验证 **`blake3-1.8.9`** 与 **`crc32fast-1.5.6`** 在 `rustc_codegen_utiny` 下的 `debug` / `--release` / 隔离归因对比（`BYTE_IDENTICAL`、`0 SKIP`、`0` warnings）。
+
+### Track 9D：真测试冲刺干净覆盖率 `>= 90.0%` LH/LF
+
+通过补强真实边界与错误路径测试（严禁虚假覆盖），将全工作区干净 `llvm-cov` LH/LF 从 `89.02%` 提升至 **`>= 90.0%`**。重点加固模块：
+
+- `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs`
+- `crates/utiny-frontend-c/src/c_v2/lower/expr/builtins.rs`
+- `crates/utiny-frontend-c/src/c_v2/lower/expr/mod.rs`
+- `crates/utiny-frontend-c/src/preproc/macro_expand.rs`
+- `crates/utiny-driver/src/artifact_io.rs`
+- `crates/utiny-bridge-go/src/compiler.rs`
+- `crates/utiny-bridge-python/src/ssa_lower/mod.rs`
+- `crates/utiny-frontend-c/src/c_v2/lower/stmt/labels.rs`
+- `crates/utiny-ir/src/ssa/verify/inst_checks.rs`
+- `crates/utiny-driver/src/workspace/manifest.rs`
+
+产物统一输出至 `/tmp/utiny-w9*-lcov.info` 并及时删除 `target/llvm-cov-target`。
+
+### Track 9E：剖析门控的精准性能微冲刺（零 `Cargo.lock` 变更）
+
+- **剖析先行（提交前清理探针）**：先在 8C/9B 完成后重采 `kernel/sysctl.c` 分阶段耗时，并在提交前彻底移除临时探针。
+- **单一主导热点精准优化**：仅对经实测证实的单一主导热点施加零 `Cargo.lock` 精准优化（候选方向如 `sema` 中 `BTreeMap`/`BTreeSet` ID 旁表改稠密 `Vec`/只查 `FxHashMap`，或 `crates/utiny-frontend-c/src/preproc/directives.rs` `pending_chunk` 切片克隆），避免无实测支撑的投机改动。
+- **诚实基准对比**：在空闲环境下记录 `Linux v6.6.70` 24-TU `-O2` 的 BEFORE/AFTER 实测对比，严格保持产物逐字节一致与增量/并行（`--jobs N`）同 `--full --jobs 1` 等价。
+
+## 4. EARS 验收准则总表（`AC-W9-01..09`）
+
+| ID | 归属 | EARS 准则 | 对应测试 ID / 证据 |
+|---|---|---|---|
+| `AC-W9-01` | 9A | WHEN 完成 `intrinsics/` 拆分、`analyzer.go` 外置（`include_str!` 且通过 `gofmt`）、`eval_null_ptr_int_const` 迁入 `sema/const_eval.rs`、`ast_bridge/` 与 `sema/stmts/` 拆分, THEN `crates/*/src` SHALL 为 `145 <= 150` 且最大单文件 `<= 2,720` LOC、`plugins/*/src` 最大单文件 SHALL `<= 1,800` LOC、`use super::*; = 0`、`*_fn.rs = 0`，且符号与测试计数 100% 守恒。 | `TEST-V2-W9-9A-*` + `wc -l` / `gofmt` / 布局检查 |
+| `AC-W9-02` | 9B | WHEN `global_init.rs` 遇到指针（行 `2021`/`2031`/`2057`）或标量（行 `422`/`449`/`464`/`466`/`1153`）非常量初始化器, THEN SHALL 停止静默回退 `GlobalInit::ZeroInit` 并改发 `E-C-INIT`，同时完整保留所有合法 C11/GNU11 常量地址、常量标量形式与空 `{}` 初始化。 | `TEST-V2-W9-9B-INIT-*` |
+| `AC-W9-03` | 9B | WHEN C11 函数声明/定义带有 `__attribute__((noinline|always_inline))` 且 `InlinePass` 执行多轮内联, THEN `InlineHint`（`None`/`NoInline`/`AlwaysInline`，`NoInline` 优先，`#[serde(default)]`）SHALL 贯通 `SsaFunction` → `linker.rs` → `text.rs` → `InlinePass` → `emit/inst.rs`，跨 `max_rounds=4` 累积预算 SHALL 受 `16` 次 / `256` 条指令约束并由 `reset_state()` 复位（修复 `P2-2`），且 `musttail` 保持暂缓。 | `TEST-V2-W9-9B-INLINE-*` |
+| `AC-W9-04` | 9C | WHEN 拉取锁定版仓外 `sqlite3` amalgamation（`/tmp/utiny-corpus/sqlite3/`，零入库第三方源码）并在 x86_64 与 ARM64 `qemu-aarch64-static` 差分实跑, THEN 输出 SHALL 全部达到 `BYTE_IDENTICAL`。 | `TEST-V2-W9-9C-SQLITE-*` |
+| `AC-W9-05` | 9C | WHEN 零下载交叉编译盘上 `cpp/fmt` 与 `nlohmann/json` 并在 ARM64 `qemu-aarch64-static` 实跑, THEN 输出 SHALL 全部达到 `BYTE_IDENTICAL`。 | `TEST-V2-W9-9C-CPP-*` |
+| `AC-W9-06` | 9C | WHEN 使用 `rustc_codegen_utiny` 离线构建并运行 `blake3-1.8.9` 与 `crc32fast-1.5.6`（`debug` / `--release` / 隔离归因）, THEN 输出 SHALL 全部达到 `BYTE_IDENTICAL`（`0 SKIP`、`0` warnings）。 | `TEST-V2-W9-9C-RUST-*` |
+| `AC-W9-07` | 9D | WHEN 补强 `global_init.rs`、`builtins.rs`、`expr/mod.rs`、`macro_expand.rs`、`artifact_io.rs`、`go/compiler.rs`、`python/ssa_lower/mod.rs`、`labels.rs`、`verify/inst_checks.rs`、`workspace/manifest.rs` 真实边界与错误路径测试, THEN 全工作区干净 `llvm-cov` LH/LF SHALL `>= 90.0%`（输出至 `/tmp/utiny-w9*-lcov.info` 且清理 `target/llvm-cov-target`）。 | `TEST-V2-W9-9D-COV-*` + `llvm-cov` 报告 |
+| `AC-W9-08` | 9E | WHEN 在 8C/9B 后重采 `kernel/sysctl.c` 分阶段耗时并仅对经实测证实的单一主导热点施加零 `Cargo.lock` 精准优化（提交前清除临时探针）, THEN SHALL 诚实记录空闲 `Linux v6.6.70` 24-TU `-O2` BEFORE/AFTER 对比，且产物逐字节一致、增量/并行与 `--full --jobs 1` 严格等价。 | `TEST-V2-W9-9E-PERF-*` + 剖析与基准报告 |
+| `AC-W9-09` | 全局 | WHEN Wave 9 收口申请合入 `main`, THEN `Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml` 零变更（`71/71`）、`inst.rs = 33/35`、零入库第三方源码、仓内零遗留 `*.profraw`/`lcov.info`/`*.o`、`self-check.sh` `4/4 PASS`、五道发布门与每轨/终审独立只读审计 `0 P0 / 0 P1` 以及用户签核 SHALL 全部达成。 | 出口门禁与终审证据 |
+
+## 5. 稳定测试 ID 登记（`TEST-V2-W9-*`）
+
+- `TEST-V2-W9-9A-*`：`intrinsics/`、`analyzer.go`（含 `gofmt` 与 `include_str!` 行为一致）、`eval_null_ptr_int_const` 迁入 `sema/const_eval.rs`、`ast_bridge/` 与 `sema/stmts/` 无损拆分及棘轮回归测试
+- `TEST-V2-W9-9B-INIT-*`：`global_init.rs` 指针（`2021`/`2031`/`2057`）与标量（`422`/`449`/`464`/`466`/`1153`）非常量拒收发 `E-C-INIT` 及合法 C11/GNU11 常量地址、常量标量与空 `{}` 回归测试
+- `TEST-V2-W9-9B-INLINE-*`：`InlineHint`（`None`/`NoInline`/`AlwaysInline`、`NoInline` 优先、`#[serde(default)]`）全链路透传与 `InlinePass` 跨 `max_rounds=4` 累积预算（`16` 次 / `256` 条指令、`reset_state()` 复位）测试
+- `TEST-V2-W9-9C-SQLITE-*`：仓外锁定版 `sqlite3` amalgamation x86_64 与 ARM64 `qemu-aarch64-static` 差分测试
+- `TEST-V2-W9-9C-CPP-*`：盘上 `cpp/fmt` 与 `nlohmann/json` ARM64 `qemu-aarch64-static` 交叉差分测试
+- `TEST-V2-W9-9C-RUST-*`：离线 `blake3-1.8.9` 与 `crc32fast-1.5.6` `rustc_codegen_utiny` `debug`/`--release`/隔离归因测试
+- `TEST-V2-W9-9D-COV-*`：10 个重点低覆盖模块真实边界与错误路径加固测试
+- `TEST-V2-W9-9E-PERF-*`：实测单一主导热点精准优化语义等价与增量/并行等价回归测试
+
+## 6. 执行治理与出口门禁（Exit Gates）
+
+1. **严格 R2 TDD**：每一新增行为或缺陷修复必须先写稳定测试 ID（`TEST-V2-W9-*`）保留红态输出，最小实现转绿后保留绿态输出。
+2. **保护文件与仓外语料**：零修改 `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `crates/utiny-ir/src/ssa/inst.rs`；零入库第三方源码；所有仓外语料隔离存 `/tmp/utiny-corpus/` 并记录上游版本与哈希。
+3. **每轨完整验证**：
+   - `cargo fmt --all -- --check`（Track 9A 起同步校验 `gofmt -l crates/utiny-bridge-go/src/analyzer.go`）
+   - `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`
+   - `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`
+   - `plugins/rustc_codegen_utiny` nightly 测试全量通过（`0 SKIP`、`0` warnings）
+   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w9*-lcov.info --fail-under-lines 80`（收尾清理 `target/llvm-cov-target`）
+   - `bash scripts/self-check.sh`（`4/4 PASS`）
+4. **独立只读审计**：每一轨（`9A / 9B / 9C / 9D / 9E`）完成后须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可推进下一轨。
+5. **终审与合入守卫**：Wave 9 全轨完成后须完成独立终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 [INSTANCE.md](../project/INSTANCE.md)）并获得**用户签核**，此前严禁合入 `main`。

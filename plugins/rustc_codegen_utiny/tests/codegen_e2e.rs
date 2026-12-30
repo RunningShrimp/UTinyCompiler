@@ -2660,8 +2660,7 @@ pub extern "C" fn rust_compute(x: i32, y: i32) -> i32 {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "cross_lto=43\n");
 }
 
-#[test]
-fn test_v2_w6_rustcg_01_external_serde_derive_and_anyhow_debug_release() {
+fn setup_serde_anyhow_app(tag: &str, test_id: &str) -> Option<TempDir> {
     let corpus_dir = std::env::var_os("UTINY_CORPUS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/utiny-corpus"));
@@ -2669,13 +2668,13 @@ fn test_v2_w6_rustcg_01_external_serde_derive_and_anyhow_debug_release() {
     let anyhow_dir = corpus_dir.join("rust/anyhow");
     if !serde_dir.join("Cargo.toml").is_file() || !anyhow_dir.join("Cargo.toml").is_file() {
         eprintln!(
-            "SKIP TEST-V2-W6-RUSTCG-01: missing external corpus crates under {}",
+            "SKIP {test_id}: missing external corpus crates under {}",
             corpus_dir.display()
         );
-        return;
+        return None;
     }
 
-    let tmp = TempDir::new("w6d-serde-anyhow");
+    let tmp = TempDir::new(tag);
     let cargo_toml = format!(
         r#"[workspace]
 
@@ -3501,7 +3500,70 @@ fn main() {
 }
 "##,
     );
+    Some(tmp)
+}
 
+fn count_allocas_in_dir(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .expect("read ir dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ll"))
+        .map(|p| {
+            fs::read_to_string(p)
+                .expect("read ll")
+                .lines()
+                .filter(|l| l.contains(" = alloca "))
+                .count()
+        })
+        .sum()
+}
+
+fn run_serde_anyhow_cargo(
+    ws_root: &Path,
+    label: &str,
+    target_dir: &Path,
+    release: bool,
+    rustflags: &str,
+    ir_dir: Option<&Path>,
+    disable_ssa_opt: Option<&str>,
+) {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(ws_root)
+        .args([NIGHTLY_TOOLCHAIN, "build", "--offline"]);
+    if release {
+        cmd.arg("--release");
+    }
+    cmd.args(["--target", HOST_TRIPLE, "--target-dir"])
+        .arg(target_dir)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", rustflags);
+    if let Some(dir) = ir_dir {
+        cmd.env("UTINY_CG_DUMP_IR_DIR", dir);
+    } else {
+        cmd.env_remove("UTINY_CG_DUMP_IR_DIR");
+    }
+    if let Some(val) = disable_ssa_opt {
+        cmd.env("UTINY_CG_DISABLE_SSA_OPT", val);
+    } else {
+        cmd.env_remove("UTINY_CG_DISABLE_SSA_OPT");
+    }
+    let out = cmd.output().expect("spawn cargo build");
+    assert!(
+        out.status.success(),
+        "{label} cargo build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn test_v2_w6_rustcg_01_external_serde_derive_and_anyhow_debug_release() {
+    let Some(tmp) = setup_serde_anyhow_app("w6d-serde-anyhow", "TEST-V2-W6-RUSTCG-01") else {
+        return;
+    };
     let ws_root = &tmp.0;
     let ir_debug_dir = tmp.path("utiny_ir_debug");
     let ir_release_dir = tmp.path("utiny_ir_release");
@@ -3510,70 +3572,34 @@ fn main() {
     let so = plugin_so_path();
     let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
 
-    let run_cargo = |label: &str, target_dir: &Path, release: bool, rustflags: &str, ir_dir: Option<&Path>| {
-        let mut cmd = Command::new("cargo");
-        cmd.current_dir(ws_root).args([NIGHTLY_TOOLCHAIN, "build", "--offline"]);
-        if release {
-            cmd.arg("--release");
-        }
-        cmd.args(["--target", HOST_TRIPLE, "--target-dir"])
-            .arg(target_dir)
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env("CARGO_INCREMENTAL", "0")
-            .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", rustflags);
-        if let Some(dir) = ir_dir {
-            cmd.env("UTINY_CG_DUMP_IR_DIR", dir);
-        }
-        let out = cmd.output().expect("spawn cargo build");
-        assert!(
-            out.status.success(),
-            "{label} cargo build failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-
     let stock_dbg_dir = tmp.path("target_stock_debug");
     let utiny_dbg_dir = tmp.path("target_utiny_debug");
     let stock_rel_dir = tmp.path("target_stock_release");
     let utiny_rel_dir = tmp.path("target_utiny_release");
 
-    run_cargo("stock_debug", &stock_dbg_dir, false, "-Cpanic=abort", None);
-    run_cargo(
+    run_serde_anyhow_cargo(ws_root, "stock_debug", &stock_dbg_dir, false, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
         "utiny_debug",
         &utiny_dbg_dir,
         false,
         &utiny_rustflags,
         Some(&ir_debug_dir),
+        None,
     );
-    run_cargo("stock_release", &stock_rel_dir, true, "-Cpanic=abort", None);
-    run_cargo(
+    run_serde_anyhow_cargo(ws_root, "stock_release", &stock_rel_dir, true, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
         "utiny_release",
         &utiny_rel_dir,
         true,
         &utiny_rustflags,
         Some(&ir_release_dir),
+        None,
     );
 
     // Note: total_allocas reflects combined `rustc --release` MIR optimizations
-    // and Track 6A `optimize_ssa(..., 3)` (not isolated to Track 6A alone).
-    let count_allocas = |dir: &Path| -> usize {
-        fs::read_dir(dir)
-            .expect("read ir dir")
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ll"))
-            .map(|p| {
-                fs::read_to_string(p)
-                    .expect("read ll")
-                    .lines()
-                    .filter(|l| l.contains(" = alloca "))
-                    .count()
-            })
-            .sum()
-    };
-
+    // and `utiny-ir` `optimize_ssa(..., 3)`; see `test_v2_w7_opt_rust_01` for isolation.
     for (mode, ir_dir) in [("debug", &ir_debug_dir), ("release", &ir_release_dir)] {
         let dumped_ll: Vec<String> = fs::read_dir(ir_dir)
             .expect("read ir dir")
@@ -3590,7 +3616,7 @@ fn main() {
         println!(
             "dumped_{mode}_ll_count={} total_allocas={}",
             dumped_ll.len(),
-            count_allocas(ir_dir)
+            count_allocas_in_dir(ir_dir)
         );
     }
 
@@ -3639,4 +3665,67 @@ fn main() {
         String::from_utf8_lossy(&u_rel)
     );
     println!("w6d_rustcg_stdout_bytes={}", u_rel.len());
+}
+
+// TEST-V2-W7-OPT-ATTR-01
+#[test]
+fn test_v2_w7_opt_rust_01_isolated_utiny_ir_sroa_mem2reg_attribution() {
+    let Some(tmp) = setup_serde_anyhow_app("w7b-rust-iso-attr", "TEST-V2-W7-OPT-ATTR-01") else {
+        return;
+    };
+    let ws_root = &tmp.0;
+    let ir_no_opt_dir = tmp.path("utiny_ir_no_ssa_opt");
+    let ir_opt_dir = tmp.path("utiny_ir_ssa_opt");
+    fs::create_dir_all(&ir_no_opt_dir).expect("create no-opt ir dir");
+    fs::create_dir_all(&ir_opt_dir).expect("create opt ir dir");
+
+    let so = plugin_so_path();
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+    let no_opt_dir = tmp.path("target_utiny_no_ssa_opt");
+    let opt_dir = tmp.path("target_utiny_ssa_opt");
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_release_no_ssa_opt",
+        &no_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_no_opt_dir),
+        Some("1"),
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_release_ssa_opt",
+        &opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_opt_dir),
+        Some("0"),
+    );
+
+    let no_opt_allocas = count_allocas_in_dir(&ir_no_opt_dir);
+    let opt_allocas = count_allocas_in_dir(&ir_opt_dir);
+    let delta = no_opt_allocas as isize - opt_allocas as isize;
+    println!(
+        "w7b_rust_iso_no_opt_allocas={no_opt_allocas} w7b_rust_iso_opt_allocas={opt_allocas} delta={delta}"
+    );
+    assert!(
+        opt_allocas < no_opt_allocas,
+        "expected isolated utiny-ir optimization to reduce allocas on identical rustc --release MIR (opt={opt_allocas}, no_opt={no_opt_allocas})"
+    );
+
+    let no_opt_bin = no_opt_dir.join(HOST_TRIPLE).join("release/w6d_ext_app");
+    let opt_bin = opt_dir.join(HOST_TRIPLE).join("release/w6d_ext_app");
+    let r_no_opt = run_with_timeout(&no_opt_bin, 15).expect("run no-ssa-opt binary");
+    let r_opt = run_with_timeout(&opt_bin, 15).expect("run ssa-opt binary");
+    assert_eq!(r_no_opt.status.code(), Some(0));
+    assert_eq!(r_opt.status.code(), Some(0));
+    assert!(!r_opt.stdout.is_empty());
+    assert_eq!(
+        r_opt.stdout,
+        r_no_opt.stdout,
+        "isolated SSA opt BYTE_IDENTICAL mismatch!\nno_opt:\n{}\nopt:\n{}",
+        String::from_utf8_lossy(&r_no_opt.stdout),
+        String::from_utf8_lossy(&r_opt.stdout)
+    );
 }

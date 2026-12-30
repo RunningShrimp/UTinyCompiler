@@ -82,13 +82,14 @@ fn compile_verified_cgu(
     kind: ModuleKind,
 ) -> CompiledModule {
     let opt_level = opt_level_num(sess);
+    let disable_ssa_opt = std::env::var("UTINY_CG_DISABLE_SSA_OPT").as_deref() == Ok("1");
     let pic = sess.opts.cg.relocation_model == Some(rustc_target::spec::RelocModel::Pic);
     let emitted = LlvmSsaEmitter
         .emit(
             verified,
             &EmitOpts {
                 debug: false,
-                opt_level,
+                opt_level: if disable_ssa_opt { 0 } else { opt_level },
                 pic,
                 target_triple: Some(target_triple.to_owned()),
                 ..EmitOpts::default()

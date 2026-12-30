@@ -104,6 +104,25 @@ fn compute_dominance_frontiers(cfg: &SsaCfg, block_count: usize) -> Vec<BTreeSet
     df
 }
 
+/// Builds sorted immediate-dominator children lists from Cooper-Harvey-Kennedy `SsaCfg::idom`.
+pub(super) fn compute_dom_tree(cfg: &SsaCfg, block_count: usize) -> Vec<Vec<BlockId>> {
+    let mut dom_children: Vec<Vec<BlockId>> = vec![Vec::new(); block_count];
+    for &bb in &cfg.rpo {
+        if bb == cfg.entry {
+            continue;
+        }
+        if let Some(parent) = cfg.idom[bb.0 as usize] {
+            if parent != bb {
+                dom_children[parent.0 as usize].push(bb);
+            }
+        }
+    }
+    for children in &mut dom_children {
+        children.sort_unstable();
+    }
+    dom_children
+}
+
 fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
     let Some(entry_bb) = func.entry else {
         return false;
@@ -228,20 +247,7 @@ fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
     }
 
     let df = compute_dominance_frontiers(&cfg, block_count);
-    let mut dom_children: Vec<Vec<BlockId>> = vec![Vec::new(); block_count];
-    for &bb in &cfg.rpo {
-        if bb == cfg.entry {
-            continue;
-        }
-        if let Some(parent) = cfg.idom[bb.0 as usize] {
-            if parent != bb {
-                dom_children[parent.0 as usize].push(bb);
-            }
-        }
-    }
-    for children in &mut dom_children {
-        children.sort_unstable();
-    }
+    let dom_children = compute_dom_tree(&cfg, block_count);
 
     // Insert minimal Phi nodes at iterated dominance frontiers (strictly excluding entry).
     let mut phi_owner: BTreeMap<ValueId, usize> = BTreeMap::new();

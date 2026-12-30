@@ -109,7 +109,7 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 
 ## 7. Track 7A 实测记录（2026-12-30）
 
-`Track 7A` 已在分支 `feat/v2-wave7` 完成并通过全部出口门禁；`Track 7B`、`Track 7C`、`Track 7D` 尚未执行，对应指标在完成实测前保持 `UNKNOWN` / 待验证。
+`Track 7A` 与 `Track 7B` 已在分支 `feat/v2-wave7` 完成并通过全部出口门禁；`Track 7C`、`Track 7D` 尚未执行，对应指标在完成实测前保持 `UNKNOWN` / 待验证。
 
 ### 7.1 领域拆分逐文件行数表
 
@@ -133,7 +133,7 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 
 ### 7.2 拆分前后符号/测试计数守恒证明
 
-| 模块 | 拆分前（`fns / tests / structs / enums / traits / consts`） | 拆分后合计（`fns / tests / structs / enums / traits / consts`） | 状态 |
+| 模块 | 拆分前（`fns / tests / structs / enums / traits / consts+statics`） | 拆分后合计（`fns / tests / structs / enums / traits / consts+statics`） | 状态 |
 |---|---|---|---|
 | `parser` | `98 / 0 / 1 / 1 / 0 / 1` | `98 / 0 / 1 / 1 / 0 / 1` | 100% 守恒 |
 | `toolchain` | `91 / 9 / 17 / 1 / 1 / 7` | `91 / 9 / 17 / 1 / 1 / 7` | 100% 守恒 |
@@ -161,3 +161,58 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff；`inst.rs = 33/35` |
 | 默认工具链与仓内卫生 | `rustup default` / `git ls-files` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留 `*.profraw`/`lcov.info`/`*.o` |
 
+## 8. Track 7B 实测记录（2026-12-30）
+
+`Track 7B` 已在分支 `feat/v2-wave7` 完成并通过全部出口门禁；`PassManager::for_opt_level(>= 1)` 接线序列固定为 **`[SimplifyCfgPass, SroaPass, Mem2RegPass, InstCombinePass, ConstPropPass, CsePass, DcePass]`**（`max_rounds = 4`，强制 `verify_ssa()`，`inst.rs = 33/35` 零新增 `Inst` 变体）。
+
+### 8.1 新增与修改源码文件、LOC 与覆盖率
+
+| 文件 | 变更 | LOC | `llvm-cov` LH/LF | `llvm-cov` DA |
+|---|---|---:|---:|---:|
+| `crates/utiny-ir/src/ssa/passes/sroa.rs` | 扩展：扁平 `Struct` 字节偏移 GEP / 直接 field-0 `Load`/`Store` / `abi_layouts` 校验 + 离散切片 `[N x i8]`（`1..=128 B`、`1..=16` 切片） | `851` | `531/573`（`92.67%`） | `522/563` |
+| `crates/utiny-ir/src/ssa/passes/inst_combine.rs` | 新增：`InstCombinePass`（no-op/往返转换、零偏移 GEP、`Select`、反射整型 `ICmp`、同操作数整型 `BinOp`） | `208` | `132/143`（`92.31%`） | `129/140` |
+| `crates/utiny-ir/src/ssa/passes/cse.rs` | 新增：基于支配树的 `CsePass`（排除陷阱 div/rem 与 `FpToSI`/`FpToUI`，保持浮点顺序，复用 `mem2reg::compute_dom_tree`） | `390` | `192/210`（`91.43%`） | `191/209` |
+| `crates/utiny-ir/src/ssa/passes/mem2reg.rs` | 抽取共享 `pub(super) fn compute_dom_tree` | `395` | `247/272`（`90.81%`） | `244/269` |
+| `crates/utiny-ir/src/ssa/passes/const_prop.rs` | 开放 `pub(super)` `mask_u128` / `sext_u128` 供 `sroa.rs` 与 `inst_combine.rs` 复用 | `375` | `249/266`（`93.61%`） | `240/257` |
+| `crates/utiny-ir/src/ssa/passes/mod.rs` | 导出并接线 `InstCombinePass`、`CsePass` | `307` | `180/185`（`97.30%`） | `178/183` |
+| `crates/utiny-ir/src/ssa/mod.rs` | 重新导出 `CsePass`、`InstCombinePass` | `39` | — | — |
+| `plugins/rustc_codegen_utiny/src/lib.rs` | 新增 `UTINY_CG_DISABLE_SSA_OPT=1` 隔离归因开关（仅控制 `LlvmSsaEmitter` 的 `opt_level`） | `642` | —（nightly 插件） | — |
+
+### 8.2 严格 R2 TDD 红/绿证据（2026-12-30）
+
+| 测试 | RED 日志 / 失败断言 | GREEN 结果 |
+|---|---|---|
+| `ssa_passes::test_v2_w7_sroa_01_byte_offset_struct_and_direct_field0` | `/tmp/utiny-w7b-red-ir.log`：`assertion failed: stats.changed_passes > 0` | `PASS`（含 `abi_layouts` 字段偏移不匹配与 `i8 252 (-4)` 负偏移拒绝） |
+| `ssa_passes::test_v2_w7_sroa_02_byte_array_disjoint_slices_and_rejections` | `/tmp/utiny-w7b-red-ir.log`：`assertion failed: stats.changed_passes > 0` | `PASS`（`[16 x i8]` 零 Memset + 不相交切片归零；10 类安全拒绝） |
+| `ssa_passes::test_v2_w7_combine_01_casts_zero_gep_select_icmp` | `/tmp/utiny-w7b-red-ir.log`：`InstCombinePass must optimize module` | `PASS`（注：因 `verify_ssa` 禁止同型 `Trunc`/`ZExt`/`SExt`/`FpExt`，测试改用合法同型 `BitCast` 并保留 `FCmp(x, x)` NaN 安全） |
+| `ssa_passes::test_v2_w7_cse_01_dominator_scoped_and_sibling_safety` | `/tmp/utiny-w7b-red-ir.log`：`CsePass must eliminate dom duplicates` | `PASS`（兄弟分支隔离、陷阱 `SDiv/UDiv/SRem/URem` 与 `FAdd` 顺序保护） |
+| `v2_w6_track6a::test_v2_w6_opt_e2e_01_c11_local_vars_and_structs_promoted_at_o2` | `/tmp/utiny-w7b-red-e2e.log`：`left: 1, right: 0`（`%Point` 保留在 `compute_promoted`） | `PASS`：**`compute_promoted` `-O2` = `0` allocas**（`-O0` = `6` allocas），含指针双关/`volatile`/逃逸结构体 UBSan `-O2` 校验 |
+| `codegen_e2e::test_v2_w7_opt_rust_01_isolated_utiny_ir_sroa_mem2reg_attribution` | `/tmp/utiny-w7b-red-plugin.log`：`no_opt=26767, opt=26767, delta=0` | `PASS`：**`no_opt=28,375 → opt=10,977`（`delta=17,398`，`-61.3%`）**，`BYTE_IDENTICAL` |
+
+### 8.3 隔离归因与仓外语料/交叉回归（2026-12-30）
+
+- **C11 `%Point` `0`-alloca 实证**：`tests/v2_w6_track6a.rs` 中 `compute_promoted` 在 `-O0` 为 `6` 个 `alloca`，在 `-O2` 经字节偏移与直接 field-0 `SROA` + `Mem2Reg` 后降至 **`0` 个 `alloca`**，且 `dead_marker()` 被完全消除，`-O0 == -O2 == UBSan -O2`（含 `pun_struct`/`volatile_struct`/`escape_struct`）。
+- **Rust MIR 隔离归因（`serde` + `anyhow` `--release --offline`）**：
+  - 同一份 `rustc --release` MIR 输入下，`UTINY_CG_DISABLE_SSA_OPT=1` = **`28,375`** allocas vs `UTINY_CG_DISABLE_SSA_OPT=0` = **`10,977`** allocas（**纯 `utiny-ir` 独立消除 `17,398` allocas，降幅 `61.3%`**），stdout `BYTE_IDENTICAL`。
+  - `test_v2_w6_rustcg_01`：`debug_allocas=27,439`、`release_allocas=10,977`（较 Wave 6A/7A `26,767` 再降 **`15,790` / `-59.0%`**），`stdout_bytes=773`（`BYTE_IDENTICAL`）。
+- **`Linux v6.6.70` 24-TU（`--emit obj -O2`，`w=4`，`/tmp/utiny-w7b-linux.log`）**：
+  - **`24/24 PASS`**（注：通过只读源树拷贝隔离执行，未修改 `/tmp/utiny-corpus/`，对 `init/version-timestamp.c` 按 kbuild 真实 `.cmd` 补齐 `forced_includes: include/generated/utsversion.h`）。
+  - 实测：`wall=11.578s`、`sum=41.728s`、`bytes=183,232 B`（对比 Wave 6A：`wall=12.171s` / `sum=46.190s` / `183,224 B`；wall `-4.9%`、sum `-9.7%`；仅 `init/do_mounts_initrd.c` `4,768 → 4,776 B`，其余 23 TU 字节数完全一致）。
+- **x86_64 C 语料（`/tmp/utiny-w7b-corpus.log`）**：`cjson`, `lz4`, `xxhash`, `expat` **`4/4 PASS`**。
+- **ARM64 `qemu-aarch64-static`（`/tmp/utiny-w7b-arm64.log`）**：**`2/2 PASS` / `0 SKIP`**（`exe` + `cdylib` + `cjson`/`lz4`/`xxhash` 全部 `BYTE_IDENTICAL`）。
+
+### 8.4 出口门禁与棘轮实测（2026-12-30）
+
+| 门禁 / 棘轮 | 命令 / 产物 | 实测结果 |
+|---|---|---|
+| 格式 | `cargo fmt --all -- --check` | `PASS` |
+| Lint | `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`（`/tmp/utiny-w7b-clippy.log`） | `PASS`（`0` warnings） |
+| 工作区全量测试 | `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（`/tmp/utiny-w7b-tests.log`） | `135` suites / **`1,029` passed** / `0` failed / `0` ignored |
+| Nightly 插件 | `+nightly-2026-12-28` `build` + `test`（`/tmp/utiny-w7b-plugin.log`） | **`19/19` passed** / `0` failed / `0` ignored / `0` `SKIP` |
+| 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w7b-lcov.info --fail-under-lines 80` | **LH/LF `62,176/71,706`（`86.71%`）** / **DA `61,784/70,700`（`87.39%`）**；`target/llvm-cov-target` 已清理 |
+| 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7b-selfcheck.log`） | **`4/4 PASS`** |
+| `SRC_FILES` | `crates/*/src` `.rs` 文件数 | **`132 <= 150`**（`plugins/*/src = 8`） |
+| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `stmt.rs = 2,920 <= 2,950`（总 `97,673` LOC）/ `intrinsics.rs = 2,240 <= 2,500`（总 `8,020` LOC） |
+| `use super::*;` / `*_fn.rs` | `rg` / `find` | `0` / `0` |
+| 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff；`inst.rs = 33/35` |
+| 默认工具链与仓内卫生 | `rustup default` / `git ls-files` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留 `*.profraw`/`lcov.info`/`*.o` |

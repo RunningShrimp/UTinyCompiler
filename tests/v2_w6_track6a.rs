@@ -1,10 +1,10 @@
 //! Wave 6 Track 6A end-to-end C11 `-O0` vs `-O2` SROA/Mem2Reg & safety test.
 //!
 //! Covers:
-//! - `TEST-V2-W6-OPT-E2E-01`: 5/6 local scalar allocas (including loop accumulators) promoted
-//!   at `-O2` while `%Point` stays due to C11 byte-offset GEP (dead branch eliminated, fewer
-//!   `alloca`s than `-O0`), byte-identical native outputs at `-O0` and `-O2`, plus UBSan +
-//!   type-punning + `volatile` safety at `-O2`.
+//! - `TEST-V2-W6-OPT-E2E-01`: All 6 local allocas (including loop accumulators and `%Point`
+//!   via byte-offset/direct-field-0 SROA) promoted to `0` allocas at `-O2` (dead branch eliminated),
+//!   byte-identical native outputs at `-O0` and `-O2`, plus UBSan + type-punning + `volatile` +
+//!   escaping struct safety at `-O2`.
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
@@ -163,8 +163,12 @@ int main(void) {
     let allocas_o0 = count_allocas(fn_o0);
     let allocas_o2 = count_allocas(fn_o2);
     assert!(
-        allocas_o2 < allocas_o0,
-        "expected O2 alloca count ({allocas_o2}) < O0 alloca count ({allocas_o0})\nO0:\n{fn_o0}\nO2:\n{fn_o2}"
+        allocas_o0 > 0,
+        "expected O0 to keep stack allocas:\n{fn_o0}"
+    );
+    assert_eq!(
+        allocas_o2, 0,
+        "expected O2 to promote all local scalars and %Point to 0 allocas (had {allocas_o0} at O0):\n{fn_o2}"
     );
 
     let exe_o0 = build_artifact(&p, "exe", "0", &[], "app_o0");
@@ -177,10 +181,16 @@ int main(void) {
     assert_eq!(out_o0.stdout, out_o2.stdout);
     assert_eq!(out_o0.stderr, out_o2.stderr);
 
-    // Safety check: UBSan + -O2 + type-punning via pointer cast + volatile local vars.
+    // Safety check: UBSan + -O2 + type-punning via pointer cast + volatile local vars +
+    // pointer-punned / volatile / escaping structs.
     let ps = TempProject::new("opt-safety");
     let safety_src = r#"
 #include <stdio.h>
+
+struct Pair {
+    int a;
+    int b;
+};
 
 static unsigned pun_f32(float f) {
     return *(unsigned *)&f;
@@ -193,11 +203,34 @@ static int volatile_sum(int a, int b) {
     return va;
 }
 
+static int mutate_via_ptr(struct Pair *p) {
+    p->a += 10;
+    return p->a + p->b;
+}
+
+static unsigned pun_struct(int x, int y) {
+    struct Pair p = { x, y };
+    return *(unsigned *)&p;
+}
+
+static int volatile_struct(int x, int y) {
+    volatile struct Pair p = { x, y };
+    return p.a + p.b;
+}
+
+static int escape_struct(int x, int y) {
+    struct Pair p = { x, y };
+    return mutate_via_ptr(&p);
+}
+
 int main(void) {
     unsigned bits = pun_f32(1.0f);
     int vs = volatile_sum(19, 23);
-    printf("bits=0x%08x vs=%d\n", bits, vs);
-    return (bits == 0x3f800000u && vs == 42) ? 0 : 1;
+    unsigned ps_bits = pun_struct(77, 88);
+    int vol_s = volatile_struct(11, 22);
+    int esc_s = escape_struct(5, 9);
+    printf("bits=0x%08x vs=%d ps=%u vol_s=%d esc_s=%d\n", bits, vs, ps_bits, vol_s, esc_s);
+    return (bits == 0x3f800000u && vs == 42 && ps_bits == 77u && vol_s == 33 && esc_s == 24) ? 0 : 1;
 }
 "#;
     ps.write("main.c", safety_src);
@@ -210,7 +243,10 @@ int main(void) {
         .output()
         .expect("run UBSan -O2 exe");
     assert_eq!(ubsan_out.status.code(), Some(0));
-    assert_eq!(ubsan_out.stdout, b"bits=0x3f800000 vs=42\n");
+    assert_eq!(
+        ubsan_out.stdout,
+        b"bits=0x3f800000 vs=42 ps=77 vol_s=33 esc_s=24\n"
+    );
     assert!(
         ubsan_out.stderr.is_empty(),
         "unexpected UBSan stderr: {}",

@@ -41,7 +41,7 @@ impl SsaPass for ConstPropPass {
     }
 }
 
-fn mask_u128(bits: u16) -> u128 {
+pub(super) fn mask_u128(bits: u16) -> u128 {
     debug_assert!((1..=128).contains(&bits));
     if bits == 128 {
         u128::MAX
@@ -50,7 +50,7 @@ fn mask_u128(bits: u16) -> u128 {
     }
 }
 
-fn sext_u128(val: u128, bits: u16) -> i128 {
+pub(super) fn sext_u128(val: u128, bits: u16) -> i128 {
     debug_assert!((1..=128).contains(&bits));
     let masked = val & mask_u128(bits);
     if bits == 128 {

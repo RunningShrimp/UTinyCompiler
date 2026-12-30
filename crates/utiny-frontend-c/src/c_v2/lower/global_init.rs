@@ -1086,18 +1086,33 @@ impl<'a> ModuleLowerer<'a> {
             }
             if let Initializer::Expr(e) = cur {
                 if let Some(cv) = self.eval_global_const_for_type(e, f.ty) {
+                    let raw = if matches!(self.checked.types.get(f.ty).kind, CTypeKind::Bool) {
+                        u128::from(cv.is_nonzero())
+                    } else {
+                        match cv {
+                            ConstVal::Int(i) => i as u128,
+                            ConstVal::UInt(u) => u,
+                            ConstVal::Float(v) if v.is_finite() => {
+                                if self.c_is_signed(f.ty) {
+                                    (v as i128) as u128
+                                } else {
+                                    v as u128
+                                }
+                            }
+                            ConstVal::Float(_) => {
+                                self.emit_global_init_error(
+                                    "non-finite floating-point bitfield global initializer",
+                                    &e.span,
+                                );
+                                return;
+                            }
+                        }
+                    };
                     let bit_off = f.bit_offset.unwrap_or(0) as usize;
                     let byte_start = off + bit_off / 8;
                     let byte_end = off + (bit_off + bw as usize).div_ceil(8);
                     relocs.retain(|&roff, _| roff + ptr_w <= byte_start || byte_end <= roff);
-                    write_bitfield_const(
-                        buf,
-                        off,
-                        f.bit_offset.unwrap_or(0),
-                        bw,
-                        cv.as_u128().unwrap_or(0),
-                        big_endian,
-                    );
+                    write_bitfield_const(buf, off, f.bit_offset.unwrap_or(0), bw, raw, big_endian);
                 } else {
                     self.emit_global_init_error(
                         "non-constant bitfield global initializer",

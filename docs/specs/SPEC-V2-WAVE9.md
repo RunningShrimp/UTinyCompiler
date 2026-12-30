@@ -257,14 +257,14 @@ Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`�
 
 | 测试 ID | 目标与对比 | 结果与关键指标 |
 |---|---|---|
-| `TEST-V2-W9-9C-SQLITE-01` | `sqlite3.c`（`c11-native/0.5`、`SQLITE_THREADSAFE=0`、`SQLITE_OMIT_LOAD_EXTENSION=1`、`-O2 -lm`）：`:memory:` 多表/参数化预编译/`JOIN`/`GROUP BY`/`HAVING`/CTE/窗口函数/`SAVEPOINT`/`ROLLBACK`/`UNIQUE` 约束错误/`PRAGMA integrity_check` | x86_64 (`clang-18`) 与 ARM64 (`aarch64-linux-gnu-gcc` + `qemu-aarch64-static`, `ELF64 EM_AARCH64`) 均 **`BYTE_IDENTICAL`**（**`488 B`**，跨架构亦逐字节一致）；debug `utiny`：`ref_x86=33.74s` / `utiny_x86=98.24s` / `ref_arm64=48.47s` / `utiny_arm64=96.69s`（单测 `277.54s`）；**release `utiny`**（`--emit obj -O2`, `1.5M`）：**`41.504s`**（`1.23x` vs `clang-18`） |
-| `TEST-V2-W9-9C-CPP-01` | ARM64 `cpp/fmt` 与 `nlohmann/json`（`c++20 -O2`、`--linker aarch64-linux-gnu-g++ --sysroot /usr/aarch64-linux-gnu`、`qemu-aarch64-static`, `ELF64 EM_AARCH64`） | **`BYTE_IDENTICAL`**：`fmt` **`106 B`**（`utiny=7.03s`），`nlohmann/json` **`171 B`**（`utiny=6.63s`，含 `json::parse_error` / `json::out_of_range` 跨 ARM64 异常展开） |
+| `TEST-V2-W9-9C-SQLITE-01` | `sqlite3.c`（`c11-native/0.5`、`SQLITE_THREADSAFE=0`、`SQLITE_OMIT_LOAD_EXTENSION=1`、`-O2 -lm`）：`:memory:` 多表/参数化预编译/`JOIN`/`GROUP BY`/`HAVING`/CTE/窗口函数/`SAVEPOINT`/`ROLLBACK`/`UNIQUE` 约束错误/`PRAGMA integrity_check` | x86_64 (`clang-18`) 与 ARM64 (`aarch64-linux-gnu-gcc` + `qemu-aarch64-static`, `ELF64 EM_AARCH64`) 均 **`BYTE_IDENTICAL`**（**`488 B`**，跨架构亦逐字节一致）；debug `utiny`：`ref_x86=33.74s` / `utiny_x86=98.24s` / `ref_arm64=48.47s` / `utiny_arm64=96.69s`（单测 `277.54s`，`/tmp/utiny-w9c-sqlite-run2.log`）；**release `utiny`**（`--emit obj -O2`，单次 stdout 观察，未落盘于 `/tmp/utiny-w9c-*.log`：`1.5M`、`41.504s`、`1.23x` vs `clang-18`） |
+| `TEST-V2-W9-9C-CPP-01` | ARM64 `cpp/fmt` 与 `nlohmann/json`（`c++20 -O2`、`--linker aarch64-linux-gnu-g++ --sysroot /usr/aarch64-linux-gnu`、`qemu-aarch64-static`, `ELF64 EM_AARCH64`） | **`BYTE_IDENTICAL`**：`fmt` **`106 B`**（`utiny=7.03s`），`nlohmann/json` **`171 B`**（`utiny=6.63s`，`/tmp/utiny-w9c-probe-c.log:7`，含 `json::parse_error` / `json::out_of_range` 跨 ARM64 异常展开） |
 | `TEST-V2-W9-9C-RUST-01` | 离线 `blake3-1.8.9`（`pure` + `std`）+ `crc32fast-1.5.6`（`debug` / `--release` / 隔离 SSA 优化） | 全部 **`BYTE_IDENTICAL`**（**`820 B`**）；`.ll` 含 `blake3.`、`crc32fast.`、`w9c_hash_app.`；`debug_allocas=31,590`、`release_allocas=6,741`；隔离归因（`UTINY_CG_DISABLE_SSA_OPT=1` vs `0`）：**`17,765 → 6,741`**（`delta = 11,024`，`-62.05%`）；单测 `50.40s` |
 
 ### 9.3 暴露并修复的真实缺陷（严格 R2 TDD）
 
 1. **C 语义分析（`crates/utiny-frontend-c/src/c_v2/sema/exprs.rs`，`1,695` LOC）**：
-   - **成员链赋值左值误报 `E-CHECK-UNINIT-READ`**（`sqlite3.c` `yylhsminor` `35` 处，`switch` 跳过声明的 Lemon 模式）：新增 `member_write_root_sym` 与 `check_member_write_lhs`，在 `check_assign`（`AssignOp::Assign`）中对根为 `Ident` 的 `.` 成员链按 `is_read = false` 检查并在 RHS 检查后登记 `initialized_locals`/`written_locals`（与 `dataflow.rs:704/1034` 对齐；`u.yy9 = u.yy9 + 1;` 仍报 `E-CHECK-UNINIT-READ`）。
+   - **成员链赋值左值误报 `E-CHECK-UNINIT-READ`**（`sqlite3.c` `yylhsminor` `35` 处，`switch` 跳过声明的 Lemon 模式）：新增 `member_write_root_sym` 与 `check_member_write_lhs`，在 `check_assign`（`AssignOp::Assign`）中对根为 `Ident` 的 `.` 成员链按 `is_read = false` 检查并在 RHS 检查后登记 `initialized_locals`/`written_locals`（注：`sema/stmts/dataflow.rs:704,1034` 仅在 `UnaryOp::AddrOf` 下剥离 `Paren`/`Member`，成员链直接赋值的根标记由 `exprs.rs` 独立补齐；`u.yy9 = u.yy9 + 1;` 仍报 `E-CHECK-UNINIT-READ`）。
    - **`&&` / `||` 后盲目恢复 `null_ptr_locals` 误报 `E-CHECK-NULL-DEREF`**（`sqlite3.c:162890-162891` `isLikeOrGlob(..., &pStr1, ...)` `2` 处）：在 `BinaryOp::LogAnd | BinaryOp::LogOr` 中记录 `before_rhs`，回写时保留在 RHS 被清除（取址/重赋值）的指针移除结果（`p != 0 && p->v` 仍保留 `p` 为 must-be-null）。
    - **RED/GREEN**：`TEST-V2-W9-9C-SQLITE-SEMA-01`（`crates/utiny-frontend-c/tests/c_sema_v3.rs`），RED `/tmp/utiny-w9c-red.log`（`EXIT=101`，同时复现 `E-CHECK-UNINIT-READ` 与 `E-CHECK-NULL-DEREF`），GREEN `/tmp/utiny-w9c-green.log`（`c_sema_v3` `62 passed; 0 failed`，`SEMA_EXIT=0`）。
    - 注：`sqlite3.c` 切换为匹配 `clang-18`/`gcc -std=gnu11` 的 `c11-native/0.5` 后，`18` 处 `a[1]` flexible-array 误报自动消除，降低/后端/IR 零缺陷一次性跑通（`inst.rs` 维持 `33/35`）。
@@ -288,3 +288,77 @@ Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`�
 
 - **文件规模与卫生核验**：`crates/*/src = 145 <= 150`（`101,580` LOC，最大 `c_v2/mod.rs = 2,710 <= 2,720`，`exprs.rs = 1,695`）；`plugins/*/src = 10`（`9,046` LOC，最大 `intrinsics/mod.rs = 1,647 <= 1,800`，`term.rs = 1,280`，`simd.rs = 981`）；`use super::*; = 0`；`*_fn.rs = 0`；仓内零入库第三方源码、零遗留 `*.profraw`/`lcov.info`/`*.o`；保护文件（`Cargo.toml`/`Cargo.lock` `71/71`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs` `33/35`）相对 `main` 零 diff；`rustup default = stable-x86_64-unknown-linux-gnu`。
 
+
+## 10. Track 9D 实测记录（2026-12-30）
+
+### 10.1 关键改动与 3 项 P2 抛光
+
+1. **`TEST-V2-W9-9C-SQLITE-01` 并行加速（`tests/v2_w9_track9c_corpus.rs`）**：通过 `std::thread::scope` 并行执行 4 个独立的 `sqlite3` 构建（`clang-18` x86_64、`utiny` x86_64、`aarch64-linux-gnu-gcc` ARM64、`utiny` ARM64），并修复 2 处 `clippy::needless_borrows_for_generic_args`（`Command::new(&utiny)` → `Command::new(utiny)`）。
+   - 单测耗时：`283.27s` → **`101.11s`**（`-64.3%`，`/tmp/utiny-w9d-sqlite-par.log`，`stdout_bytes=488`，`EXIT=0`；`ref_x86=33.59s`、`utiny_x86=100.29s`、`ref_arm64=49.12s`、`utiny_arm64=100.63s`）。
+   - 全量 `v2_w9_track9c_corpus`（含 `nlohmann/json` ARM64）：**`110.41s`**（`/tmp/utiny-w9d-tests.log`）。
+2. **位域浮点全局初始化（`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs`）**：修复未显式强转的 `float`/`double`/`long double` 位域全局初始化（含 `_Bool` 位域非零归一化及有符号/无符号转换），非有限浮点（`inf`/`nan`）fail-closed 报 `E-C-INIT`。
+   - **RED/GREEN**：`TEST-V2-W9-9D-BITFIELD-FLOAT-01`（`tests/v2_w9_track9d_coverage.rs`），RED `/tmp/utiny-w9d-red.log`（`EXIT=101`，`b1=0 raw=0 ...` vs `clang-18` `b1=1 raw=1 ...`），GREEN `/tmp/utiny-w9d-green.log`（`EXIT=0`，`2.06s`）。
+3. **Rust 插件 `llvm.x86.xgetbv` 目标架构守卫（`plugins/rustc_codegen_utiny/src/intrinsics/simd.rs:442-451`）**：非 `Arch::X86 | Arch::X86_64` 目标 fail-closed 调 `dcx().fatal(...)`（使用 `nightly-2026-12-28` 的 `rustc_target::spec::Arch` 枚举与 `.desc()`，非 `.as_ref()`）。
+4. **文档勘误（本文件 §9.3）**：修正 `sema/stmts/dataflow.rs:704,1034` 引用（该处仅在 `UnaryOp::AddrOf` 下剥离 `Paren`/`Member`）及 `sqlite3` `stdout_bytes`/耗时注释。
+
+### 10.2 覆盖率提升（clean from-scratch `llvm-cov`）
+
+新增真实行为与错误路径测试（零空壳填充、零 `crates/*/src` 凑数编辑，均 in-process 调用 `Session` / `utiny-ir` 公共 API）：
+- `tests/v2_w9_track9d_coverage.rs`：`15` 个测试（`TEST-V2-W9-9D-BITFIELD-FLOAT-01` 与 `TEST-V2-W9-9D-COV-*`）
+- `crates/utiny-ir/tests/v2_w9_track9d_ir.rs`：`2` 个测试（`TEST-V2-W9-9D-IR-TYPES-01`、`TEST-V2-W9-9D-IR-LINKER-01`）
+
+| 指标 | Track 9D 基线（`/tmp/utiny-w9d-baseline-lcov.info`） | Track 9D 终态（`/tmp/utiny-w9d-lcov.info`） | 变化 |
+|---|---|---|---|
+| **LH / LF** | `66,958 / 75,163`（**`89.0837%`**） | **`67,848 / 75,163`（`90.2678%`）** | **`+890 / +0`（`+1.1841 pp`）** |
+| **DA** | `66,566 / 74,125`（**`89.8024%`**） | **`67,488 / 74,125`（`91.0462%`）** | **`+922 / +0`（`+1.2438 pp`）** |
+
+按模块 LH/LF 增量（`/tmp/utiny-w9d-lcov.info` vs `/tmp/utiny-w9d-baseline-lcov.info`）：
+
+| 模块 | 基线 | 终态 | 增量 |
+|---|---|---|---|
+| `crates/utiny-frontend-c/src/c_v2/lower/expr/builtins.rs` | `2065/2410` (`85.7%`) | `2342/2410` (`97.2%`) | `+277` |
+| `crates/utiny-frontend-c/src/c_v2/lower/expr/ops.rs` | `787/937` (`84.0%`) | `904/937` (`96.5%`) | `+117` |
+| `crates/utiny-frontend-c/src/preproc/macro_expand.rs` | `850/1019` (`83.4%`) | `935/1019` (`91.8%`) | `+85` |
+| `crates/utiny-bridge-python/src/ssa_lower/func_emit.rs` | `1718/1963` (`87.5%`) | `1767/1963` (`90.0%`) | `+49` |
+| `crates/utiny-frontend-c/src/c_v2/sema/const_eval.rs` | `940/1138` (`82.6%`) | `989/1138` (`86.9%`) | `+49` |
+| `crates/utiny-driver/src/workspace/manifest.rs` | `446/533` (`83.7%`) | `495/533` (`92.9%`) | `+49` |
+| `crates/utiny-frontend-c/src/c_v2/lower/expr/mod.rs` | `1075/1287` (`83.5%`) | `1110/1287` (`86.2%`) | `+35` |
+| `crates/utiny-frontend-c/src/c_v2/lower/stmt/mod.rs` | `717/829` (`86.5%`) | `749/829` (`90.3%`) | `+32` |
+| `crates/utiny-bridge-python/src/ssa_lower/mod.rs` | `1044/1243` (`84.0%`) | `1072/1243` (`86.2%`) | `+28` |
+| `crates/utiny-frontend-c/src/preproc/directives.rs` | `1000/1133` (`88.3%`) | `1028/1133` (`90.7%`) | `+28` |
+| `crates/utiny-ir/src/ssa/types.rs` | `265/317` (`83.6%`) | `292/317` (`92.1%`) | `+27` |
+| `crates/utiny-driver/src/compile.rs` | `131/156` (`84.0%`) | `154/156` (`98.7%`) | `+23` |
+| `crates/utiny-frontend-c/src/c_v2/lower/expr/lvalue.rs` | `634/722` (`87.8%`) | `656/722` (`90.9%`) | `+22` |
+| `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs` | `1647/2008` (`82.0%`) | `1661/2008` (`82.7%`) | `+14` |
+| `crates/utiny-driver/src/artifact_io.rs` | `905/1079` (`83.9%`) | `919/1079` (`85.2%`) | `+14` |
+| `crates/utiny-driver/src/abi_manifest.rs` | `109/133` (`82.0%`) | `120/133` (`90.2%`) | `+11` |
+| `crates/utiny-frontend-c/src/c_v2/sema/exprs.rs` | `1064/1210` (`87.9%`) | `1074/1210` (`88.8%`) | `+10` |
+| `crates/utiny-frontend-c/src/c_v2/lower/mod.rs` | `1698/1955` (`86.9%`) | `1706/1955` (`87.3%`) | `+8` |
+| `crates/utiny-backend-llvm/src/emit/fmt.rs` | `220/252` (`87.3%`) | `225/252` (`89.3%`) | `+5` |
+| `crates/utiny-frontend-c/src/c_v2/sema/stmts/dataflow.rs` | `992/1084` (`91.5%`) | `995/1084` (`91.8%`) | `+3` |
+| `crates/utiny-frontend-c/src/c_v2/types.rs` | `738/790` (`93.4%`) | `740/790` (`93.7%`) | `+2` |
+| `crates/utiny-frontend-c/src/c_v2/sema/decls.rs` | `1765/2005` (`88.0%`) | `1766/2005` (`88.1%`) | `+1` |
+| `crates/utiny-frontend-c/src/preproc/lexer.rs` | `921/1020` (`90.3%`) | `922/1020` (`90.4%`) | `+1` |
+| `crates/utiny-ir/src/ssa/linker.rs` | `517/607` (`85.2%`) | `518/607` (`85.3%`) | `+1` |
+| `crates/utiny-bridge-python/src/ast_bridge/types_scope.rs` | `317/353` (`89.8%`) | `318/353` (`90.1%`) | `+1` |
+| `crates/utiny-backend-llvm/src/toolchain/probe_cache.rs` | `863/955` (`90.4%`) | `861/955` (`90.2%`) | `-2` |
+
+### 10.3 测试中发现的待办缺陷（记录供 Track 9E 跟踪，9D 未越界修改）
+
+1. **`__builtin_inf*` / `__builtin_nan*` / `__builtin_huge_val*` 缺语义与降低实现**：`crates/utiny-frontend-c/src/preproc/directives.rs:1438-1443` 的 `__has_builtin` 宣称支持上述内建，但 `c_v2/sema/exprs.rs` 与 `c_v2/lower/expr/builtins.rs` 尚未实现；调用 `__builtin_infl()` / `__builtin_nanl("")` 会落入 `inttoptr i32 0 to ptr` 间接调用并在运行时 SIGSEGV（`TEST-V2-W9-9D-COV-C-BUILTINS-01` 暂以 `1.0L / 0.0L`、`0.0L / 0.0L` 校验 `long double` 分类内建）。
+2. **指数级宏展开在触达 `MAX_EXPAND_STEPS = 200_000` 前先耗尽内存/时间**：`E0(x) = x x; E1(x) = E0(E0(x)); ... E10(1)` 在单步参数展开期间呈指数增长，未受步数/token 上限及时截断。
+
+### 10.4 全套门禁与棘轮实测
+
+| 门禁 / 指标 | 结果 | 证据日志 |
+|---|---|---|
+| Clean `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w9d-lcov.info --fail-under-lines 90` | PASS（**`67,848 / 75,163 = 90.2678%` LH/LF**，**`67,488 / 74,125 = 91.0462%` DA**，`0 FAILED`）\* | `/tmp/utiny-w9d-cov.log` |
+| `cargo fmt --all -- --check` + 插件 `rustfmt` + `gofmt -l` | PASS（`EXIT=0`） | `/tmp/utiny-w9d-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | PASS（`0` warnings，`EXIT=0`） | `/tmp/utiny-w9d-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | PASS（**`143` unique suites / `0` dup / `1,101` passed / `0` failed / `0` ignored / `0 SKIP`**；`suite_sum=580.23s`，wall `~695s`；`v2_w9_track9c_corpus=110.41s`，`v2_w9_track9d_coverage=3.57s`，`v2_w9_track9d_ir=0.00s`）\* | `/tmp/utiny-w9d-tests.log` |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`, `SYSROOT_LIB`, `CARGO_INCREMENTAL=0`） | PASS（**`23/23 PASS` / `0 SKIP` / `0` warnings**，`118.83s`，`EXIT=0`） | `/tmp/utiny-w9d-plugin.log` |
+| `bash scripts/self-check.sh` | PASS（**`4/4 PASS`**，`EXIT=0`） | `/tmp/utiny-w9d-selfcheck.log` |
+
+\* 注：clean `llvm-cov` 与全量 `cargo test --workspace` 均超过工具单次 `~600s` 等待上限，均已等待原进程自然完成（无并发重叠、无跳过）；`target/llvm-cov-target` 与 `*.profraw` 已于测量完成后立即清理。
+
+- **棘轮与卫生核验**：`crates/*/src = 145 <= 150`（最大 `crates/utiny-frontend-c/src/c_v2/mod.rs = 2,710 <= 2,720`）；`plugins/*/src = 10`（最大 `plugins/rustc_codegen_utiny/src/intrinsics/mod.rs = 1,647 <= 1,800`）；`use super::*; = 0`；`*_fn.rs = 0`；保护文件（`Cargo.toml`/`Cargo.lock` `71/71`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs` `33/35`）相对 `main` 零 diff；`target/llvm-cov-target` 已删除；仓内零遗留 `*.profraw`/`lcov.info`/非缓存 `*.o`；`rustup default = stable-x86_64-unknown-linux-gnu`。

@@ -358,12 +358,7 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
     );
 
     let tmp = TempDir::new("sqlite3");
-    tmp.copy_from(&sqlite_c, "sqlite3.c");
-    tmp.copy_from(&sqlite_h, "sqlite3.h");
-    tmp.write("driver.c", SQLITE_DRIVER_C);
-    tmp.write(
-        "project.json",
-        r#"{
+    let project_json = r#"{
   "language_profile": "c11-native/0.5",
   "target": "native",
   "stdlib": true,
@@ -374,17 +369,46 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
     "SQLITE_OMIT_LOAD_EXTENSION": "1"
   }
 }
-"#,
-    );
+"#;
+    let stage = |sub: &str, with_manifest: bool| {
+        let dir = tmp.path(sub);
+        fs::create_dir_all(&dir).expect("create isolated sqlite subdir");
+        let copy_into = |src: &Path, name: &str| {
+            let dst = dir.join(name);
+            fs::copy(src, &dst)
+                .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", src.display(), dst.display()));
+        };
+        copy_into(&sqlite_c, "sqlite3.c");
+        copy_into(&sqlite_h, "sqlite3.h");
+        fs::write(dir.join("driver.c"), SQLITE_DRIVER_C).expect("write driver.c");
+        if with_manifest {
+            fs::write(dir.join("project.json"), project_json).expect("write project.json");
+        }
+        dir
+    };
 
-    // 1. x86_64 differential vs clang-18 -std=gnu11 -O2
-    let ref_x86 = tmp.path("sqlite_ref_x86");
-    let utiny_x86 = tmp.path("sqlite_utiny_x86");
-    let t_ref_x86 = Instant::now();
-    let ref_x86_build = run_cmd(
-        {
+    let x86_ref_dir = stage("x86_ref", false);
+    let x86_utiny_dir = stage("x86_utiny", true);
+    let arm64_ref_dir = stage("arm64_ref", false);
+    let arm64_utiny_dir = stage("arm64_utiny", true);
+    let utiny = utiny_bin();
+
+    let ref_x86 = x86_ref_dir.join("sqlite_ref_x86");
+    let utiny_x86 = x86_utiny_dir.join("sqlite_utiny_x86");
+    let ref_arm64 = arm64_ref_dir.join("sqlite_ref_arm64");
+    let utiny_arm64 = arm64_utiny_dir.join("sqlite_utiny_arm64");
+
+    let wall_start = Instant::now();
+    let (
+        (ref_x86_build, d_ref_x86),
+        (utiny_x86_build, d_utiny_x86),
+        (ref_arm64_build, d_ref_arm64),
+        (utiny_arm64_build, d_utiny_arm64),
+    ) = std::thread::scope(|s| {
+        let h_ref_x86 = s.spawn(|| {
+            let t = Instant::now();
             let mut cmd = Command::new("clang-18");
-            cmd.current_dir(&tmp.0)
+            cmd.current_dir(&x86_ref_dir)
                 .args([
                     "-std=gnu11",
                     "-O2",
@@ -397,22 +421,13 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
                     "-o",
                 ])
                 .arg(&ref_x86);
-            cmd
-        },
-        "clang-18 sqlite3 x86_64",
-    );
-    let d_ref_x86 = t_ref_x86.elapsed();
-    assert!(
-        ref_x86_build.status.success(),
-        "clang-18 sqlite3 x86_64 build failed:\n{}",
-        String::from_utf8_lossy(&ref_x86_build.stderr)
-    );
-
-    let t_utiny_x86 = Instant::now();
-    let utiny_x86_build = run_cmd(
-        {
-            let mut cmd = Command::new(utiny_bin());
-            cmd.current_dir(&tmp.0)
+            let out = run_cmd(cmd, "clang-18 sqlite3 x86_64");
+            (out, t.elapsed())
+        });
+        let h_utiny_x86 = s.spawn(|| {
+            let t = Instant::now();
+            let mut cmd = Command::new(utiny);
+            cmd.current_dir(&x86_utiny_dir)
                 .args([
                     "build",
                     "--manifest",
@@ -425,31 +440,13 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
                 ])
                 .arg(&utiny_x86)
                 .args(["-l", "m"]);
-            cmd
-        },
-        "utiny sqlite3 x86_64",
-    );
-    let d_utiny_x86 = t_utiny_x86.elapsed();
-    assert!(
-        utiny_x86_build.status.success(),
-        "utiny sqlite3 x86_64 build failed ({:.2}s):\nstdout:\n{}\nstderr:\n{}",
-        d_utiny_x86.as_secs_f64(),
-        String::from_utf8_lossy(&utiny_x86_build.stdout),
-        String::from_utf8_lossy(&utiny_x86_build.stderr)
-    );
-
-    let ref_x86_run = run_cmd(Command::new(&ref_x86), "run sqlite3 ref x86_64");
-    let utiny_x86_run = run_cmd(Command::new(&utiny_x86), "run sqlite3 utiny x86_64");
-    assert_stdout_byte_identical("sqlite3 x86_64", &utiny_x86_run, &ref_x86_run);
-
-    // 2. ARM64 cross differential vs aarch64-linux-gnu-gcc -std=gnu11 -O2 + qemu-aarch64-static
-    let ref_arm64 = tmp.path("sqlite_ref_arm64");
-    let utiny_arm64 = tmp.path("sqlite_utiny_arm64");
-    let t_ref_arm64 = Instant::now();
-    let ref_arm64_build = run_cmd(
-        {
+            let out = run_cmd(cmd, "utiny sqlite3 x86_64");
+            (out, t.elapsed())
+        });
+        let h_ref_arm64 = s.spawn(|| {
+            let t = Instant::now();
             let mut cmd = Command::new(AARCH64_GCC);
-            cmd.current_dir(&tmp.0)
+            cmd.current_dir(&arm64_ref_dir)
                 .args([
                     "-std=gnu11",
                     "-O2",
@@ -462,22 +459,13 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
                     "-o",
                 ])
                 .arg(&ref_arm64);
-            cmd
-        },
-        "aarch64-linux-gnu-gcc sqlite3 arm64",
-    );
-    let d_ref_arm64 = t_ref_arm64.elapsed();
-    assert!(
-        ref_arm64_build.status.success(),
-        "aarch64-linux-gnu-gcc sqlite3 build failed:\n{}",
-        String::from_utf8_lossy(&ref_arm64_build.stderr)
-    );
-
-    let t_utiny_arm64 = Instant::now();
-    let utiny_arm64_build = run_cmd(
-        {
-            let mut cmd = Command::new(utiny_bin());
-            cmd.current_dir(&tmp.0)
+            let out = run_cmd(cmd, "aarch64-linux-gnu-gcc sqlite3 arm64");
+            (out, t.elapsed())
+        });
+        let h_utiny_arm64 = s.spawn(|| {
+            let t = Instant::now();
+            let mut cmd = Command::new(utiny);
+            cmd.current_dir(&arm64_utiny_dir)
                 .args([
                     "build",
                     "--manifest",
@@ -496,11 +484,35 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
                 ])
                 .arg(&utiny_arm64)
                 .args(["-l", "m"]);
-            cmd
-        },
-        "utiny sqlite3 arm64",
+            let out = run_cmd(cmd, "utiny sqlite3 arm64");
+            (out, t.elapsed())
+        });
+        (
+            h_ref_x86.join().expect("ref_x86 thread panicked"),
+            h_utiny_x86.join().expect("utiny_x86 thread panicked"),
+            h_ref_arm64.join().expect("ref_arm64 thread panicked"),
+            h_utiny_arm64.join().expect("utiny_arm64 thread panicked"),
+        )
+    });
+    let wall = wall_start.elapsed();
+
+    assert!(
+        ref_x86_build.status.success(),
+        "clang-18 sqlite3 x86_64 build failed:\n{}",
+        String::from_utf8_lossy(&ref_x86_build.stderr)
     );
-    let d_utiny_arm64 = t_utiny_arm64.elapsed();
+    assert!(
+        utiny_x86_build.status.success(),
+        "utiny sqlite3 x86_64 build failed ({:.2}s):\nstdout:\n{}\nstderr:\n{}",
+        d_utiny_x86.as_secs_f64(),
+        String::from_utf8_lossy(&utiny_x86_build.stdout),
+        String::from_utf8_lossy(&utiny_x86_build.stderr)
+    );
+    assert!(
+        ref_arm64_build.status.success(),
+        "aarch64-linux-gnu-gcc sqlite3 build failed:\n{}",
+        String::from_utf8_lossy(&ref_arm64_build.stderr)
+    );
     assert!(
         utiny_arm64_build.status.success(),
         "utiny sqlite3 arm64 build failed ({:.2}s):\nstdout:\n{}\nstderr:\n{}",
@@ -508,6 +520,10 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
         String::from_utf8_lossy(&utiny_arm64_build.stdout),
         String::from_utf8_lossy(&utiny_arm64_build.stderr)
     );
+
+    let ref_x86_run = run_cmd(Command::new(&ref_x86), "run sqlite3 ref x86_64");
+    let utiny_x86_run = run_cmd(Command::new(&utiny_x86), "run sqlite3 utiny x86_64");
+    assert_stdout_byte_identical("sqlite3 x86_64", &utiny_x86_run, &ref_x86_run);
 
     check_elf64_aarch64(&utiny_arm64);
     let ref_arm64_run = run_qemu(&ref_arm64);
@@ -519,8 +535,9 @@ fn test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential() {
     );
 
     println!(
-        "TEST-V2-W9-9C-SQLITE-01: stdout_bytes={} ref_x86={:.2}s utiny_x86={:.2}s ref_arm64={:.2}s utiny_arm64={:.2}s",
+        "TEST-V2-W9-9C-SQLITE-01: stdout_bytes={} wall={:.2}s ref_x86={:.2}s utiny_x86={:.2}s ref_arm64={:.2}s utiny_arm64={:.2}s",
         utiny_x86_run.stdout.len(),
+        wall.as_secs_f64(),
         d_ref_x86.as_secs_f64(),
         d_utiny_x86.as_secs_f64(),
         d_ref_arm64.as_secs_f64(),

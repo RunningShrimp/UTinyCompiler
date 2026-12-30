@@ -439,6 +439,16 @@ pub(crate) fn lower_llvm_intrinsic<'a, 'tcx>(
         "llvm.prefetch" | "llvm.prefetch.p0" => true,
         // Read extended control register XCR[ecx] into edx:eax.
         "llvm.x86.xgetbv" => {
+            let arch = &fx.cx.tcx.sess.target.arch;
+            if !matches!(
+                arch,
+                rustc_target::spec::Arch::X86 | rustc_target::spec::Arch::X86_64
+            ) {
+                fx.cx.tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: intrinsic `llvm.x86.xgetbv` is only supported on x86/x86_64 targets (got `{}`)",
+                    arch.desc()
+                ));
+            }
             let xcr = fx.eval_operand_scalar(&args[0]);
             let xcr32 = fx.coerce_int(xcr, 32, false);
             let agg_ty = struct_type(

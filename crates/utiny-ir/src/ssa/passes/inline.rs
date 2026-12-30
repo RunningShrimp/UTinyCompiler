@@ -1,0 +1,458 @@
+//! Small internal leaf function inlining pass for SSA IR v3.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ssa::arena::{BlockId, FuncId, ValueId};
+use crate::ssa::inst::{Inst, InstNode, Linkage, Term};
+use crate::ssa::module::{SsaBlock, SsaFunction, SsaModuleData, ValueDef, ValueKind};
+use crate::ssa::passes::{SsaPass, compact_function, rewrite_uses_in_function};
+use crate::ssa::types::SsaTypeTable;
+use crate::ssa::verify::SsaCfg;
+use crate::ssa::visitor::{IrRewriter, IrVisitor, rewrite_inst, rewrite_term, walk_term};
+
+const MAX_CALLEE_BLOCKS: usize = 4;
+const MAX_CALLEE_INSTS: usize = 32;
+const MAX_INLINES_PER_CALLER: usize = 16;
+const MAX_CALLER_GROWTH_INSTS: usize = 256;
+
+/// Inlines small internal, stack-free, leaf functions while rewriting DWARF locations
+/// to the call site so debug subprograms never leak across function boundaries.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InlinePass;
+
+impl SsaPass for InlinePass {
+    fn name(&self) -> &'static str {
+        "inline"
+    }
+
+    fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let caller_ids: Vec<FuncId> = data
+            .functions
+            .iter()
+            .filter_map(|(raw, f)| {
+                (!f.is_declaration && !f.blocks.is_empty() && f.entry.is_some())
+                    .then_some(FuncId(raw))
+            })
+            .collect();
+        let mut changed = false;
+        for caller_id in caller_ids {
+            changed |= inline_into_caller(caller_id, data);
+        }
+        changed
+    }
+}
+
+struct BlockRefCollector(BTreeSet<BlockId>);
+
+impl IrVisitor for BlockRefCollector {
+    fn visit_block_ref(&mut self, block: BlockId) {
+        self.0.insert(block);
+    }
+}
+
+struct InlineRewriter<'a> {
+    value_map: &'a BTreeMap<ValueId, ValueId>,
+    block_map: &'a BTreeMap<BlockId, BlockId>,
+}
+
+impl IrRewriter for InlineRewriter<'_> {
+    fn rewrite_value(&mut self, val: ValueId) -> ValueId {
+        self.value_map.get(&val).copied().unwrap_or(val)
+    }
+
+    fn rewrite_block_ref(&mut self, block: BlockId) -> BlockId {
+        self.block_map.get(&block).copied().unwrap_or(block)
+    }
+}
+
+struct CallSite {
+    bb: BlockId,
+    inst_idx: usize,
+    callee_id: FuncId,
+    callee_blocks: Vec<BlockId>,
+    callee_inst_count: usize,
+}
+
+fn is_leaf_and_stack_free_inst(inst: &Inst) -> bool {
+    !matches!(
+        inst,
+        Inst::Call { .. }
+            | Inst::CallIndirect { .. }
+            | Inst::Alloca { .. }
+            | Inst::InlineAsm(_)
+            | Inst::VaArg { .. }
+            | Inst::VaCtl { .. }
+    )
+}
+
+fn is_allowed_callee_term(term: &Term) -> bool {
+    matches!(
+        term,
+        Term::Ret(_) | Term::Br(_) | Term::CondBr { .. } | Term::Switch { .. } | Term::Unreachable
+    )
+}
+
+fn eligible_callee_plan(
+    caller_id: FuncId,
+    caller: &SsaFunction,
+    call_node: &InstNode,
+    callee_id: FuncId,
+    args: &[ValueId],
+    callee: &SsaFunction,
+    growth_insts: usize,
+) -> Option<(Vec<BlockId>, usize)> {
+    if callee_id == caller_id
+        || callee.linkage != Linkage::Internal
+        || callee.is_declaration
+        || callee.variadic
+        || callee.section.is_some()
+        || callee.is_noreturn
+        || callee.calling_conv != caller.calling_conv
+        || args.len() != callee.params.len()
+        || call_node.result_ty != callee.ret_ty
+        || callee.params.iter().any(|p| p.byval_align.is_some())
+        || callee.entry.is_none()
+        || callee.blocks.is_empty()
+    {
+        return None;
+    }
+    for (&arg, param) in args.iter().zip(&callee.params) {
+        if caller.values.get(arg.0).map(|d| d.ty) != Some(param.ty) {
+            return None;
+        }
+    }
+
+    let cfg = SsaCfg::build(callee);
+    let reachable = cfg.rpo;
+    if reachable.is_empty() || reachable.len() > MAX_CALLEE_BLOCKS {
+        return None;
+    }
+
+    let mut inst_count = 0_usize;
+    let mut ret_count = 0_usize;
+    for &rb in &reachable {
+        let block = callee.blocks.get(rb.0)?;
+        if !is_allowed_callee_term(&block.term) {
+            return None;
+        }
+        if matches!(block.term, Term::Ret(_)) {
+            ret_count += 1;
+        }
+        inst_count += block.insts.len();
+        if inst_count > MAX_CALLEE_INSTS {
+            return None;
+        }
+        if !block
+            .insts
+            .iter()
+            .all(|n| is_leaf_and_stack_free_inst(&n.inst))
+        {
+            return None;
+        }
+    }
+    if ret_count == 0 || growth_insts + inst_count > MAX_CALLER_GROWTH_INSTS {
+        return None;
+    }
+    Some((reachable, inst_count))
+}
+
+fn find_next_call_site(
+    caller_id: FuncId,
+    data: &SsaModuleData,
+    growth_insts: usize,
+) -> Option<CallSite> {
+    let caller = data.functions.get(caller_id.0)?;
+    let cfg = SsaCfg::build(caller);
+    for &bb in &cfg.rpo {
+        let block = caller.blocks.get(bb.0)?;
+        for (inst_idx, node) in block.insts.iter().enumerate() {
+            if let Inst::Call { callee, args } = &node.inst {
+                let Some(callee_fn) = data.functions.get(callee.0) else {
+                    continue;
+                };
+                if let Some((callee_blocks, callee_inst_count)) = eligible_callee_plan(
+                    caller_id,
+                    caller,
+                    node,
+                    *callee,
+                    args,
+                    callee_fn,
+                    growth_insts,
+                ) {
+                    return Some(CallSite {
+                        bb,
+                        inst_idx,
+                        callee_id: *callee,
+                        callee_blocks,
+                        callee_inst_count,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn inline_into_caller(caller_id: FuncId, data: &mut SsaModuleData) -> bool {
+    let mut inlined = 0_usize;
+    let mut growth_insts = 0_usize;
+
+    while inlined < MAX_INLINES_PER_CALLER {
+        let Some(site) = find_next_call_site(caller_id, data, growth_insts) else {
+            break;
+        };
+        let callee_snapshot = data
+            .functions
+            .get(site.callee_id.0)
+            .expect("callee exists")
+            .clone();
+        let caller = data.functions.get_mut(caller_id.0).expect("caller exists");
+        if site.callee_blocks.len() == 1 {
+            inline_single_block(caller, &callee_snapshot, &site);
+        } else {
+            inline_multi_block(caller, &callee_snapshot, &site);
+        }
+        inlined += 1;
+        growth_insts += site.callee_inst_count;
+    }
+
+    if inlined > 0 {
+        let caller = data.functions.get_mut(caller_id.0).expect("caller exists");
+        compact_function(caller, None);
+        true
+    } else {
+        false
+    }
+}
+
+fn inline_single_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &CallSite) {
+    let call_node = caller
+        .blocks
+        .get(site.bb.0)
+        .expect("call block exists")
+        .insts[site.inst_idx]
+        .clone();
+    let args = match &call_node.inst {
+        Inst::Call { args, .. } => args,
+        _ => unreachable!("site must refer to Inst::Call"),
+    };
+    let callee_bb = site.callee_blocks[0];
+    let callee_block = callee.blocks.get(callee_bb.0).expect("callee entry exists");
+
+    let mut value_map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    for (param, &arg) in callee.params.iter().zip(args) {
+        value_map.insert(param.value, arg);
+    }
+
+    let empty_blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+    let mut cloned_insts = Vec::with_capacity(callee_block.insts.len());
+    for node in &callee_block.insts {
+        let fresh_v = ValueId(caller.values.alloc(ValueDef {
+            ty: node.result_ty,
+            kind: ValueKind::Inst {
+                block: site.bb,
+                index: 0,
+            },
+        }));
+        value_map.insert(node.result, fresh_v);
+        let mut inst = node.inst.clone();
+        let mut rewriter = InlineRewriter {
+            value_map: &value_map,
+            block_map: &empty_blocks,
+        };
+        rewrite_inst(&mut rewriter, &mut inst);
+        cloned_insts.push(InstNode {
+            inst,
+            result: fresh_v,
+            result_ty: node.result_ty,
+            span: call_node.span.clone(),
+            debug_loc: call_node.debug_loc.clone(),
+        });
+    }
+
+    caller
+        .blocks
+        .get_mut(site.bb.0)
+        .expect("call block exists")
+        .insts
+        .splice(site.inst_idx..=site.inst_idx, cloned_insts);
+
+    if call_node.result_ty != SsaTypeTable::VOID {
+        if let Term::Ret(Some(rv)) = callee_block.term {
+            let mapped = value_map
+                .get(&rv)
+                .copied()
+                .expect("callee return value must be mapped");
+            let mut single = BTreeMap::new();
+            single.insert(call_node.result, mapped);
+            rewrite_uses_in_function(caller, &single);
+        }
+    }
+}
+
+fn inline_multi_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &CallSite) {
+    let call_bb = site.bb;
+    let (call_bb_name, call_node, after_insts, orig_term) = {
+        let block = caller.blocks.get_mut(call_bb.0).expect("call block exists");
+        let after = block.insts.split_off(site.inst_idx + 1);
+        let node = block.insts.pop().expect("call node exists");
+        let term = std::mem::replace(&mut block.term, Term::Unreachable);
+        (block.name.clone(), node, after, term)
+    };
+    let args = match &call_node.inst {
+        Inst::Call { args, .. } => args,
+        _ => unreachable!("site must refer to Inst::Call"),
+    };
+
+    let cont_bb = BlockId(caller.blocks.alloc(SsaBlock {
+        name: format!("{call_bb_name}_inline_cont"),
+        insts: after_insts,
+        term: orig_term,
+    }));
+
+    // Keep CallBrResult owner synchronized if the split terminator was CallBr.
+    let mut succs = BlockRefCollector(BTreeSet::new());
+    let term = &caller.blocks.get(cont_bb.0).expect("cont exists").term;
+    walk_term(&mut succs, term);
+    let moved_callbr_res = match term {
+        Term::CallBr { result, .. } => Some(*result),
+        _ => None,
+    };
+    if let Some(res) = moved_callbr_res {
+        if let Some(vdef) = caller.values.get_mut(res.0) {
+            vdef.kind = ValueKind::CallBrResult { block: cont_bb };
+        }
+    }
+
+    // Rewrite Phi incoming block references from call_bb -> cont_bb in every original successor
+    // (including call_bb itself when it has a self-loop edge).
+    for succ in succs.0 {
+        if let Some(succ_blk) = caller.blocks.get_mut(succ.0) {
+            for node in &mut succ_blk.insts {
+                if let Inst::Phi { incoming } = &mut node.inst {
+                    for (pred, _) in incoming.iter_mut() {
+                        if *pred == call_bb {
+                            *pred = cont_bb;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Pre-allocate all cloned blocks and value IDs so back-edges/Phis resolve in one pass.
+    let mut block_map: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+    for &rb in &site.callee_blocks {
+        let name = callee
+            .blocks
+            .get(rb.0)
+            .expect("callee block exists")
+            .name
+            .clone();
+        let fresh_bb = BlockId(caller.blocks.alloc(SsaBlock {
+            name: format!("{}_{}", callee.name, name),
+            insts: Vec::new(),
+            term: Term::Unreachable,
+        }));
+        block_map.insert(rb, fresh_bb);
+    }
+
+    let mut value_map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    for (param, &arg) in callee.params.iter().zip(args) {
+        value_map.insert(param.value, arg);
+    }
+    for &rb in &site.callee_blocks {
+        let new_bb = block_map[&rb];
+        let cblk = callee.blocks.get(rb.0).expect("callee block exists");
+        for node in &cblk.insts {
+            let fresh_v = ValueId(caller.values.alloc(ValueDef {
+                ty: node.result_ty,
+                kind: ValueKind::Inst {
+                    block: new_bb,
+                    index: 0,
+                },
+            }));
+            value_map.insert(node.result, fresh_v);
+        }
+    }
+
+    let mut ret_edges: Vec<(BlockId, ValueId)> = Vec::new();
+    for &rb in &site.callee_blocks {
+        let new_bb = block_map[&rb];
+        let cblk = callee.blocks.get(rb.0).expect("callee block exists");
+        let mut rewriter = InlineRewriter {
+            value_map: &value_map,
+            block_map: &block_map,
+        };
+        let mut cloned_insts = Vec::with_capacity(cblk.insts.len());
+        for node in &cblk.insts {
+            let mut inst = node.inst.clone();
+            rewrite_inst(&mut rewriter, &mut inst);
+            cloned_insts.push(InstNode {
+                inst,
+                result: value_map[&node.result],
+                result_ty: node.result_ty,
+                span: call_node.span.clone(),
+                debug_loc: call_node.debug_loc.clone(),
+            });
+        }
+        let new_term = match &cblk.term {
+            Term::Ret(ret_opt) => {
+                if let Some(rv) = ret_opt {
+                    let mapped = value_map
+                        .get(rv)
+                        .copied()
+                        .expect("callee return value must be mapped");
+                    ret_edges.push((new_bb, mapped));
+                }
+                Term::Br(cont_bb)
+            }
+            other => {
+                let mut t = other.clone();
+                rewrite_term(&mut rewriter, &mut t);
+                t
+            }
+        };
+        let dest = caller
+            .blocks
+            .get_mut(new_bb.0)
+            .expect("cloned block exists");
+        dest.insts = cloned_insts;
+        dest.term = new_term;
+    }
+
+    let callee_entry = callee.entry.expect("callee entry exists");
+    caller
+        .blocks
+        .get_mut(call_bb.0)
+        .expect("call block exists")
+        .term = Term::Br(block_map[&callee_entry]);
+
+    if call_node.result_ty != SsaTypeTable::VOID {
+        if ret_edges.len() == 1 {
+            let mut single = BTreeMap::new();
+            single.insert(call_node.result, ret_edges[0].1);
+            rewrite_uses_in_function(caller, &single);
+        } else if ret_edges.len() >= 2 {
+            caller
+                .blocks
+                .get_mut(cont_bb.0)
+                .expect("cont block exists")
+                .insts
+                .insert(
+                    0,
+                    InstNode {
+                        inst: Inst::Phi {
+                            incoming: ret_edges,
+                        },
+                        result: call_node.result,
+                        result_ty: call_node.result_ty,
+                        span: call_node.span,
+                        debug_loc: call_node.debug_loc,
+                    },
+                );
+        }
+    }
+}

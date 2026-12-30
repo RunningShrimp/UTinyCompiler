@@ -243,3 +243,57 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
   - `w=1`：`24/24 PASS`，`wall=36.195s`（`sum=36.157s`，`tu_s=0.66`），**`183,232 B`**（vs W5B `1.45x` / vs BEFORE `1.09x`）。
   - `w=4`：`24/24 PASS`，`wall=8.992s`（`sum=34.700s`，`tu_s=2.67`），**`183,232 B`**（vs W5B **`1.51x`** / vs BEFORE **`1.21x`**）。
   - 逐 TU SHA256 与警告比对 `/tmp/utiny-w8b-linux-before.log`：**`tus=24 mismatches=0 warn_diffs=0`**；采样后无任何代码修改。
+
+## 9. Track 8C 实测记录（2026-12-30）
+
+### 9.1 落地明细与零新增 `Inst` 变体约束
+
+- **`dce::is_side_effecting` 复用**（`crates/utiny-ir/src/ssa/passes/dce.rs:32`，`163` LOC）：提升为 `pub(super) fn is_side_effecting(inst: &Inst) -> bool`，作为全 33 个 `Inst` 变体的唯一穷举副作用真相源（零 wildcard、零重复实现）。
+- **小函数内联 `InlinePass`**（`crates/utiny-ir/src/ssa/passes/inline.rs`，`458` LOC，`+1` 文件 → `141`）：
+  - 严格限定：`Linkage::Internal`、`!is_declaration`、`!variadic`、`section.is_none()`、`!is_noreturn`、`callee_id != caller_id`、`calling_conv` 与实参/返回值类型严格匹配、零 `byval_align` 参数、`1..=4` 可达块、`<= 32` 总指令、`>= 1` 可达 `Term::Ret`、零 `Call`/`CallIndirect`/`Alloca`/`InlineAsm`/`VaArg`/`VaCtl`/`Term::CallBr`/`Term::Trap`；单调用者增量上限 `MAX_INLINES_PER_CALLER = 16`、`MAX_CALLER_GROWTH_INSTS = 256`（按单次 `InlinePass::run_on_module` 调用计数）。
+  - 单块直接原位 splice（零 CFG 拆分）；多块拆分 `call_bb` → `cloned_entry..cont_bb`，重写原后继（含自环 `call_bb`）`Phi` 前驱并同步 `Term::CallBr` 的 `ValueKind::CallBrResult` 归属块，单返回直代、多返回插入 `Phi`；**DWARF 安全**：所有克隆指令的 `debug_loc` 与 `span` 强制重写为调用点位置（不泄漏 callee `DISubprogram`）。修改后调用 `compact_function(caller, None)`。
+- **自然循环 LICM `LicmPass`**（`crates/utiny-ir/src/ssa/passes/licm.rs`，`287` LOC，`+1` 文件 → `142`）：
+  - 基于 `SsaCfg` 支配关系识别自然循环（按 `(loop_blocks.len(), header.0)` 内→外排序），仅对唯一可达外部前驱（`outside_preds.len() == 1` 且 `header != cfg.entry`）执行外提：复用 `Term::Br(header)` preheader，或在确认存在 `>= 1` 条可外提指令且外部前驱非 `Term::CallBr` 时惰性创建 `ph_bb`（重写前驱全部 `header` 目标边及 `header` `Phi` 入边，并重建 `SsaCfg` 支持嵌套循环跨轮外提）。
+  - `is_hoistable` 严格排除 `is_side_effecting`（含 `Load`/`Store`/`Call`/`SDiv`/`UDiv`/`SRem`/`URem`/`Alloca { count: Some(_) }`/`InlineAsm` 等）、`Phi`、`Alloca`、`FpToSI`/`FpToUI`、`FDiv`/`FRem` 及操作数来自 `ValueKind::CallBrResult` 的指令。修改后调用 `compact_function(func, None)`。
+- **原地支配树 GVN 增强 `CsePass`**（`crates/utiny-ir/src/ssa/passes/cse.rs`，`498` LOC，`0` 新文件）：
+  - 有序 `ICmp` 规范化：`Sgt ≡ Slt`、`Sge ≡ Sle`、`Ugt ≡ Ult`、`Uge ≡ Ule`（交换 `(lhs, rhs)` 共享规范 tag）；
+  - 平凡 `Phi` 折叠：`phi(x, x) -> x` 与 `phi(self, x) -> x`（经 `val_dominates_block` 严格检查支配关系，保守排除 `ValueKind::CallBrResult`），并支持同块等价 `Phi`（排序后 `(pred, val)` 一致）去重；
+  - 常量值编号：`ConstInt` / `ConstFloat`（按完整 `bits: u128` 区分，**`+0.0` 与 `-0.0` 绝不混淆**）/ `ConstNull` / `ConstAddr`；
+  - 平凡 `Select(cond, x, x) -> x`。
+- **管线接线**（`crates/utiny-ir/src/ssa/passes/mod.rs`、`crates/utiny-ir/src/ssa/mod.rs`）：导出 `InlinePass`、`LicmPass`；`PassManager::for_opt_level(>= 1)`（`max_rounds = 4`）顺序为 `[SimplifyCfgPass, SroaPass, Mem2RegPass, InstCombinePass, ConstPropPass, CsePass, LicmPass, DcePass, InlinePass]`。
+- **受影响既有测试同步调整（均源自新优化按预期生效）**：
+  - `tests/native_m2_c_llvm_ir.rs:2108-2126`（`test_v2_w4_vla_2d_01_multidim_native_diff_and_loop_reclaim`）：`static void record_cleanup(int *p)`（4 条指令叶函数）被 `InlinePass` 内联并折叠常量 `7` 到 `call void @llvm.stackrestore.p0` 之前；断言更新为允许在 `run_vla_tests` 中出现 `call void @record_cleanup` 或内联的 `ptr @g_cleanup_seen` 访存且严格先于 `stackrestore`，与 `clang-18` 差分执行一致通过。
+  - `crates/utiny-ir/tests/ssa_passes.rs:6234, 6240`（`test_v2_w7_cse_01_dominator_scoped_and_sibling_safety`）：原 `Select(eq2, sum2, sum1)` 在 `sum2 -> sum1` 后被新平凡 `Select` 折叠消除导致 `eq1` 死掉被 DCE 清除（`ICmp::Eq = 0`）；将 `else_val` 改为 `a`（保留 `sum2 -> sum1` 与 `eq2 -> eq1` 可观测性）并消除未使用变量 `sum1` 警告。
+
+### 9.2 R2 TDD、隔离归因与跨语料实测（2026-12-30）
+
+- **RED 态**（`/tmp/utiny-w8c-red.log`，`EXIT=101`）：在 `crates/utiny-ir/tests/ssa_passes.rs` 新增 `TEST-V2-W8-OPT-01..03`，如期因缺失 `utiny_ir::ssa::InlinePass` 与 `utiny_ir::ssa::LicmPass`（`E0432`）失败。
+- **GREEN 态**（`/tmp/utiny-w8c-green.log`，`EXIT=0`）：`test_v2_w8_opt_01_inline_small_internal_leaf_and_guards`、`test_v2_w8_opt_02_licm_hoists_pure_loop_invariants_and_guards`、`test_v2_w8_opt_03_cse_gvn_ordered_icmp_trivial_phi_and_const_vn` **`3/3 PASS`**（`0.02s`）。
+- **Nightly `rustc_codegen_utiny` 隔离归因**（`/tmp/utiny-w8c-plugin.log`，`serde` + `anyhow` `--release`）：
+  - 全量插件测试 **`19/19 PASS` / `0 failed` / `0 ignored` / `0 SKIP`**（`55.87s`）；`stdout_bytes=773`（`BYTE_IDENTICAL`）；`debug_allocas=27,439`。
+  - 同一 `rustc --release` MIR 隔离对比：Track 7B/7D 为 `28,375 → 10,977`（`delta=17,398`，`-61.3%`）；**Track 8C 为 `no_opt_allocas=28,375 → release_allocas=10,952`（`delta=17,423`，`-61.4%`，净多消除 `25` 个 alloca）**。
+- **空闲 `Linux v6.6.70` 24-TU `--std gnu11 --emit obj --opt-level 2 --full`**（`/tmp/utiny-w8c-linux.log`，只读源树拷贝隔离执行，未改动 `/tmp/utiny-corpus/`）：
+  - `w=1`：`24/24 PASS`，`wall=35.598s`（`sum=35.506s`，`tu_s=0.67`），**`183,544 B`**（vs Track 8B-fix `36.195s` 缩短 `0.597s`，vs Wave 5B `52.394s` 为 **`1.47x`**）。
+  - `w=4`：`24/24 PASS`，`wall=9.390s`（`sum=35.999s`，`tu_s=2.56`），**`183,544 B`**（vs Track 8B-fix `8.992s` `+0.398s`，vs Wave 5B `13.555s` 为 **`1.44x`**）。
+  - **`w=1` vs `w=4` 严格等价**：24 个 `.o` SHA256 逐字节一致、`warn_diffs=0`；相对 Track 8B-fix（`183,232 B`）净差 **`+312 B`（`+0.17%`）**（部分 TU 经折叠收缩如 `kernel/sysctl.c -264 B`、`lib/dump_stack.c -64 B`、`arch/x86/entry/common.c -64 B`、`arch/x86/kernel/i8259.c -48 B`，部分 TU 因小叶函数内联复制略增如 `mm/mprotect.c +136 B`、`fs/fsopen.c +104 B`、`arch/x86/kernel/cpu/centaur.c +104 B`、`fs/anon_inodes.c +96 B`、`fs/proc/cpuinfo.c +96 B`、`init/calibrate.c +80 B`；注：本次临时脚本直接从 kbuild `.cmd` 构造 `-mcmodel=kernel` manifest，故与 Track 8B-fix 未留存 manifest 的 SHA256 不逐字节同源，如实记录不虚报）。
+- **注（R6）**：`SsaFunction` 尚未建模 `__attribute__((noinline))`，当前 `InlinePass` 依据 `Linkage::Internal` 与大小/叶函数/栈自由守卫决策（已通过 `7/7` 仓外 C 语料、`4/4` ARM64、`19/19` nightly 插件及 `24/24` Linux 内核 TU 验证）。
+
+### 9.3 出口门禁与棘轮核验（2026-12-30）
+
+| 门禁 / 棘轮项 | 阈值 | 实测值 | 日志 / 证据 | 结果 |
+|---|---|---|---|---|
+| `cargo fmt --all -- --check` | 退出码 `0` | 退出码 `0` | `/tmp/utiny-w8c-fmt.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `0` warning | 退出码 `0`（`0` warning） | `/tmp/utiny-w8c-clippy.log` | PASS |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | `0` fail / `0` ignore | **`137` suites / `1,058` passed / `0` failed / `0` ignored** | `/tmp/utiny-w8c-tests.log` | PASS |
+| ARM64 QEMU（`v2_w6_track6b_arm64` + `v2_w7_track7c_arm64`） | `4/4 PASS` / `0 SKIP` | **`4/4 PASS` / `0 SKIP`**（`cjson 873 B` / `lz4 402 B` / `xxhash 726 B` / `mixed C11+C++20 80 B` / `expat 1,379 B` 全 `BYTE_IDENTICAL`） | `/tmp/utiny-w8c-arm64.log` | PASS |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`） | `19/19 PASS` / `0 SKIP` | **`19/19 PASS` / `0 SKIP`**（`no_opt=28,375 → opt=10,952`，`delta=17,423`，`773 B` `BYTE_IDENTICAL`） | `/tmp/utiny-w8c-plugin.log` | PASS |
+| 仓外 C 语料（`v2-native-corpus.sh`） | `7/7 PASS` | **`passed=7 failed=0`**（`cjson`/`lz4`/`xxhash`/`expat`/`libuv`/`musl`/`busybox`） | `/tmp/utiny-w8c-corpus.log` | PASS |
+| `Linux v6.6.70` 24-TU `-O2`（`w=1` / `w=4`） | `24/24 PASS` | `w=1 35.598s` / `w=4 9.390s` / `183,544 B`（`w=1 == w=4`，`warn_diffs=0`） | `/tmp/utiny-w8c-linux.log` | PASS |
+| `bash scripts/self-check.sh` | `4/4 PASS` | **`4/4 PASS`**（`PASS: self-check`） | `/tmp/utiny-w8c-selfcheck.log` | PASS |
+| `crates/*/src` 文件数 / 总 LOC | `<= 150` | **`142`** files / `102,349` LOC | `glob + splitlines` | PASS |
+| `crates/*/src` 最大单文件 | `<= 2,750` LOC | `ast_bridge.rs = 2,725`（`sema/stmts.rs = 2,721`、`sema/decls.rs = 2,715`、`c_v2/mod.rs = 2,710`） | `glob + splitlines` | PASS |
+| `plugins/*/src` 文件数 / 最大单文件 | `<= 2,500` LOC | `8` files / `8,020` LOC（最大 `intrinsics.rs = 2,240` LOC） | `glob + splitlines` | PASS |
+| `use super::*;` / `*_fn.rs` | `0` / `0` | `0` / `0` | `rg` / `find` | PASS |
+| 保护文件 diff（`Cargo.toml` / `Cargo.lock` / `plugins/.../Cargo.toml` / `inst.rs`） | 空 | 空（`inst.rs = 33/35`） | `git diff main -- ...` | PASS |
+| `rustup default` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu` / 未改动 | `stable-x86_64-unknown-linux-gnu (default)` / 未改动 | `rustup default` | PASS |
+

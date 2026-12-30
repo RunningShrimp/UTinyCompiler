@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::ssa::arena::{BlockId, TypeId, ValueId};
+use crate::ssa::arena::{BlockId, SymbolRef, TypeId, ValueId};
 use crate::ssa::inst::{BinOp, FCmpPred, FpCastOp, GepIndex, ICmpPred, Inst, UnaryOp};
-use crate::ssa::module::{SsaFunction, SsaModuleData};
+use crate::ssa::module::{SsaFunction, SsaModuleData, ValueKind};
 use crate::ssa::passes::mem2reg::compute_dom_tree;
 use crate::ssa::passes::{SsaPass, resolve_replacement, rewrite_uses_in_function};
 use crate::ssa::verify::SsaCfg;
@@ -38,6 +38,21 @@ enum NormGepIndex {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum ExprKey {
+    ConstInt {
+        ty: TypeId,
+        value: u128,
+    },
+    ConstFloat {
+        ty: TypeId,
+        bits: u128,
+    },
+    ConstNull {
+        ty: TypeId,
+    },
+    ConstAddr {
+        ty: TypeId,
+        sym: SymbolRef,
+    },
     BinOp {
         op: u8,
         ty: TypeId,
@@ -117,6 +132,11 @@ enum ExprKey {
         val: ValueId,
         indices: Vec<u32>,
     },
+    Phi {
+        bb: BlockId,
+        ty: TypeId,
+        incoming: Vec<(BlockId, ValueId)>,
+    },
 }
 
 fn binop_key(op: BinOp) -> Option<(u8, bool)> {
@@ -148,18 +168,18 @@ fn unary_tag(op: UnaryOp) -> u8 {
     }
 }
 
-fn icmp_key(pred: ICmpPred) -> (u8, bool) {
+fn icmp_key(pred: ICmpPred) -> (u8, bool, bool) {
     match pred {
-        ICmpPred::Eq => (0, true),
-        ICmpPred::Ne => (1, true),
-        ICmpPred::Slt => (2, false),
-        ICmpPred::Sle => (3, false),
-        ICmpPred::Sgt => (4, false),
-        ICmpPred::Sge => (5, false),
-        ICmpPred::Ult => (6, false),
-        ICmpPred::Ule => (7, false),
-        ICmpPred::Ugt => (8, false),
-        ICmpPred::Uge => (9, false),
+        ICmpPred::Eq => (0, true, false),
+        ICmpPred::Ne => (1, true, false),
+        ICmpPred::Slt => (2, false, false),
+        ICmpPred::Sgt => (2, false, true),
+        ICmpPred::Sle => (3, false, false),
+        ICmpPred::Sge => (3, false, true),
+        ICmpPred::Ult => (4, false, false),
+        ICmpPred::Ugt => (4, false, true),
+        ICmpPred::Ule => (5, false, false),
+        ICmpPred::Uge => (5, false, true),
     }
 }
 
@@ -192,6 +212,27 @@ fn val_ty(func: &SsaFunction, val: ValueId) -> Option<TypeId> {
     func.values.get(val.0).map(|d| d.ty)
 }
 
+fn val_dominates_block(
+    cfg: &SsaCfg,
+    func: &SsaFunction,
+    val: ValueId,
+    bb: BlockId,
+    use_idx: u32,
+) -> bool {
+    let Some(def) = func.values.get(val.0) else {
+        return false;
+    };
+    match def.kind {
+        ValueKind::Param { .. } => true,
+        ValueKind::Inst {
+            block: def_bb,
+            index,
+        } => (def_bb == bb && index < use_idx) || cfg.strictly_dominates(def_bb, bb),
+        // CallBrResult is only valid on the unique normal edge; skip conservatively.
+        ValueKind::CallBrResult { .. } => false,
+    }
+}
+
 fn expr_key(
     func: &SsaFunction,
     inst: &Inst,
@@ -200,6 +241,19 @@ fn expr_key(
 ) -> Option<ExprKey> {
     let r = |v: ValueId| resolve_replacement(v, replacements);
     match inst {
+        Inst::ConstInt { ty, value } => (*ty == result_ty).then_some(ExprKey::ConstInt {
+            ty: *ty,
+            value: *value,
+        }),
+        Inst::ConstFloat { ty, bits } => (*ty == result_ty).then_some(ExprKey::ConstFloat {
+            ty: *ty,
+            bits: *bits,
+        }),
+        Inst::ConstNull => Some(ExprKey::ConstNull { ty: result_ty }),
+        Inst::ConstAddr { sym } => Some(ExprKey::ConstAddr {
+            ty: result_ty,
+            sym: *sym,
+        }),
         Inst::BinOp { op, lhs, rhs } => {
             let (tag, comm) = binop_key(*op)?;
             let l = r(*lhs);
@@ -218,11 +272,15 @@ fn expr_key(
             operand: r(*operand),
         }),
         Inst::ICmp { pred, lhs, rhs } => {
-            let (tag, comm) = icmp_key(*pred);
+            let (tag, comm, swap) = icmp_key(*pred);
             let l = r(*lhs);
             let rv = r(*rhs);
             let op_ty = val_ty(func, l);
-            let (lhs, rhs) = if comm && rv < l { (rv, l) } else { (l, rv) };
+            let (lhs, rhs) = if swap || (comm && rv < l) {
+                (rv, l)
+            } else {
+                (l, rv)
+            };
             Some(ExprKey::ICmp {
                 pred: tag,
                 op_ty,
@@ -327,11 +385,7 @@ fn expr_key(
             val: r(*val),
             indices: indices.clone(),
         }),
-        Inst::ConstInt { .. }
-        | Inst::ConstFloat { .. }
-        | Inst::ConstNull
-        | Inst::ConstAddr { .. }
-        | Inst::Alloca { .. }
+        Inst::Alloca { .. }
         | Inst::Load { .. }
         | Inst::Store { .. }
         | Inst::AtomicRmw { .. }
@@ -366,7 +420,61 @@ fn cse_function(func: &mut SsaFunction) -> bool {
         }
         let mut frame_keys = Vec::new();
         if let Some(block) = func.blocks.get(bb.0) {
-            for node in &block.insts {
+            for (inst_idx, node) in block.insts.iter().enumerate() {
+                if let Inst::Select {
+                    then_val, else_val, ..
+                } = &node.inst
+                {
+                    let tv = resolve_replacement(*then_val, &replacements);
+                    let ev = resolve_replacement(*else_val, &replacements);
+                    if tv == ev && tv != node.result && val_ty(func, tv) == Some(node.result_ty) {
+                        replacements.insert(node.result, tv);
+                        continue;
+                    }
+                }
+                if let Inst::Phi { incoming } = &node.inst {
+                    let mut unique: Option<ValueId> = None;
+                    let mut is_trivial = true;
+                    let mut norm_incoming = Vec::with_capacity(incoming.len());
+                    for &(pred, val) in incoming {
+                        let rv = resolve_replacement(val, &replacements);
+                        norm_incoming.push((pred, rv));
+                        if rv == node.result {
+                            continue;
+                        }
+                        match unique {
+                            None => unique = Some(rv),
+                            Some(prev) if prev == rv => {}
+                            Some(_) => is_trivial = false,
+                        }
+                    }
+                    if is_trivial {
+                        if let Some(val) = unique {
+                            if val != node.result
+                                && val_ty(func, val) == Some(node.result_ty)
+                                && val_dominates_block(&cfg, func, val, bb, inst_idx as u32)
+                            {
+                                replacements.insert(node.result, val);
+                                continue;
+                            }
+                        }
+                    }
+                    norm_incoming.sort();
+                    let key = ExprKey::Phi {
+                        bb,
+                        ty: node.result_ty,
+                        incoming: norm_incoming,
+                    };
+                    if let Some(&existing) = table.get(&key) {
+                        if existing != node.result {
+                            replacements.insert(node.result, existing);
+                        }
+                    } else {
+                        table.insert(key.clone(), node.result);
+                        frame_keys.push(key);
+                    }
+                    continue;
+                }
                 if let Some(key) = expr_key(func, &node.inst, node.result_ty, &replacements) {
                     if let Some(&existing) = table.get(&key) {
                         if existing != node.result {

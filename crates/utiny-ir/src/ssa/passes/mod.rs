@@ -3,7 +3,9 @@
 pub mod const_prop;
 pub mod cse;
 pub mod dce;
+pub mod inline;
 pub mod inst_combine;
+pub mod licm;
 pub mod mem2reg;
 pub mod simplify_cfg;
 pub mod sroa;
@@ -25,7 +27,9 @@ use crate::ssa::visitor::{
 pub use const_prop::ConstPropPass;
 pub use cse::CsePass;
 pub use dce::DcePass;
+pub use inline::InlinePass;
 pub use inst_combine::InstCombinePass;
+pub use licm::LicmPass;
 pub use mem2reg::Mem2RegPass;
 pub use simplify_cfg::SimplifyCfgPass;
 pub use sroa::SroaPass;
@@ -82,7 +86,9 @@ impl PassManager {
             pm.add_pass(InstCombinePass);
             pm.add_pass(ConstPropPass);
             pm.add_pass(CsePass);
+            pm.add_pass(LicmPass);
             pm.add_pass(DcePass);
+            pm.add_pass(InlinePass);
         }
         pm
     }

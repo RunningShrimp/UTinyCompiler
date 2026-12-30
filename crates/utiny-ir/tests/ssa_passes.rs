@@ -6231,13 +6231,13 @@ fn test_v2_w7_cse_01_dominator_scoped_and_sibling_safety() {
             Inst::Select {
                 cond: eq2,
                 then_val: sum2,
-                else_val: sum1,
+                else_val: a,
             },
         );
         f.terminate(then_bb, Term::Br(merge));
 
         // Sibling else-block computes a unique subexpression NOT in entry.
-        let _ = eq1;
+        let _ = (sum1, eq1);
         let sib_l = f.emit(
             else_bb,
             i32_ty,
@@ -6664,4 +6664,1877 @@ fn test_v2_w7_perf_01_cfg_euler_tour_dominators_match_idom_walk() {
     assert!(cfg2.dominates(BlockId(0), BlockId((chain_len - 1) as u32)));
     assert!(cfg2.strictly_dominates(BlockId(123), BlockId(456)));
     assert!(!cfg2.dominates(BlockId(456), BlockId(123)));
+}
+
+// TEST-V2-W8-OPT-01
+#[test]
+fn test_v2_w8_opt_01_inline_small_internal_leaf_and_guards() {
+    use utiny_base::diagnostic::SourceSpan;
+    use utiny_ir::ssa::{DebugLoc, DebugSubprogram, InlinePass, ValueKind};
+
+    let i1_ty = SsaTypeTable::I1;
+    let i32_ty = SsaTypeTable::I32;
+
+    let mut b = SsaModuleBuilder::new("inline-test", X86_64);
+
+    // Callee 1: single-block internal leaf `add_twice(x) = x + x`
+    let add_twice_id = {
+        let mut f = b.begin_function(
+            "add_twice",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let sum = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: x,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(sum)));
+        b.finish_function(f)
+    };
+
+    // Callee 2: 4-block diamond internal leaf `min_i32(a, b)`
+    let min_id = {
+        let mut f = b.begin_function(
+            "min_i32",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let e = f.new_block("entry");
+        let lt_bb = f.new_block("then");
+        let ge_bb = f.new_block("else");
+        let merge_bb = f.new_block("merge");
+        f.set_entry(e);
+        let cond = f.emit(
+            e,
+            i1_ty,
+            Inst::ICmp {
+                pred: ICmpPred::Slt,
+                lhs: a,
+                rhs: bv,
+            },
+        );
+        f.terminate(
+            e,
+            Term::CondBr {
+                cond,
+                then_bb: lt_bb,
+                else_bb: ge_bb,
+            },
+        );
+        f.terminate(lt_bb, Term::Br(merge_bb));
+        f.terminate(ge_bb, Term::Br(merge_bb));
+        let res = f.emit(
+            merge_bb,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(lt_bb, a), (ge_bb, bv)],
+            },
+        );
+        f.terminate(merge_bb, Term::Ret(Some(res)));
+        b.finish_function(f)
+    };
+
+    // Callee 3: 3-block multi-return internal leaf `max_i32(a, b)`
+    let max_id = {
+        let mut f = b.begin_function(
+            "max_i32",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let e = f.new_block("entry");
+        let gt_bb = f.new_block("gt");
+        let le_bb = f.new_block("le");
+        f.set_entry(e);
+        let cond = f.emit(
+            e,
+            i1_ty,
+            Inst::ICmp {
+                pred: ICmpPred::Sgt,
+                lhs: a,
+                rhs: bv,
+            },
+        );
+        f.terminate(
+            e,
+            Term::CondBr {
+                cond,
+                then_bb: gt_bb,
+                else_bb: le_bb,
+            },
+        );
+        f.terminate(gt_bb, Term::Ret(Some(a)));
+        f.terminate(le_bb, Term::Ret(Some(bv)));
+        b.finish_function(f)
+    };
+
+    // Callee 4: DWARF debug location rewrite check
+    let callee_dbg_id = {
+        let mut f = b.begin_function(
+            "dbg_leaf",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        f.set_debug_subprogram(DebugSubprogram {
+            name: "dbg_leaf".to_owned(),
+            file: "callee.c".to_owned(),
+            line: 90,
+        });
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let c1 = f.emit_with_loc(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 7,
+            },
+            Some(SourceSpan {
+                file: "callee.c".to_owned(),
+                start: 10,
+                end: 11,
+            }),
+            Some(DebugLoc {
+                file: "callee.c".to_owned(),
+                line: 91,
+                column: 5,
+            }),
+        );
+        let sum = f.emit_with_loc(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c1,
+            },
+            Some(SourceSpan {
+                file: "callee.c".to_owned(),
+                start: 12,
+                end: 17,
+            }),
+            Some(DebugLoc {
+                file: "callee.c".to_owned(),
+                line: 92,
+                column: 9,
+            }),
+        );
+        f.terminate(e, Term::Ret(Some(sum)));
+        b.finish_function(f)
+    };
+
+    // Caller A: constant-foldable chain of single + multi-block leaf calls
+    {
+        let mut f = b.begin_function(
+            "caller_const",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let c10 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 10,
+            },
+        );
+        let c20 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 20,
+            },
+        );
+        let doubled = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: add_twice_id,
+                args: vec![c10],
+            },
+        );
+        let mn = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: min_id,
+                args: vec![doubled, c20],
+            },
+        );
+        let mx = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: max_id,
+                args: vec![mn, c10],
+            },
+        );
+        f.terminate(e, Term::Ret(Some(mx)));
+        b.finish_function(f);
+    }
+
+    // Caller B: dynamic multi-return inline with self-loop Phi referencing call_bb
+    {
+        let mut f = b.begin_function(
+            "caller_dyn_selfloop",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty), ("c", i1_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let cond = f.param_value(2);
+        let e = f.new_block("entry");
+        let loop_bb = f.new_block("loop");
+        let exit_bb = f.new_block("exit");
+        f.set_entry(e);
+        f.terminate(e, Term::Br(loop_bb));
+        let phi = f.emit(
+            loop_bb,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(e, a)],
+            },
+        );
+        let m1 = f.emit(
+            loop_bb,
+            i32_ty,
+            Inst::Call {
+                callee: max_id,
+                args: vec![phi, bv],
+            },
+        );
+        let m2 = f.emit(
+            loop_bb,
+            i32_ty,
+            Inst::Call {
+                callee: min_id,
+                args: vec![m1, a],
+            },
+        );
+        let _ = phi;
+        f.terminate(
+            loop_bb,
+            Term::CondBr {
+                cond,
+                then_bb: loop_bb,
+                else_bb: exit_bb,
+            },
+        );
+        f.terminate(exit_bb, Term::Ret(Some(m2)));
+        b.finish_function(f);
+    }
+
+    // Caller C: DWARF debug_loc rewrite verification
+    let caller_loc = DebugLoc {
+        file: "caller.c".to_owned(),
+        line: 12,
+        column: 5,
+    };
+    let caller_span = SourceSpan {
+        file: "caller.c".to_owned(),
+        start: 100,
+        end: 112,
+    };
+    {
+        let mut f = b.begin_function(
+            "caller_dbg",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        f.set_debug_subprogram(DebugSubprogram {
+            name: "caller_dbg".to_owned(),
+            file: "caller.c".to_owned(),
+            line: 10,
+        });
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let r = f.emit_with_loc(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: callee_dbg_id,
+                args: vec![x],
+            },
+            Some(caller_span.clone()),
+            Some(caller_loc.clone()),
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f);
+    }
+
+    // Guard callees
+    let ext_id = {
+        let mut f = b.begin_function(
+            "ext_callee",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        f.terminate(e, Term::Ret(Some(x)));
+        b.finish_function(f)
+    };
+    let variadic_id = {
+        let mut f = b.begin_function(
+            "var_callee",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            true,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        f.terminate(e, Term::Ret(Some(x)));
+        b.finish_function(f)
+    };
+    let alloca_id = {
+        let mut f = b.begin_function(
+            "alloca_callee",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let slot = f.alloca(e, i32_ty, 4);
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: slot,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let loaded = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(loaded)));
+        b.finish_function(f)
+    };
+    let asm_id = {
+        let mut f = b.begin_function(
+            "asm_callee",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        emit_void(
+            &mut f,
+            e,
+            Inst::InlineAsm(InlineAsmPayload {
+                template: "nop".to_owned(),
+                constraints: String::new(),
+                args: vec![],
+                arg_types: vec![],
+                arg_elem_types: vec![],
+                side_effects: true,
+                align_stack: false,
+                dialect: AsmDialect::Att,
+            }),
+        );
+        f.terminate(e, Term::Ret(Some(x)));
+        b.finish_function(f)
+    };
+    let sec_id = {
+        let mut f = b.begin_function(
+            "sec_callee",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        f.set_section(".text.custom");
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        f.terminate(e, Term::Ret(Some(x)));
+        b.finish_function(f)
+    };
+    let noreturn_id = {
+        let mut f = b.begin_function(
+            "noreturn_callee",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![],
+            SsaTypeTable::VOID,
+            false,
+        );
+        f.set_noreturn(true);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        f.terminate(e, Term::Unreachable);
+        b.finish_function(f)
+    };
+    let non_leaf_id = {
+        let mut f = b.begin_function(
+            "non_leaf_callee",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let r = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: ext_id,
+                args: vec![x],
+            },
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f)
+    };
+
+    // Guard caller calling every rejected callee
+    {
+        let mut f = b.begin_function(
+            "caller_guards",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let v1 = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: ext_id,
+                args: vec![x],
+            },
+        );
+        let v2 = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: variadic_id,
+                args: vec![v1],
+            },
+        );
+        let v3 = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: alloca_id,
+                args: vec![v2],
+            },
+        );
+        let v4 = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: asm_id,
+                args: vec![v3],
+            },
+        );
+        let v5 = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: sec_id,
+                args: vec![v4],
+            },
+        );
+        let v6 = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: non_leaf_id,
+                args: vec![v5],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Call {
+                callee: noreturn_id,
+                args: vec![],
+            },
+        );
+        f.terminate(e, Term::Ret(Some(v6)));
+        b.finish_function(f);
+    }
+
+    // Direct recursion guard
+    let self_rec_id = {
+        let mut f = b.begin_function(
+            "self_rec",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let self_id_guess = utiny_ir::ssa::FuncId(12);
+        let r = f.emit(
+            e,
+            i32_ty,
+            Inst::Call {
+                callee: self_id_guess,
+                args: vec![x],
+            },
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f)
+    };
+    let mut unverified = b.finish();
+    // Patch self-loop Phi incoming edge in `caller_dyn_selfloop`.
+    if let Some(f) = unverified
+        .functions_mut()
+        .iter_mut()
+        .find(|(_, f)| f.name == "caller_dyn_selfloop")
+        .map(|(_, f)| f)
+    {
+        let loop_id = f.blocks.iter().find(|(_, bl)| bl.name == "loop").unwrap().0;
+        let m2_val = f.blocks.get(loop_id).unwrap().insts[2].result;
+        if let Inst::Phi { incoming } = &mut f.blocks.get_mut(loop_id).unwrap().insts[0].inst {
+            incoming.push((utiny_ir::ssa::BlockId(loop_id), m2_val));
+        }
+    }
+    // Ensure direct recursion points to exact `self_rec_id`.
+    if let Some(f) = unverified.functions_mut().get_mut(self_rec_id.0) {
+        let entry = f.entry.unwrap();
+        if let Inst::Call { callee, .. } = &mut f.blocks.get_mut(entry.0).unwrap().insts[0].inst {
+            *callee = self_rec_id;
+        }
+    }
+
+    // Growth-budget guard: callee with 30 insts called 10 times => 8*30=240 <= 256, 2 remain un-inlined.
+    let big_id = {
+        let mut mb = unverified.into_data();
+        let mut f_vals = utiny_ir::ssa::Arena::new();
+        let p0 = utiny_ir::ssa::ValueId(f_vals.alloc(utiny_ir::ssa::ValueDef {
+            ty: i32_ty,
+            kind: ValueKind::Param { index: 0 },
+        }));
+        let mut blocks = utiny_ir::ssa::Arena::new();
+        let mut insts = Vec::new();
+        let mut acc = p0;
+        let c1 = utiny_ir::ssa::ValueId(f_vals.alloc(utiny_ir::ssa::ValueDef {
+            ty: i32_ty,
+            kind: ValueKind::Inst {
+                block: utiny_ir::ssa::BlockId(0),
+                index: 0,
+            },
+        }));
+        insts.push(utiny_ir::ssa::InstNode {
+            inst: Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+            result: c1,
+            result_ty: i32_ty,
+            span: None,
+            debug_loc: None,
+        });
+        for i in 1_u32..30 {
+            let v = utiny_ir::ssa::ValueId(f_vals.alloc(utiny_ir::ssa::ValueDef {
+                ty: i32_ty,
+                kind: ValueKind::Inst {
+                    block: utiny_ir::ssa::BlockId(0),
+                    index: i,
+                },
+            }));
+            insts.push(utiny_ir::ssa::InstNode {
+                inst: Inst::BinOp {
+                    op: BinOp::Add,
+                    lhs: acc,
+                    rhs: c1,
+                },
+                result: v,
+                result_ty: i32_ty,
+                span: None,
+                debug_loc: None,
+            });
+            acc = v;
+        }
+        let e = utiny_ir::ssa::BlockId(blocks.alloc(utiny_ir::ssa::SsaBlock {
+            name: "entry".to_owned(),
+            insts,
+            term: Term::Ret(Some(acc)),
+        }));
+        let id = utiny_ir::ssa::FuncId(mb.functions.alloc(SsaFunction {
+            name: "big_leaf".to_owned(),
+            linkage: Linkage::Internal,
+            calling_conv: CallingConv::C,
+            params: vec![utiny_ir::ssa::SsaParam {
+                name: "x".to_owned(),
+                ty: i32_ty,
+                value: p0,
+                byval_align: None,
+            }],
+            ret_ty: i32_ty,
+            variadic: false,
+            section: None,
+            is_declaration: false,
+            blocks,
+            values: f_vals,
+            entry: Some(e),
+            span: None,
+            debug_subprogram: None,
+            is_noreturn: false,
+        }));
+        unverified = utiny_ir::ssa::SsaModule::from_data(mb);
+        id
+    };
+    {
+        let mut mb = unverified.into_data();
+        let mut f_vals = utiny_ir::ssa::Arena::new();
+        let p0 = utiny_ir::ssa::ValueId(f_vals.alloc(utiny_ir::ssa::ValueDef {
+            ty: i32_ty,
+            kind: ValueKind::Param { index: 0 },
+        }));
+        let mut insts = Vec::new();
+        let mut acc = p0;
+        for i in 0_u32..10 {
+            let v = utiny_ir::ssa::ValueId(f_vals.alloc(utiny_ir::ssa::ValueDef {
+                ty: i32_ty,
+                kind: ValueKind::Inst {
+                    block: utiny_ir::ssa::BlockId(0),
+                    index: i,
+                },
+            }));
+            insts.push(utiny_ir::ssa::InstNode {
+                inst: Inst::Call {
+                    callee: big_id,
+                    args: vec![acc],
+                },
+                result: v,
+                result_ty: i32_ty,
+                span: None,
+                debug_loc: None,
+            });
+            acc = v;
+        }
+        let mut blocks = utiny_ir::ssa::Arena::new();
+        let e = utiny_ir::ssa::BlockId(blocks.alloc(utiny_ir::ssa::SsaBlock {
+            name: "entry".to_owned(),
+            insts,
+            term: Term::Ret(Some(acc)),
+        }));
+        mb.functions.alloc(SsaFunction {
+            name: "caller_budget".to_owned(),
+            linkage: Linkage::External,
+            calling_conv: CallingConv::C,
+            params: vec![utiny_ir::ssa::SsaParam {
+                name: "x".to_owned(),
+                ty: i32_ty,
+                value: p0,
+                byval_align: None,
+            }],
+            ret_ty: i32_ty,
+            variadic: false,
+            section: None,
+            is_declaration: false,
+            blocks,
+            values: f_vals,
+            entry: Some(e),
+            span: None,
+            debug_subprogram: None,
+            is_noreturn: false,
+        });
+        unverified = utiny_ir::ssa::SsaModule::from_data(mb);
+    }
+
+    let verified = verify_ssa(unverified).expect("inline test module must verify");
+
+    // 1. Run InlinePass alone and verify direct effects & guards.
+    let (inlined, stats) = run_single_pass(InlinePass, verified.clone());
+    assert!(stats.changed_passes > 0, "InlinePass must report changes");
+
+    let c_const = find_fn(&inlined, "caller_const");
+    assert_eq!(
+        count_insts_matching(c_const, |i| matches!(i, Inst::Call { .. })),
+        0,
+        "all small internal leaf calls in caller_const must be inlined"
+    );
+    let c_dyn = find_fn(&inlined, "caller_dyn_selfloop");
+    assert_eq!(
+        count_insts_matching(c_dyn, |i| matches!(i, Inst::Call { .. })),
+        0,
+        "dynamic calls inside self-loop block must be inlined"
+    );
+    let c_dbg = find_fn(&inlined, "caller_dbg");
+    assert_eq!(
+        count_insts_matching(c_dbg, |i| matches!(i, Inst::Call { .. })),
+        0,
+        "dbg_leaf must be inlined"
+    );
+    for (_, blk) in c_dbg.blocks.iter() {
+        for node in &blk.insts {
+            assert_eq!(
+                node.debug_loc.as_ref(),
+                Some(&caller_loc),
+                "inlined instruction must rewrite debug_loc to call-site"
+            );
+            assert_eq!(
+                node.span.as_ref(),
+                Some(&caller_span),
+                "inlined instruction must rewrite span to call-site"
+            );
+        }
+    }
+
+    let c_guards = find_fn(&inlined, "caller_guards");
+    assert_eq!(
+        count_insts_matching(c_guards, |i| matches!(i, Inst::Call { .. })),
+        7,
+        "none of the guarded callees may be inlined"
+    );
+    let self_rec = find_fn(&inlined, "self_rec");
+    assert_eq!(
+        count_insts_matching(self_rec, |i| matches!(i, Inst::Call { .. })),
+        1,
+        "direct recursion must NOT be inlined"
+    );
+    let c_budget = find_fn(&inlined, "caller_budget");
+    assert_eq!(
+        count_insts_matching(c_budget, |i| matches!(i, Inst::Call { .. })),
+        2,
+        "growth budget (256 insts) must allow 8x30=240 and keep 2 calls un-inlined"
+    );
+
+    // 2. Full O2 pipeline folds inlined constant calls to ConstInt(20).
+    let o2 = optimize_ssa(verified, 2).expect("O2 optimize_ssa must verify");
+    let o2_const = find_fn(&o2, "caller_const");
+    assert_eq!(
+        count_insts_matching(o2_const, |i| matches!(i, Inst::Call { .. })),
+        0
+    );
+    let ret_val = o2_const
+        .blocks
+        .iter()
+        .find_map(|(_, bl)| match bl.term {
+            Term::Ret(Some(v)) => Some(v),
+            _ => None,
+        })
+        .expect("caller_const must have Ret(Some)");
+    assert!(
+        is_const_int(o2_const, ret_val, 20),
+        "inlined add_twice/min/max on constants must fold to 20, got IR:\n{o2}"
+    );
+    let (o2_final, _) = run_single_pass(SimplifyCfgPass, o2);
+    let o2_final_const = find_fn(&o2_final, "caller_const");
+    assert_eq!(
+        o2_final_const.blocks.len(),
+        1,
+        "folded caller_const must simplify to 1 block, got:\n{o2_final}"
+    );
+    assert_eq!(
+        ret_inst(o2_final_const),
+        &Inst::ConstInt {
+            ty: i32_ty,
+            value: 20,
+        },
+        "inlined add_twice/min/max on constants must fold to 20"
+    );
+}
+
+// TEST-V2-W8-OPT-02
+#[test]
+fn test_v2_w8_opt_02_licm_hoists_pure_loop_invariants_and_guards() {
+    use utiny_ir::ssa::{BlockId, FpCastOp, GepIndex, LicmPass, SsaType};
+
+    let i1_ty = SsaTypeTable::I1;
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let f64_ty = SsaTypeTable::F64;
+    let ptr_ty = SsaTypeTable::PTR;
+
+    let mut b = SsaModuleBuilder::new("licm-test", X86_64);
+    let arr_ty = b.intern_type(SsaType::Array {
+        elem: i32_ty,
+        len: 4,
+    });
+    let ext_fn = b.declare_function("side_effect", CallingConv::C, vec![i32_ty], i32_ty, false);
+
+    // 1. Existing Term::Br preheader with pure invariant ops
+    {
+        let mut f = b.begin_function(
+            "br_preheader",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty), ("p", ptr_ty), ("c", i1_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let p = f.param_value(2);
+        let c = f.param_value(3);
+        let pre = f.new_block("preheader");
+        let hdr = f.new_block("header");
+        let exit = f.new_block("exit");
+        f.set_entry(pre);
+        f.terminate(pre, Term::Br(hdr));
+        let inv_add = f.emit(
+            hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: a,
+                rhs: bv,
+            },
+        );
+        let inv_mul = f.emit(
+            hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Mul,
+                lhs: inv_add,
+                rhs: bv,
+            },
+        );
+        let inv_and = f.emit(
+            hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: inv_mul,
+                rhs: a,
+            },
+        );
+        let inv_cmp = f.emit(
+            hdr,
+            i1_ty,
+            Inst::ICmp {
+                pred: ICmpPred::Slt,
+                lhs: inv_and,
+                rhs: bv,
+            },
+        );
+        let inv_zext = f.emit(
+            hdr,
+            i64_ty,
+            Inst::ZExt {
+                val: inv_cmp,
+                to: i64_ty,
+            },
+        );
+        let _inv_gep = f.emit(
+            hdr,
+            ptr_ty,
+            Inst::Gep {
+                base: p,
+                base_ty: arr_ty,
+                indices: vec![GepIndex::Elem(inv_zext)],
+            },
+        );
+        f.terminate(
+            hdr,
+            Term::CondBr {
+                cond: c,
+                then_bb: hdr,
+                else_bb: exit,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(inv_and)));
+        b.finish_function(f);
+    }
+
+    // 2. Lazily created preheader from CondBr outside pred + header Phi update
+    {
+        let mut f = b.begin_function(
+            "lazy_preheader",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty), ("c", i1_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let c = f.param_value(2);
+        let entry = f.new_block("entry");
+        let hdr = f.new_block("hdr");
+        let latch = f.new_block("latch");
+        let exit = f.new_block("exit");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: c,
+                then_bb: hdr,
+                else_bb: exit,
+            },
+        );
+        let phi = f.emit(
+            hdr,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(entry, a), (latch, a)],
+            },
+        );
+        let inv = f.emit(
+            hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: a,
+                rhs: bv,
+            },
+        );
+        let step = f.emit(
+            hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: phi,
+                rhs: inv,
+            },
+        );
+        f.terminate(
+            hdr,
+            Term::CondBr {
+                cond: c,
+                then_bb: latch,
+                else_bb: exit,
+            },
+        );
+        f.terminate(latch, Term::Br(hdr));
+        let ret_phi = f.emit(
+            exit,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(entry, a), (hdr, step)],
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(ret_phi)));
+        b.finish_function(f);
+    }
+
+    // 3. Nested loop invariant hoisting across rounds
+    {
+        let mut f = b.begin_function(
+            "nested_loops",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty), ("c", i1_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let c = f.param_value(2);
+        let pre = f.new_block("outer_pre");
+        let outer_hdr = f.new_block("outer_hdr");
+        let inner_pre = f.new_block("inner_pre");
+        let inner_hdr = f.new_block("inner_hdr");
+        let outer_latch = f.new_block("outer_latch");
+        let exit = f.new_block("exit");
+        f.set_entry(pre);
+        f.terminate(pre, Term::Br(outer_hdr));
+        f.terminate(
+            outer_hdr,
+            Term::CondBr {
+                cond: c,
+                then_bb: inner_pre,
+                else_bb: exit,
+            },
+        );
+        f.terminate(inner_pre, Term::Br(inner_hdr));
+        let inv = f.emit(
+            inner_hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Mul,
+                lhs: a,
+                rhs: bv,
+            },
+        );
+        f.terminate(
+            inner_hdr,
+            Term::CondBr {
+                cond: c,
+                then_bb: inner_hdr,
+                else_bb: outer_latch,
+            },
+        );
+        f.terminate(
+            outer_latch,
+            Term::CondBr {
+                cond: c,
+                then_bb: outer_hdr,
+                else_bb: exit,
+            },
+        );
+        let ret_phi = f.emit(
+            exit,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(outer_hdr, a), (outer_latch, inv)],
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(ret_phi)));
+        b.finish_function(f);
+    }
+
+    // 4. Guards: side-effecting & trapping ops + Alloca + Phi must NOT hoist
+    {
+        let mut f = b.begin_function(
+            "guards",
+            Linkage::External,
+            CallingConv::C,
+            vec![
+                ("a", i32_ty),
+                ("b", i32_ty),
+                ("fx", f64_ty),
+                ("fy", f64_ty),
+                ("p", ptr_ty),
+                ("c", i1_ty),
+            ],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let fx = f.param_value(2);
+        let fy = f.param_value(3);
+        let p = f.param_value(4);
+        let c = f.param_value(5);
+        let pre = f.new_block("pre");
+        let hdr = f.new_block("hdr");
+        let exit = f.new_block("exit");
+        f.set_entry(pre);
+        f.terminate(pre, Term::Br(hdr));
+        let phi = f.emit(
+            hdr,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(pre, a), (hdr, a)],
+            },
+        );
+        let _al = f.alloca(hdr, i32_ty, 4);
+        let _ld = f.emit(
+            hdr,
+            i32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            hdr,
+            Inst::Store {
+                ptr: p,
+                val: a,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let _call = f.emit(
+            hdr,
+            i32_ty,
+            Inst::Call {
+                callee: ext_fn,
+                args: vec![a],
+            },
+        );
+        for op in [BinOp::SDiv, BinOp::UDiv, BinOp::SRem, BinOp::URem] {
+            let _ = f.emit(
+                hdr,
+                i32_ty,
+                Inst::BinOp {
+                    op,
+                    lhs: a,
+                    rhs: bv,
+                },
+            );
+        }
+        for op in [BinOp::FDiv, BinOp::FRem] {
+            let _ = f.emit(
+                hdr,
+                f64_ty,
+                Inst::BinOp {
+                    op,
+                    lhs: fx,
+                    rhs: fy,
+                },
+            );
+        }
+        let _ = f.emit(
+            hdr,
+            i32_ty,
+            Inst::FpCast {
+                op: FpCastOp::FpToSI,
+                val: fx,
+                to: i32_ty,
+            },
+        );
+        let _ = f.emit(
+            hdr,
+            i32_ty,
+            Inst::FpCast {
+                op: FpCastOp::FpToUI,
+                val: fx,
+                to: i32_ty,
+            },
+        );
+        emit_void(
+            &mut f,
+            hdr,
+            Inst::InlineAsm(InlineAsmPayload {
+                template: "nop".to_owned(),
+                constraints: String::new(),
+                args: vec![],
+                arg_types: vec![],
+                arg_elem_types: vec![],
+                side_effects: false,
+                align_stack: false,
+                dialect: AsmDialect::Att,
+            }),
+        );
+        f.terminate(
+            hdr,
+            Term::CondBr {
+                cond: c,
+                then_bb: hdr,
+                else_bb: exit,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(phi)));
+        b.finish_function(f);
+    }
+
+    // 5. CallBr outside pred must NOT be rewritten
+    {
+        let mut f = b.begin_function(
+            "callbr_guard",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty), ("c", i1_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let c = f.param_value(2);
+        let entry = f.new_block("entry");
+        let hdr = f.new_block("hdr");
+        let exit = f.new_block("exit");
+        f.set_entry(entry);
+        let cb_res = f.alloc_value(
+            i32_ty,
+            utiny_ir::ssa::ValueKind::CallBrResult { block: entry },
+        );
+        f.terminate(
+            entry,
+            Term::CallBr {
+                asm: InlineAsmPayload {
+                    template: "nop".to_owned(),
+                    constraints: "=r".to_owned(),
+                    args: vec![],
+                    arg_types: vec![],
+                    arg_elem_types: vec![],
+                    side_effects: true,
+                    align_stack: false,
+                    dialect: AsmDialect::Att,
+                },
+                ret_ty: i32_ty,
+                result: cb_res,
+                normal: hdr,
+                indirect: vec![exit],
+            },
+        );
+        let inv = f.emit(
+            hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: a,
+                rhs: bv,
+            },
+        );
+        f.terminate(
+            hdr,
+            Term::CondBr {
+                cond: c,
+                then_bb: hdr,
+                else_bb: exit,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(a)));
+        let _ = inv;
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("licm test module verifies");
+    let (opt, stats) = run_single_pass(LicmPass, verified);
+    assert!(stats.changed_passes > 0, "LicmPass must hoist invariants");
+
+    // 1. Existing preheader received all 6 pure invariants
+    let br_fn = find_fn(&opt, "br_preheader");
+    let pre_blk = br_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "preheader")
+        .unwrap()
+        .1;
+    let hdr_blk = br_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "header")
+        .unwrap()
+        .1;
+    assert_eq!(
+        pre_blk.insts.len(),
+        6,
+        "all 6 pure ops must hoist to preheader"
+    );
+    assert_eq!(
+        hdr_blk.insts.len(),
+        0,
+        "loop header must be empty after LICM"
+    );
+
+    // 2. Lazy preheader created cleanly & Phi incoming updated
+    let lazy_fn = find_fn(&opt, "lazy_preheader");
+    let entry_blk = lazy_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "entry")
+        .unwrap()
+        .1;
+    let ph_id = match entry_blk.term {
+        Term::CondBr { then_bb, .. } => then_bb,
+        ref other => panic!("expected CondBr in entry, got {other:?}"),
+    };
+    let (hdr_id, lazy_hdr) = lazy_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "hdr")
+        .unwrap();
+    assert_ne!(
+        ph_id,
+        BlockId(hdr_id),
+        "entry must branch to lazily created preheader"
+    );
+    let ph_blk = lazy_fn.blocks.get(ph_id.0).unwrap();
+    assert_eq!(ph_blk.term, Term::Br(BlockId(hdr_id)));
+    assert_eq!(
+        ph_blk.insts.len(),
+        1,
+        "invariant add must hoist into lazy preheader"
+    );
+    if let Inst::Phi { incoming } = &lazy_hdr.insts[0].inst {
+        assert!(
+            incoming.iter().any(|(bb, _)| *bb == ph_id),
+            "header Phi must reference new preheader"
+        );
+    } else {
+        panic!("expected header Phi at index 0");
+    }
+
+    // 3. Nested loop invariant hoisted all the way to outer_pre
+    let nested_fn = find_fn(&opt, "nested_loops");
+    let outer_pre = nested_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "outer_pre")
+        .unwrap()
+        .1;
+    let inner_hdr = nested_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "inner_hdr")
+        .unwrap()
+        .1;
+    assert_eq!(
+        outer_pre.insts.len(),
+        1,
+        "invariant must hoist out of nested loops to outer_pre"
+    );
+    assert_eq!(inner_hdr.insts.len(), 0);
+
+    // 4. Guard ops all stay in loop header
+    let guard_fn = find_fn(&opt, "guards");
+    let guard_pre = guard_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "pre")
+        .unwrap()
+        .1;
+    assert_eq!(
+        guard_pre.insts.len(),
+        0,
+        "NO guarded/side-effecting/trapping ops may hoist into preheader"
+    );
+
+    // 5. CallBr pred untouched
+    let cb_fn = find_fn(&opt, "callbr_guard");
+    let cb_entry = cb_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "entry")
+        .unwrap()
+        .1;
+    let cb_hdr_id = cb_fn
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "hdr")
+        .unwrap()
+        .0;
+    assert!(
+        matches!(cb_entry.term, Term::CallBr { normal, .. } if normal == BlockId(cb_hdr_id)),
+        "CallBr outside pred must NOT be rewritten"
+    );
+}
+
+// TEST-V2-W8-OPT-03
+#[test]
+fn test_v2_w8_opt_03_cse_gvn_ordered_icmp_trivial_phi_and_const_vn() {
+    use utiny_ir::ssa::{CsePass, GlobalData, GlobalInit, SymbolRef};
+
+    let i1_ty = SsaTypeTable::I1;
+    let i32_ty = SsaTypeTable::I32;
+    let f64_ty = SsaTypeTable::F64;
+    let ptr_ty = SsaTypeTable::PTR;
+
+    let mut b = SsaModuleBuilder::new("cse-gvn-test", X86_64);
+    let g_id = b.add_global(GlobalData {
+        name: "g_sym".to_owned(),
+        ty: i32_ty,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: i32_ty,
+            value: 1,
+        },
+        span: None,
+    });
+
+    // 1. Ordered ICmp canonicalization (4 pairs merged; non-equivalent pair preserved)
+    {
+        let mut f = b.begin_function(
+            "ordered_icmp",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let pairs = [
+            (ICmpPred::Sgt, ICmpPred::Slt),
+            (ICmpPred::Sge, ICmpPred::Sle),
+            (ICmpPred::Ugt, ICmpPred::Ult),
+            (ICmpPred::Uge, ICmpPred::Ule),
+        ];
+        let mut acc = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        for (p1, p2) in pairs {
+            let c1 = f.emit(
+                e,
+                i1_ty,
+                Inst::ICmp {
+                    pred: p1,
+                    lhs: a,
+                    rhs: bv,
+                },
+            );
+            let c2 = f.emit(
+                e,
+                i1_ty,
+                Inst::ICmp {
+                    pred: p2,
+                    lhs: bv,
+                    rhs: a,
+                },
+            );
+            let z1 = f.emit(
+                e,
+                i32_ty,
+                Inst::ZExt {
+                    val: c1,
+                    to: i32_ty,
+                },
+            );
+            let z2 = f.emit(
+                e,
+                i32_ty,
+                Inst::ZExt {
+                    val: c2,
+                    to: i32_ty,
+                },
+            );
+            let s = f.emit(
+                e,
+                i32_ty,
+                Inst::BinOp {
+                    op: BinOp::Add,
+                    lhs: z1,
+                    rhs: z2,
+                },
+            );
+            acc = f.emit(
+                e,
+                i32_ty,
+                Inst::BinOp {
+                    op: BinOp::Add,
+                    lhs: acc,
+                    rhs: s,
+                },
+            );
+        }
+        // Distinct ordered compare: Slt(a, b) vs Slt(b, a) must NOT merge
+        let d1 = f.emit(
+            e,
+            i1_ty,
+            Inst::ICmp {
+                pred: ICmpPred::Slt,
+                lhs: a,
+                rhs: bv,
+            },
+        );
+        let zd1 = f.emit(
+            e,
+            i32_ty,
+            Inst::ZExt {
+                val: d1,
+                to: i32_ty,
+            },
+        );
+        acc = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: acc,
+                rhs: zd1,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(acc)));
+        b.finish_function(f);
+    }
+
+    // 2. Trivial Phi folding (diamond & self-loop) + trivial Select(cond, x, x)
+    {
+        let mut f = b.begin_function(
+            "trivial_phi_and_select",
+            Linkage::External,
+            CallingConv::C,
+            vec![("c", i1_ty), ("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let c = f.param_value(0);
+        let x = f.param_value(1);
+        let e = f.new_block("entry");
+        let l = f.new_block("left");
+        let r = f.new_block("right");
+        let merge = f.new_block("merge");
+        let hdr = f.new_block("hdr");
+        let exit = f.new_block("exit");
+        f.set_entry(e);
+        let sel = f.emit(
+            e,
+            i32_ty,
+            Inst::Select {
+                cond: c,
+                then_val: x,
+                else_val: x,
+            },
+        );
+        f.terminate(
+            e,
+            Term::CondBr {
+                cond: c,
+                then_bb: l,
+                else_bb: r,
+            },
+        );
+        f.terminate(l, Term::Br(merge));
+        f.terminate(r, Term::Br(merge));
+        let diamond_phi = f.emit(
+            merge,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(l, x), (r, x)],
+            },
+        );
+        f.terminate(merge, Term::Br(hdr));
+        // Reserve a self-referential loop Phi using raw builder emit + patch
+        let self_phi = f.emit(
+            hdr,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(merge, diamond_phi)],
+            },
+        );
+        f.terminate(
+            hdr,
+            Term::CondBr {
+                cond: c,
+                then_bb: hdr,
+                else_bb: exit,
+            },
+        );
+        let sum = f.emit(
+            exit,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: self_phi,
+                rhs: sel,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(sum)));
+        let fid = b.finish_function(f);
+        let _ = (fid, self_phi);
+    }
+
+    // 3. Constant value numbering + signed zero separation (-0.0 vs +0.0)
+    {
+        let mut f = b.begin_function(
+            "const_vn",
+            Linkage::External,
+            CallingConv::C,
+            vec![("c", i1_ty)],
+            f64_ty,
+            false,
+        );
+        let c = f.param_value(0);
+        let e = f.new_block("entry");
+        let d = f.new_block("dom");
+        f.set_entry(e);
+        let _ci1 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 42,
+            },
+        );
+        let _cn1 = f.emit(e, ptr_ty, Inst::ConstNull);
+        let _ca1 = f.emit(
+            e,
+            ptr_ty,
+            Inst::ConstAddr {
+                sym: SymbolRef::Global(g_id),
+            },
+        );
+        let _cf1 = f.emit(
+            e,
+            f64_ty,
+            Inst::ConstFloat {
+                ty: f64_ty,
+                bits: 1.5_f64.to_bits() as u128,
+            },
+        );
+        let _pos0 = f.emit(
+            e,
+            f64_ty,
+            Inst::ConstFloat {
+                ty: f64_ty,
+                bits: (0.0_f64).to_bits() as u128,
+            },
+        );
+        let _neg0 = f.emit(
+            e,
+            f64_ty,
+            Inst::ConstFloat {
+                ty: f64_ty,
+                bits: (-0.0_f64).to_bits() as u128,
+            },
+        );
+        f.terminate(e, Term::Br(d));
+        let ci2 = f.emit(
+            d,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 42,
+            },
+        );
+        let cn2 = f.emit(d, ptr_ty, Inst::ConstNull);
+        let ca2 = f.emit(
+            d,
+            ptr_ty,
+            Inst::ConstAddr {
+                sym: SymbolRef::Global(g_id),
+            },
+        );
+        let cf2 = f.emit(
+            d,
+            f64_ty,
+            Inst::ConstFloat {
+                ty: f64_ty,
+                bits: 1.5_f64.to_bits() as u128,
+            },
+        );
+        let _ = (c, ci2, cn2, ca2);
+        let fsum1 = f.emit(
+            d,
+            f64_ty,
+            Inst::BinOp {
+                op: BinOp::FAdd,
+                lhs: _pos0,
+                rhs: _neg0,
+            },
+        );
+        let fsum2 = f.emit(
+            d,
+            f64_ty,
+            Inst::BinOp {
+                op: BinOp::FAdd,
+                lhs: fsum1,
+                rhs: _cf1,
+            },
+        );
+        let fsum3 = f.emit(
+            d,
+            f64_ty,
+            Inst::BinOp {
+                op: BinOp::FAdd,
+                lhs: fsum2,
+                rhs: cf2,
+            },
+        );
+        let eq_ptr1 = f.emit(
+            d,
+            i1_ty,
+            Inst::ICmp {
+                pred: ICmpPred::Eq,
+                lhs: _cn1,
+                rhs: _ca1,
+            },
+        );
+        let eq_ptr2 = f.emit(
+            d,
+            i1_ty,
+            Inst::ICmp {
+                pred: ICmpPred::Eq,
+                lhs: cn2,
+                rhs: ca2,
+            },
+        );
+        let use_ci = f.emit(
+            d,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: _ci1,
+                rhs: ci2,
+            },
+        );
+        let z1 = f.emit(
+            d,
+            i32_ty,
+            Inst::ZExt {
+                val: eq_ptr1,
+                to: i32_ty,
+            },
+        );
+        let z2 = f.emit(
+            d,
+            i32_ty,
+            Inst::ZExt {
+                val: eq_ptr2,
+                to: i32_ty,
+            },
+        );
+        let zs = f.emit(
+            d,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: z1,
+                rhs: z2,
+            },
+        );
+        let all_i = f.emit(
+            d,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: use_ci,
+                rhs: zs,
+            },
+        );
+        let all_f = f.emit(
+            d,
+            f64_ty,
+            Inst::FpCast {
+                op: utiny_ir::ssa::FpCastOp::SIToFp,
+                val: all_i,
+                to: f64_ty,
+            },
+        );
+        let ret_val = f.emit(
+            d,
+            f64_ty,
+            Inst::BinOp {
+                op: BinOp::FAdd,
+                lhs: fsum3,
+                rhs: all_f,
+            },
+        );
+        let _ = c;
+        f.terminate(d, Term::Ret(Some(ret_val)));
+        b.finish_function(f);
+    }
+
+    // Patch self-loop Phi incoming edge in `trivial_phi_and_select` and `caller_dyn_selfloop` style.
+    let mut unverified = b.finish();
+    if let Some(f) = unverified
+        .functions_mut()
+        .iter_mut()
+        .find(|(_, f)| f.name == "trivial_phi_and_select")
+        .map(|(_, f)| f)
+    {
+        let hdr_id = f.blocks.iter().find(|(_, bl)| bl.name == "hdr").unwrap().0;
+        let phi_res = f.blocks.get(hdr_id).unwrap().insts[0].result;
+        if let Inst::Phi { incoming } = &mut f.blocks.get_mut(hdr_id).unwrap().insts[0].inst {
+            incoming.push((utiny_ir::ssa::BlockId(hdr_id), phi_res));
+        }
+    }
+
+    let verified = verify_ssa(unverified).expect("cse gvn test module verifies");
+    let (after_cse, stats) = run_single_pass(CsePass, verified);
+    assert!(stats.changed_passes > 0, "CsePass must fold GVN cases");
+    let (after_dce, _) = run_single_pass(DcePass, after_cse);
+
+    // 1. Ordered ICmp canonicalization: 4 canonical pairs + 1 distinct Slt(a, b) => 5 total
+    let oi = find_fn(&after_dce, "ordered_icmp");
+    assert_eq!(
+        count_insts_matching(oi, |i| matches!(i, Inst::ICmp { .. })),
+        5,
+        "4 ordered ICmp pairs must canonicalize and merge, leaving 5 ICmps"
+    );
+
+    // 2. Trivial Phi (diamond & self-loop) and trivial Select folded away
+    let tp = find_fn(&after_dce, "trivial_phi_and_select");
+    assert_eq!(
+        count_insts_matching(tp, |i| matches!(i, Inst::Phi { .. })),
+        0,
+        "diamond and self-loop trivial Phis must fold away"
+    );
+    assert_eq!(
+        count_insts_matching(tp, |i| matches!(i, Inst::Select { .. })),
+        0,
+        "trivial Select(c, x, x) must fold away"
+    );
+
+    // 3. Constant value numbering (duplicates merged, -0.0 vs +0.0 preserved)
+    let cvn = find_fn(&after_dce, "const_vn");
+    assert_eq!(
+        count_insts_matching(cvn, |i| matches!(i, Inst::ConstInt { value: 42, .. })),
+        1,
+        "duplicate ConstInt(42) must merge across dominated blocks"
+    );
+    assert_eq!(
+        count_insts_matching(cvn, |i| matches!(i, Inst::ConstNull)),
+        1,
+        "duplicate ConstNull must merge across dominated blocks"
+    );
+    assert_eq!(
+        count_insts_matching(cvn, |i| matches!(i, Inst::ConstAddr { .. })),
+        1,
+        "duplicate ConstAddr must merge across dominated blocks"
+    );
+    assert_eq!(
+        count_insts_matching(
+            cvn,
+            |i| matches!(i, Inst::ConstFloat { bits, .. } if *bits == 1.5_f64.to_bits() as u128)
+        ),
+        1,
+        "duplicate ConstFloat(1.5) must merge across dominated blocks"
+    );
+    assert_eq!(
+        count_insts_matching(
+            cvn,
+            |i| matches!(i, Inst::ConstFloat { bits, .. } if *bits == (0.0_f64).to_bits() as u128 || *bits == (-0.0_f64).to_bits() as u128)
+        ),
+        2,
+        "+0.0 and -0.0 ConstFloat must NEVER be conflated"
+    );
 }

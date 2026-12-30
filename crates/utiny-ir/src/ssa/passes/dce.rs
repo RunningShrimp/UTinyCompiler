@@ -29,7 +29,7 @@ impl SsaPass for DcePass {
 }
 
 /// Exhaustive side-effect classification over all 33 `Inst` variants (no wildcard).
-fn is_side_effecting(inst: &Inst) -> bool {
+pub(super) fn is_side_effecting(inst: &Inst) -> bool {
     match inst {
         Inst::BinOp {
             op: BinOp::SDiv | BinOp::UDiv | BinOp::SRem | BinOp::URem,

@@ -790,9 +790,7 @@ fn collect_cargo_artifact(
             Ok(Some(BridgeArtifact::LinkedBinary { bytes }))
         }
         BridgeBuildKind::Object => {
-            let Some(path) =
-                pick_path(&|r| r.filenames.iter().find(|f| f.ends_with(".o")).cloned())?
-            else {
+            let Some(path) = pick_path(&|r| find_emitted_cargo_file(r, ".o"))? else {
                 return Ok(None);
             };
             let bytes = fs::read(&path)
@@ -804,9 +802,7 @@ fn collect_cargo_artifact(
             Ok(Some(BridgeArtifact::ObjectFile { name, bytes }))
         }
         BridgeBuildKind::LlvmIr => {
-            let Some(path) =
-                pick_path(&|r| r.filenames.iter().find(|f| f.ends_with(".ll")).cloned())?
-            else {
+            let Some(path) = pick_path(&|r| find_emitted_cargo_file(r, ".ll"))? else {
                 return Ok(None);
             };
             let ir_text = fs::read_to_string(&path)
@@ -814,6 +810,28 @@ fn collect_cargo_artifact(
             Ok(Some(make_llvm_ir_artifact(module_id, llvm_major, ir_text)))
         }
     }
+}
+
+fn find_emitted_cargo_file(r: &CargoArtifactRecord, ext: &str) -> Option<String> {
+    if let Some(hit) = r.filenames.iter().find(|f| f.ends_with(ext)) {
+        return Some(hit.clone());
+    }
+    // `cargo rustc -- --emit=obj|llvm-ir` emits `<name>-<hash>.o|.ll` alongside
+    // `lib<name>-<hash>.rmeta` without listing the side-output in JSON `filenames`.
+    for f in &r.filenames {
+        let path = Path::new(f);
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.extension().and_then(|e| e.to_str()) == Some("rmeta") {
+            let trimmed = stem.strip_prefix("lib").unwrap_or(stem);
+            let candidate = path.with_file_name(format!("{trimmed}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
 }
 
 fn compile_via_rustc(
@@ -1254,5 +1272,430 @@ mod tests {
         assert!(guard_existing.has_lockfile());
         drop(guard_existing);
         assert_eq!(std::fs::read(&lock_path).unwrap(), b"existing-lock");
+    }
+
+    fn rust_ws(
+        root_dir: Option<String>,
+        discovery: utiny_base::workspace_model::DiscoveryMode,
+        mod_id: &str,
+        mod_dir: Option<&str>,
+        files: Vec<(&str, &str)>,
+    ) -> utiny_base::workspace_model::WorkspaceSnapshot {
+        let mut cap_files = Vec::new();
+        let mut rels = Vec::new();
+        for (path, src) in files {
+            rels.push(path.to_owned());
+            cap_files.push(utiny_base::source::CapturedFile {
+                logical_path: path.to_owned(),
+                bytes: src.as_bytes().to_vec(),
+                digest: utiny_base::source::digest_bytes(src.as_bytes()),
+            });
+        }
+        let snapshot =
+            utiny_base::source::Snapshot::from_files("rust2024", "native", cap_files).unwrap();
+        utiny_base::workspace_model::WorkspaceSnapshot {
+            snapshot,
+            discovery,
+            module_path: None,
+            modules: vec![utiny_base::workspace_model::ModuleSnapshot {
+                module_id: mod_id.to_owned(),
+                language_profile: "rust2024".to_owned(),
+                dir: mod_dir.map(ToOwned::to_owned),
+                files: rels,
+                include_dirs: Vec::new(),
+                defines: Default::default(),
+            }],
+            headers: Vec::new(),
+            include_dirs: Vec::new(),
+            defines: Default::default(),
+            stdlib: true,
+            entry_module: Some(mod_id.to_owned()),
+            forced_includes: Vec::new(),
+            language_standard: Some("2024".to_owned()),
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
+            root_dir,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rust_ctx<'a>(
+        ws: &'a utiny_base::workspace_model::WorkspaceSnapshot,
+        kind: BridgeBuildKind,
+        is_mixed: bool,
+        opt_level: u8,
+        debug: bool,
+        pic: bool,
+        target_triple: &'a str,
+        deps: &'a std::collections::BTreeMap<String, String>,
+    ) -> utiny_frontend_spi::spi::BridgeCompileContext<'a> {
+        utiny_frontend_spi::spi::BridgeCompileContext {
+            workspace: ws,
+            module: &ws.modules[0],
+            target_triple,
+            sysroot: None,
+            freestanding: false,
+            opt_level,
+            debug,
+            pic,
+            lto: false,
+            build_kind: kind,
+            link_dirs: &[],
+            link_libs: &[],
+            sanitizers: &[],
+            snapshot_id: &ws.snapshot.id,
+            dep_interfaces: deps,
+            shared_state: None,
+            is_mixed,
+            limits: utiny_base::diagnostic::DiagnosticLimits::default(),
+        }
+    }
+
+    #[test]
+    fn test_v2_w7_cov_rust_helpers_and_collect_artifacts() {
+        use crate::compiler::{clip_text, parse_cargo_manifest_info, strip_toml_comment};
+        use utiny_frontend_spi::spi::BridgeArtifact;
+
+        assert_eq!(
+            strip_toml_comment(r##"name = "a\"#b" # trailing"##),
+            r##"name = "a\"#b" "##
+        );
+        assert_eq!(strip_toml_comment("k = 'a#b' # c"), "k = 'a#b' ");
+        assert_eq!(clip_text("abcdef", 10), "abcdef");
+        assert_eq!(clip_text("abcdef", 3), "abc...");
+        assert_eq!(
+            select_crate_root(&["pkg/src/main.rs".to_owned()], false),
+            Some("pkg/src/main.rs")
+        );
+        assert_eq!(
+            select_crate_root(&["custom.rs".to_owned()], true),
+            Some("custom.rs")
+        );
+        assert_eq!(select_crate_root(&["README.md".to_owned()], true), None);
+
+        let dir = TempDirGuard::new("rust-w7c-helpers").unwrap();
+        let missing_info = parse_cargo_manifest_info(&dir.join("missing/Cargo.toml"));
+        assert!(missing_info.package_name.is_none());
+        assert!(!missing_info.has_lib_target);
+
+        let manifest = dir.join("Cargo.toml");
+        std::fs::write(
+            &manifest,
+            "# comment\n\n[package]\nname = 'my-lib'\n\n[lib]\n",
+        )
+        .unwrap();
+        let info = parse_cargo_manifest_info(&manifest);
+        assert_eq!(info.package_name.as_deref(), Some("my-lib"));
+        assert!(info.has_lib_target);
+
+        let make = |name: &str, data: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, data).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let a_path = make("libmy_lib.a", b"arch");
+        let so_path = make("libmy_lib.so", b"so");
+        let o_path = make("my_lib.o", b"obj");
+        let ll_path = make("my_lib.ll", b"define i32 @f() { ret i32 0 }\n");
+
+        assert!(
+            collect_cargo_artifact(BridgeBuildKind::CheckOnly, "my-lib", None, 18, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            collect_cargo_artifact(BridgeBuildKind::StaticLib, "my-lib", None, 18, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            collect_cargo_artifact(BridgeBuildKind::SharedLib, "my-lib", None, 18, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            collect_cargo_artifact(BridgeBuildKind::Object, "my-lib", None, 18, &[])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            collect_cargo_artifact(BridgeBuildKind::LlvmIr, "my-lib", None, 18, &[])
+                .unwrap()
+                .is_none()
+        );
+
+        let rec = |ct: &str, f: String| CargoArtifactRecord {
+            target_name: "my_lib".to_owned(),
+            crate_types: vec![ct.to_owned()],
+            target_kinds: vec![ct.to_owned()],
+            executable: None,
+            filenames: vec![f],
+        };
+        assert!(matches!(
+            collect_cargo_artifact(
+                BridgeBuildKind::StaticLib,
+                "my-lib",
+                None,
+                18,
+                &[rec("staticlib", a_path)]
+            )
+            .unwrap(),
+            Some(BridgeArtifact::StaticArchive { .. })
+        ));
+        assert!(matches!(
+            collect_cargo_artifact(
+                BridgeBuildKind::SharedLib,
+                "my-lib",
+                None,
+                18,
+                &[rec("cdylib", so_path)]
+            )
+            .unwrap(),
+            Some(BridgeArtifact::LinkedBinary { .. })
+        ));
+        assert!(matches!(
+            collect_cargo_artifact(
+                BridgeBuildKind::Object,
+                "my-lib",
+                None,
+                18,
+                &[rec("lib", o_path)]
+            )
+            .unwrap(),
+            Some(BridgeArtifact::ObjectFile { .. })
+        ));
+        assert!(matches!(
+            collect_cargo_artifact(
+                BridgeBuildKind::LlvmIr,
+                "my-lib",
+                None,
+                18,
+                &[rec("lib", ll_path)]
+            )
+            .unwrap(),
+            Some(BridgeArtifact::Llvm18Ir { .. })
+        ));
+        // Unreadable file paths return Err cleanly.
+        assert!(
+            collect_cargo_artifact(
+                BridgeBuildKind::Executable,
+                "my-lib",
+                None,
+                18,
+                &[CargoArtifactRecord {
+                    target_name: "my_lib".to_owned(),
+                    crate_types: vec!["bin".to_owned()],
+                    target_kinds: vec!["bin".to_owned()],
+                    executable: Some(dir.join("no-such-bin").to_string_lossy().into_owned()),
+                    filenames: vec![],
+                }]
+            )
+            .is_err()
+        );
+        assert!(
+            collect_cargo_artifact(
+                BridgeBuildKind::LlvmIr,
+                "my-lib",
+                None,
+                18,
+                &[rec(
+                    "lib",
+                    dir.join("no-such.ll").to_string_lossy().into_owned()
+                )]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_v2_w7_cov_rust_rustc_and_cargo_all_emit_kinds() {
+        use crate::compiler::compile_rust_bridge;
+        use utiny_base::workspace_model::DiscoveryMode;
+
+        let deps = std::collections::BTreeMap::new();
+        let host = crate::compiler::host_rustc_info()
+            .expect("host rustc info")
+            .host_triple
+            .clone();
+
+        // 1. Standalone rustc: SharedLib (pic + debug), Object, LlvmIr, empty module, invalid path, compile error.
+        let ws_lib = rust_ws(
+            None,
+            DiscoveryMode::Explicit,
+            "w7c_lib",
+            None,
+            vec![(
+                "src/lib.rs",
+                "#[unsafe(no_mangle)] pub extern \"C\" fn w7c_add(a: i32, b: i32) -> i32 { a + b }\n",
+            )],
+        );
+        for (kind, debug, pic) in [
+            (BridgeBuildKind::SharedLib, true, true),
+            (BridgeBuildKind::Object, false, false),
+            (BridgeBuildKind::LlvmIr, false, false),
+            (BridgeBuildKind::StaticLib, false, true),
+        ] {
+            let out =
+                compile_rust_bridge(&rust_ctx(&ws_lib, kind, false, 0, debug, pic, &host, &deps));
+            assert!(
+                !out.diagnostics.has_errors() && out.artifacts.len() == 1,
+                "rustc {kind:?} failed: {:?}",
+                out.diagnostics.items()
+            );
+        }
+
+        let ws_empty = rust_ws(
+            None,
+            DiscoveryMode::Explicit,
+            "empty_rs",
+            None,
+            vec![("README.txt", "no rust here")],
+        );
+        let err_empty = compile_rust_bridge(&rust_ctx(
+            &ws_empty,
+            BridgeBuildKind::CheckOnly,
+            false,
+            0,
+            false,
+            false,
+            &host,
+            &deps,
+        ));
+        assert!(
+            err_empty
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-RUST-COMPILE")
+        );
+
+        let ws_bad_path = rust_ws(
+            None,
+            DiscoveryMode::Explicit,
+            "bad_path",
+            None,
+            vec![("../escape.rs", "fn main() {}")],
+        );
+        let err_path = compile_rust_bridge(&rust_ctx(
+            &ws_bad_path,
+            BridgeBuildKind::CheckOnly,
+            false,
+            0,
+            false,
+            false,
+            &host,
+            &deps,
+        ));
+        assert!(err_path.diagnostics.has_errors());
+
+        let ws_err = rust_ws(
+            None,
+            DiscoveryMode::Explicit,
+            "bad_rs",
+            None,
+            vec![("src/lib.rs", "pub fn broken() -> i32 { \"nope\" }\n")],
+        );
+        let err_compile = compile_rust_bridge(&rust_ctx(
+            &ws_err,
+            BridgeBuildKind::Object,
+            false,
+            0,
+            false,
+            false,
+            &host,
+            &deps,
+        ));
+        assert!(err_compile.diagnostics.has_errors());
+
+        // 2. Cargo member package: Executable (mixed->StaticLib), SharedLib, Object, LlvmIr, missing bin.
+        let dir = TempDirGuard::new("rust-w7c-cargo").unwrap();
+        let member = dir.join("m_lib");
+        std::fs::create_dir_all(member.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m_lib\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        std::fs::write(member.join("build.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"m_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        let lib_src = "#[unsafe(no_mangle)] pub extern \"C\" fn m_lib_val() -> i32 { 42 }\n";
+        std::fs::write(member.join("src/lib.rs"), lib_src).unwrap();
+        let ws_cargo = rust_ws(
+            Some(dir.path().to_string_lossy().into_owned()),
+            DiscoveryMode::CargoToml,
+            "m_lib",
+            Some("m_lib"),
+            vec![("m_lib/src/lib.rs", lib_src)],
+        );
+        for (kind, mixed, opt, pic) in [
+            (BridgeBuildKind::StaticLib, true, 2, true),
+            (BridgeBuildKind::SharedLib, false, 0, false),
+            (BridgeBuildKind::Object, false, 0, false),
+            (BridgeBuildKind::LlvmIr, false, 0, false),
+            (BridgeBuildKind::CheckOnly, false, 0, false),
+        ] {
+            let out = compile_rust_bridge(&rust_ctx(
+                &ws_cargo, kind, mixed, opt, false, pic, &host, &deps,
+            ));
+            assert!(
+                !out.diagnostics.has_errors(),
+                "cargo {kind:?} failed: {:?}",
+                out.diagnostics.items()
+            );
+            if kind != BridgeBuildKind::CheckOnly {
+                assert_eq!(out.artifacts.len(), 1, "cargo {kind:?} artifact count");
+            }
+        }
+        // Library-only Cargo package asked for Executable produces E-RUST-COMPILE.
+        let no_bin = compile_rust_bridge(&rust_ctx(
+            &ws_cargo,
+            BridgeBuildKind::Executable,
+            false,
+            0,
+            false,
+            false,
+            &host,
+            &deps,
+        ));
+        assert!(
+            no_bin
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-RUST-COMPILE")
+        );
+
+        // Mixed module with main() rejected with E-ABI-MIXED-UNSUPPORTED.
+        let ws_main = rust_ws(
+            None,
+            DiscoveryMode::Explicit,
+            "m_main",
+            None,
+            vec![("src/main.rs", "fn main() {}\n")],
+        );
+        let mixed_main = compile_rust_bridge(&rust_ctx(
+            &ws_main,
+            BridgeBuildKind::Executable,
+            true,
+            0,
+            false,
+            false,
+            &host,
+            &deps,
+        ));
+        assert!(
+            mixed_main
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-ABI-MIXED-UNSUPPORTED")
+        );
     }
 }

@@ -216,3 +216,71 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | `use super::*;` / `*_fn.rs` | `rg` / `find` | `0` / `0` |
 | 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff；`inst.rs = 33/35` |
 | 默认工具链与仓内卫生 | `rustup default` / `git ls-files` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留 `*.profraw`/`lcov.info`/`*.o` |
+
+## 9. Track 7C 实测记录（2026-12-30）
+
+`Track 7C` 已在分支 `feat/v2-wave7` 完成并通过全部出口门禁（`AC-W7-05` 全工作区 `LH/LF >= 88.0%` 与 `AC-W7-06` ARM64 `expat` + 混合 C11+C++20 `BYTE_IDENTICAL` 均达成）。环境已安装 `g++-aarch64-linux-gnu`（提供 `/usr/aarch64-linux-gnu/include/c++/13` 与 `libstdc++.so`）。
+
+### 9.1 实测发现并修复的真实缺陷
+
+1. **跨语言 C11 + C++20 结构体 ABI 签名键不一致**（`crates/utiny-bridge-cpp/src/abi.rs`、`crates/utiny-bridge-cpp/src/compiler.rs`）：
+   - RED 阶段 `TEST-V2-W7-ARM64-02` 触发 `E-ABI-SIGNATURE-MISMATCH`：C11 将 `struct Vec2 { float x; float y; }` 与 `struct Stats { int count; int sum; double avg; }` 编码为结构键 `struct{f32,f32}` / `struct{i32,i32,f64}`，而 `utiny-bridge-cpp` 导出名义名 `Vec2` / `Stats`。
+   - 修复：新增 `extract_abi_surface_and_checks_with_headers`（扫描工作区 `headers` 与模块源文件），对纯 C 布局结构体（含 `typedef struct`、多声明符、嵌套结构体、`__attribute__((packed))`、无名 `struct Tag` 形参）解析为与 `utiny-driver/src/abi_manifest.rs` 一致的 `struct{...}` / `packed:struct{...}` 键；含位域/数组/方法/模板/冲突重定义的结构体保守 fail-closed 回退名义名；同步以 `scan_file_abi(file, toks, state)` 消除 `clippy::too_many_arguments`。
+   - 回归单测：`utiny_bridge_cpp::abi::tests::test_v2_w7c_structural_c_struct_abi_keys`（`PASS`）。
+2. **Cargo `--emit obj` / `--emit llvm-ir` 侧产物漏检**（`crates/utiny-bridge-rust/src/compiler.rs`）：
+   - RED 阶段 `test_v2_w7_cov_rust_rustc_and_cargo_all_emit_kinds` 失败：`cargo rustc --lib --message-format=json -- --emit=obj|llvm-ir` 在 JSON `filenames` 中仅报告 `lib<name>-<hash>.rmeta`，未列出同目录 `<name>-<hash>.o` / `.ll`，导致返回 `E-RUST-COMPILE: cargo produced no matching artifact`。
+   - 修复：新增 `find_emitted_cargo_file`，优先匹配直接 `.o`/`.ll`，否则按 `lib<name>-<hash>.rmeta` 的去 `lib` 前缀同目录兄弟文件定位真实产物。
+3. **ARM64 `clang++-18` 交叉 C++20 探测结果**：`clang++-18 -target aarch64-unknown-linux-gnu --sysroot=/usr/aarch64-linux-gnu` 安装 `g++-aarch64-linux-gnu` 后可直接自动解析 `/usr/aarch64-linux-gnu/include/c++/13` 与 `aarch64-linux-gnu` 子目录，无需对 `utiny-bridge-cpp/src/compiler.rs` 增加硬编码 sysroot 补丁。
+
+### 9.2 ARM64 `qemu-aarch64-static` 差分验证（`AC-W7-06`）
+
+测试文件：`tests/v2_w7_track7c_arm64.rs`（`/tmp/utiny-w7c-arm64.log`，**`2/2 PASS` / `0` `SKIP`**；未修改 `/tmp/utiny-corpus/`，均拷贝至临时目录并写入等价 `lib/expat_config.h`）。
+
+| 测试 ID | 目标与对比工具链 | ELF 检查 | 输出字节数 | 耗时（`utiny` / 参考） | 结论 |
+|---|---|---|---:|---:|---|
+| `TEST-V2-W7-ARM64-01` | 仓外 `expat`（`xmlparse.c`+`xmltok.c`+`xmlrole.c`+分块流式驱动，含属性/实体/CDATA/注释/畸形 XML 错误码）vs `aarch64-linux-gnu-gcc -std=gnu11 -O2` | `ELF64 EM_AARCH64 (183)` | `1,379 B` | `14.170s` / `5.628s` | **`BYTE_IDENTICAL`**（`rc=0`） |
+| `TEST-V2-W7-ARM64-02` | 混合 `schema_version: 2` / `utiny.abi.v1` C11+C++20（`<vector>`/`<string>`/`<algorithm>`/`<stdexcept>`/模板/命名空间/HFA `Vec2` + `Stats` 结构体/C11 回调/捕获 `std::runtime_error`/`noexcept` + `ABI-CC-10` 逃逸 `throw` 静态拒绝 `E-ABI-UNWIND-UNSUPPORTED`）vs `aarch64-linux-gnu-gcc` + `aarch64-linux-gnu-g++ -std=c++20 -O2` | `ELF64 EM_AARCH64 (183)` | `80 B` | `3.061s` / `1.224s` | **`BYTE_IDENTICAL`**（`rc=0`） |
+
+### 9.3 覆盖率前后对比表（`AC-W7-05`：`/tmp/utiny-w7b-lcov.info` → `/tmp/utiny-w7c-lcov.info`）
+
+| 文件 | Track 7B 基线 LH/LF（%） | Track 7C 实测 LH/LF（%） | 增量（LH / pp） | 实测 DA（%） |
+|---|---:|---:|---:|---:|
+| `crates/utiny-bridge-rust/src/compiler.rs` | `659/971`（`67.87%`） | **`1,177/1,352`（`87.06%`）** | `+518` / `+19.19 pp` | `1,174/1,317`（`89.14%`） |
+| `crates/utiny-driver/src/workspace/discovery.rs` | `786/1,100`（`71.45%`） | **`1,202/1,335`（`90.04%`）** | `+416` / `+18.58 pp` | `1,187/1,293`（`91.80%`） |
+| `crates/utiny-bridge-go/src/compiler.rs` | `725/958`（`75.68%`） | **`1,053/1,253`（`84.04%`）** | `+328` / `+8.36 pp` | `1,059/1,236`（`85.68%`） |
+| `crates/utiny-bridge-go/src/diagnostics.rs` | `607/810`（`74.94%`） | **`994/1,034`（`96.13%`）** | `+387` / `+21.19 pp` | `994/1,029`（`96.60%`） |
+| `crates/utiny-driver/src/artifact_io.rs` | `717/899`（`79.76%`） | **`904/1,079`（`83.78%`）** | `+187` / `+4.03 pp` | `914/1,038`（`88.05%`） |
+| `crates/utiny-bridge-cpp/src/compiler.rs` | `1,442/1,709`（`84.38%`） | **`1,556/1,775`（`87.66%`）** | `+114` / `+3.29 pp` | `1,603/1,768`（`90.67%`） |
+| `crates/utiny-bridge-cpp/src/abi.rs` | `1,145/1,302`（`87.94%`） | **`1,461/1,661`（`87.96%`）** | `+316` / `+0.02 pp` | — |
+| `crates/utiny-bridge-rust/src/abi.rs` | `893/1,045`（`85.45%`） | **`1,002/1,101`（`91.01%`）** | `+109` / `+5.55 pp` | — |
+| `crates/utiny-bridge-python/src/ssa_lower/func_emit.rs` | `1,625/1,963`（`82.78%`） | **`1,700/1,963`（`86.60%`）** | `+75` / `+3.82 pp` | — |
+| **全工作区总计** | `62,176/71,706`（`86.71%`） | **`64,693/73,502`（`88.02%`）** | **`+2,517` / `+1.31 pp`** | **`64,330/72,480`（`88.76%`）** |
+
+> 注：`crates/utiny-bridge-go/src/compiler.rs` 的 LH/LF 为 `84.04%`（DA `85.68%`），距单文件 `85%` 软目标差 `0.96 pp`；生产代码行口径（排除 `#[cfg(test)]`）下上述六模块 DA 分别为 `82.58%` / `90.08%` / `79.86%` / `95.65%` / `84.06%` / `86.67%`。`/tmp/utiny-w7c-lcov.info` 采自 `clippy` 仅将 `scan_file_abi` 签名收敛为 `&mut AbiScanState<'_>`（净 `-18` 行参数样板，零行为变更）之前，随后全量门禁均在该最终代码上通过；`target/llvm-cov-target` 已删除。
+
+### 9.4 严格 R2 TDD 红/绿证据（2026-12-30）
+
+| 测试 | RED 证据 | GREEN 证据 |
+|---|---|---|
+| `v2_w7_track7c_arm64::test_v2_w7_arm64_01_external_expat_xml_parser_qemu_differential` | `/tmp/utiny-w7c-red-arm64.log`：缺失 `expat_config.h`（`E-C-PREPROC`） | `PASS`（`BYTE_IDENTICAL`, `1,379 B`） |
+| `v2_w7_track7c_arm64::test_v2_w7_arm64_02_mixed_c11_cpp20_abi_qemu_differential` | `/tmp/utiny-w7c-red-arm64.log`：`E-ABI-SIGNATURE-MISMATCH`（`Vec2`/`Stats` 名义名 vs `struct{...}`） | `PASS`（`BYTE_IDENTICAL`, `80 B` + `E-ABI-UNWIND-UNSUPPORTED`） |
+| `utiny_bridge_rust::compiler::tests::test_v2_w7_cov_rust_rustc_and_cargo_all_emit_kinds` | Cargo `Object`/`LlvmIr` 返回 `cargo produced no matching artifact` | `PASS`（`find_emitted_cargo_file` 修复后全模式通过） |
+| `utiny_bridge_go::diagnostics::tests::*` + `m3_feedback_quality_audit` | 首次全量 `llvm-cov` 拦截未登记诊断码 `"E-GO-SYNTAX"`（`1/370`） | 改用目录注册码 `"E-GO1-SYNTAX"` 后 `m3_feedback_quality_audit` `4/4 PASS` |
+| `tests/v2_w7_track7c_coverage.rs` + 4 crate 单元覆盖测试 | `py3` 清单/空指针 offsetof/未调用 `bad_op` 逐一收敛为真实契约断言 | 全部 `PASS` |
+
+### 9.5 出口门禁与棘轮实测（2026-12-30）
+
+| 门禁 / 棘轮 | 命令 / 产物 | 实测结果 |
+|---|---|---|
+| 格式 | `cargo fmt --all -- --check` | `PASS` |
+| Lint | `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`（`/tmp/utiny-w7c-clippy.log`） | `PASS`（`0` warnings） |
+| ARM64 专项 | `CARGO_INCREMENTAL=0 cargo test --locked --test v2_w7_track7c_arm64 -- --nocapture`（`/tmp/utiny-w7c-arm64.log`） | **`2/2 PASS`** / `0` `SKIP` |
+| 工作区全量测试 | `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（`/tmp/utiny-w7c-tests.log`） | **`137` suites / `1,045` passed / `0` failed / `0` ignored** |
+| Nightly 插件 | `+nightly-2026-12-28` `build` + `test`（`/tmp/utiny-w7c-plugin.log`） | **`19/19` passed** / `0` failed / `0` ignored / `0` `SKIP`（`debug_allocas=27,439`, `release_allocas=10,977`, `delta=17,398`, `stdout_bytes=773`） |
+| 覆盖率 | `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w7c-lcov.info --fail-under-lines 80` | **LH/LF `64,693/73,502`（`88.02% >= 88.0%`）** / **DA `64,330/72,480`（`88.76%`）**；`target/llvm-cov-target` 已清理 |
+| 自检 | `bash scripts/self-check.sh`（`/tmp/utiny-w7c-selfcheck.log`） | **`4/4 PASS`** |
+| `SRC_FILES` | `crates/*/src` `.rs` 文件数 | **`132 <= 150`**（`plugins/*/src = 8`） |
+| 单文件上限棘轮 | `crates/*/src` / `plugins/*/src` | `stmt.rs = 2,920 <= 2,950`（总 `99,812` LOC）/ `intrinsics.rs = 2,240 <= 2,500` |
+| `use super::*;` / `*_fn.rs` | `rg`（`crates plugins`）/ `find` | `0` / `0` |
+| 受保护文件 diff vs `main` | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` | 空 diff（`0`）；`inst.rs = 33/35` |
+| 默认工具链与仓内/语料卫生 | `rustup default` / `git ls-files` / `/tmp/utiny-corpus/` | `stable-x86_64-unknown-linux-gnu`；仓内 `0` 遗留；`/tmp/utiny-corpus/` 未修改 |

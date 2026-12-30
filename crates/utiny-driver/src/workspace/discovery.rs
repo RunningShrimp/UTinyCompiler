@@ -1243,3 +1243,309 @@ pub(crate) fn clean_cmake_path_arg(arg: &str) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::workspace::discovery::{
+        clean_cmake_path_arg, discover_cargo_root, discover_cmake_root, discover_compile_commands,
+        discover_pyproject_root, go_build_tags_compatible, parse_cmake_commands,
+        parse_go_mod_module_path, parse_toml_section_string, parse_toml_string_array,
+        resolve_include_dir, split_command_line, walk_files_by_ext, walk_go_packages,
+    };
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            let p = std::env::temp_dir().join(format!(
+                "utiny-w7c-disc-{tag}-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn write(&self, rel: &str, text: &str) -> PathBuf {
+            let p = self.0.join(rel);
+            if let Some(par) = p.parent() {
+                fs::create_dir_all(par).unwrap();
+            }
+            fs::write(&p, text).unwrap();
+            p
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_v2_w7_cov_discovery_cargo_pyproject_and_cmake() {
+        // Cargo: missing Cargo.toml, empty workspace, multi-member workspace with rootless crate.
+        let empty = Tmp::new("cargo-empty");
+        assert!(discover_cargo_root(empty.0.clone()).is_err());
+
+        empty.write("Cargo.toml", "[package]\nname = \"empty\"\n");
+        let err = discover_cargo_root(empty.0.clone()).unwrap_err();
+        assert_eq!(err.code, "E-PROJECT-DISCOVERY");
+
+        let ws = Tmp::new("cargo-ws");
+        ws.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\n  \"m_a\",\n  \"m_empty\",\n  \"m_flat\"\n]\n",
+        );
+        ws.write("m_a/Cargo.toml", "[package]\nname = \"m_a\"\n");
+        ws.write("m_a/src/lib.rs", "pub fn a() -> i32 { 1 }\n");
+        ws.write("m_empty/Cargo.toml", "[package]\nname = \"m_empty\"\n");
+        ws.write("m_flat/Cargo.toml", "# no package name\n");
+        ws.write("m_flat/lib.rs", "pub fn f() -> i32 { 2 }\n");
+        let pi = discover_cargo_root(ws.0.clone()).unwrap();
+        assert_eq!(pi.manifest.files, vec!["m_a/src/lib.rs", "m_flat/lib.rs"]);
+        assert_eq!(pi.workspace.unwrap().modules.len(), 2);
+
+        // PyProject: missing, empty, duplicate module id, root __init__.py.
+        let py_empty = Tmp::new("py-empty");
+        assert_eq!(
+            discover_pyproject_root(py_empty.0.clone())
+                .unwrap_err()
+                .code,
+            "E-PROJECT-DISCOVERY"
+        );
+        py_empty.write("pyproject.toml", "[project]\nname = 'demo'\n");
+        assert_eq!(
+            discover_pyproject_root(py_empty.0.clone())
+                .unwrap_err()
+                .code,
+            "E-PROJECT-DISCOVERY"
+        );
+        py_empty.write("foo.py", "x = 1\n");
+        py_empty.write("src/foo.py", "x = 2\n");
+        assert_eq!(
+            discover_pyproject_root(py_empty.0.clone())
+                .unwrap_err()
+                .code,
+            "E-PROJECT-MODULE-DUP"
+        );
+
+        let py_ok = Tmp::new("py-ok");
+        py_ok.write("pyproject.toml", "[project]\nname = \"mypkg\"\n");
+        py_ok.write("__init__.py", "v = 1\n");
+        py_ok.write("pkg/__init__.py", "v = 2\n");
+        py_ok.write("src/util.py", "def f(): return 1\n");
+        let py_pi = discover_pyproject_root(py_ok.0.clone()).unwrap();
+        let py_mods: Vec<_> = py_pi
+            .workspace
+            .unwrap()
+            .modules
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(py_mods, vec!["mypkg", "pkg", "util"]);
+
+        // CMake: missing, empty, explicit commands + fallback walk.
+        let cm_empty = Tmp::new("cm-empty");
+        assert_eq!(
+            discover_cmake_root(cm_empty.0.clone()).unwrap_err().code,
+            "E-PROJECT-DISCOVERY"
+        );
+        cm_empty.write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\n");
+        assert_eq!(
+            discover_cmake_root(cm_empty.0.clone()).unwrap_err().code,
+            "E-PROJECT-DISCOVERY"
+        );
+
+        let cm_fb = Tmp::new("cm-fallback");
+        cm_fb.write(
+            "CMakeLists.txt",
+            "include_directories(PUBLIC inc)\nadd_definitions(-DFOO=2 -DBAR)\ntarget_compile_definitions(app PRIVATE BAZ=3)\n",
+        );
+        cm_fb.write("inc/h.hpp", "// header\n");
+        cm_fb.write("src/a.cpp", "int a() { return 1; }\n");
+        let fb_pi = discover_cmake_root(cm_fb.0.clone()).unwrap();
+        assert_eq!(fb_pi.manifest.files, vec!["src/a.cpp"]);
+        let fb_ws = fb_pi.workspace.unwrap();
+        assert_eq!(fb_ws.include_dirs, vec!["inc"]);
+        assert_eq!(fb_ws.defines.get("FOO").map(String::as_str), Some("2"));
+        assert_eq!(fb_ws.defines.get("BAR").map(String::as_str), Some("1"));
+        assert_eq!(fb_ws.defines.get("BAZ").map(String::as_str), Some("3"));
+
+        let cm_exp = Tmp::new("cm-explicit");
+        cm_exp.write(
+            "CMakeLists.txt",
+            "target_include_directories(app PUBLIC \"${CMAKE_CURRENT_SOURCE_DIR}/inc\")\nadd_executable(app src/main.cc)\nadd_library(lib STATIC src/lib.cxx)\n",
+        );
+        cm_exp.write("inc/h.hpp", "");
+        cm_exp.write("src/main.cc", "int main() { return 0; }\n");
+        cm_exp.write("src/lib.cxx", "int k() { return 1; }\n");
+        let exp_pi = discover_cmake_root(cm_exp.0.clone()).unwrap();
+        assert_eq!(exp_pi.manifest.files, vec!["src/lib.cxx", "src/main.cc"]);
+    }
+
+    #[test]
+    fn test_v2_w7_cov_discovery_compile_commands_symlinks_and_parsers() {
+        let tmp = Tmp::new("cc");
+        tmp.write("inc/a.h", "");
+        tmp.write("sys/b.h", "");
+        tmp.write("force1.h", "");
+        tmp.write("force2.h", "");
+        tmp.write("src/unit.c", "int f(void) { return 0; }\n");
+        let canon_root = tmp.0.canonicalize().unwrap();
+        let abs_inc = canon_root.join("inc");
+        let abs_force = canon_root.join("force1.h");
+        let cc_json = serde_json::json!([
+            {
+                "directory": canon_root.to_string_lossy(),
+                "file": "src/unit.c",
+                "arguments": [
+                    "cc",
+                    "-I", abs_inc.to_string_lossy(),
+                    "-Iinc",
+                    "-isystemsys",
+                    "-include", abs_force.to_string_lossy(),
+                    "-includeforce2.h",
+                    "-nostdinc",
+                    "-ffreestanding",
+                    "-funsigned-char",
+                    "-fshort-wchar",
+                    "-D", "A=1",
+                    "-DB=2",
+                    "-U", "A",
+                    "-UB",
+                    "-c", "src/unit.c"
+                ]
+            }
+        ]);
+        let cc_path = tmp.write("compile_commands.json", &cc_json.to_string());
+        assert_eq!(
+            discover_compile_commands(tmp.0.clone(), tmp.0.join("missing.json"))
+                .unwrap_err()
+                .code,
+            "E-PROJECT-DISCOVERY"
+        );
+        let bad_cc = tmp.write("bad.json", "{");
+        assert_eq!(
+            discover_compile_commands(tmp.0.clone(), bad_cc)
+                .unwrap_err()
+                .code,
+            "E-PROJECT-DISCOVERY"
+        );
+        let empty_cc = tmp.write("empty.json", "[]");
+        assert_eq!(
+            discover_compile_commands(tmp.0.clone(), empty_cc)
+                .unwrap_err()
+                .code,
+            "E-PROJECT-DISCOVERY"
+        );
+        let pi = discover_compile_commands(tmp.0.clone(), cc_path).unwrap();
+        let ws = pi.workspace.unwrap();
+        assert!(!ws.stdlib);
+        assert!(ws.freestanding);
+        assert!(ws.unsigned_char);
+        assert!(ws.short_wchar);
+        assert_eq!(ws.include_dirs, vec!["inc", "sys"]);
+        assert_eq!(ws.forced_includes, vec!["force1.h", "force2.h"]);
+        assert_eq!(ws.undefs, vec!["A", "B"]);
+        assert!(ws.modules[0].defines.is_empty());
+
+        // resolve_include_dir: missing, root '.', escape, symlink.
+        assert_eq!(
+            resolve_include_dir(&canon_root, &canon_root, "no-such-dir").unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_include_dir(&canon_root, &canon_root, ".").unwrap(),
+            Some(".".to_owned())
+        );
+        let outside = Tmp::new("outside");
+        assert_eq!(
+            resolve_include_dir(&canon_root, &canon_root, outside.0.to_str().unwrap())
+                .unwrap_err()
+                .code,
+            "E-PROJECT-PATH-ESCAPE"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.0.as_path(), tmp.0.join("sym_inc")).unwrap();
+            assert_eq!(
+                resolve_include_dir(&canon_root, &canon_root, "sym_inc")
+                    .unwrap_err()
+                    .code,
+                "E-PROJECT-NONREGULAR-FILE"
+            );
+            tmp.write("real.go", "package p\n");
+            std::os::unix::fs::symlink(tmp.0.join("real.go"), tmp.0.join("sym.go")).unwrap();
+            let mut go_out = BTreeMap::new();
+            assert_eq!(
+                walk_go_packages(&canon_root, &canon_root, &mut go_out)
+                    .unwrap_err()
+                    .code,
+                "E-PROJECT-NONREGULAR-FILE"
+            );
+            let mut rs_out = Vec::new();
+            assert_eq!(
+                walk_files_by_ext(&canon_root, &canon_root, &[".go"], &[], &mut rs_out)
+                    .unwrap_err()
+                    .code,
+                "E-PROJECT-NONREGULAR-FILE"
+            );
+        }
+
+        // Go build tags and module path parsing.
+        assert!(go_build_tags_compatible(&[0xff, 0xfe]));
+        for blocked in [
+            b"//go:build ignore\npackage p\n".as_slice(),
+            b"//go:build windows\npackage p\n".as_slice(),
+            b"//go:build plan9\npackage p\n".as_slice(),
+            b"//go:build js\npackage p\n".as_slice(),
+            b"//go:build wasm\npackage p\n".as_slice(),
+            b"//go:build cgo\npackage p\n".as_slice(),
+        ] {
+            assert!(!go_build_tags_compatible(blocked));
+        }
+        assert_eq!(
+            parse_go_mod_module_path("module \"example.com/x\"\n").as_deref(),
+            Some("example.com/x")
+        );
+
+        // split_command_line, TOML multiline array, CMake command parsing.
+        assert_eq!(
+            split_command_line(r#"-DMSG="a\"b" 'c d' plain"#),
+            vec!["-DMSG=a\"b", "c d", "plain"]
+        );
+        assert_eq!(
+            parse_toml_section_string("[project]\n\nname = 'single'\n", "project", "name")
+                .as_deref(),
+            Some("single")
+        );
+        assert_eq!(
+            parse_toml_string_array(
+                "[workspace]\n# c\nmembers = [\n  \"a\",\n  'b'\n]\n",
+                "workspace",
+                "members"
+            ),
+            vec!["a", "b"]
+        );
+        assert!(
+            parse_toml_string_array("[workspace]\nmembers = \"bad\"\n", "workspace", "members")
+                .is_empty()
+        );
+        assert_eq!(
+            parse_cmake_commands("# comment\nadd_library(foo \"a (b).cpp\")\n"),
+            vec![(
+                "add_library".to_owned(),
+                vec!["foo".to_owned(), "a (b).cpp".to_owned()]
+            )]
+        );
+        assert_eq!(clean_cmake_path_arg("${PROJECT_SOURCE_DIR}"), ".");
+        assert_eq!(
+            clean_cmake_path_arg("$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/inc>"),
+            "inc"
+        );
+    }
+}

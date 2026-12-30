@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_base::diagnostic::{Diagnostic, RelatedSpan, SourceSpan};
-use utiny_base::source::Snapshot;
+use utiny_base::source::{CapturedFile, Snapshot};
 use utiny_frontend_spi::spi::{BridgeAbiFunc, BridgeAbiSurface, BridgeAbiType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,15 +428,302 @@ fn skip_balanced(toks: &[Tok], start: usize, open: char, close: char) -> usize {
     toks.len()
 }
 
-fn map_cpp_type_tokens(
+#[derive(Debug, Clone)]
+struct CStructDef {
+    packed: bool,
+    fields: Vec<Vec<Tok>>,
+}
+
+fn attrs_has_packed(toks: &[Tok]) -> bool {
+    let mut i = 0usize;
+    while i < toks.len() {
+        if is_ident(toks.get(i), "__attribute__") && is_punct(toks.get(i + 1), '(') {
+            let end = skip_balanced(toks, i + 1, '(', ')');
+            if toks[i + 1..end]
+                .iter()
+                .any(|t| matches!(&t.kind, TokKind::Ident(s) if s == "packed" || s == "__packed__"))
+            {
+                return true;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn parse_c_struct_fields(body: &[Tok]) -> Option<Vec<Vec<Tok>>> {
+    if body.is_empty() {
+        return None;
+    }
+    let mut fields = Vec::new();
+    let mut start = 0usize;
+    for i in 0..=body.len() {
+        let is_semi = i == body.len() || is_punct(body.get(i), ';');
+        if !is_semi {
+            continue;
+        }
+        let decl = &body[start..i];
+        start = i + 1;
+        if decl.is_empty() {
+            continue;
+        }
+        // Bail out conservatively on C++ constructs, bitfields, arrays, nested aggregates,
+        // function pointers, or templates so we never fabricate an inaccurate ABI key.
+        if decl.iter().any(|t| {
+            matches!(
+                &t.kind,
+                TokKind::Punct(':' | '(' | ')' | '[' | ']' | '{' | '}' | '=' | '<' | '>')
+            ) || matches!(
+                &t.kind,
+                TokKind::Ident(id)
+                    if matches!(
+                        id.as_str(),
+                        "public"
+                            | "private"
+                            | "protected"
+                            | "virtual"
+                            | "static"
+                            | "constexpr"
+                            | "template"
+                            | "typedef"
+                            | "using"
+                            | "friend"
+                            | "operator"
+                            | "alignas"
+                            | "mutable"
+                    )
+            )
+        }) {
+            return None;
+        }
+        // Split multi-declarator fields (`float x, y;` or `int *a, *b;`).
+        let parts: Vec<&[Tok]> = decl.split(|t| is_punct(Some(t), ',')).collect();
+        let first = parts[0];
+        if first.len() < 2 {
+            return None;
+        }
+        let last_is_ident = matches!(first.last().map(|t| &t.kind), Some(TokKind::Ident(_)));
+        if !last_is_ident {
+            return None;
+        }
+        // Base type tokens end before the first declarator's leading `*`/`&` and field name.
+        let name_idx = first.len() - 1;
+        let mut base_end = name_idx;
+        while base_end > 0
+            && (is_punct(first.get(base_end - 1), '*') || is_punct(first.get(base_end - 1), '&'))
+        {
+            base_end -= 1;
+        }
+        let base_toks = &first[..base_end];
+        if base_toks.is_empty() {
+            return None;
+        }
+        let first_is_ptr = base_end < name_idx;
+        let mut first_field = base_toks.to_vec();
+        if first_is_ptr {
+            first_field.push(first[base_end].clone());
+        }
+        fields.push(first_field);
+
+        for extra in &parts[1..] {
+            if extra.is_empty() || !matches!(extra.last().map(|t| &t.kind), Some(TokKind::Ident(_)))
+            {
+                return None;
+            }
+            let extra_is_ptr = extra[..extra.len() - 1]
+                .iter()
+                .any(|t| is_punct(Some(t), '*') || is_punct(Some(t), '&'));
+            let mut f_toks = base_toks.to_vec();
+            if extra_is_ptr {
+                f_toks.push(Tok {
+                    kind: TokKind::Punct('*'),
+                    start: extra[0].start,
+                    end: extra[0].end,
+                });
+            }
+            fields.push(f_toks);
+        }
+    }
+    if fields.is_empty() {
+        None
+    } else {
+        Some(fields)
+    }
+}
+
+fn insert_struct_def(
+    name: String,
+    def: Option<CStructDef>,
+    out: &mut BTreeMap<String, Option<CStructDef>>,
+) {
+    match out.get(&name) {
+        None => {
+            out.insert(name, def);
+        }
+        Some(Some(existing)) => match def {
+            Some(new_def)
+                if existing.packed == new_def.packed
+                    && existing.fields.len() == new_def.fields.len()
+                    && existing
+                        .fields
+                        .iter()
+                        .zip(new_def.fields.iter())
+                        .all(|(a, b)| {
+                            a.len() == b.len()
+                                && a.iter().zip(b.iter()).all(|(x, y)| x.kind == y.kind)
+                        }) => {}
+            _ => {
+                // Conflicting or unrepresentable redefinition: poison entry (fail-closed).
+                out.insert(name, None);
+            }
+        },
+        Some(None) => {}
+    }
+}
+
+fn collect_c_struct_defs(toks: &[Tok], out: &mut BTreeMap<String, Option<CStructDef>>) {
+    let mut i = 0usize;
+    while i < toks.len() {
+        if is_ident(toks.get(i), "template") {
+            // Skip template declarations so template structs never pollute the C ABI map.
+            if let Some(semi) = toks[i..].iter().position(|t| is_punct(Some(t), ';')) {
+                let before_brace = toks[i..i + semi]
+                    .iter()
+                    .position(|t| is_punct(Some(t), '{'));
+                if let Some(br) = before_brace {
+                    i = skip_balanced(toks, i + br, '{', '}');
+                } else {
+                    i += semi + 1;
+                }
+                continue;
+            }
+            break;
+        }
+        // Enter `extern "C" { ... }` and `namespace ... { ... }` blocks to see wrapped structs.
+        if is_ident(toks.get(i), "extern")
+            && matches!(toks.get(i + 1).map(|t| &t.kind), Some(TokKind::Str(_)))
+            && is_punct(toks.get(i + 2), '{')
+        {
+            i += 3;
+            continue;
+        }
+        if let Some(after_ns) = match_namespace_open(toks, i) {
+            i = after_ns;
+            continue;
+        }
+        let is_typedef = is_ident(toks.get(i), "typedef");
+        let struct_pos = if is_typedef { i + 1 } else { i };
+        if !is_ident(toks.get(struct_pos), "struct") {
+            if is_punct(toks.get(i), '{') {
+                i = skip_balanced(toks, i, '{', '}');
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        let mut cursor = struct_pos + 1;
+        let mut packed = false;
+        let mut tag_name: Option<String> = None;
+        while cursor < toks.len() {
+            if is_ident(toks.get(cursor), "__attribute__") && is_punct(toks.get(cursor + 1), '(') {
+                let end = skip_balanced(toks, cursor + 1, '(', ')');
+                if attrs_has_packed(&toks[cursor..end]) {
+                    packed = true;
+                }
+                cursor = end;
+                continue;
+            }
+            if tag_name.is_none() {
+                if let Some(TokKind::Ident(name)) = toks.get(cursor).map(|t| &t.kind) {
+                    tag_name = Some(name.clone());
+                    cursor += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !is_punct(toks.get(cursor), '{') {
+            // Forward declaration, inheritance (`struct D : B {`), or variable/signature usage.
+            i += 1;
+            continue;
+        }
+        let body_end = skip_balanced(toks, cursor, '{', '}');
+        let body = &toks[cursor + 1..body_end.saturating_sub(1)];
+        let mut tail = body_end;
+        let mut alias_name: Option<String> = None;
+        let mut tail_ok = true;
+        while tail < toks.len() && !is_punct(toks.get(tail), ';') {
+            if is_ident(toks.get(tail), "__attribute__") && is_punct(toks.get(tail + 1), '(') {
+                let end = skip_balanced(toks, tail + 1, '(', ')');
+                if attrs_has_packed(&toks[tail..end]) {
+                    packed = true;
+                }
+                tail = end;
+                continue;
+            }
+            if is_typedef && alias_name.is_none() {
+                if let Some(TokKind::Ident(name)) = toks.get(tail).map(|t| &t.kind) {
+                    alias_name = Some(name.clone());
+                    tail += 1;
+                    continue;
+                }
+            }
+            tail_ok = false;
+            break;
+        }
+        let parsed = if tail_ok {
+            parse_c_struct_fields(body).map(|fields| CStructDef { packed, fields })
+        } else {
+            None
+        };
+        if let Some(tag) = tag_name {
+            insert_struct_def(tag, parsed.clone(), out);
+        }
+        if let Some(alias) = alias_name {
+            insert_struct_def(alias, parsed, out);
+        }
+        i = if tail < toks.len() && is_punct(toks.get(tail), ';') {
+            tail + 1
+        } else {
+            body_end
+        };
+    }
+}
+
+fn resolve_struct_key(
+    name: &str,
+    structs: &BTreeMap<String, Option<CStructDef>>,
+    target_triple: &str,
+    depth: usize,
+) -> Option<String> {
+    if depth >= 8 {
+        return None;
+    }
+    let def = structs.get(name)?.as_ref()?;
+    let mut field_keys = Vec::with_capacity(def.fields.len());
+    for field_toks in &def.fields {
+        let ty =
+            map_cpp_type_tokens_with_structs(field_toks, target_triple, false, structs, depth + 1)?;
+        field_keys.push(ty.key);
+    }
+    let prefix = if def.packed { "packed:" } else { "" };
+    Some(format!("{prefix}struct{{{}}}", field_keys.join(",")))
+}
+
+fn map_cpp_type_tokens_with_structs(
     toks: &[Tok],
     target_triple: &str,
     is_return: bool,
+    structs: &BTreeMap<String, Option<CStructDef>>,
+    depth: usize,
 ) -> Option<BridgeAbiType> {
     if toks.is_empty() {
         return None;
     }
     let mut has_ptr = false;
+    let mut has_struct_kw = false;
     let mut idents: Vec<&str> = Vec::new();
     let mut i = 0usize;
     while i < toks.len() {
@@ -454,6 +741,11 @@ fn map_cpp_type_tokens(
                 continue;
             }
             TokKind::Ident(id) => {
+                if id == "struct" {
+                    has_struct_kw = true;
+                    i += 1;
+                    continue;
+                }
                 if matches!(
                     id.as_str(),
                     "const"
@@ -466,7 +758,6 @@ fn map_cpp_type_tokens(
                         | "consteval"
                         | "static"
                         | "extern"
-                        | "struct"
                         | "class"
                         | "enum"
                         | "typename"
@@ -547,6 +838,19 @@ fn map_cpp_type_tokens(
         "float" => ("f32", "float"),
         "double" => ("f64", "double"),
         other => {
+            if idents.len() == 1 {
+                if let Some(struct_key) = resolve_struct_key(other, structs, target_triple, depth) {
+                    let spelling = if has_struct_kw {
+                        format!("struct {other}")
+                    } else {
+                        other.to_owned()
+                    };
+                    return Some(BridgeAbiType {
+                        key: struct_key,
+                        c_spelling: spelling,
+                    });
+                }
+            }
             return Some(BridgeAbiType {
                 key: other.to_owned(),
                 c_spelling: other.to_owned(),
@@ -559,7 +863,11 @@ fn map_cpp_type_tokens(
     })
 }
 
-fn parse_cpp_params(toks: &[Tok], target_triple: &str) -> Vec<BridgeAbiType> {
+fn parse_cpp_params(
+    toks: &[Tok],
+    target_triple: &str,
+    structs: &BTreeMap<String, Option<CStructDef>>,
+) -> Vec<BridgeAbiType> {
     let trimmed = toks;
     if trimmed.is_empty() || (trimmed.len() == 1 && is_ident(trimmed.first(), "void")) {
         return Vec::new();
@@ -639,12 +947,17 @@ fn parse_cpp_params(toks: &[Tok], target_triple: &str) -> Vec<BridgeAbiType> {
                         | "uintptr_t"
                 );
                 let prev_is_colons = slice.len() >= 2 && is_punct(slice.get(slice.len() - 2), ':');
-                if !is_type_kw && !prev_is_colons {
+                let prev_is_tag_kw = matches!(
+                    slice.get(slice.len() - 2).map(|t| &t.kind),
+                    Some(TokKind::Ident(kw)) if matches!(kw.as_str(), "struct" | "class" | "enum")
+                );
+                if !is_type_kw && !prev_is_colons && !prev_is_tag_kw {
                     slice = &slice[..slice.len() - 1];
                 }
             }
         }
-        if let Some(ty) = map_cpp_type_tokens(slice, target_triple, false) {
+        if let Some(ty) = map_cpp_type_tokens_with_structs(slice, target_triple, false, structs, 0)
+        {
             out.push(ty);
         }
     }
@@ -781,6 +1094,7 @@ fn check_unwind_in_export(
 
 struct AbiScanState<'a> {
     target_triple: &'a str,
+    structs: &'a BTreeMap<String, Option<CStructDef>>,
     exports: &'a mut Vec<BridgeAbiFunc>,
     imports: &'a mut Vec<BridgeAbiFunc>,
     has_entry_main: &'a mut bool,
@@ -860,11 +1174,13 @@ fn parse_c_linkage_item(
     if ret_toks.is_empty() {
         return None;
     }
-    let ret = map_cpp_type_tokens(ret_toks, state.target_triple, true);
+    let ret =
+        map_cpp_type_tokens_with_structs(ret_toks, state.target_triple, true, state.structs, 0);
     let params_end = skip_balanced(toks, paren, '(', ')');
     let params = parse_cpp_params(
         &toks[paren + 1..params_end.saturating_sub(1)],
         state.target_triple,
+        state.structs,
     );
 
     let mut cursor = params_end;
@@ -1180,25 +1496,8 @@ fn match_namespace_open(toks: &[Tok], start: usize) -> Option<usize> {
     None
 }
 
-fn scan_file_abi(
-    file: &str,
-    src: &str,
-    target_triple: &str,
-    exports: &mut Vec<BridgeAbiFunc>,
-    imports: &mut Vec<BridgeAbiFunc>,
-    has_entry_main: &mut bool,
-    diags: &mut Vec<Diagnostic>,
-) {
-    let toks = lex_cpp(src);
-    scan_file_use_after_move(file, &toks, diags);
-
-    let mut state = AbiScanState {
-        target_triple,
-        exports,
-        imports,
-        has_entry_main,
-        diags,
-    };
+fn scan_file_abi(file: &str, toks: &[Tok], state: &mut AbiScanState<'_>) {
+    scan_file_use_after_move(file, toks, state.diags);
     let mut c_linkage_stack: Vec<bool> = Vec::new();
     let mut i = 0usize;
     while i < toks.len() {
@@ -1212,7 +1511,7 @@ fn scan_file_abi(
                         i += 3;
                         continue;
                     }
-                    if let Some(next) = parse_c_linkage_item(file, &toks, i + 2, &mut state) {
+                    if let Some(next) = parse_c_linkage_item(file, toks, i + 2, state) {
                         i = next;
                         continue;
                     }
@@ -1223,7 +1522,7 @@ fn scan_file_abi(
                 }
             }
         }
-        if let Some(after_open) = match_namespace_open(&toks, i) {
+        if let Some(after_open) = match_namespace_open(toks, i) {
             c_linkage_stack.push(in_c_linkage);
             i = after_open;
             continue;
@@ -1234,12 +1533,12 @@ fn scan_file_abi(
             continue;
         }
         if in_c_linkage {
-            if let Some(next) = parse_c_linkage_item(file, &toks, i, &mut state) {
+            if let Some(next) = parse_c_linkage_item(file, toks, i, state) {
                 i = next;
                 continue;
             }
             if is_punct(toks.get(i), '{') {
-                i = skip_balanced(&toks, i, '{', '}');
+                i = skip_balanced(toks, i, '{', '}');
                 continue;
             }
             i += 1;
@@ -1254,7 +1553,7 @@ fn scan_file_abi(
             *state.has_entry_main = true;
         }
         if is_punct(toks.get(i), '{') {
-            i = skip_balanced(&toks, i, '{', '}');
+            i = skip_balanced(toks, i, '{', '}');
             continue;
         }
         i += 1;
@@ -1263,6 +1562,7 @@ fn scan_file_abi(
 
 /// Extracts the `utiny.abi.v1` `extern "C"` export/import surface plus ABI-CC-10
 /// unwind-boundary and conservative use-after-move diagnostics for C++ module files.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn extract_abi_surface_and_checks(
     module_id: &str,
     language_profile: &str,
@@ -1270,12 +1570,36 @@ pub fn extract_abi_surface_and_checks(
     files: &[String],
     target_triple: &str,
 ) -> (BridgeAbiSurface, Vec<Diagnostic>) {
-    let file_set: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-    let mut exports = Vec::new();
-    let mut imports = Vec::new();
-    let mut diags = Vec::new();
-    let mut has_entry_main = false;
+    extract_abi_surface_and_checks_with_headers(
+        module_id,
+        language_profile,
+        snapshot,
+        &[],
+        files,
+        target_triple,
+    )
+}
 
+/// Variant of [`extract_abi_surface_and_checks`] that also scans workspace headers
+/// so plain C-layout struct parameters/returns resolve to structural `struct{...}` keys.
+pub fn extract_abi_surface_and_checks_with_headers(
+    module_id: &str,
+    language_profile: &str,
+    snapshot: &Snapshot,
+    headers: &[CapturedFile],
+    files: &[String],
+    target_triple: &str,
+) -> (BridgeAbiSurface, Vec<Diagnostic>) {
+    let file_set: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let mut structs: BTreeMap<String, Option<CStructDef>> = BTreeMap::new();
+    for hdr in headers {
+        if let Ok(src) = std::str::from_utf8(&hdr.bytes) {
+            let toks = lex_cpp(src);
+            collect_c_struct_defs(&toks, &mut structs);
+        }
+    }
+
+    let mut lexed_sources: Vec<(&str, Vec<Tok>)> = Vec::new();
     for captured in &snapshot.files {
         if !file_set.contains(captured.logical_path.as_str()) {
             continue;
@@ -1283,15 +1607,26 @@ pub fn extract_abi_surface_and_checks(
         let Ok(src) = std::str::from_utf8(&captured.bytes) else {
             continue;
         };
-        scan_file_abi(
-            &captured.logical_path,
-            src,
+        let toks = lex_cpp(src);
+        collect_c_struct_defs(&toks, &mut structs);
+        lexed_sources.push((&captured.logical_path, toks));
+    }
+
+    let mut exports = Vec::new();
+    let mut imports = Vec::new();
+    let mut diags = Vec::new();
+    let mut has_entry_main = false;
+
+    for (logical_path, toks) in &lexed_sources {
+        let mut state = AbiScanState {
             target_triple,
-            &mut exports,
-            &mut imports,
-            &mut has_entry_main,
-            &mut diags,
-        );
+            structs: &structs,
+            exports: &mut exports,
+            imports: &mut imports,
+            has_entry_main: &mut has_entry_main,
+            diags: &mut diags,
+        };
+        scan_file_abi(logical_path, toks, &mut state);
     }
 
     exports.sort_by(|a, b| a.symbol.cmp(&b.symbol));
@@ -1555,5 +1890,84 @@ int member_move_ok() {
             !diags.iter().any(|d| d.code == "W-CPP-USE-AFTER-MOVE"),
             "expected zero false-positive W-CPP-USE-AFTER-MOVE, got {diags:?}"
         );
+    }
+
+    #[test]
+    fn test_v2_w7c_structural_c_struct_abi_keys() {
+        let hdr_src = r#"
+struct Vec2 { float x, y; };
+struct Stats { int count; int sum; double avg; };
+typedef struct { const int *ptr; int len; } Slice;
+struct Outer { struct Vec2 v; Slice s; };
+struct __attribute__((packed)) Packed { char a; int b; };
+struct WithBitfield { unsigned a : 3; unsigned b : 5; };
+struct WithArray { int data[4]; };
+struct WithMethod { int x; int get() const { return x; } };
+struct Conflict { int x; };
+"#;
+        let cpp_src = r#"
+struct Conflict { double x; };
+extern "C" {
+    struct Vec2 take_vec(struct Vec2);
+    struct Stats make_stats(const int *p, int n);
+    Slice use_outer(struct Outer o, struct Packed pk);
+    struct WithBitfield f_bf(struct WithBitfield b);
+    struct WithArray f_arr(struct WithArray a);
+    struct WithMethod f_meth(struct WithMethod m);
+    struct Conflict f_conf(struct Conflict c);
+}
+"#;
+        let hdr = CapturedFile {
+            logical_path: "include/abi.h".to_owned(),
+            bytes: hdr_src.as_bytes().to_vec(),
+            digest: "h".to_owned(),
+        };
+        let s = snap("src/lib.cpp", cpp_src);
+        let (surf, diags) = super_extract_with_headers(&s, &[hdr]);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        let find = |sym: &str| {
+            surf.imports
+                .iter()
+                .find(|f| f.symbol == sym)
+                .unwrap_or_else(|| panic!("missing import {sym}"))
+        };
+
+        let tv = find("take_vec");
+        assert_eq!(tv.params[0].key, "struct{f32,f32}");
+        assert_eq!(tv.params[0].c_spelling, "struct Vec2");
+        assert_eq!(tv.ret.as_ref().unwrap().key, "struct{f32,f32}");
+
+        let ms = find("make_stats");
+        assert_eq!(ms.ret.as_ref().unwrap().key, "struct{i32,i32,f64}");
+        assert_eq!(ms.params[0].key, "ptr");
+
+        let uo = find("use_outer");
+        assert_eq!(uo.params[0].key, "struct{struct{f32,f32},struct{ptr,i32}}");
+        assert_eq!(uo.params[1].key, "packed:struct{i8,i32}");
+        assert_eq!(uo.ret.as_ref().unwrap().key, "struct{ptr,i32}");
+        assert_eq!(uo.ret.as_ref().unwrap().c_spelling, "Slice");
+
+        // Unrepresentable or conflicting structs fail closed to their nominal name.
+        assert_eq!(find("f_bf").params[0].key, "WithBitfield");
+        assert_eq!(find("f_arr").params[0].key, "WithArray");
+        assert_eq!(find("f_meth").params[0].key, "WithMethod");
+        assert_eq!(find("f_conf").params[0].key, "Conflict");
+    }
+
+    fn super_extract_with_headers(
+        s: &Snapshot,
+        headers: &[CapturedFile],
+    ) -> (
+        utiny_frontend_spi::spi::BridgeAbiSurface,
+        Vec<utiny_base::diagnostic::Diagnostic>,
+    ) {
+        crate::abi::extract_abi_surface_and_checks_with_headers(
+            "m",
+            "cpp",
+            s,
+            headers,
+            &["src/lib.cpp".to_owned()],
+            "aarch64-unknown-linux-gnu",
+        )
     }
 }

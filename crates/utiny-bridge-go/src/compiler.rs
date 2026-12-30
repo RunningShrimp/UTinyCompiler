@@ -1189,4 +1189,363 @@ mod tests {
             "pkg"
         );
     }
+
+    fn go_ws(
+        root_dir: Option<String>,
+        mod_id: &str,
+        files: Vec<(&str, &str)>,
+        lang_std: Option<&str>,
+    ) -> utiny_base::workspace_model::WorkspaceSnapshot {
+        let mut cap_files = Vec::new();
+        let mut rels = Vec::new();
+        for (path, src) in files {
+            rels.push(path.to_owned());
+            cap_files.push(utiny_base::source::CapturedFile {
+                logical_path: path.to_owned(),
+                bytes: src.as_bytes().to_vec(),
+                digest: utiny_base::source::digest_bytes(src.as_bytes()),
+            });
+        }
+        let snapshot =
+            utiny_base::source::Snapshot::from_files("go1/0.3", "native", cap_files).unwrap();
+        utiny_base::workspace_model::WorkspaceSnapshot {
+            snapshot,
+            discovery: utiny_base::workspace_model::DiscoveryMode::Explicit,
+            module_path: None,
+            modules: vec![utiny_base::workspace_model::ModuleSnapshot {
+                module_id: mod_id.to_owned(),
+                language_profile: "go1/0.3".to_owned(),
+                dir: None,
+                files: rels,
+                include_dirs: Vec::new(),
+                defines: Default::default(),
+            }],
+            headers: Vec::new(),
+            include_dirs: Vec::new(),
+            defines: Default::default(),
+            stdlib: true,
+            entry_module: None,
+            forced_includes: Vec::new(),
+            language_standard: lang_std.map(ToOwned::to_owned),
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
+            root_dir,
+        }
+    }
+
+    #[test]
+    fn test_v2_w7_cov_go_helpers_and_toolchain_probes() {
+        use crate::compiler::{
+            extract_go_mod_module_path, go_c_extra_link_flags, go_version_directive,
+            map_target_triple, probe_go_binary,
+        };
+        use std::path::Path;
+        use utiny_bridge_kit::TempDirGuard;
+
+        assert_eq!(
+            map_target_triple("x86_64-unknown-linux-gnu").unwrap(),
+            ("linux", "amd64")
+        );
+        assert_eq!(
+            map_target_triple("aarch64-unknown-linux-gnu").unwrap(),
+            ("linux", "arm64")
+        );
+        assert_eq!(
+            map_target_triple("aarch64-apple-darwin").unwrap(),
+            ("darwin", "arm64")
+        );
+        assert!(map_target_triple("x86_64-apple-darwin").is_err());
+        assert!(map_target_triple("wasm32-unknown-unknown").is_err());
+        assert!(map_target_triple("riscv64-unknown-linux-gnu").is_err());
+        assert!(map_target_triple("not-a-triple").is_err());
+
+        let (other_libs, other_args) = go_c_extra_link_flags("freebsd");
+        assert_eq!(other_libs, vec!["pthread", "m"]);
+        assert!(other_args.is_empty());
+
+        assert_eq!(
+            extract_go_mod_module_path("// comment\nmodule \"example.com/foo\" // inline\n")
+                .as_deref(),
+            Some("example.com/foo")
+        );
+        assert_eq!(extract_go_mod_module_path("go 1.24\n"), None);
+        assert_eq!(go_version_directive(Some("go1.22")), "1.22");
+        assert_eq!(go_version_directive(Some("go1.27")), "1.24");
+        assert_eq!(go_version_directive(None), "1.24");
+
+        // Fake `go` scripts exercise probe error branches deterministically.
+        assert!(probe_go_binary(Path::new("/nonexistent/utiny-fake-go")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = TempDirGuard::new("go-probe").unwrap();
+            let make_script = |name: &str, body: &str| {
+                let p = dir.join(name);
+                std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+                let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).unwrap();
+                p
+            };
+            let fail_ver = make_script("fail_ver", "exit 1");
+            assert!(probe_go_binary(&fail_ver).is_err());
+            let bad_ver = make_script("bad_ver", "echo 'not go'");
+            assert!(probe_go_binary(&bad_ver).is_err());
+            let fail_env = make_script(
+                "fail_env",
+                "if [ \"$1\" = version ]; then echo 'go version go1.24.0 linux/amd64'; else exit 1; fi",
+            );
+            assert!(probe_go_binary(&fail_env).is_err());
+            let empty_env = make_script(
+                "empty_env",
+                "if [ \"$1\" = version ]; then echo 'go version go1.24.0 linux/amd64'; else echo ''; fi",
+            );
+            assert!(probe_go_binary(&empty_env).is_err());
+        }
+    }
+
+    #[test]
+    fn test_v2_w7_cov_go_bridge_compile_modes_and_errors() {
+        use crate::compiler::{compile_go_bridge, determine_entry_module_id};
+        use utiny_base::diagnostic::DiagnosticLimits;
+        use utiny_bridge_kit::TempDirGuard;
+        use utiny_frontend_spi::spi::{BridgeBuildKind, BridgeCompileContext};
+
+        fn make_go_ctx<'a>(
+            ws: &'a utiny_base::workspace_model::WorkspaceSnapshot,
+            triple: &'a str,
+            kind: BridgeBuildKind,
+            lto: bool,
+            is_mixed: bool,
+            deps: &'a std::collections::BTreeMap<String, String>,
+        ) -> BridgeCompileContext<'a> {
+            BridgeCompileContext {
+                workspace: ws,
+                module: &ws.modules[0],
+                target_triple: triple,
+                sysroot: None,
+                freestanding: false,
+                opt_level: 0,
+                debug: false,
+                pic: false,
+                lto,
+                build_kind: kind,
+                link_dirs: &[],
+                link_libs: &[],
+                sanitizers: &[],
+                snapshot_id: &ws.snapshot.id,
+                dep_interfaces: deps,
+                shared_state: None,
+                is_mixed,
+                limits: DiagnosticLimits::default(),
+            }
+        }
+        let deps = std::collections::BTreeMap::new();
+        let make_ctx =
+            |ws, triple, kind, lto, is_mixed| make_go_ctx(ws, triple, kind, lto, is_mixed, &deps);
+
+        let disk = TempDirGuard::new("go-w7c-disk").unwrap();
+        std::fs::write(disk.join("go.mod"), "module example.com/w7c\n\ngo 1.24\n").unwrap();
+        std::fs::write(disk.join("go.sum"), "").unwrap();
+
+        let ws_lib = go_ws(
+            Some(disk.path().to_string_lossy().into_owned()),
+            "w7c",
+            vec![(
+                "lib.go",
+                "package w7c\n\nfunc Add(a int, b int) int { return a + b }\n",
+            )],
+            Some("go1.22"),
+        );
+        // Unsupported target triple and unsupported emit kinds.
+        let bad_target = compile_go_bridge(&make_ctx(
+            &ws_lib,
+            "wasm32-unknown-unknown",
+            BridgeBuildKind::CheckOnly,
+            false,
+            false,
+        ));
+        assert!(
+            bad_target
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-ABI-TARGET-UNSUPPORTED")
+        );
+
+        for kind in [BridgeBuildKind::LlvmIr, BridgeBuildKind::Object] {
+            let out = compile_go_bridge(&make_ctx(
+                &ws_lib,
+                "x86_64-unknown-linux-gnu",
+                kind,
+                false,
+                false,
+            ));
+            assert!(
+                out.diagnostics
+                    .items()
+                    .iter()
+                    .any(|d| d.code == "E-NATIVE-EMIT-UNSUPPORTED")
+            );
+        }
+
+        // Executable on library package fails E-GO1-ENTRY.
+        let no_main = compile_go_bridge(&make_ctx(
+            &ws_lib,
+            "x86_64-unknown-linux-gnu",
+            BridgeBuildKind::Executable,
+            false,
+            false,
+        ));
+        assert!(
+            no_main
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-GO1-ENTRY")
+        );
+
+        // --lto rejected for non-check Go build.
+        let lto_err = compile_go_bridge(&make_ctx(
+            &ws_lib,
+            "x86_64-unknown-linux-gnu",
+            BridgeBuildKind::StaticLib,
+            true,
+            false,
+        ));
+        assert!(
+            lto_err
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-NATIVE-TOOLCHAIN-FAILED")
+        );
+
+        // Cross-target cgo/staticlib rejected on host != target.
+        let cross_err = compile_go_bridge(&make_ctx(
+            &ws_lib,
+            "aarch64-unknown-linux-gnu",
+            BridgeBuildKind::StaticLib,
+            false,
+            false,
+        ));
+        assert!(
+            cross_err
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-ABI-TARGET-UNSUPPORTED")
+        );
+
+        // Pure Go library with synthesized cgo bridge -> StaticLib (also exercises go.mod/go.sum staging from disk).
+        let stat = compile_go_bridge(&make_ctx(
+            &ws_lib,
+            "x86_64-unknown-linux-gnu",
+            BridgeBuildKind::StaticLib,
+            false,
+            false,
+        ));
+        assert!(
+            !stat.diagnostics.has_errors() && stat.artifacts.len() == 1,
+            "go staticlib failed: {:?}",
+            stat.diagnostics.items()
+        );
+
+        // Executable + CheckOnly on package main with go.mod/go.sum in snapshot.
+        let ws_main = go_ws(
+            None,
+            "app",
+            vec![
+                ("go.mod", "module example.com/app\n\ngo 1.24\n"),
+                ("go.sum", ""),
+                (
+                    "main.go",
+                    "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"ok\") }\n",
+                ),
+            ],
+            None,
+        );
+        assert_eq!(
+            determine_entry_module_id(&make_ctx(
+                &ws_main,
+                "x86_64-unknown-linux-gnu",
+                BridgeBuildKind::CheckOnly,
+                false,
+                false,
+            ))
+            .as_deref(),
+            Some("app")
+        );
+        let exe = compile_go_bridge(&make_ctx(
+            &ws_main,
+            "x86_64-unknown-linux-gnu",
+            BridgeBuildKind::Executable,
+            false,
+            false,
+        ));
+        assert!(
+            !exe.diagnostics.has_errors() && exe.artifacts.len() == 1,
+            "go exe failed: {:?}",
+            exe.diagnostics.items()
+        );
+
+        // Multi-module non-mixed StaticLib without entry module fails E-GO1-PACKAGE.
+        let mut ws_multi = go_ws(
+            None,
+            "a",
+            vec![
+                ("a/a.go", "package a\nfunc A() int { return 1 }\n"),
+                ("b/b.go", "package b\nfunc B() int { return 2 }\n"),
+            ],
+            None,
+        );
+        ws_multi.modules = vec![
+            utiny_base::workspace_model::ModuleSnapshot {
+                module_id: "a".to_owned(),
+                language_profile: "go1/0.3".to_owned(),
+                dir: Some("a".to_owned()),
+                files: vec!["a/a.go".to_owned()],
+                include_dirs: Vec::new(),
+                defines: Default::default(),
+            },
+            utiny_base::workspace_model::ModuleSnapshot {
+                module_id: "b".to_owned(),
+                language_profile: "go1/0.3".to_owned(),
+                dir: Some("b".to_owned()),
+                files: vec!["b/b.go".to_owned()],
+                include_dirs: Vec::new(),
+                defines: Default::default(),
+            },
+        ];
+        let multi_err = compile_go_bridge(&make_go_ctx(
+            &ws_multi,
+            "x86_64-unknown-linux-gnu",
+            BridgeBuildKind::StaticLib,
+            false,
+            false,
+            &deps,
+        ));
+        assert!(
+            multi_err
+                .diagnostics
+                .items()
+                .iter()
+                .any(|d| d.code == "E-GO1-PACKAGE")
+        );
+
+        // With entry_module = "b", compiling module "a" returns early with no artifacts.
+        ws_multi.entry_module = Some("b".to_owned());
+        let non_entry = compile_go_bridge(&make_go_ctx(
+            &ws_multi,
+            "x86_64-unknown-linux-gnu",
+            BridgeBuildKind::StaticLib,
+            false,
+            false,
+            &deps,
+        ));
+        assert!(!non_entry.diagnostics.has_errors() && non_entry.artifacts.is_empty());
+    }
 }

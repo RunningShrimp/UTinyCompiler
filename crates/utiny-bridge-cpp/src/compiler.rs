@@ -20,7 +20,7 @@ use utiny_frontend_spi::spi::{
     BridgeCompileOutput,
 };
 
-use crate::abi::extract_abi_surface_and_checks;
+use crate::abi::extract_abi_surface_and_checks_with_headers;
 use crate::diagnostics::parse_clangxx_diagnostics;
 
 #[derive(Debug, Clone)]
@@ -1168,10 +1168,11 @@ pub fn compile_cpp_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput
         }
     }
 
-    let (abi_surface, abi_diags) = extract_abi_surface_and_checks(
+    let (abi_surface, abi_diags) = extract_abi_surface_and_checks_with_headers(
         &ctx.module.module_id,
         &ctx.module.language_profile,
         &ctx.workspace.snapshot,
+        &ctx.workspace.headers,
         &ctx.module.files,
         ctx.target_triple,
     );
@@ -2119,5 +2120,90 @@ attributes #1 = { mustprogress nounwind uwtable }
         let params = split_top_level_params(r#"i32 "a\\", i64 "b\\\"c""#)
             .expect("split_top_level_params with escaped backslashes");
         assert_eq!(params.len(), 2, "params={params:?}");
+    }
+
+    #[test]
+    fn test_v2_w7_cov_cpp_compiler_helpers_and_flags() {
+        use crate::compiler::{
+            append_include_flag, extract_comdat_suffix, find_matching_delim, parse_clang_major,
+            parse_define_header, tokenize_ir_segment,
+        };
+        use std::process::Command;
+
+        assert_eq!(parse_clang_major("gcc (Ubuntu 13.2.0)"), 0);
+        assert_eq!(parse_clang_major("clang version abc"), 0);
+        assert_eq!(find_matching_delim("abc", 0, b'(', b')'), None);
+        assert_eq!(
+            find_matching_delim("(\"a\\)\" (b))", 0, b'(', b')'),
+            Some(10)
+        );
+        assert_eq!(find_matching_delim("(unclosed", 0, b'(', b')'), None);
+        assert_eq!(
+            tokenize_ir_segment(r#"define cc 11 align 8 "a b\"c" @f()"#),
+            vec!["define", "cc", "11", "align", "8", r#""a b\"c""#, "@f()"]
+        );
+        assert_eq!(
+            extract_comdat_suffix("comdat($foo) #1"),
+            Some("comdat($foo)".to_owned())
+        );
+        assert_eq!(
+            extract_comdat_suffix("comdat ($bar) #1"),
+            Some("comdat($bar)".to_owned())
+        );
+        assert_eq!(
+            extract_comdat_suffix("comdat #1"),
+            Some("comdat".to_owned())
+        );
+
+        let hdr = parse_define_header(
+            r#"define dso_local cc 11 align 8 noundef i32 @my_sym(i32 %x) comdat($my_sym) {"#,
+        )
+        .expect("parse define header with cc/align/comdat");
+        assert_eq!(hdr.symbol, "my_sym");
+        assert_eq!(hdr.calling_conv.as_deref(), Some("cc 11"));
+        assert_eq!(hdr.comdat_suffix.as_deref(), Some("comdat($my_sym)"));
+        assert!(parse_define_header("define void @bad( {").is_none());
+
+        let tmp = utiny_bridge_kit::TempDirGuard::new("cpp-w7c-inc").unwrap();
+        let mut cmd = Command::new("clang++-18");
+        append_include_flag(&mut cmd, tmp.path(), "").unwrap();
+        append_include_flag(&mut cmd, tmp.path(), ".").unwrap();
+        append_include_flag(&mut cmd, tmp.path(), tmp.path().to_str().unwrap()).unwrap();
+        assert!(append_include_flag(&mut cmd, tmp.path(), "/tmp/../etc").is_err());
+        assert!(append_include_flag(&mut cmd, tmp.path(), "bad\0dir").is_err());
+
+        // Exercise compile_cpp_bridge with debug/pic/freestanding/undefs/sanitizers and error path.
+        let deps = std::collections::BTreeMap::new();
+        let mut ws = test_workspace(vec![
+            ("inc/val.hpp", "#define W7C_V 7\n"),
+            (
+                "main.cpp",
+                "#ifndef W7C_UNDEF\nint f() { return W7C_V; }\n#else\nint f() { return 0; }\n#endif\n",
+            ),
+        ]);
+        ws.include_dirs = vec!["inc".to_owned()];
+        ws.forced_includes = vec!["inc/val.hpp".to_owned()];
+        ws.defines.insert("W7C_UNDEF".to_owned(), "1".to_owned());
+        ws.undefs = vec!["W7C_UNDEF".to_owned()];
+        ws.unsigned_char = true;
+        ws.short_wchar = true;
+        let san = vec!["undefined".to_owned()];
+        let mut ctx = base_ctx(
+            &ws,
+            "x86_64-unknown-linux-gnu",
+            &san,
+            BridgeBuildKind::LlvmIr,
+            &deps,
+        );
+        ctx.debug = true;
+        ctx.pic = true;
+        ctx.opt_level = 2;
+        ctx.freestanding = true;
+        let out = compile_cpp_bridge(&ctx);
+        assert!(
+            !out.diagnostics.has_errors() && out.artifacts.len() == 1,
+            "cpp LlvmIr failed: {:?}",
+            out.diagnostics.items()
+        );
     }
 }

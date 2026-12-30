@@ -905,3 +905,260 @@ pub fn parse_go_vet_json(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::diagnostics::{
+        classify_go_types_message, ingest_analyzer_diagnostics, parse_go_build_output,
+        parse_go_vet_json,
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use utiny_base::diagnostic::DiagnosticLimits;
+    use utiny_base::diagnostic_bag::DiagnosticBag;
+    use utiny_base::source::SourceSpan;
+
+    #[test]
+    fn test_v2_w7_cov_go_diagnostics_classify_all_kinds() {
+        let sources = BTreeMap::new();
+        let span = || SourceSpan {
+            file: "main.go".to_owned(),
+            start: 0,
+            end: 0,
+        };
+        let cases = [
+            ("warning", "suspect printf arg", "W-GO-VET"),
+            (
+                "error",
+                "\"fmt\" imported and not used",
+                "E-GO1-UNUSED-IMPORT",
+            ),
+            (
+                "error",
+                "could not import example.com/missing",
+                "E-IMPORT-NOT-FOUND",
+            ),
+            (
+                "error",
+                "foo not exported by package bar",
+                "E-IMPORT-UNEXPORTED",
+            ),
+            ("error", "declared and not used: x", "E-GO1-UNUSED-LOCAL"),
+            (
+                "error",
+                "cannot use 999 (untyped int constant) as int8 value: overflows int8",
+                "E-CHECK-CONST-OVERFLOW",
+            ),
+            ("error", "division by zero", "E-CHECK-DIV-ZERO"),
+            (
+                "error",
+                "index 5 is out of bounds (>= 3)",
+                "E-TYPE-ARRAY-INIT",
+            ),
+            (
+                "error",
+                "invalid argument: index 5 out of bounds",
+                "E-CHECK-ARRAY-BOUNDS",
+            ),
+            (
+                "error",
+                "non-boolean condition in if statement",
+                "E-TYPE-OPERATOR",
+            ),
+            (
+                "error",
+                "cannot receive from send-only channel",
+                "E-TYPE-CHAN-DIR",
+            ),
+            ("error", "missing return", "E-CHECK-MISSING-RETURN"),
+            (
+                "error",
+                "string does not satisfy constraints.Ordered",
+                "E-TYPE-GENERIC-CONSTRAINT",
+            ),
+            (
+                "error",
+                "Dog does not implement Speaker",
+                "E-TYPE-INTERFACE-IMPL",
+            ),
+            (
+                "error",
+                "too many arguments in call to f",
+                "E-GO1-CALL-ARITY",
+            ),
+            ("error", "undefined: missingSym", "E-GO1-BIND"),
+            ("error", "cannot assign to constant C", "E-GO1-CONST"),
+            (
+                "error",
+                "break is not in a loop, switch, or select",
+                "E-GO1-LOOP-CONTROL",
+            ),
+            (
+                "error",
+                "found packages a (a.go) and b (b.go) in dir",
+                "E-GO1-PACKAGE",
+            ),
+            ("error", "import cycle not allowed", "E-DEP-CYCLE"),
+            (
+                "error",
+                "cannot convert x (variable of type string) to type int",
+                "E-TYPE-CONVERSION",
+            ),
+            ("error", "invalid map key type []int", "E-TYPE-MAP-KEY"),
+            (
+                "error",
+                "got 2 type arguments but want 1",
+                "E-TYPE-GENERIC-ARITY",
+            ),
+            ("error", "ambiguous selector s.X", "E-TYPE-STRUCT-FIELD"),
+            (
+                "error",
+                "operator + not defined on pointer",
+                "E-TYPE-PTR-ARITH",
+            ),
+            (
+                "error",
+                "unknown field Z in struct literal",
+                "E-TYPE-UNKNOWN-FIELD",
+            ),
+            ("error", "cannot infer T", "E-TYPE-GENERIC-INFER"),
+            (
+                "error",
+                "slice can only be compared to nil",
+                "E-TYPE-NOT-COMPARABLE",
+            ),
+            ("error", "cannot indirect x", "E-TYPE-OPERATOR"),
+            (
+                "error",
+                "invalid operation: cannot 3-index slice of string",
+                "E-TYPE-INDEX",
+            ),
+            (
+                "error",
+                "first argument to append must be a slice",
+                "E-TYPE-ARGUMENT",
+            ),
+            ("error", "mismatched types int and string", "E-GO1-TYPE"),
+            (
+                "error",
+                "some totally unknown compiler error",
+                "E-GO-COMPILE",
+            ),
+        ];
+        for (level, msg, expected_code) in cases {
+            let d = classify_go_types_message(msg, span(), level, &sources);
+            assert_eq!(d.code, expected_code, "message={msg:?}");
+        }
+    }
+
+    #[test]
+    fn test_v2_w7_cov_go_diagnostics_json_build_vet_and_analyzer() {
+        let stage = Path::new("/tmp/stage");
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "main.go".to_owned(),
+            "package main\nfunc main() { foo }\n".to_owned(),
+        );
+
+        let build_stdout = concat!(
+            "not json\n",
+            "{\"Action\":\"build-output\",\"Output\":\"# example.com/app\\n\"}\n",
+            "{\"Action\":\"build-output\",\"Output\":\"/tmp/stage/main.go:2:15: undefined: foo\\n\"}\n",
+            "{\"Action\":\"build-output\",\"Output\":\"main.go:2: missing return\\n\"}\n"
+        );
+        let bag = parse_go_build_output(
+            build_stdout,
+            "",
+            stage,
+            &sources,
+            false,
+            DiagnosticLimits::default(),
+        );
+        assert_eq!(bag.items().len(), 2);
+        assert_eq!(bag.items()[0].code, "E-GO1-BIND");
+        assert_eq!(bag.items()[1].code, "E-CHECK-MISSING-RETURN");
+
+        let fallback_bag = parse_go_build_output(
+            "",
+            "# pkg\nraw linker failure\n",
+            stage,
+            &sources,
+            false,
+            DiagnosticLimits::default(),
+        );
+        assert_eq!(fallback_bag.items().len(), 1);
+        assert_eq!(fallback_bag.items()[0].code, "E-GO-COMPILE");
+
+        let mut vet_bag = DiagnosticBag::new(DiagnosticLimits::default());
+        parse_go_vet_json("", stage, &sources, &mut vet_bag);
+        parse_go_vet_json("not-json", stage, &sources, &mut vet_bag);
+        parse_go_vet_json("[]", stage, &sources, &mut vet_bag);
+        parse_go_vet_json(
+            &json!({
+                "example.com/app": {
+                    "printf": [
+                        {"posn": "/tmp/stage/main.go:2:1", "message": "Printf format mismatch"},
+                        {"posn": "", "message": "skip empty posn"},
+                        {"posn": "main.go:1:1", "message": ""}
+                    ]
+                }
+            })
+            .to_string(),
+            stage,
+            &sources,
+            &mut vet_bag,
+        );
+        assert_eq!(vet_bag.items().len(), 1);
+        assert_eq!(vet_bag.items()[0].code, "W-GO-VET");
+
+        let items = vec![
+            json!({
+                "file": "/tmp/stage/main.go",
+                "start": 10,
+                "end": 13,
+                "kind": "bind",
+                "level": "error",
+                "code": "E-GO1-BIND",
+                "message": "undefined: fop",
+                "expected": "int",
+                "actual": "string",
+                "candidates": [{"name": "foo", "file": "/tmp/stage/main.go", "start": 0, "end": 3}],
+                "related": [{"file": "/tmp/stage/main.go", "start": 0, "end": 3, "label": "def"}]
+            }),
+            json!({
+                "file": "other.go",
+                "start": 0,
+                "end": 1,
+                "kind": "type",
+                "level": "error",
+                "message": "cannot use x (variable of type string) as int value in argument to f"
+            }),
+            json!({
+                "file": "external.go",
+                "start": 0,
+                "end": 1,
+                "kind": "syntax",
+                "level": "error",
+                "code": "E-GO1-SYNTAX",
+                "message": "syntax error"
+            }),
+        ];
+        let mut an_bag = DiagnosticBag::new(DiagnosticLimits::default());
+        ingest_analyzer_diagnostics(
+            &items,
+            stage,
+            &sources,
+            &["main.go".to_owned()],
+            true,
+            &["main.go".to_owned(), "other.go".to_owned()],
+            &mut an_bag,
+        );
+        assert_eq!(an_bag.items().len(), 2);
+        assert_eq!(an_bag.items()[0].code, "E-GO1-BIND");
+        assert!(an_bag.items()[0].expected.is_some());
+        assert!(an_bag.items()[0].actual.is_some());
+        assert!(!an_bag.items()[0].related.is_empty());
+        assert_eq!(an_bag.items()[1].code, "E-GO1-SYNTAX");
+    }
+}

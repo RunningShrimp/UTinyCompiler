@@ -1241,4 +1241,59 @@ pub extern "C" fn widths(
         );
         assert_eq!(win.exports[0].ret.as_ref().unwrap().key, "i64");
     }
+
+    #[test]
+    fn test_v2_w7_cov_rust_abi_lexer_and_attrs() {
+        let src = r##"#![allow(dead_code)]
+const _B: u8 = b'x';
+const _C1: char = '\n';
+const _C2: char = '\x41';
+const _C3: char = '\u{1F600}';
+const _C4: char = 'é';
+const _S1: &str = "a\nb\rc\td\\\"'\0\z";
+const _S2: &str = r#"raw "str" #1"#;
+const _S3: &[u8] = br#"bytes"#;
+const _α: i32 = 1;
+
+#[cfg(test)]
+#[unsafe(no_mangle)]
+pub extern "C" fn skipped_test_fn() {}
+
+#[unsafe(export_name = "renamed_sym")]
+#[linkage = "weak"]
+pub extern "C" fn orig_fn(r#type: i32, p: *const u8) -> i32 {
+    let _ = p;
+    r#type
+}
+
+#[export_name = "legacy_export"]
+pub extern "C" fn legacy_fn() {}
+
+unsafe extern "C" {
+    #[link_name = "c_real_name"]
+    fn c_alias(x: i64) -> i64;
+}
+"##;
+        let s = snap("src/lib.rs", src);
+        let (surf, diags) = crate::abi::extract_abi_surface_and_checks(
+            "m",
+            "rust2024",
+            &s,
+            &["src/lib.rs".to_owned()],
+            "x86_64-unknown-linux-gnu",
+        );
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        assert!(!surf.exports.iter().any(|e| e.symbol == "skipped_test_fn"));
+        let ren = surf
+            .exports
+            .iter()
+            .find(|e| e.symbol == "renamed_sym")
+            .expect("renamed_sym export");
+        assert!(ren.is_weak);
+        assert_eq!(ren.params.len(), 2);
+        assert_eq!(ren.params[0].key, "i32");
+        assert_eq!(ren.params[1].key, "ptr");
+        assert!(surf.exports.iter().any(|e| e.symbol == "legacy_export"));
+        assert!(surf.imports.iter().any(|i| i.symbol == "c_real_name"));
+    }
 }

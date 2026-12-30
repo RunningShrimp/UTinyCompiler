@@ -1121,4 +1121,223 @@ mod tests {
             err.diagnostics
         );
     }
+
+    #[test]
+    fn test_v2_w7_cov_artifact_io_bridge_matrix_and_helpers() {
+        use crate::artifact_io::{
+            CommandError, DiagnosticReport, NativeBuildRequest, publish_bridge_artifact,
+            publish_with_mode, validate_backend_id,
+        };
+        use utiny_backend_llvm::EmitKind;
+        use utiny_base::diagnostic::{Diagnostic, DiagnosticLimits};
+        use utiny_base::diagnostic_bag::DiagnosticBag;
+        use utiny_frontends::spi::{BridgeAbiSurface, BridgeArtifact, BridgeCompileOutput};
+
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("utiny-w7c-artio-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        assert!(validate_backend_id("llvm-ir").is_ok());
+        assert_eq!(
+            validate_backend_id("bogus").unwrap_err().diagnostics[0].code,
+            "E-NATIVE-BACKEND-UNKNOWN"
+        );
+
+        let err_rep = DiagnosticReport::from(CommandError::Invalid(Diagnostic::project_config(
+            "E-PROJECT-MANIFEST",
+            "msg",
+            "help",
+        )));
+        assert_eq!(err_rep.exit_code, 2);
+
+        let pub_file = dir.0.join("nested/out.bin");
+        publish_with_mode(&pub_file, b"hello", true).unwrap();
+        assert_eq!(std::fs::read(&pub_file).unwrap(), b"hello");
+
+        let make_br = |id: &str, arts: Vec<BridgeArtifact>| BridgeCompileOutput {
+            module_id: id.to_owned(),
+            source_digest: "s".to_owned(),
+            interface_digest: "i".to_owned(),
+            ssa_modules: Vec::new(),
+            artifacts: arts,
+            abi_surface: BridgeAbiSurface::default(),
+            extra_link_libs: Vec::new(),
+            extra_link_args: Vec::new(),
+            diagnostics: DiagnosticBag::new(DiagnosticLimits::default()),
+        };
+        let sources = std::collections::BTreeMap::new();
+        let mut warnings = Vec::new();
+        let mut run_pub =
+            |bridges: &[BridgeCompileOutput], emit: EmitKind, lto: bool, name: &str| {
+                let req = NativeBuildRequest {
+                    emit,
+                    lto,
+                    ..NativeBuildRequest::default()
+                };
+                publish_bridge_artifact(
+                    "s",
+                    None,
+                    bridges,
+                    &dir.0.join(name),
+                    &req,
+                    "",
+                    &[],
+                    &mut warnings,
+                    &sources,
+                )
+            };
+
+        // Non-IR artifact with --emit llvm-ir fails.
+        let br_obj = [make_br(
+            "m1",
+            vec![BridgeArtifact::ObjectFile {
+                name: "m1.o".to_owned(),
+                bytes: vec![1, 2, 3],
+            }],
+        )];
+        assert_eq!(
+            run_pub(&br_obj, EmitKind::LlvmIr, false, "a.ll")
+                .unwrap_err()
+                .diagnostics[0]
+                .code,
+            "E-NATIVE-EMIT-UNSUPPORTED"
+        );
+
+        // Single Llvm18Ir and multi Llvm18Ir without LTO.
+        let ir = "define i32 @f() { ret i32 0 }\n";
+        let br_ir1 = [make_br(
+            "m1",
+            vec![BridgeArtifact::Llvm18Ir {
+                module_id: "m1".to_owned(),
+                ir_text: ir.to_owned(),
+            }],
+        )];
+        run_pub(&br_ir1, EmitKind::LlvmIr, false, "single.ll").unwrap();
+        let br_ir2 = [
+            make_br(
+                "m1",
+                vec![BridgeArtifact::Llvm18Ir {
+                    module_id: "m1".to_owned(),
+                    ir_text: ir.to_owned(),
+                }],
+            ),
+            make_br(
+                "m2",
+                vec![BridgeArtifact::Llvm18Ir {
+                    module_id: "m2".to_owned(),
+                    ir_text: "define i32 @g() { ret i32 1 }\n".to_owned(),
+                }],
+            ),
+        ];
+        run_pub(&br_ir2, EmitKind::LlvmIr, false, "multi.ll").unwrap();
+        assert!(
+            std::fs::read_to_string(dir.0.join("multi.ll"))
+                .unwrap()
+                .contains("=== utiny bridge module ===")
+        );
+
+        // Empty bridge artifacts fail for both LlvmIr and Executable.
+        let br_empty: [BridgeCompileOutput; 0] = [];
+        assert_eq!(
+            run_pub(&br_empty, EmitKind::LlvmIr, false, "empty.ll")
+                .unwrap_err()
+                .diagnostics[0]
+                .code,
+            "E-NATIVE-EMIT-UNSUPPORTED"
+        );
+        assert_eq!(
+            run_pub(&br_empty, EmitKind::Executable, false, "empty.bin")
+                .unwrap_err()
+                .diagnostics[0]
+                .code,
+            "E-NATIVE-EMIT-UNSUPPORTED"
+        );
+
+        // LinkedBinary: allowed for exe, rejected for obj and multi-artifact.
+        let br_bin = [make_br(
+            "m1",
+            vec![BridgeArtifact::LinkedBinary {
+                bytes: b"ELF".to_vec(),
+            }],
+        )];
+        run_pub(&br_bin, EmitKind::Executable, false, "linked.bin").unwrap();
+        assert_eq!(
+            run_pub(&br_bin, EmitKind::Object, false, "linked.o")
+                .unwrap_err()
+                .diagnostics[0]
+                .code,
+            "E-NATIVE-EMIT-UNSUPPORTED"
+        );
+        let br_bin_multi = [
+            make_br(
+                "m1",
+                vec![BridgeArtifact::LinkedBinary {
+                    bytes: b"ELF".to_vec(),
+                }],
+            ),
+            make_br(
+                "m2",
+                vec![BridgeArtifact::ObjectFile {
+                    name: "m2.o".to_owned(),
+                    bytes: b"O".to_vec(),
+                }],
+            ),
+        ];
+        assert_eq!(
+            run_pub(&br_bin_multi, EmitKind::Executable, false, "bad.bin")
+                .unwrap_err()
+                .diagnostics[0]
+                .code,
+            "E-NATIVE-EMIT-UNSUPPORTED"
+        );
+
+        // Single archive passthrough for staticlib, rejected when mixed with object.
+        let br_arch = [make_br(
+            "m1",
+            vec![BridgeArtifact::StaticArchive {
+                name: "libm1.a".to_owned(),
+                bytes: b"ARCH".to_vec(),
+            }],
+        )];
+        run_pub(&br_arch, EmitKind::StaticLib, false, "pass.a").unwrap();
+        assert_eq!(std::fs::read(dir.0.join("pass.a")).unwrap(), b"ARCH");
+
+        let br_arch_obj = [
+            make_br(
+                "m1",
+                vec![BridgeArtifact::StaticArchive {
+                    name: "libm1.a".to_owned(),
+                    bytes: b"ARCH".to_vec(),
+                }],
+            ),
+            make_br(
+                "m2",
+                vec![BridgeArtifact::ObjectFile {
+                    name: "m2.o".to_owned(),
+                    bytes: b"OBJ".to_vec(),
+                }],
+            ),
+        ];
+        assert_eq!(
+            run_pub(&br_arch_obj, EmitKind::StaticLib, false, "mix.a")
+                .unwrap_err()
+                .diagnostics[0]
+                .code,
+            "E-NATIVE-EMIT-UNSUPPORTED"
+        );
+        assert_eq!(
+            run_pub(&br_arch_obj, EmitKind::Object, false, "mix.o")
+                .unwrap_err()
+                .diagnostics[0]
+                .code,
+            "E-NATIVE-EMIT-UNSUPPORTED"
+        );
+    }
 }

@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE7 · UTinyCompiler Wave 7 主计划规格（`7A → 7B → 7C → 7D`）
 
-- **状态**：已批准（用户于 2026-12-29/30 签核生效；开发分支 `feat/v2-wave7`）
+- **状态**：已批准并合入 main（2026-12-30；7A/7B/7C/7D + P2 收口已通过 0 P0/0 P1 终审并 fast-forward 合入 main）
 - **基线提交**：`main` @ `28ef648539ab5bcb21d8661bc8a5b675a4574b4a`（短 SHA：`28ef648`）
 - **上游规格**：[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)
 - **执行原则**：宪法 **C11「每一行代码都是负担」**（subtraction-first）、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准的第三方依赖变更（R5）。
@@ -287,7 +287,7 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 
 ## 10. Track 7D 实测记录（2026-12-30）
 
-`Track 7D` 已在分支 `feat/v2-wave7` 完成（基于 `86cdaeb`），无损且 100% 确定性地优化了 `verify_ssa`、`emit` 与热路径前端分配，修复了 `scripts/acceptance/v2-native-corpus.sh` 遗留参数并跑通全量 `7/7` 仓外 C 语料，并同步更新本规格与 [INSTANCE.md](../project/INSTANCE.md)。**不直接合入 `main`**，待用户签核。
+`Track 7D` 已在分支 `feat/v2-wave7` 完成（基于 `86cdaeb`），无损且 100% 确定性地优化了 `verify_ssa`、`emit` 与热路径前端分配，修复了 `scripts/acceptance/v2-native-corpus.sh` 遗留参数并跑通全量 `7/7` 仓外 C 语料，并同步更新本规格与 [INSTANCE.md](../project/INSTANCE.md)；连同 P2 收口（`7d04186`）**已通过 `0 P0 / 0 P1 / 0 P2` 独立只读终审并 fast-forward 合入 `main`**。
 
 ### 10.1 空闲基线剖析与瓶颈定位（`86cdaeb`，`UTINY_W7D_PROF` 临时探针已全部清除）
 
@@ -370,4 +370,4 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | `AC-W7-05` | 7C | 全工作区 `llvm-cov` LH/LF `88.02%`（7C）→ `88.04%`（7C-fix）→ **`88.09%`**（7D，`65,420/74,267 >= 88.0%`） | **PASS** |
 | `AC-W7-06` | 7C | ARM64 `qemu-aarch64-static` 仓外 `expat`（`1,379 B`）与混合 C11+C++20（`80 B`）`BYTE_IDENTICAL`；全套 `4/4 PASS` / `0 SKIP` | **PASS** |
 | `AC-W7-07` | 7D | `verify_ssa` Euler tour + `emit` 类型缓存与直写格式化落地，产物逐 TU 字节一致（`183,232 B`）；`Linux` 24-TU 相对 Wave 5B 为 **`1.27x`**（`w=1` `41.343s`）/ **`1.28x`**（`w=4` `10.596s`，`sum -10.4%`），未达 `>= 1.4x–1.5x`（已定位真实瓶颈在 `preproc`/`parse`/`sema` 占 `>63%` 而后端仅 `1.4%`） | **部分达成（诚实记录瓶颈）** |
-| `AC-W7-08` | 7D / 全局 | `7/7` C 语料、`4/4` ARM64、`19/19` 插件、`1,049` 工作区测试、`88.09%` 覆盖率、`self-check.sh` `4/4 PASS`、受保护文件空 diff 与文档同步已完成；**待独立终审确认与用户签署合入 `main`** | **待签核合入 `main`** |
+| `AC-W7-08` | 7D / 全局 | `7/7` C 语料、`4/4` ARM64、`19/19` 插件、P2 收口（`7d04186`）`1,050` 工作区测试、`88.09%` LH/LF（`65,426/74,273`）/ `88.83%` DA（`65,066/73,247`）、`self-check.sh` `4/4 PASS`、受保护文件空 diff 与文档同步已完成；独立只读终审 **`PASS WITH NOTES`（`0 P0 / 0 P1 / 0 P2`）** | **已签核并合入 `main`** |

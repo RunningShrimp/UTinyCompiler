@@ -115,3 +115,44 @@ Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`�
    - `bash scripts/self-check.sh`（`4/4 PASS`）
 4. **独立只读审计**：每一轨（`9A / 9B / 9C / 9D / 9E`）完成后须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可推进下一轨。
 5. **终审与合入守卫**：Wave 9 全轨完成后须完成独立终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 [INSTANCE.md](../project/INSTANCE.md)）并获得**用户签核**，此前严禁合入 `main`。
+
+## 7. Track 9A 实测记录（2026-12-30）
+
+基线提交：`feat/v2-wave9 @ 245c695`。五项无损拆分均采用显式导入（零 `use super::*;`、零 `*_fn.rs`），`fn`/`#[test]` 计数 100% 守恒。
+
+### 7.1 拆分前后文件 LOC 与符号守恒表
+
+| 拆分项 | 拆分前（LOC） | 拆分后文件（`wc -l`） | `fn` 守恒 | `#[test]` 守恒 | 备注 |
+|---|---|---|---:|---:|---|
+| 1. `rustc_codegen_utiny` `intrinsics` | `intrinsics.rs` (`2,456`) | `intrinsics/mod.rs` (`1,647`)<br>`intrinsics/simd.rs` (`530`)<br>`intrinsics/atomic_float.rs` (`298`) | `16 → 16` | `0 → 0` | `0` workspace 槽位；`pub(crate) use simd::lower_llvm_intrinsic;` |
+| 2. Go 分析器外置 | `abi.rs` (`2,727`) | `abi.rs` (`1,078`)<br>`analyzer.go` (`1,649`, `42,212 B`) | `20 → 20` | `6 → 6` | `include_str!("analyzer.go")`；SHA256 `66e3eaa6967a34d218e6c12e35a47a5e6949a9572ac3bf3756f95eed1bc0c909` 与原字面量逐字节一致；`gofmt -e` 退出 `0`、`gofmt -l` 为空 |
+| 3. C 语义常量求值归位 | `decls.rs` (`2,715`)<br>`const_eval.rs` (`1,373`) | `decls.rs` (`2,491`)<br>`const_eval.rs` (`1,597`) | `60 → 60` | `0 → 0` | 仅迁移 `eval_null_ptr_int_const`（原 `L1893-2086`）与 `is_null_ptr_const`（原 `L2088-2115`，共 `223` LOC）；保留非内聚的 `check_assignable`（原 `L2117-2264`）与 `check_func_def`（原 `L2265-2652`）在 `decls.rs` 中，仍远低于 `2,720` 上限 |
+| 4. Python `ast_bridge` | `ast_bridge.rs` (`2,725`) | `ast_bridge/mod.rs` (`750`)<br>`ast_bridge/types_scope.rs` (`473`)<br>`ast_bridge/checker.rs` (`1,529`) | `49 → 49` | `2 → 2` | `+2` `.rs` 槽位；`tests` 保留在 `ast_bridge/mod.rs` |
+| 5. C 语义 `stmts` | `stmts.rs` (`2,721`) | `stmts/mod.rs` (`1,124`)<br>`stmts/dataflow.rs` (`1,614`) | `42 → 42` | `0 → 0` | `+1` `.rs` 槽位；`can_reach_func_exit` 标 `pub(in crate::c_v2::sema)` |
+
+### 7.2 规模与棘轮实测
+
+- `crates/*/src`：`142 → 145 <= 150` 文件（`+3` 净增），总行数 `102,616 → 101,011` LOC。
+- `crates/*/src` Top-5 单文件（上限 **`<= 2,720`** LOC）：
+  1. `crates/utiny-frontend-c/src/c_v2/mod.rs`：`2,710` LOC
+  2. `crates/utiny-frontend-c/src/c_v2/lower/expr/builtins.rs`：`2,683` LOC
+  3. `crates/utiny-frontend-c/src/c_v2/lower/mod.rs`：`2,591` LOC
+  4. `crates/utiny-driver/src/parallel.rs`：`2,501` LOC
+  5. `crates/utiny-frontend-c/src/c_v2/sema/decls.rs`：`2,491` LOC
+- `plugins/*/src`：`8 → 10` 文件，总行数 `8,513 → 8,532` LOC，最大单文件 `intrinsics/mod.rs = 1,647 <= 1,800` LOC。
+- 卫生检查：`use super::*; = 0`、`*_fn.rs = 0`、`rustup default = stable-x86_64-unknown-linux-gnu`。
+- 保护文件：`git diff main -- Cargo.toml Cargo.lock plugins/rustc_codegen_utiny/Cargo.toml crates/utiny-ir/src/ssa/inst.rs` 为空（`inst.rs = 33/35` 变体）。
+
+### 7.3 出口门禁结果
+
+| 门禁 | 结果 | 证据日志 |
+|---|---|---|
+| `cargo fmt --all -- --check` | PASS（`0` diff） | `/tmp/utiny-w9a-fmt.log` |
+| `gofmt -e` / `gofmt -l` (`analyzer.go`) | PASS（退出 `0`、空输出、SHA256 逐字节一致） | 实测命令输出 |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | PASS（`0` warnings） | `/tmp/utiny-w9a-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | PASS（`139` suites / `1,076` passed / `0` failed / `0` ignored）* | `/tmp/utiny-w9a-tests.log` |
+| Nightly `rustc_codegen_utiny` (`+nightly-2026-12-28`, `SYSROOT_LIB=.../lib`) | PASS（`22/22 PASS` / `0` failed / `0` ignored / `0` warnings） | `/tmp/utiny-w9a-plugin.log` |
+| `bash scripts/self-check.sh` | PASS（`4/4 PASS`） | `/tmp/utiny-w9a-selfcheck.log` |
+
+\* 注：首轮并行测试在 600s 超时后与重跑短时重叠，导致 `ssa_passes.rs` 的 `test result:` 行重复写入 2 次（原始正则汇总 `141` / `1,113`；去重后精确为基线 `139` suites / `1,076` passed / `0` failed / `0` ignored）。
+

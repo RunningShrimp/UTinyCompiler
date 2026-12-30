@@ -1,0 +1,530 @@
+use rustc_middle::mir::Operand;
+use rustc_middle::ty::{Instance, Ty, TyCtxt, TyKind};
+use utiny_ir::ssa::{BinOp, GepIndex, ICmpPred, Inst, SsaTypeTable, Term};
+
+use super::int_layout_info;
+use crate::lower::{FnCtx, PlaceAddr};
+use crate::types::{int_type, mask_int};
+
+pub(crate) fn lower_llvm_intrinsic<'a, 'tcx>(
+    fx: &mut FnCtx<'a, 'tcx>,
+    instance: Instance<'tcx>,
+    name: &str,
+    args: &[Operand<'tcx>],
+    dest: PlaceAddr<'tcx>,
+) -> bool {
+    let tcx = fx.cx.tcx;
+    match name {
+        // Unsigned high 16-bit lane multiply: ((a_i as u32) * (b_i as u32)) >> 16
+        "llvm.x86.sse2.pmulhu.w" | "llvm.x86.avx2.pmulhu.w" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let b = fx.eval_operand_to_place(&args[1]);
+            let n = dest.layout.size.bytes() / 2;
+            let shift = fx.const_int(SsaTypeTable::I32, 16);
+            for i in 0..n {
+                let off = i * 2;
+                let pa = fx.gep_bytes(a.ptr, off);
+                let pb = fx.gep_bytes(b.ptr, off);
+                let pd = fx.gep_bytes(dest.ptr, off);
+                let va = fx.load_raw(pa, SsaTypeTable::I16, 1, false, None);
+                let vb = fx.load_raw(pb, SsaTypeTable::I16, 1, false, None);
+                let ea = fx.emit(SsaTypeTable::I32, Inst::ZExt { val: va, to: SsaTypeTable::I32 });
+                let eb = fx.emit(SsaTypeTable::I32, Inst::ZExt { val: vb, to: SsaTypeTable::I32 });
+                let prod = fx.emit(SsaTypeTable::I32, Inst::BinOp { op: BinOp::Mul, lhs: ea, rhs: eb });
+                let hi = fx.emit(SsaTypeTable::I32, Inst::BinOp { op: BinOp::LShr, lhs: prod, rhs: shift });
+                let tr = fx.emit(SsaTypeTable::I16, Inst::Trunc { val: hi, to: SsaTypeTable::I16 });
+                fx.store_raw(pd, tr, SsaTypeTable::I16, 1, false, None);
+            }
+            true
+        }
+        // Byte shuffle per 128-bit lane: mask bit 7 -> 0, else a[lane_base + (mask & 0x0f)]
+        "llvm.x86.ssse3.pshuf.b.128" | "llvm.x86.avx2.pshuf.b" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let b = fx.eval_operand_to_place(&args[1]);
+            let total = dest.layout.size.bytes();
+            let c_hi = fx.const_int(SsaTypeTable::I8, 0x80);
+            let c_lo = fx.const_int(SsaTypeTable::I8, 0x0f);
+            let c_zero = fx.const_int(SsaTypeTable::I8, 0);
+            let usize_ty = fx.usize_ty();
+            for i in 0..total {
+                let lane_base = (i / 16) * 16;
+                let pc = fx.gep_bytes(b.ptr, i);
+                let ctrl = fx.load_raw(pc, SsaTypeTable::I8, 1, false, None);
+                let masked_hi = fx.emit(SsaTypeTable::I8, Inst::BinOp { op: BinOp::And, lhs: ctrl, rhs: c_hi });
+                let is_zero = fx.emit(SsaTypeTable::I1, Inst::ICmp { pred: ICmpPred::Ne, lhs: masked_hi, rhs: c_zero });
+                let idx8 = fx.emit(SsaTypeTable::I8, Inst::BinOp { op: BinOp::And, lhs: ctrl, rhs: c_lo });
+                let idx_u = fx.emit(usize_ty, Inst::ZExt { val: idx8, to: usize_ty });
+                let base_ptr = fx.gep_bytes(a.ptr, lane_base);
+                let src_ptr = fx.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Gep {
+                        base: base_ptr,
+                        base_ty: SsaTypeTable::I8,
+                        indices: vec![utiny_ir::ssa::GepIndex::Elem(idx_u)],
+                    },
+                );
+                let byte = fx.load_raw(src_ptr, SsaTypeTable::I8, 1, false, None);
+                let res = fx.emit(SsaTypeTable::I8, Inst::Select { cond: is_zero, then_val: c_zero, else_val: byte });
+                let pd = fx.gep_bytes(dest.ptr, i);
+                fx.store_raw(pd, res, SsaTypeTable::I8, 1, false, None);
+            }
+            true
+        }
+        // SSE2/AVX2 variable-count lane shifts (zero out when count >= lane_bits)
+        "llvm.x86.sse2.psll.w"
+        | "llvm.x86.sse2.psll.d"
+        | "llvm.x86.sse2.psll.q"
+        | "llvm.x86.sse2.psrl.w"
+        | "llvm.x86.sse2.psrl.d"
+        | "llvm.x86.sse2.psrl.q" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let cnt = fx.eval_operand_to_place(&args[1]);
+            let (bits, op) = match name {
+                "llvm.x86.sse2.psll.w" => (16u16, BinOp::Shl),
+                "llvm.x86.sse2.psll.d" => (32u16, BinOp::Shl),
+                "llvm.x86.sse2.psll.q" => (64u16, BinOp::Shl),
+                "llvm.x86.sse2.psrl.w" => (16u16, BinOp::LShr),
+                "llvm.x86.sse2.psrl.d" => (32u16, BinOp::LShr),
+                _ => (64u16, BinOp::LShr),
+            };
+            let lane_bytes = u64::from(bits / 8);
+            let n = dest.layout.size.bytes() / lane_bytes;
+            let ty = int_type(&mut fx.cx.module, bits);
+            let cnt64 = fx.load_raw(cnt.ptr, SsaTypeTable::I64, 1, false, None);
+            let limit = fx.const_int(SsaTypeTable::I64, u128::from(bits));
+            let too_big = fx.emit(SsaTypeTable::I1, Inst::ICmp { pred: ICmpPred::Uge, lhs: cnt64, rhs: limit });
+            let zero = fx.const_int(ty, 0);
+            let safe_cnt = if bits == 64 {
+                cnt64
+            } else {
+                fx.emit(ty, Inst::Trunc { val: cnt64, to: ty })
+            };
+            let masked_cnt = fx.emit(ty, Inst::Select { cond: too_big, then_val: zero, else_val: safe_cnt });
+            for i in 0..n {
+                let off = i * lane_bytes;
+                let pa = fx.gep_bytes(a.ptr, off);
+                let pd = fx.gep_bytes(dest.ptr, off);
+                let va = fx.load_raw(pa, ty, 1, false, None);
+                let shifted = fx.emit(ty, Inst::BinOp { op, lhs: va, rhs: masked_cnt });
+                let vr = fx.emit(ty, Inst::Select { cond: too_big, then_val: zero, else_val: shifted });
+                fx.store_raw(pd, vr, ty, 1, false, None);
+            }
+            true
+        }
+        other => {
+            tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: unsupported LLVM intrinsic `{other}` in `{instance}`"
+            ));
+        }
+    }
+}
+
+fn simd_int_elem_info<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    name: &str,
+    elem_ty: Ty<'tcx>,
+    ptr_bits: u16,
+) -> (u16, u64) {
+    let bits = match elem_ty.kind() {
+        TyKind::Int(i) => i.bit_width().unwrap_or(u64::from(ptr_bits)),
+        TyKind::Uint(u) => u.bit_width().unwrap_or(u64::from(ptr_bits)),
+        _ => tcx.dcx().fatal(format!(
+            "rustc_codegen_utiny: unsupported non-integer element `{elem_ty}` in `{name}` (`{instance}`)"
+        )),
+    };
+    let bits_u16 = bits as u16;
+    (bits_u16, u64::from(bits_u16 / 8))
+}
+
+pub(super) fn lower_simd_intrinsic<'a, 'tcx>(
+    fx: &mut FnCtx<'a, 'tcx>,
+    instance: Instance<'tcx>,
+    name: &str,
+    args: &[Operand<'tcx>],
+    dest: PlaceAddr<'tcx>,
+) {
+    let tcx = fx.cx.tcx;
+    let ptr_bits = fx.cx.ptr_bits;
+    match name {
+        "simd_splat" => {
+            let (n, elem_ty) = dest.layout.ty.simd_size_and_type(tcx);
+            let elem = fx.eval_operand_to_place(&args[0]);
+            let elem_bytes = elem.layout.size.bytes();
+            if n == 0 || elem_bytes == 0 {
+                return;
+            }
+            if elem_bytes == 1 {
+                let b = fx.load_raw(elem.ptr, SsaTypeTable::I8, 1, false, None);
+                let len = fx.const_int(fx.usize_ty(), n as u128);
+                fx.emit_void(Inst::Memset {
+                    dst: dest.ptr,
+                    val: b,
+                    len,
+                    volatile: false,
+                });
+                return;
+            }
+            let _ = elem_ty;
+            let len = fx.const_int(fx.usize_ty(), elem_bytes as u128);
+            for i in 0..n {
+                let dst = fx.gep_bytes(dest.ptr, i * elem_bytes);
+                fx.emit_void(Inst::Memcpy {
+                    dst,
+                    src: elem.ptr,
+                    len,
+                    volatile: false,
+                    allow_overlap: false,
+                });
+            }
+        }
+        "simd_and" | "simd_or" | "simd_xor" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let b = fx.eval_operand_to_place(&args[1]);
+            let total = dest.layout.size.bytes();
+            let op = match name {
+                "simd_and" => BinOp::And,
+                "simd_or" => BinOp::Or,
+                _ => BinOp::Xor,
+            };
+            for i in 0..total {
+                let pa = fx.gep_bytes(a.ptr, i);
+                let pb = fx.gep_bytes(b.ptr, i);
+                let pd = fx.gep_bytes(dest.ptr, i);
+                let va = fx.load_raw(pa, SsaTypeTable::I8, 1, false, None);
+                let vb = fx.load_raw(pb, SsaTypeTable::I8, 1, false, None);
+                let vr = fx.emit(
+                    SsaTypeTable::I8,
+                    Inst::BinOp {
+                        op,
+                        lhs: va,
+                        rhs: vb,
+                    },
+                );
+                fx.store_raw(pd, vr, SsaTypeTable::I8, 1, false, None);
+            }
+        }
+        "simd_add" | "simd_sub" | "simd_mul" | "simd_shl" | "simd_shr" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let b = fx.eval_operand_to_place(&args[1]);
+            let (n, elem_ty) = a.layout.ty.simd_size_and_type(tcx);
+            let (bits, elem_bytes) = simd_int_elem_info(tcx, instance, name, elem_ty, ptr_bits);
+            let ty = int_type(&mut fx.cx.module, bits);
+            let signed = matches!(elem_ty.kind(), TyKind::Int(_));
+            let op = match (name, signed) {
+                ("simd_add", _) => BinOp::Add,
+                ("simd_sub", _) => BinOp::Sub,
+                ("simd_mul", _) => BinOp::Mul,
+                ("simd_shl", _) => BinOp::Shl,
+                ("simd_shr", true) => BinOp::AShr,
+                ("simd_shr", false) => BinOp::LShr,
+                _ => unreachable!(),
+            };
+            for i in 0..n {
+                let pa = fx.gep_bytes(a.ptr, i * elem_bytes);
+                let pb = fx.gep_bytes(b.ptr, i * elem_bytes);
+                let pd = fx.gep_bytes(dest.ptr, i * elem_bytes);
+                let va = fx.load_raw(pa, ty, 1, false, None);
+                let vb = fx.load_raw(pb, ty, 1, false, None);
+                let vr = fx.emit(
+                    ty,
+                    Inst::BinOp {
+                        op,
+                        lhs: va,
+                        rhs: vb,
+                    },
+                );
+                fx.store_raw(pd, vr, ty, 1, false, None);
+            }
+        }
+        "simd_eq" | "simd_ne" | "simd_lt" | "simd_le" | "simd_gt" | "simd_ge" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let b = fx.eval_operand_to_place(&args[1]);
+            let (n, in_elem_ty) = a.layout.ty.simd_size_and_type(tcx);
+            let (_, out_elem_ty) = dest.layout.ty.simd_size_and_type(tcx);
+            let (in_bits, in_bytes) = simd_int_elem_info(tcx, instance, name, in_elem_ty, ptr_bits);
+            let (out_bits, out_bytes) =
+                simd_int_elem_info(tcx, instance, name, out_elem_ty, ptr_bits);
+            let in_ty = int_type(&mut fx.cx.module, in_bits);
+            let out_ty = int_type(&mut fx.cx.module, out_bits);
+            let signed = matches!(in_elem_ty.kind(), TyKind::Int(_));
+            let pred = match (name, signed) {
+                ("simd_eq", _) => ICmpPred::Eq,
+                ("simd_ne", _) => ICmpPred::Ne,
+                ("simd_lt", true) => ICmpPred::Slt,
+                ("simd_lt", false) => ICmpPred::Ult,
+                ("simd_le", true) => ICmpPred::Sle,
+                ("simd_le", false) => ICmpPred::Ule,
+                ("simd_gt", true) => ICmpPred::Sgt,
+                ("simd_gt", false) => ICmpPred::Ugt,
+                ("simd_ge", true) => ICmpPred::Sge,
+                ("simd_ge", false) => ICmpPred::Uge,
+                _ => unreachable!(),
+            };
+            let ones = fx.const_int(out_ty, mask_int(out_bits, u128::MAX));
+            let zeros = fx.const_int(out_ty, 0);
+            for i in 0..n {
+                let pa = fx.gep_bytes(a.ptr, i * in_bytes);
+                let pb = fx.gep_bytes(b.ptr, i * in_bytes);
+                let pd = fx.gep_bytes(dest.ptr, i * out_bytes);
+                let va = fx.load_raw(pa, in_ty, 1, false, None);
+                let vb = fx.load_raw(pb, in_ty, 1, false, None);
+                let cond = fx.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred,
+                        lhs: va,
+                        rhs: vb,
+                    },
+                );
+                let vr = fx.emit(
+                    out_ty,
+                    Inst::Select {
+                        cond,
+                        then_val: ones,
+                        else_val: zeros,
+                    },
+                );
+                fx.store_raw(pd, vr, out_ty, 1, false, None);
+            }
+        }
+        "simd_extract" => {
+            let v = fx.eval_operand_to_place(&args[0]);
+            let idx = fx.eval_operand_scalar(&args[1]);
+            let (_, elem_ty) = v.layout.ty.simd_size_and_type(tcx);
+            let elem_bytes = fx.layout_of(elem_ty).size.bytes();
+            let usize_ty = fx.usize_ty();
+            let idx_u = fx.coerce_int(idx, ptr_bits, false);
+            let stride = fx.const_int(usize_ty, elem_bytes as u128);
+            let off = fx.emit(usize_ty, Inst::BinOp { op: BinOp::Mul, lhs: idx_u, rhs: stride });
+            let src_ptr = fx.emit(
+                SsaTypeTable::PTR,
+                Inst::Gep {
+                    base: v.ptr,
+                    base_ty: SsaTypeTable::I8,
+                    indices: vec![utiny_ir::ssa::GepIndex::Elem(off)],
+                },
+            );
+            let len = fx.const_int(usize_ty, elem_bytes as u128);
+            fx.emit_void(Inst::Memcpy {
+                dst: dest.ptr,
+                src: src_ptr,
+                len,
+                volatile: false,
+                allow_overlap: false,
+            });
+        }
+        "simd_insert" => {
+            let v = fx.eval_operand_to_place(&args[0]);
+            let idx = fx.eval_operand_scalar(&args[1]);
+            let val = fx.eval_operand_to_place(&args[2]);
+            let total = dest.layout.size.bytes();
+            let (_, elem_ty) = v.layout.ty.simd_size_and_type(tcx);
+            let elem_bytes = fx.layout_of(elem_ty).size.bytes();
+            let usize_ty = fx.usize_ty();
+            let total_val = fx.const_int(usize_ty, total as u128);
+            fx.emit_void(Inst::Memcpy {
+                dst: dest.ptr,
+                src: v.ptr,
+                len: total_val,
+                volatile: false,
+                allow_overlap: true,
+            });
+            let idx_u = fx.coerce_int(idx, ptr_bits, false);
+            let stride = fx.const_int(usize_ty, elem_bytes as u128);
+            let off = fx.emit(usize_ty, Inst::BinOp { op: BinOp::Mul, lhs: idx_u, rhs: stride });
+            let dst_ptr = fx.emit(
+                SsaTypeTable::PTR,
+                Inst::Gep {
+                    base: dest.ptr,
+                    base_ty: SsaTypeTable::I8,
+                    indices: vec![utiny_ir::ssa::GepIndex::Elem(off)],
+                },
+            );
+            let elem_len = fx.const_int(usize_ty, elem_bytes as u128);
+            fx.emit_void(Inst::Memcpy {
+                dst: dst_ptr,
+                src: val.ptr,
+                len: elem_len,
+                volatile: false,
+                allow_overlap: false,
+            });
+        }
+        "simd_reduce_all" | "simd_reduce_any" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let (n, elem_ty) = a.layout.ty.simd_size_and_type(tcx);
+            let (bits, elem_bytes) = simd_int_elem_info(tcx, instance, name, elem_ty, ptr_bits);
+            let elem_ty_ssa = int_type(&mut fx.cx.module, bits);
+            let zero = fx.const_int(elem_ty_ssa, 0);
+            let is_all = name == "simd_reduce_all";
+            let mut acc = fx.const_int(SsaTypeTable::I1, u128::from(is_all));
+            for i in 0..n {
+                let pa = fx.gep_bytes(a.ptr, i * elem_bytes);
+                let va = fx.load_raw(pa, elem_ty_ssa, 1, false, None);
+                let lane_nz = fx.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ne,
+                        lhs: va,
+                        rhs: zero,
+                    },
+                );
+                acc = fx.emit(
+                    SsaTypeTable::I1,
+                    Inst::BinOp {
+                        op: if is_all { BinOp::And } else { BinOp::Or },
+                        lhs: acc,
+                        rhs: lane_nz,
+                    },
+                );
+            }
+            fx.store_scalar(dest, acc);
+        }
+        "simd_bitmask" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let (n, elem_ty) = a.layout.ty.simd_size_and_type(tcx);
+            let (bits, elem_bytes) = simd_int_elem_info(tcx, instance, name, elem_ty, ptr_bits);
+            let elem_ty_ssa = int_type(&mut fx.cx.module, bits);
+            let (res_bits, _) = int_layout_info(dest.layout);
+            let res_ty = int_type(&mut fx.cx.module, res_bits);
+            let zero = fx.const_int(elem_ty_ssa, 0);
+            let mut acc = fx.const_int(res_ty, 0);
+            for i in 0..n {
+                let pa = fx.gep_bytes(a.ptr, i * elem_bytes);
+                let va = fx.load_raw(pa, elem_ty_ssa, 1, false, None);
+                let bit = fx.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ne,
+                        lhs: va,
+                        rhs: zero,
+                    },
+                );
+                let ext = fx.emit(
+                    res_ty,
+                    Inst::ZExt {
+                        val: bit,
+                        to: res_ty,
+                    },
+                );
+                let shifted = if i == 0 {
+                    ext
+                } else {
+                    let sh = fx.const_int(res_ty, i as u128);
+                    fx.emit(
+                        res_ty,
+                        Inst::BinOp {
+                            op: BinOp::Shl,
+                            lhs: ext,
+                            rhs: sh,
+                        },
+                    )
+                };
+                acc = fx.emit(
+                    res_ty,
+                    Inst::BinOp {
+                        op: BinOp::Or,
+                        lhs: acc,
+                        rhs: shifted,
+                    },
+                );
+            }
+            fx.store_scalar(dest, acc);
+        }
+        "simd_shuffle" => {
+            let a = fx.eval_operand_to_place(&args[0]);
+            let b = fx.eval_operand_to_place(&args[1]);
+            let idx = fx.eval_operand_to_place(&args[2]);
+            let (in_len, elem_ty) = a.layout.ty.simd_size_and_type(tcx);
+            let (out_len, _) = dest.layout.ty.simd_size_and_type(tcx);
+            let elem_bytes = fx.layout_of(elem_ty).size.bytes();
+            let usize_ty = fx.usize_ty();
+            let in_len_val = fx.const_int(usize_ty, in_len as u128);
+            let two_in_len_val = fx.const_int(usize_ty, (in_len as u128) * 2);
+            let elem_bytes_val = fx.const_int(usize_ty, elem_bytes as u128);
+            for i in 0..out_len {
+                let pi = fx.gep_bytes(idx.ptr, i * 4);
+                let raw_i = fx.load_raw(pi, SsaTypeTable::I32, 1, false, None);
+                let lane_i = fx.coerce_int(raw_i, ptr_bits, false);
+                let in_bounds = fx.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ult,
+                        lhs: lane_i,
+                        rhs: two_in_len_val,
+                    },
+                );
+                let ok_bb = fx.new_block("shuffle_ok");
+                let oob_bb = fx.new_block("shuffle_oob");
+                fx.terminate(Term::CondBr {
+                    cond: in_bounds,
+                    then_bb: ok_bb,
+                    else_bb: oob_bb,
+                });
+                fx.cur_bb = oob_bb;
+                fx.terminate_trap(utiny_ir::ssa::TrapCode::ExplicitTrap);
+                fx.cur_bb = ok_bb;
+                let in_first = fx.emit(
+                    SsaTypeTable::I1,
+                    Inst::ICmp {
+                        pred: ICmpPred::Ult,
+                        lhs: lane_i,
+                        rhs: in_len_val,
+                    },
+                );
+                let b_lane = fx.emit(
+                    usize_ty,
+                    Inst::BinOp {
+                        op: BinOp::Sub,
+                        lhs: lane_i,
+                        rhs: in_len_val,
+                    },
+                );
+                let sel_lane = fx.emit(
+                    usize_ty,
+                    Inst::Select {
+                        cond: in_first,
+                        then_val: lane_i,
+                        else_val: b_lane,
+                    },
+                );
+                let byte_off = fx.emit(
+                    usize_ty,
+                    Inst::BinOp {
+                        op: BinOp::Mul,
+                        lhs: sel_lane,
+                        rhs: elem_bytes_val,
+                    },
+                );
+                let sel_base = fx.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Select {
+                        cond: in_first,
+                        then_val: a.ptr,
+                        else_val: b.ptr,
+                    },
+                );
+                let src = fx.emit(
+                    SsaTypeTable::PTR,
+                    Inst::Gep {
+                        base: sel_base,
+                        base_ty: SsaTypeTable::I8,
+                        indices: vec![GepIndex::Elem(byte_off)],
+                    },
+                );
+                let dst = fx.gep_bytes(dest.ptr, i * elem_bytes);
+                fx.emit_void(Inst::Memcpy {
+                    dst,
+                    src,
+                    len: elem_bytes_val,
+                    volatile: false,
+                    allow_overlap: false,
+                });
+            }
+        }
+        other => tcx.dcx().fatal(format!(
+            "rustc_codegen_utiny: unsupported SIMD intrinsic `{other}` in `{instance}`"
+        )),
+    }
+}
+

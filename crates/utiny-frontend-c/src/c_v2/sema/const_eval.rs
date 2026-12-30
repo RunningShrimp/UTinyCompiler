@@ -1309,6 +1309,230 @@ impl<'a> Sema<'a> {
             _ => None,
         }
     }
+
+    fn eval_null_ptr_int_const(&mut self, expr: &Expr, depth: usize) -> Option<(ConstVal, TypeId)> {
+        if depth > MAX_SEMA_DEPTH {
+            return None;
+        }
+        let next = depth + 1;
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.eval_null_ptr_int_const(inner, next),
+            ExprKind::Int(lit) => {
+                let ty = self.int_lit_type(lit);
+                Some((self.cast_const_val(ConstVal::UInt(lit.value), ty), ty))
+            }
+            ExprKind::Char(ch) => Some(self.char_lit_val(ch)),
+            ExprKind::Bool(b) => Some((ConstVal::Int(i128::from(*b)), CTypeArena::BOOL)),
+            ExprKind::Ident(name) => {
+                let sym_id = self.sym_scopes.lookup(name).copied()?;
+                let sym = &self.symbols[sym_id.0 as usize];
+                if sym.kind == SymbolKind::EnumConst || self.constexpr_syms.contains(&sym_id) {
+                    let ty = sym.ty;
+                    if !self.types.is_int(ty) {
+                        return None;
+                    }
+                    let raw = sym.const_val?;
+                    Some((self.cast_const_val(ConstVal::Int(raw), ty), ty))
+                } else {
+                    None
+                }
+            }
+            ExprKind::SizeofType(tn) => {
+                let ty = self.type_name_types.get(tn.type_name_id).copied()?;
+                if matches!(self.types.get(ty).kind, CTypeKind::Error) {
+                    return None;
+                }
+                let sz = self.sizeof_for_expr(ty)?;
+                Some((ConstVal::UInt(u128::from(sz)), self.size_t_type()))
+            }
+            ExprKind::SizeofExpr(_)
+            | ExprKind::AlignofExpr(_)
+            | ExprKind::AlignofType(_)
+            | ExprKind::Offsetof(..)
+            | ExprKind::TypesCompatibleP(..) => {
+                let cv = self.const_values.get(&(expr.expr_id as u32)).copied()?;
+                Some((cv, self.size_t_type()))
+            }
+            ExprKind::Cast(tn, inner) => {
+                let raw_t = self.type_name_types.get(tn.type_name_id).copied()?;
+                let ty = self.types.unqual(raw_t);
+                if !self.types.is_int(ty) {
+                    return None;
+                }
+                let (v, _) = self.eval_null_ptr_int_const(inner, next)?;
+                Some((self.cast_const_val(v, ty), ty))
+            }
+            ExprKind::Unary(op, inner) => {
+                let (v, ty) = self.eval_null_ptr_int_const(inner, next)?;
+                if !self.types.is_int(ty) {
+                    return None;
+                }
+                let pty = self.types.int_promote(ty);
+                let cv = self.cast_const_val(v, pty);
+                let res = match op {
+                    UnaryOp::Plus => cv,
+                    UnaryOp::Minus => match cv {
+                        ConstVal::Int(i) => ConstVal::Int(i.wrapping_neg()),
+                        ConstVal::UInt(u) => ConstVal::UInt(u.wrapping_neg()),
+                        ConstVal::Float(_) => return None,
+                    },
+                    UnaryOp::BitNot => match cv {
+                        ConstVal::Int(i) => ConstVal::Int(!i),
+                        ConstVal::UInt(u) => ConstVal::UInt(!u),
+                        ConstVal::Float(_) => return None,
+                    },
+                    UnaryOp::LogNot => {
+                        return Some((
+                            ConstVal::Int(i128::from(!cv.is_nonzero())),
+                            CTypeArena::INT,
+                        ));
+                    }
+                    _ => return None,
+                };
+                Some((self.cast_const_val(res, pty), pty))
+            }
+            ExprKind::Binary(op, lhs, rhs) => {
+                let (lv, lt) = self.eval_null_ptr_int_const(lhs, next)?;
+                if !self.types.is_int(lt) {
+                    return None;
+                }
+                if *op == BinaryOp::LogAnd {
+                    if !lv.is_nonzero() {
+                        return Some((ConstVal::Int(0), CTypeArena::INT));
+                    }
+                    let (rv, rt) = self.eval_null_ptr_int_const(rhs, next)?;
+                    if !self.types.is_int(rt) {
+                        return None;
+                    }
+                    return Some((ConstVal::Int(i128::from(rv.is_nonzero())), CTypeArena::INT));
+                }
+                if *op == BinaryOp::LogOr {
+                    if lv.is_nonzero() {
+                        return Some((ConstVal::Int(1), CTypeArena::INT));
+                    }
+                    let (rv, rt) = self.eval_null_ptr_int_const(rhs, next)?;
+                    if !self.types.is_int(rt) {
+                        return None;
+                    }
+                    return Some((ConstVal::Int(i128::from(rv.is_nonzero())), CTypeArena::INT));
+                }
+                let (rv, rt) = self.eval_null_ptr_int_const(rhs, next)?;
+                if !self.types.is_int(rt) {
+                    return None;
+                }
+                let common = self.types.usual_arith(lt, rt);
+                let l = self.cast_const_val(lv, common).as_i128()?;
+                let r = self.cast_const_val(rv, common).as_i128()?;
+                let val = match op {
+                    BinaryOp::Add => l.wrapping_add(r),
+                    BinaryOp::Sub => l.wrapping_sub(r),
+                    BinaryOp::Mul => l.wrapping_mul(r),
+                    BinaryOp::Div => (r != 0).then(|| l.wrapping_div(r))?,
+                    BinaryOp::Rem => (r != 0).then(|| l.wrapping_rem(r))?,
+                    BinaryOp::BitAnd => l & r,
+                    BinaryOp::BitOr => l | r,
+                    BinaryOp::BitXor => l ^ r,
+                    BinaryOp::Shl => {
+                        let res_ty = self.types.int_promote(lt);
+                        let ll = self.cast_const_val(lv, res_ty).as_u128()?;
+                        let sh = rv.as_u128()?;
+                        let bits = self.types.int_bit_width(res_ty);
+                        let v = if sh >= u128::from(bits) {
+                            0
+                        } else {
+                            ll.wrapping_shl(sh as u32)
+                        };
+                        return Some((self.cast_const_val(ConstVal::UInt(v), res_ty), res_ty));
+                    }
+                    BinaryOp::Shr => {
+                        let res_ty = self.types.int_promote(lt);
+                        let sh = rv.as_u128()?;
+                        let bits = self.types.int_bit_width(res_ty);
+                        let signed = self.types.is_signed_int(res_ty);
+                        let v = if sh >= u128::from(bits) {
+                            if signed && self.cast_const_val(lv, res_ty).as_i128()? < 0 {
+                                ConstVal::Int(-1)
+                            } else {
+                                ConstVal::Int(0)
+                            }
+                        } else if signed {
+                            ConstVal::Int(self.cast_const_val(lv, res_ty).as_i128()? >> (sh as u32))
+                        } else {
+                            ConstVal::UInt(
+                                self.cast_const_val(lv, res_ty).as_u128()? >> (sh as u32),
+                            )
+                        };
+                        return Some((self.cast_const_val(v, res_ty), res_ty));
+                    }
+                    BinaryOp::Eq => {
+                        return Some((ConstVal::Int(i128::from(l == r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Ne => {
+                        return Some((ConstVal::Int(i128::from(l != r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Lt => {
+                        return Some((ConstVal::Int(i128::from(l < r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Le => {
+                        return Some((ConstVal::Int(i128::from(l <= r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Gt => {
+                        return Some((ConstVal::Int(i128::from(l > r)), CTypeArena::INT));
+                    }
+                    BinaryOp::Ge => {
+                        return Some((ConstVal::Int(i128::from(l >= r)), CTypeArena::INT));
+                    }
+                    BinaryOp::LogAnd | BinaryOp::LogOr => return None,
+                };
+                Some((self.cast_const_val(ConstVal::Int(val), common), common))
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let (cv, _) = self.eval_null_ptr_int_const(cond, next)?;
+                if cv.is_nonzero() {
+                    match then_expr {
+                        Some(t) => self.eval_null_ptr_int_const(t, next),
+                        None => Some((cv, CTypeArena::INT)),
+                    }
+                } else {
+                    self.eval_null_ptr_int_const(else_expr, next)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_null_ptr_const(&mut self, expr: &Expr) -> bool {
+        if !self.enter_depth(&expr.span) {
+            return false;
+        }
+        let res = match &expr.kind {
+            ExprKind::Nullptr => true,
+            ExprKind::Int(i) => i.value == 0,
+            ExprKind::Paren(inner) => self.is_null_ptr_const(inner),
+            ExprKind::Cast(tn, inner) => {
+                let raw_t = self.resolve_type_name(tn);
+                let t = self.types.unqual(raw_t);
+                if matches!(self.types.get(t).kind, CTypeKind::Ptr(p) if matches!(self.types.get(p).kind, CTypeKind::Void))
+                {
+                    self.is_null_ptr_const(inner)
+                } else if self.types.is_int(t) {
+                    self.eval_null_ptr_int_const(expr, 0)
+                        .is_some_and(|(v, _)| v.as_i128() == Some(0))
+                } else {
+                    false
+                }
+            }
+            _ => self
+                .eval_null_ptr_int_const(expr, 0)
+                .is_some_and(|(v, ty)| self.types.is_int(ty) && v.as_i128() == Some(0)),
+        };
+        self.leave_depth();
+        res
+    }
 }
 
 pub(super) fn string_code_unit_count(parts: &[crate::c_v2::StringLit]) -> u64 {

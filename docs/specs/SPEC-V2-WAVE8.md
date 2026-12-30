@@ -1,0 +1,119 @@
+# SPEC-V2-WAVE8 · UTinyCompiler Wave 8 主计划规格（`8A → 8B → 8C → 8D`）
+
+- **状态**：已批准（用户于 2026-12-30 签核生效；开发分支 `feat/v2-wave8`）
+- **基线提交**：`main` @ `0a371eef92eaad552384c0127168489844faaabf`（短 SHA：`0a371ee`）
+- **上游规格**：[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
+- **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5）。
+
+## 1. 背景与定量基线（`main @ 0a371ee`，2026-12-30）
+
+Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，现行实测基线如下：
+
+- **文件与代码规模**：`SRC_FILES = 132 <= 150`（`crates/*/src = 100,736 LOC`；`plugins/*/src = 8` files / `8,020 LOC`）。
+- **单文件行数分布**：
+  - `crates/*/src` 最大单文件：`crates/utiny-ir/src/ssa/verify.rs = 2,945 <= 2,950` LOC；
+  - 次大：`crates/utiny-frontend-c/src/c_v2/lower/stmt.rs = 2,920` LOC；
+  - 第 3：`crates/utiny-bridge-python/src/ast_bridge.rs = 2,725` LOC；
+  - `plugins/*/src` 最大单文件：`plugins/rustc_codegen_utiny/src/intrinsics.rs = 2,240 <= 2,500` LOC。
+- **测试与语料基线**：`137` suites / `1,050` passed / `0` failed / `0` ignored；ARM64 QEMU `4/4 PASS` / `0 SKIP`；nightly `rustc_codegen_utiny` `19/19 PASS` / `0 SKIP`；仓外 C 语料 `7/7 PASS`。
+- **覆盖率基线**（`/tmp/utiny-w7-p2-lcov.info`）：LH/LF `65,426/74,273`（`88.09%`），DA `65,066/73,247`（`88.83%`），prod-only DA 约 `87.88%`（`58,212/66,242`）。
+- **IR 与依赖卫生**：`crates/utiny-ir/src/ssa/inst.rs = 33/35`；`Cargo.lock = 71/71` 外部 crates；`use super::*; = 0`；`*_fn.rs = 0`。
+- **性能基线**（`Linux v6.6.70` 24-TU `--emit obj -O2`）：
+  - 空闲实测：`w=1 41.343s (1.27x)` / `w=4 10.596s (1.28x)` vs Wave 5B 基线 `52.394s` / `13.555s`（产物 `183,232 B`）。
+  - 单文件热点剖析 `kernel/sysctl.c`（`3,986.4ms`）：`preproc 1,338.1ms (33.6%)`、`parse 782.8ms (19.6%)`、`sema 400.2ms (10.0%)`、`drop_pp_ast_sema ~306.5ms (~7.7%)`、`lower 146.9ms (3.7%)`、`backend_emit 56.5ms (1.4%)`。前端预处理、词法/语法分析、语义检查与 Drop 合计占总耗时约 `70.9%`，是 Wave 8B 的首要优化切入点。
+- **遗留卫生问题**：`crates/utiny-backend-llvm/src/toolchain/probe_cache.rs:1221`（`test_v2_w5_perf_01_json_codec_roundtrip_and_strict_rejections`）缺失 `TEST_ENV_LOCK`，与同文件 `1154` 行 `TMPDIR` 环境变量变更在并行测试下发生竞态。
+
+## 2. R5 与宪法硬约束（2026-12-30）
+
+| 约束项 | 范围与阈值 | 第三方 `Cargo.lock` 影响 | 状态 |
+|---|---|---|---|
+| 第三方依赖清单冻结 | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml`：`0` 变更，维持 `71/71` 外部 crates | `0` | **硬约束（R5）** |
+| `inst.rs` 变体上限 | `crates/utiny-ir/src/ssa/inst.rs` 维持 `33/35`，Wave 8 全程 `0` 新增 `Inst` 变体 | `0` | **硬约束** |
+| 零入库第三方源码 | 所有外部语料仅存仓外 `/tmp/utiny-corpus/`（记录上游版本与哈希） | `0` | **硬约束** |
+| 源文件数与单文件棘轮 | `SRC_FILES <= 150`（`crates/*/src`）；Track 8A 后单文件上限收紧至 **`crates/*/src <= 2,750` LOC**、`plugins/*/src <= 2,500` LOC | `0` | **硬约束** |
+| 代码与仓库卫生 | `use super::*; = 0`、`*_fn.rs = 0`；仓内零遗留 `*.profraw` / `lcov.info` / `*.o`（统一输出 `/tmp/utiny-w8*-lcov.info` 并删除 `target/llvm-cov-target`） | `0` | **硬约束** |
+
+## 3. 四轨路线图与任务分解（`8A → 8B → 8C → 8D`，用户已全部签核）
+
+### Track 8A：无损 DDD 拆分、单文件棘轮收紧与 `TMPDIR` 竞态根除
+
+- **无损 DDD 领域拆分**（显式导入，零 `use super::*;`，零 `*_fn.rs`，符号与测试计数 100% 守恒）：
+  - `crates/utiny-ir/src/ssa/verify.rs`（`2,945` LOC）→ `verify/{mod,cfg,module_checks,inst_checks,tests}.rs`（净增 `+4` 文件）；
+  - `crates/utiny-frontend-c/src/c_v2/lower/stmt.rs`（`2,920` LOC）→ `lower/stmt/{mod,labels,local_init,inline_asm}.rs`（净增 `+3` 文件）。
+- **棘轮收紧**：Track 8A 后 `crates/*/src` 最大单文件收紧至 **`<= 2,750` LOC**（新上限由 `crates/utiny-bridge-python/src/ast_bridge.rs = 2,725` LOC 锚定），`plugins/*/src` 维持 `<= 2,500` LOC；`SRC_FILES` 预计 `132 → 139 <= 150`。
+- **根除全局 `TMPDIR` 并行竞态**：在 `crates/utiny-backend-llvm/src/toolchain/probe_cache.rs` 引入依赖注入函数 `probe_cache_dir_with(get_env, temp_dir)`（保留现有 `probe_cache_dir()` 封装），让测试不再依赖进程全局 `TMPDIR` 变更，彻底消除 `1221` 行与 `1154` 行的并行竞态（`TEST-V2-W8-8A-01`）。
+
+### Track 8B：C11 前端 Tier 1+2+3 全量性能攻坚（零 `Cargo.lock` 变更）
+
+瞄准 `kernel/sysctl.c` 剖析占比约 `70.9%` 的前端热路径（`preproc` / `parse` / `sema` / `drop`），按 Tier 1+2+3 全量落地且不引入任何新依赖：
+
+- **Tier 1（Span 与溯源瘦身）**：
+  - `c_v2` 内部索引化 `FileId` / `CSpan`，消除 AST 节点内 `SourceSpan` 的堆分配（仅在诊断发射时惰性转换为对外 `SourceSpan`）；
+  - `PpLocation` 瘦身，并采用 `Arc<PpLocation>` 复用溯源节点；
+  - 消除前端路径中的冗余 `src.to_owned()`。
+- **Tier 2（预处理与词法热路径优化）**：
+  - `preproc` 无宏块零克隆直通；
+  - `resolve_include_with` 缓存与确定性 FxHash `CachedHeaderProvider`（保持完全确定性、无随机哈希种子抖动）；
+  - 非活跃 `#if` 分支快速跳过（避免无谓 tokenization / 分配）；
+  - `CToken` 瘦身：装箱 `FloatLit` / `StringLit`、去除冗余字面量 `raw: String`、增加 ASCII 快速路径；
+  - `build_line_map` 扫描优化。
+- **Tier 3（作用域查找优化）**：
+  - `ScopeStack`（`typedef_scopes` / `sym_scopes` / `tag_scopes`）引入确定性 FxHash 只查索引，消除深层作用域线性/高开销扫描。
+- **性能与等价目标**：`Linux v6.6.70` 24-TU `--emit obj -O2` 产物维持 **`183,232 B` 逐字节一致**；空闲加速比目标 **`>= 1.5x–2.0x`** vs Wave 5B 基线（`w=1 52.394s` / `w=4 13.555s`）；严格保持增量与并行（`--jobs N`）同 `--full --jobs 1` 等价且不丢失警告（R4）。
+
+### Track 8C：中端优化深化（`inst.rs` 维持 `33/35`）
+
+在 `crates/utiny-ir/src/ssa/passes/` 内扩展优化深度（`SRC_FILES` 预计 `139 → 141 <= 150`），全程零新增 `Inst` 变体：
+
+- **小函数内联 `InlinePass`**（`crates/utiny-ir/src/ssa/passes/inline.rs`）：受控代价模型内联小函数，严守递归/多退出/符号可见性与 ABI 边界安全。
+- **自然循环不变量外提 `LicmPass`**（`crates/utiny-ir/src/ssa/passes/licm.rs`）：基于支配树识别自然循环与 preheader，安全外提纯计算；将 `crates/utiny-ir/src/ssa/passes/dce.rs` 中的 `is_side_effecting` 提升为 `pub(super)` 复用统一副作用判定（C11 零重复实现）。
+- **`cse.rs` 原地 GVN 增强**（`crates/utiny-ir/src/ssa/passes/cse.rs`）：增加有序 `ICmp` 规范化、平凡 `Phi` 折叠、`Const*` 值编号与 `Select` 规范化。
+- **验证与隔离归因**：全程强制通过 `verify_ssa()`；在 Rust `serde` + `anyhow` `--release`（对比 `UTINY_CG_DISABLE_SSA_OPT=1` vs `0`）与 C11 `-O2` 上完成隔离归因定量对比。
+
+### Track 8D：重语料扩展与覆盖率冲刺 `>= 89.0%`
+
+- **ARM64 `qemu-aarch64-static` 仓外语料扩展（`4/4 → 6/6 PASS`、`0 SKIP`）**：
+  - 新增仓外 **`libuv`**（`/tmp/utiny-corpus/libuv`）交叉编译与 `qemu-aarch64-static` 实跑；
+  - 新增拉取仓外 **`zlib` 或 `sqlite3`**（存 `/tmp/utiny-corpus/`，记录上游精确版本与哈希，零入库第三方源码）；
+  - 两者均对比 `aarch64-linux-gnu-gcc -O2` 输出达到 **`BYTE_IDENTICAL`**。
+- **Nightly `rustc_codegen_utiny` 仓外语料扩展（`0 SKIP`）**：
+  - 新增仓外 **`serde_json`（`1.0.157`）**（`debug` + `--release` 双模式），对比上游 `rustc` 达到 **`BYTE_IDENTICAL`**。
+- **全工作区覆盖率提升至 `>= 89.0%` LH/LF**（较基线 `88.09%` 净增 `>= +0.91 pp`）：
+  - 重点加固低覆盖模块：`crates/utiny-driver/src/outcomes.rs`、`crates/utiny-abi/src/header.rs`、`crates/utiny-driver/src/session.rs`、`crates/utiny-base/src/diagnostic_explain.rs`、`crates/utiny-db/src/queries.rs`、`crates/utiny-ir/src/ssa/module.rs`、`crates/utiny-driver/src/workspace/mod.rs`、`crates/utiny-backend-llvm/src/toolchain/resolve.rs`、`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs`、`crates/utiny-bridge-python/src/ssa_lower/mod.rs` 等。
+
+## 4. EARS 验收准则总表（`AC-W8-01..08`）
+
+| ID | 归属 | EARS 准则 | 对应测试 ID / 证据 |
+|---|---|---|---|
+| `AC-W8-01` | 8A | WHEN 将 `verify.rs` 拆分为 `verify/{mod,cfg,module_checks,inst_checks,tests}.rs` 且将 `lower/stmt.rs` 拆分为 `lower/stmt/{mod,labels,local_init,inline_asm}.rs`, THEN `crates/*/src` 最大单文件 SHALL `<= 2,750` LOC，`plugins/*/src` SHALL `<= 2,500` LOC，`SRC_FILES <= 150`，`use super::*; = 0`，`*_fn.rs = 0`，且符号与测试计数 100% 守恒。 | `TEST-V2-W8-8A-*` + `wc -l` / 布局检查 |
+| `AC-W8-02` | 8A | WHEN 在并行测试执行下调用 `probe_cache_dir_with(get_env, temp_dir)` 覆盖环境变量回退路径, THEN SHALL 完全消除 `probe_cache.rs` 对进程全局 `TMPDIR` 的并行竞态。 | `TEST-V2-W8-8A-01` |
+| `AC-W8-03` | 8B | WHEN 完成 `c_v2` 索引化 `FileId`/`CSpan`、`Arc<PpLocation>`、无宏块零克隆直通、`resolve_include_with` 缓存与 FxHash `CachedHeaderProvider`、`CToken` 瘦身、`build_line_map` 优化、非活跃 `#if` 跳过、FxHash `ScopeStack` 及消除冗余 `src.to_owned()`, THEN `Linux v6.6.70` 24-TU `--emit obj -O2` 产物 SHALL 维持 `183,232 B` 逐字节一致，空闲加速比目标 SHALL 达到 `>= 1.5x–2.0x` vs Wave 5B（`52.394s`/`13.555s`；若部分达标须如实记录剖析瓶颈），且增量/并行（`--jobs N`）与 `--full --jobs 1` 严格等价。 | `TEST-V2-W8-8B-*` + 基准报告 |
+| `AC-W8-04` | 8C | WHEN 在 `utiny-ir` 接入小函数 `InlinePass`、自然循环 `LicmPass`（复用 `pub(super) dce::is_side_effecting`）及增强 `cse.rs` 原地 GVN（有序 `ICmp` 规范化、平凡 `Phi` 折叠、`Const*` 值编号、`Select` 规范化）, THEN SHALL 全程通过 `verify_ssa()`、`inst.rs` 维持 `33/35`，并产出 Rust `serde`+`anyhow` `--release`（`UTINY_CG_DISABLE_SSA_OPT=1` vs `0`）与 C11 `-O2` 隔离归因实测数据。 | `TEST-V2-W8-8C-*` + 隔离归因报告 |
+| `AC-W8-05` | 8D | WHEN 使用直出交叉构建编译仓外 `libuv`（`/tmp/utiny-corpus/libuv`）与拉取仓外 `zlib` 或 `sqlite3`（记录上游版本与哈希）并在 `qemu-aarch64-static` 实跑, THEN 与 `aarch64-linux-gnu-gcc -O2` 对比 SHALL 全部达到 `BYTE_IDENTICAL`（`6/6 PASS`、`0 SKIP`）。 | `TEST-V2-W8-8D-ARM64-*` |
+| `AC-W8-06` | 8D | WHEN 使用 nightly `rustc_codegen_utiny` 构建并运行仓外 `serde_json`（`1.0.157`）的 `debug` 与 `--release` 模式, THEN 输出 SHALL 与上游 `rustc` 达到 `BYTE_IDENTICAL`（`0 SKIP`）。 | `TEST-V2-W8-8D-RUST-*` |
+| `AC-W8-07` | 8D | WHEN 补强 `outcomes.rs`、`abi/header.rs`、`driver/session.rs`、`diagnostic_explain.rs`、`db/queries.rs`、`ir/ssa/module.rs`、`workspace/mod.rs`、`toolchain/resolve.rs`、`lower/global_init.rs`、`python/ssa_lower/mod.rs` 等低覆盖模块, THEN 全工作区 `llvm-cov` LH/LF SHALL 达到 `>= 89.0%`（产物存 `/tmp/utiny-w8*-lcov.info` 且清理 `target/llvm-cov-target`）。 | `TEST-V2-W8-8D-COV-*` + `llvm-cov` 报告 |
+| `AC-W8-08` | 全局 | WHEN Wave 8 收口申请合入 `main`, THEN `Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml` 零变更（`71/71`）、`inst.rs = 33/35`、零入库第三方源码、仓内零遗留 `*.profraw`/`lcov.info`/`*.o`、`self-check.sh` `4/4 PASS`、五道发布门与每轨/终审独立只读审计 `0 P0 / 0 P1` 以及用户签核 SHALL 全部达成。 | 出口门禁与终审证据 |
+
+## 5. 稳定测试 ID 登记（`TEST-V2-W8-*`）
+
+- `TEST-V2-W8-8A-01`：`probe_cache_dir_with(get_env, temp_dir)` 依赖注入与无全局 `TMPDIR` 竞态验证
+- `TEST-V2-W8-8A-*`：`verify/` 与 `lower/stmt/` 无损 DDD 拆分回归测试
+- `TEST-V2-W8-8B-*`：`FileId`/`CSpan` 索引化诊断位置还原、`preproc` 无宏块直通/缓存/`#if` 跳过、`CToken` 瘦身、`ScopeStack` FxHash 确定性及增量/并行等价回归测试
+- `TEST-V2-W8-8C-*`：`InlinePass`、`LicmPass`、`cse.rs` 原地 GVN 增强、语义等价与 `UTINY_CG_DISABLE_SSA_OPT` 隔离归因测试
+- `TEST-V2-W8-8D-ARM64-*`：仓外 `libuv` 与 `zlib`/`sqlite3` `qemu-aarch64-static` 差分测试
+- `TEST-V2-W8-8D-RUST-*`：仓外 `serde_json`（`1.0.157`）`debug`/`--release` 差分测试
+- `TEST-V2-W8-8D-COV-*`：低覆盖核心模块边界与错误路径加固测试
+
+## 6. 执行治理与出口门禁（Exit Gates）
+
+1. **严格 R2 TDD**：每一新增行为或缺陷修复必须先写稳定测试 ID（`TEST-V2-W8-*`）保留红态输出，最小实现转绿后保留绿态输出。
+2. **保护文件与仓外语料**：零修改 `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml`；零入库第三方源码；所有仓外语料隔离存 `/tmp/utiny-corpus/` 并记录上游版本与哈希。
+3. **每轨完整验证**：
+   - `cargo fmt --all -- --check`
+   - `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`
+   - `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`
+   - `plugins/rustc_codegen_utiny` nightly 测试全量通过（`0 SKIP`）
+   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w8*-lcov.info --fail-under-lines 80`（收尾清理 `target/llvm-cov-target`）
+   - `bash scripts/self-check.sh`（`4/4 PASS`）
+4. **独立只读审计**：每一轨（`8A / 8B / 8C / 8D`）完成后须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可推进下一轨。
+5. **终审与合入守卫**：Wave 8 全轨完成后须完成独立终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 [INSTANCE.md](../project/INSTANCE.md)）并获得**用户签核**，此前严禁合入 `main`。

@@ -51,3 +51,13 @@ pub struct WorkspaceInput {
     #[returns(copy)]
     pub flags: FlagsInput,
 }
+
+/// Per-translation-unit workspace header closure plus workspace header-path set digest
+/// (covers `__has_include` and new-header shadowing without subscribing to unrelated header bytes).
+#[salsa::input]
+pub struct UnitHeaderDepsInput {
+    #[returns(ref)]
+    pub headers: Option<Vec<HeaderInput>>,
+    #[returns(copy)]
+    pub header_paths_digest: [u8; 32],
+}

@@ -7,9 +7,9 @@
 
 use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, ConstPropPass, DcePass, FCmpPred,
-    ICmpPred, InlineAsmPayload, InlineHint, Inst, Linkage, PassManager, PassStats, SimplifyCfgPass,
-    SsaFunction, SsaModuleBuilder, SsaType, SsaTypeTable, Term, VaOp, link_ssa_modules,
-    optimize_ssa, verify_ssa,
+    ICmpPred, InlineAsmPayload, InlineHint, Inst, Linkage, MemOptPass, PassManager, PassStats,
+    SimplifyCfgPass, SsaFunction, SsaModuleBuilder, SsaType, SsaTypeTable, Term, VaOp,
+    link_ssa_modules, optimize_ssa, verify_ssa,
 };
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
@@ -8799,4 +8799,1294 @@ fn test_v2_w9_9b_02_inline_hint_serde_linker_text_and_pass() {
         find_fn(&linked, "g_decl_no").inline_hint,
         InlineHint::NoInline
     );
+}
+
+// TEST-V2-W10-10B-MEMOPT-01
+#[test]
+fn test_v2_w10_10b_memopt_01_positive_forwarding_l2l_and_dse() {
+    use utiny_ir::ssa::GepIndex;
+
+    let mut b = SsaModuleBuilder::new("memopt-pos", X86_64);
+    let i16_ty = SsaTypeTable::I16;
+    let i32_ty = SsaTypeTable::I32;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+    let pair_ty = b.intern_type(SsaType::Struct {
+        name: Some("Pair".to_owned()),
+        fields: vec![i32_ty, i32_ty],
+        packed: false,
+    });
+    let gid = b.add_global(utiny_ir::ssa::GlobalData {
+        name: "g_val".to_owned(),
+        ty: i32_ty,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 4,
+        section: None,
+        init: utiny_ir::ssa::GlobalInit::ZeroInit,
+        span: None,
+    });
+    let ext_fn = b.declare_function("ext_side", CallingConv::C, vec![], void_ty, false);
+
+    // 1. Alloca store-to-load forwarding + DSE overwrite + DSE dead store at Ret.
+    {
+        let mut f = b.begin_function(
+            "fwd_alloca_and_dse",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty), ("y", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let y = f.param_value(1);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: slot,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        // Non-escaping alloca value must survive unrelated call!
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Call {
+                callee: ext_fn,
+                args: vec![],
+            },
+        );
+        let loaded = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: slot,
+                val: y,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(loaded)));
+        b.finish_function(f);
+    }
+
+    // 2. Disjoint Gep struct fields on Alloca and Param (store f0, store f1, load f0 -> forwards f0).
+    {
+        let mut f = b.begin_function(
+            "fwd_gep_disjoint_alloca",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i32_ty), ("b", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: pair_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let p0 = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Gep {
+                base: slot,
+                base_ty: pair_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let p1 = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Gep {
+                base: slot,
+                base_ty: pair_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p0,
+                val: a,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p1,
+                val: bv,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let ld = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p0,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(ld)));
+        b.finish_function(f);
+    }
+
+    {
+        let mut f = b.begin_function(
+            "fwd_gep_disjoint_param",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("a", i32_ty), ("b", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let a = f.param_value(1);
+        let bv = f.param_value(2);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let p0 = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Gep {
+                base: p,
+                base_ty: pair_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let p1 = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Gep {
+                base: p,
+                base_ty: pair_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p0,
+                val: a,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p1,
+                val: bv,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let ld = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p0,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(ld)));
+        b.finish_function(f);
+    }
+
+    // 3. Global store-to-load forwarding + overwrite DSE (final store survives).
+    {
+        let mut f = b.begin_function(
+            "fwd_global_and_dse_overwrite",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty), ("y", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let y = f.param_value(1);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let gptr = f.emit(
+            entry,
+            ptr_ty,
+            Inst::ConstAddr {
+                sym: utiny_ir::ssa::SymbolRef::Global(gid),
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: gptr,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let ld = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: gptr,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: gptr,
+                val: y,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(ld)));
+        b.finish_function(f);
+    }
+
+    // 4. Redundant load-to-load elimination on Param ptr.
+    {
+        let mut f = b.begin_function(
+            "l2l_param",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty)],
+            i32_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let l1 = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let l2 = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let sum = f.emit(
+            entry,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: l1,
+                rhs: l2,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(sum)));
+        b.finish_function(f);
+    }
+
+    // 5. Store to non-escaping alloca before Term::Unreachable is deleted.
+    {
+        let mut f = b.begin_function(
+            "dse_before_unreachable",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            void_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: slot,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Unreachable);
+        b.finish_function(f);
+    }
+
+    // 6. Param store-to-load forwarding + wider overwrite covers narrower store.
+    {
+        let mut f = b.begin_function(
+            "dse_wider_overwrite",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("narrow", i16_ty), ("wide", i32_ty)],
+            void_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let narrow = f.param_value(1);
+        let wide = f.param_value(2);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p,
+                val: narrow,
+                align: 2,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p,
+                val: wide,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("initial valid");
+    let (opt, stats) = run_single_pass(MemOptPass, verified);
+    assert!(stats.changed_passes > 0);
+
+    let count_ops = |name: &str| -> (usize, usize) {
+        let f = find_fn(&opt, name);
+        let bb = &f.blocks.get(f.entry.unwrap().0).unwrap();
+        let loads = bb
+            .insts
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Load { .. }))
+            .count();
+        let stores = bb
+            .insts
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Store { .. }))
+            .count();
+        (loads, stores)
+    };
+
+    assert_eq!(
+        count_ops("fwd_alloca_and_dse"),
+        (0, 0),
+        "load forwarded across unrelated call and both dead stores eliminated"
+    );
+    assert_eq!(
+        find_fn(&opt, "fwd_alloca_and_dse")
+            .blocks
+            .get(0)
+            .unwrap()
+            .term,
+        Term::Ret(Some(find_fn(&opt, "fwd_alloca_and_dse").params[0].value))
+    );
+    assert_eq!(
+        count_ops("fwd_gep_disjoint_alloca"),
+        (0, 0),
+        "disjoint struct load forwarded and both non-escaping stores eliminated"
+    );
+    assert_eq!(
+        count_ops("fwd_gep_disjoint_param"),
+        (0, 2),
+        "disjoint param struct field 0 load forwarded while both param stores kept"
+    );
+    assert_eq!(
+        count_ops("fwd_global_and_dse_overwrite"),
+        (0, 1),
+        "global load forwarded, overwritten store deleted, final global store kept"
+    );
+    assert_eq!(
+        count_ops("l2l_param"),
+        (1, 0),
+        "redundant param load eliminated"
+    );
+    assert_eq!(
+        count_ops("dse_before_unreachable"),
+        (0, 0),
+        "store to non-escaping alloca before Unreachable deleted"
+    );
+    assert_eq!(
+        count_ops("dse_wider_overwrite"),
+        (0, 1),
+        "narrower store covered by wider store deleted"
+    );
+
+    // Ensure PassManager::for_opt_level(1) integrates MemOptPass cleanly.
+    let (opt_o1, _) = PassManager::for_opt_level(1)
+        .run(opt)
+        .expect("for_opt_level(1) must verify");
+    assert_eq!(
+        find_fn(&opt_o1, "l2l_param")
+            .blocks
+            .get(0)
+            .unwrap()
+            .insts
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Load { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn test_v2_w10_10b_memopt_01_soundness_negative_guards() {
+    let mut b = SsaModuleBuilder::new("memopt-neg", X86_64);
+    let i16_ty = SsaTypeTable::I16;
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let f32_ty = SsaTypeTable::F32;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+    let fn_sig = b.intern_type(SsaType::Func {
+        params: vec![ptr_ty],
+        ret: void_ty,
+        variadic: false,
+    });
+    let esc_fn = b.declare_function("take_ptr", CallingConv::C, vec![ptr_ty], void_ty, false);
+
+    // 1. volatile Store & Load never forwarded, never deleted.
+    {
+        let mut f = b.begin_function(
+            "volatile_guard",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: slot,
+                val: x,
+                align: 4,
+                volatile: true,
+                atomic: None,
+            },
+        );
+        let l1 = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: true,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: slot,
+                val: x,
+                align: 4,
+                volatile: true,
+                atomic: None,
+            },
+        );
+        let l2 = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: slot,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let sum = f.emit(
+            entry,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: l1,
+                rhs: l2,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(sum)));
+        b.finish_function(f);
+    }
+
+    // 2. atomic Store & Load never forwarded, never deleted.
+    {
+        let mut f = b.begin_function(
+            "atomic_guard",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let x = f.param_value(1);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: Some(AtomicOrdering::Release),
+            },
+        );
+        let l1 = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: Some(AtomicOrdering::Acquire),
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: Some(AtomicOrdering::SeqCst),
+            },
+        );
+        let l2 = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: Some(AtomicOrdering::Relaxed),
+            },
+        );
+        let sum = f.emit(
+            entry,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: l1,
+                rhs: l2,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(sum)));
+        b.finish_function(f);
+    }
+
+    // 3. Escaping allocas (Store.val, Call, CallIndirect, InlineAsm, PtrToInt, Phi, Select, Ret).
+    let make_esc_case = |b: &mut SsaModuleBuilder, name: &str, mode: u8| {
+        let mut f = b.begin_function(
+            name,
+            Linkage::External,
+            CallingConv::C,
+            vec![
+                ("out", ptr_ty),
+                ("fp", ptr_ty),
+                ("c", SsaTypeTable::I1),
+                ("x", i32_ty),
+            ],
+            if mode == 7 { ptr_ty } else { i32_ty },
+            false,
+        );
+        let out = f.param_value(0);
+        let fp = f.param_value(1);
+        let c = f.param_value(2);
+        let x = f.param_value(3);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: slot,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        match mode {
+            0 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::Store {
+                        ptr: out,
+                        val: slot,
+                        align: 8,
+                        volatile: false,
+                        atomic: None,
+                    },
+                );
+            }
+            1 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::Call {
+                        callee: esc_fn,
+                        args: vec![slot],
+                    },
+                );
+            }
+            2 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::CallIndirect {
+                        callee: fp,
+                        sig: fn_sig,
+                        args: vec![slot],
+                    },
+                );
+            }
+            3 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::InlineAsm(InlineAsmPayload {
+                        template: "nop".to_owned(),
+                        constraints: "r,~{memory}".to_owned(),
+                        args: vec![slot],
+                        arg_types: vec![ptr_ty],
+                        arg_elem_types: vec![None],
+                        side_effects: true,
+                        align_stack: false,
+                        dialect: AsmDialect::Att,
+                    }),
+                );
+            }
+            4 => {
+                let _ = f.emit(
+                    entry,
+                    i64_ty,
+                    Inst::PtrToInt {
+                        val: slot,
+                        to: i64_ty,
+                    },
+                );
+            }
+            5 => {
+                let bb2 = f.new_block("bb2");
+                f.terminate(entry, Term::Br(bb2));
+                let _phi = f.emit(
+                    bb2,
+                    ptr_ty,
+                    Inst::Phi {
+                        incoming: vec![(entry, slot)],
+                    },
+                );
+                f.terminate(bb2, Term::Ret(Some(x)));
+                b.finish_function(f);
+                return;
+            }
+            6 => {
+                let _ = f.emit(
+                    entry,
+                    ptr_ty,
+                    Inst::Select {
+                        cond: c,
+                        then_val: slot,
+                        else_val: out,
+                    },
+                );
+            }
+            _ => {
+                f.terminate(entry, Term::Ret(Some(slot)));
+                b.finish_function(f);
+                return;
+            }
+        }
+        let res = if mode <= 3 {
+            f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: slot,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            )
+        } else {
+            x
+        };
+        f.terminate(entry, Term::Ret(Some(res)));
+        b.finish_function(f);
+    };
+    for (mode, name) in [
+        (0, "esc_store_val"),
+        (1, "esc_call"),
+        (2, "esc_call_indirect"),
+        (3, "esc_asm"),
+        (4, "esc_ptrtoint"),
+        (5, "esc_phi"),
+        (6, "esc_select"),
+        (7, "esc_ret"),
+    ] {
+        make_esc_case(&mut b, name, mode);
+    }
+
+    // 4. Potentially aliasing Param pointers.
+    {
+        let mut f = b.begin_function(
+            "alias_params",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("q", ptr_ty), ("x", i32_ty), ("y", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let q = f.param_value(1);
+        let x = f.param_value(2);
+        let y = f.param_value(3);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: q,
+                val: y,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let ld = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(ld)));
+        b.finish_function(f);
+    }
+
+    // 5. Memory barriers invalidate Param entry cleanly.
+    let make_barrier = |b: &mut SsaModuleBuilder, name: &str, kind: u8| {
+        let mut f = b.begin_function(
+            name,
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("q", ptr_ty), ("x", i32_ty), ("n", i64_ty)],
+            i32_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let q = f.param_value(1);
+        let x = f.param_value(2);
+        let n = f.param_value(3);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        match kind {
+            0 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::Fence {
+                        ordering: AtomicOrdering::SeqCst,
+                    },
+                );
+            }
+            1 => {
+                f.emit(
+                    entry,
+                    i32_ty,
+                    Inst::AtomicRmw {
+                        op: AtomicRmwOp::Add,
+                        ptr: q,
+                        val: x,
+                        ordering: AtomicOrdering::SeqCst,
+                    },
+                );
+            }
+            2 => {
+                let pair_t = b.intern_type(SsaType::Struct {
+                    name: None,
+                    fields: vec![i32_ty, SsaTypeTable::I1],
+                    packed: false,
+                });
+                f.emit(
+                    entry,
+                    pair_t,
+                    Inst::CmpXchg {
+                        ptr: q,
+                        expected: x,
+                        new_val: x,
+                        success: AtomicOrdering::SeqCst,
+                        failure: AtomicOrdering::Acquire,
+                    },
+                );
+            }
+            3 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::Memcpy {
+                        dst: q,
+                        src: q,
+                        len: n,
+                        volatile: false,
+                        allow_overlap: true,
+                    },
+                );
+            }
+            4 => {
+                let z8 = f.emit(
+                    entry,
+                    SsaTypeTable::I8,
+                    Inst::ConstInt {
+                        ty: SsaTypeTable::I8,
+                        value: 0,
+                    },
+                );
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::Memset {
+                        dst: q,
+                        val: z8,
+                        len: n,
+                        volatile: false,
+                    },
+                );
+            }
+            5 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::VaCtl {
+                        op: VaOp::Start,
+                        ap: q,
+                        src: None,
+                    },
+                );
+            }
+            6 => {
+                let _ = f.emit(entry, i32_ty, Inst::VaArg { ap: q, ty: i32_ty });
+            }
+            7 => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::CallIndirect {
+                        callee: q,
+                        sig: fn_sig,
+                        args: vec![q],
+                    },
+                );
+            }
+            _ => {
+                f.emit(
+                    entry,
+                    void_ty,
+                    Inst::InlineAsm(InlineAsmPayload {
+                        template: "nop".to_owned(),
+                        constraints: "~{memory}".to_owned(),
+                        args: vec![],
+                        arg_types: vec![],
+                        arg_elem_types: vec![],
+                        side_effects: true,
+                        align_stack: false,
+                        dialect: AsmDialect::Att,
+                    }),
+                );
+            }
+        }
+        let ld = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(ld)));
+        b.finish_function(f);
+    };
+    for (k, name) in [
+        (0, "bar_fence"),
+        (1, "bar_rmw"),
+        (2, "bar_cmpxchg"),
+        (3, "bar_memcpy"),
+        (4, "bar_memset"),
+        (5, "bar_vactl"),
+        (6, "bar_vaarg"),
+        (7, "bar_callind"),
+        (8, "bar_asm"),
+    ] {
+        make_barrier(&mut b, name, k);
+    }
+
+    // 6. Type / width mismatch (store i32, load f32 or i16).
+    {
+        let mut f = b.begin_function(
+            "ty_mismatch",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("x", i32_ty)],
+            f32_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let x = f.param_value(1);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let _narrow = f.emit(
+            entry,
+            i16_ty,
+            Inst::Load {
+                ptr: p,
+                ty: i16_ty,
+                align: 2,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let flt = f.emit(
+            entry,
+            f32_ty,
+            Inst::Load {
+                ptr: p,
+                ty: f32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(flt)));
+        b.finish_function(f);
+    }
+
+    // 7. Non-Ret / non-Unreachable terminators must NOT delete store to non-escaping alloca.
+    for (kind, name) in [
+        (0, "term_trap"),
+        (1, "term_br"),
+        (2, "term_condbr"),
+        (3, "term_switch"),
+        (4, "term_callbr"),
+    ] {
+        let mut f = b.begin_function(
+            name,
+            Linkage::External,
+            CallingConv::C,
+            vec![("c", SsaTypeTable::I1), ("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let c = f.param_value(0);
+        let x = f.param_value(1);
+        let entry = f.new_block("entry");
+        let exit = f.new_block("exit");
+        let alt = f.new_block("alt");
+        f.set_entry(entry);
+        let slot = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: slot,
+                val: x,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        match kind {
+            0 => f.terminate(entry, Term::Trap(utiny_ir::ssa::TrapCode::ExplicitTrap)),
+            1 => f.terminate(entry, Term::Br(exit)),
+            2 => f.terminate(
+                entry,
+                Term::CondBr {
+                    cond: c,
+                    then_bb: exit,
+                    else_bb: alt,
+                },
+            ),
+            3 => f.terminate(
+                entry,
+                Term::Switch {
+                    scrutinee: x,
+                    default_bb: exit,
+                    cases: vec![(1, alt)],
+                },
+            ),
+            _ => {
+                let res = f.alloc_value(
+                    void_ty,
+                    utiny_ir::ssa::ValueKind::CallBrResult { block: entry },
+                );
+                f.terminate(
+                    entry,
+                    Term::CallBr {
+                        asm: InlineAsmPayload {
+                            template: "nop".to_owned(),
+                            constraints: String::new(),
+                            args: vec![],
+                            arg_types: vec![],
+                            arg_elem_types: vec![],
+                            side_effects: true,
+                            align_stack: false,
+                            dialect: AsmDialect::Att,
+                        },
+                        ret_ty: void_ty,
+                        result: res,
+                        normal: exit,
+                        indirect: vec![alt],
+                    },
+                );
+            }
+        }
+        if kind == 0 {
+            f.terminate(exit, Term::Unreachable);
+            f.terminate(alt, Term::Unreachable);
+        } else {
+            let v1 = f.emit(
+                exit,
+                i32_ty,
+                Inst::Load {
+                    ptr: slot,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(exit, Term::Ret(Some(v1)));
+            let v2 = f.emit(
+                alt,
+                i32_ty,
+                Inst::Load {
+                    ptr: slot,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(alt, Term::Ret(Some(v2)));
+        }
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("initial valid");
+    let (opt, _stats) = run_single_pass(MemOptPass, verified);
+
+    let count_ops = |name: &str| -> (usize, usize) {
+        let f = find_fn(&opt, name);
+        let bb = &f.blocks.get(f.entry.unwrap().0).unwrap();
+        let loads = bb
+            .insts
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Load { .. }))
+            .count();
+        let stores = bb
+            .insts
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Store { .. }))
+            .count();
+        (loads, stores)
+    };
+
+    assert_eq!(count_ops("volatile_guard"), (2, 2));
+    assert_eq!(count_ops("atomic_guard"), (2, 2));
+    assert_eq!(count_ops("esc_store_val"), (1, 2));
+    assert_eq!(count_ops("esc_call"), (1, 1));
+    assert_eq!(count_ops("esc_call_indirect"), (1, 1));
+    assert_eq!(count_ops("esc_asm"), (1, 1));
+    assert_eq!(count_ops("esc_ptrtoint"), (0, 1));
+    assert_eq!(count_ops("esc_phi"), (0, 1));
+    assert_eq!(count_ops("esc_select"), (0, 1));
+    assert_eq!(count_ops("esc_ret"), (0, 1));
+    assert_eq!(count_ops("alias_params"), (1, 2));
+    for name in [
+        "bar_fence",
+        "bar_rmw",
+        "bar_cmpxchg",
+        "bar_memcpy",
+        "bar_memset",
+        "bar_vactl",
+        "bar_vaarg",
+        "bar_callind",
+        "bar_asm",
+    ] {
+        assert_eq!(count_ops(name), (1, 1), "{name} must invalidate param slot");
+    }
+    assert_eq!(count_ops("ty_mismatch"), (2, 1));
+    for name in [
+        "term_trap",
+        "term_br",
+        "term_condbr",
+        "term_switch",
+        "term_callbr",
+    ] {
+        assert_eq!(
+            count_ops(name).1,
+            1,
+            "{name} must not delete store at block exit"
+        );
+    }
 }

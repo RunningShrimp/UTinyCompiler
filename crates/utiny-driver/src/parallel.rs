@@ -630,6 +630,7 @@ pub(crate) struct SalsaSessionState {
     hooks: Arc<SsaDbHooks>,
     headers_by_path: BTreeMap<String, utiny_db::HeaderInput>,
     sources_by_id: BTreeMap<String, utiny_db::SourceInput>,
+    unit_deps_by_id: BTreeMap<String, utiny_db::UnitHeaderDepsInput>,
     flags_input: utiny_db::FlagsInput,
     ws_input: utiny_db::WorkspaceInput,
     last_units: BTreeMap<String, LastSsaUnitRecord>,
@@ -679,6 +680,7 @@ fn pack_ssa_unit_bytes(
     dep_interfaces: &BTreeMap<String, String>,
     unit_inlined_files: &[String],
     unit_inlined_deps: &[(String, String)],
+    external_hashes: &[(String, [u8; 32])],
 ) -> Vec<u8> {
     let mut buf = Vec::new();
     let push = |b: &mut Vec<u8>, bytes: &[u8]| {
@@ -717,7 +719,112 @@ fn pack_ssa_unit_bytes(
         push(&mut buf, dep_path.as_bytes());
         push(&mut buf, dep_digest.as_bytes());
     }
+    for (ext_path, ext_digest) in external_hashes {
+        push(&mut buf, b"ext");
+        push(&mut buf, ext_path.as_bytes());
+        push(&mut buf, ext_digest);
+    }
     buf
+}
+
+fn norm_lex(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut is_abs = false;
+    for comp in std::path::Path::new(path).components() {
+        match comp {
+            std::path::Component::RootDir => is_abs = true,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::Normal(s) => parts.push(s.to_str().unwrap_or("")),
+            std::path::Component::Prefix(p) => parts.push(p.as_os_str().to_str().unwrap_or("")),
+        }
+    }
+    if is_abs {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+fn build_header_path_map(ws: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for h in &ws.headers {
+        map.insert(norm_lex(&h.logical_path), h.logical_path.clone());
+        if let Some(ref root) = ws.root_dir {
+            let joined = std::path::Path::new(root).join(&h.logical_path);
+            map.insert(norm_lex(&joined.to_string_lossy()), h.logical_path.clone());
+            if let Ok(canon) = joined.canonicalize() {
+                map.insert(canon.to_string_lossy().into_owned(), h.logical_path.clone());
+            }
+        }
+    }
+    map
+}
+
+fn workspace_header_paths_digest(ws: &WorkspaceSnapshot) -> [u8; 32] {
+    let mut paths: Vec<&str> = ws.headers.iter().map(|h| h.logical_path.as_str()).collect();
+    paths.sort_unstable();
+    let mut buf = Vec::new();
+    let push = |b: &mut Vec<u8>, bytes: &[u8]| {
+        b.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        b.extend_from_slice(bytes);
+    };
+    push(&mut buf, b"utiny.hdr_paths.v1");
+    for p in paths {
+        push(&mut buf, p.as_bytes());
+    }
+    utiny_base::hash::blake3_digest(&buf)
+}
+
+type SplitUnitHeaders = (Option<Vec<utiny_db::HeaderInput>>, Vec<(String, [u8; 32])>);
+
+fn split_unit_headers(
+    included: Option<&BTreeSet<String>>,
+    header_map: &BTreeMap<String, String>,
+    headers_by_path: &BTreeMap<String, utiny_db::HeaderInput>,
+    ws_file_digests: &BTreeMap<&str, &str>,
+) -> SplitUnitHeaders {
+    let Some(inc_set) = included else {
+        return (None, Vec::new());
+    };
+    let mut ws_logical = BTreeSet::new();
+    let mut ext_hashes = BTreeMap::new();
+    for raw in inc_set {
+        let norm = norm_lex(raw);
+        let mapped = header_map
+            .get(&norm)
+            .or_else(|| header_map.get(raw))
+            .or_else(|| {
+                std::path::Path::new(raw)
+                    .is_absolute()
+                    .then(|| std::path::Path::new(raw).canonicalize().ok())
+                    .flatten()
+                    .and_then(|c| header_map.get(c.to_string_lossy().as_ref()))
+            });
+        if let Some(logical) = mapped {
+            ws_logical.insert(logical.as_str());
+        } else if let Some(&digest) = ws_file_digests
+            .get(norm.as_str())
+            .or_else(|| ws_file_digests.get(raw.as_str()))
+        {
+            ext_hashes.insert(norm, utiny_base::hash::blake3_digest(digest.as_bytes()));
+        } else {
+            let dig = std::fs::read(raw)
+                .map(|b| utiny_base::hash::blake3_digest(&b))
+                .unwrap_or_else(|_| utiny_base::hash::blake3_digest(b"\0missing"));
+            ext_hashes.insert(norm, dig);
+        }
+    }
+    let mut hdr_inputs = Vec::with_capacity(ws_logical.len());
+    for logical in ws_logical {
+        let Some(&inp) = headers_by_path.get(logical) else {
+            return (None, Vec::new());
+        };
+        hdr_inputs.push(inp);
+    }
+    (Some(hdr_inputs), ext_hashes.into_iter().collect())
 }
 
 fn init_salsa_state(
@@ -764,6 +871,7 @@ fn init_salsa_state(
         hooks,
         headers_by_path,
         sources_by_id: BTreeMap::new(),
+        unit_deps_by_id: BTreeMap::new(),
         flags_input,
         ws_input,
         last_units: BTreeMap::new(),
@@ -911,15 +1019,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                 .ok()
                 .and_then(|mut g| g.take());
             match taken {
-                Some(existing)
-                    if existing.session_fp == session_fp
-                        && existing
-                            .last_units
-                            .values()
-                            .all(|u| crate::cache::included_files_fresh(&u.included_hashes)) =>
-                {
-                    existing
-                }
+                Some(existing) if existing.session_fp == session_fp => existing,
                 _ => init_salsa_state(session_fp, profile, ws, ssa_cfg, eff_toolchain_fp.clone()),
             }
         }
@@ -949,6 +1049,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
         .collect();
     let mut inlined_by_includer: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut inlined_targets: BTreeSet<String> = BTreeSet::new();
+    let mut unit_included_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     if let Some(ssa_compiler) = frontend.as_ssa_unit_compiler() {
         let mut misses: Vec<(String, ModuleSnapshot)> = Vec::new();
         for mod_snap in units_arc.values() {
@@ -961,8 +1062,11 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                 mod_snap,
             );
             if mode == CacheMode::Default {
-                if let Some(deps) = shared_cache.load_inlined_deps(&key, &ws_file_digests) {
-                    for (inc, targets) in deps {
+                if let Some(rec) = shared_cache.load_inlined_deps(&key, &ws_file_digests) {
+                    if rec.has_included_closure && !rec.included_files.is_empty() {
+                        unit_included_files.insert(mod_snap.module_id.clone(), rec.included_files);
+                    }
+                    for (inc, targets) in rec.deps {
                         inlined_targets.extend(targets.iter().cloned());
                         inlined_by_includer.entry(inc).or_default().extend(targets);
                     }
@@ -975,7 +1079,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             let target_triple = ssa_cfg.target_triple.clone();
             let sysroot = ssa_cfg.sysroot.clone();
             let freestanding = ssa_cfg.freestanding;
-            let discovered: Vec<(String, utiny_frontends::spi::UnitInlinedDiscovery)> =
+            let discovered: Vec<(String, String, utiny_frontends::spi::UnitInlinedDiscovery)> =
                 if workers <= 1 || misses.len() <= 1 {
                     misses
                         .into_iter()
@@ -989,7 +1093,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                                 limits,
                                 shared_state.as_deref(),
                             );
-                            (key, disc)
+                            (key, mod_snap.module_id, disc)
                         })
                         .collect()
                 } else {
@@ -1010,12 +1114,16 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                                     limits,
                                     shared_par.as_deref(),
                                 );
-                                Some((key, disc))
+                                Some((key, mod_snap.module_id, disc))
                             })
                             .collect()
                     })
                 };
-            for (key, disc) in discovered {
+            for (key, module_id, disc) in discovered {
+                let has_included_closure = !disc.included_files.is_empty();
+                if has_included_closure {
+                    unit_included_files.insert(module_id, disc.included_files.clone());
+                }
                 if mode == CacheMode::Default {
                     let mut sibling_digests = BTreeMap::new();
                     for sib_path in disc.includer_to_siblings.values().flatten() {
@@ -1030,6 +1138,8 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                             deps: disc.includer_to_siblings.clone(),
                             sibling_digests,
                             external_file_hashes,
+                            included_files: disc.included_files,
+                            has_included_closure,
                         },
                     );
                 }
@@ -1048,6 +1158,8 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             shared_state.as_deref(),
         );
     }
+    let header_map = build_header_path_map(ws);
+    let paths_digest = workspace_header_paths_digest(ws);
     let inlined_sources = Arc::new(inlined_targets);
     let inlined_by_includer_arc = Arc::new(inlined_by_includer);
     let mut dep_interfaces: BTreeMap<String, String> = BTreeMap::new();
@@ -1057,6 +1169,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     struct SsaUnitJob {
         module_id: String,
         src_input: utiny_db::SourceInput,
+        deps_input: utiny_db::UnitHeaderDepsInput,
     }
 
     struct SsaUnitOutcome {
@@ -1079,11 +1192,18 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             utiny_db::SourceInput::new(&state.db, mid.clone(), Vec::new())
         };
         next_sources_by_id.insert(mid.clone(), inp);
+        state
+            .unit_deps_by_id
+            .entry(mid.clone())
+            .or_insert_with(|| utiny_db::UnitHeaderDepsInput::new(&state.db, None, paths_digest));
     }
     if next_sources_by_id.len() != state.sources_by_id.len() {
         source_list_changed = true;
     }
     state.sources_by_id = next_sources_by_id;
+    state
+        .unit_deps_by_id
+        .retain(|k, _| state.sources_by_id.contains_key(k));
     state
         .last_units
         .retain(|k, _| state.sources_by_id.contains_key(k));
@@ -1106,6 +1226,30 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                     }
                 }
             }
+            // Only trust pre-discovered closures at opt_level == 0 because
+            // CFrontend::discover_unit_inlined_deps runs without `__OPTIMIZE__`.
+            let scoped_inc = if ssa_cfg.opt_level == 0 {
+                unit_included_files.get(&mid)
+            } else {
+                None
+            };
+            let (scoped_hdrs, ext_hashes) = split_unit_headers(
+                scoped_inc,
+                &header_map,
+                &state.headers_by_path,
+                &ws_file_digests,
+            );
+            let deps_input = state.unit_deps_by_id[&mid];
+            if deps_input.headers(&state.db) != &scoped_hdrs {
+                use utiny_db::Setter;
+                deps_input.set_headers(&mut state.db).to(scoped_hdrs);
+            }
+            if deps_input.header_paths_digest(&state.db) != paths_digest {
+                use utiny_db::Setter;
+                deps_input
+                    .set_header_paths_digest(&mut state.db)
+                    .to(paths_digest);
+            }
             let src_input = state.sources_by_id[&mid];
             if let Some(mod_snap) = units_arc.get(&mid) {
                 let unit_inlined_files = unit_inlined_subset(mod_snap, &inlined_sources);
@@ -1117,6 +1261,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                     &my_dep_ifaces,
                     &unit_inlined_files,
                     &unit_inlined_deps,
+                    &ext_hashes,
                 );
                 if src_input.bytes(&state.db) != &packed {
                     use utiny_db::Setter;
@@ -1126,6 +1271,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             jobs_vec.push(SsaUnitJob {
                 module_id: mid,
                 src_input,
+                deps_input,
             });
         }
 
@@ -1156,7 +1302,12 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                 jobs_vec
                     .into_iter()
                     .map(|job| {
-                        let out = utiny_db::compile_unit_ir(db_ref, job.src_input, ws_input);
+                        let out = utiny_db::compile_unit_ir_scoped(
+                            db_ref,
+                            job.src_input,
+                            job.deps_input,
+                            ws_input,
+                        );
                         (job.module_id, out)
                     })
                     .collect()
@@ -1166,7 +1317,12 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                     jobs_vec
                         .into_par_iter()
                         .map_with(db_clone, |worker_db, job| {
-                            let out = utiny_db::compile_unit_ir(worker_db, job.src_input, ws_input);
+                            let out = utiny_db::compile_unit_ir_scoped(
+                                worker_db,
+                                job.src_input,
+                                job.deps_input,
+                                ws_input,
+                            );
                             (job.module_id, out)
                         })
                         .collect()

@@ -214,3 +214,44 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 | `bash scripts/self-check.sh` | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10a-fix-selfcheck.log` |
 
 收口棘轮：`crates/*/src = 147 <= 150` `.rs`（`102,708` `.rs` + `1,649` `analyzer.go` = `104,357` LOC；Top-3：`c_v2/mod.rs = 2,711 <= 2,720`、`c_v2/lower/mod.rs = 2,636`、`c_v2/lower/global_init.rs = 2,622`）；`plugins/*/src = 10` `.rs`（`9,056` LOC；max `intrinsics/mod.rs = 1,647 <= 1,800`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff；`use super::*; = 0`；`*_fn.rs = 0`；`is_known_builtin = 103/103`；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+## 8. Track 10B 实测记录（2026-12-30）
+
+### 8.1 实现摘要
+
+- **中端 `MemOptPass`（`crates/utiny-ir/src/ssa/passes/mem_opt.rs`，`794` LOC，`+1` `.rs` → `148/150`，`inst.rs = 33/35`）**：
+  - 实现保守、基本块内（intra-block）、别名安全的 **Store-to-Load Forwarding**、**冗余 Load 消除（Load-to-Load）** 与 **Dead Store Elimination (DSE)**（含覆盖写 DSE 与 `Term::Ret(_)` / `Term::Unreachable` 前对非逃逸 `Alloca` 的死写消除），在 `PassManager::for_opt_level(opt_level >= 1)` 中紧接 `Mem2RegPass` 后注册并经 `utiny_ir::ssa` 重导出；
+  - `BasePtr` 溯源 `Alloca { count: None }`、`ConstAddr(SymbolRef::Global)`、`Param` 与 `Unknown`，通过 `Gep` / `BitCast` 链做 `i128` 溢出安全偏移与 `abi_layouts` 核验；全量穷举 33 个 `Inst` 变体判定逃逸 `Alloca`；
+  - 严格阻断 `volatile` / `atomic`、类型/宽度不匹配、可能别名的 `Param`/`Unknown` 指针、逃逸 `Alloca`、非 `Ret`/`Unreachable` 终结符及 `Call`/`CallIndirect`/`InlineAsm`/`Fence`/`AtomicRmw`/`CmpXchg`/`Memcpy`/`Memset`/`VaCtl`/`VaArg` 屏障（同时允许非逃逸 `Alloca` 跨越无关屏障）。
+- **`utiny-db` 单 TU 头文件闭包精度收敛（`+0` `.rs` 文件）**：
+  - `crates/utiny-db/src/{inputs,queries,lib}.rs` 新增 `UnitHeaderDepsInput`、`unit_header_closure_digest`、`parse_unit_scoped`、`unit_interface_digest_scoped`、`compile_unit_ir_scoped`、`emit_object_scoped`（保留全部旧查询兼容），提取共享 `hash_closure_flags`；当 `deps.headers` 为 `Some` 时绝不读取 `ws.headers`，同时绑定 `header_paths_digest` 以捕获 `__has_include` 与新头文件遮蔽，`None` 时保守回退至 `header_closure_digest`；
+  - `crates/utiny-driver/src/cache.rs` 在 `InlinedDepsRecord` 中以 `#[serde(default)]` 持久化 `included_files` 与 `has_included_closure`，`load_inlined_deps` 返回完整记录；
+  - `crates/utiny-driver/src/parallel.rs`（**`2,657 <= 2,720`** LOC）移除整会话 `included_files_fresh` 清空逻辑，按 TU 拆分工作区头文件（写入 `UnitHeaderDepsInput`）与外部磁盘头文件（实时 BLAKE3 写入 `pack_ssa_unit_bytes`），仅在 `ssa_cfg.opt_level == 0` 时启用预发现闭包（因 `CFrontend::discover_unit_inlined_deps` 未携带 `__OPTIMIZE__`，`-O1+` 保守回退至 `None`）。
+
+### 8.2 R2 TDD 与全量门禁证据（2026-12-30）
+
+| 门禁 / 证据 | 结果 | 日志路径 |
+|---|---|---|
+| R2 RED（`TEST-V2-W10-10B-MEMOPT-01` + `TEST-V2-W10-10B-DB-01`） | 仅因缺失 `MemOptPass` 与 `utiny_db::UnitHeaderDepsInput` / `*_scoped` 编译失败（`RC_MEMOPT=101 RC_DB=101`，`EXIT=101`） | `/tmp/utiny-w10b-red.log` |
+| R2 GREEN（`ssa_passes` + `v2_w10_track10b_db`） | `ssa_passes` **`21/21 PASS`**（`0.02s`），`v2_w10_track10b_db` **`1/1 PASS`**（`0.17s`，覆盖 Salsa 查询级与端到端 `Session` Build #1–#5，`EXIT=0`） | `/tmp/utiny-w10b-green.log` |
+| `cargo fmt --all -- --check` + `gofmt -l analyzer.go` | `PASS`（`EXIT=0`） | `/tmp/utiny-w10b-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `PASS`（`0` warnings，`EXIT=0`） | `/tmp/utiny-w10b-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（单命令触发 10m 上限后按零重叠切分：`part1` `125` suites / `816` passed + `part2` `21` suites / `299` passed） | **`146` suites / `1,115` passed / `0` failed / `0` ignored / `0` dup / `0` SKIP**（较 `w10a-fix` `+1` suite / `+3` tests，`EXIT=0`） | `/tmp/utiny-w10b-tests.log`（及 `-part1.log` / `-part2.log`） |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`，`-- --nocapture`） | **`23/23 PASS`**（`0 SKIP`、`0` warnings，`113.04s`，`EXIT=0`） | `/tmp/utiny-w10b-plugin.log` |
+| 仓外 C 语料 `9/9`（release `utiny` `-O2`） | **`passed=9 failed=0`**（`8/9` 与 `w10a-fix` 逐字节一致；`sqlite3.o` 为 `sha256:bdee1093234679b6916eb370e2820091bcd0b4db15e285d6eac67bda29409286`，且 `test_v2_w9_9c_sqlite_01_x86_64_and_arm64_differential` 通过双架构 `BYTE_IDENTICAL`，`EXIT=0`） | `/tmp/utiny-w10b-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2`（`w=4`，隔离硬链副本） | **`24/24 PASS`**（`wall=8.061s`，`sum=30.996s`，`183,128 B`，**`LINUX_24_SHA_IDENTICAL`** vs `w10a-fix` `8.767s`/`32.306s`，`EXIT=0`） | `/tmp/utiny-w10b-linux.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10b-selfcheck.log` |
+
+### 8.3 插件 `alloca` 归因与棘轮核验
+
+- **插件隔离 `alloca` 实测**（`/tmp/utiny-w10b-plugin.log`）：
+  - `serde_json`：`debug=53,155`、`release=13,287`、`iso_no_opt=47,701 → iso_opt=13,287`（`delta=34,414`）；
+  - `blake3+crc32fast`：`debug=31,590`、`release=6,741`、`iso_no_opt=17,765 → iso_opt=6,741`（`delta=11,024`，与 Wave 9C 一致）；
+  - `serde_derive+anyhow`（`w7b`）：`debug=27,439`、`release=10,939`、`iso_no_opt=28,375 → iso_opt=10,939`（`delta=17,436`）。
+  - 注：`/tmp/utiny-w10a-fix-plugin.log` 未加 `--nocapture` 未打印 `alloca` 行，故 `serde_json`/`w7b` 对 `w10a-fix` 增量标 `UNKNOWN`。
+- **棘轮与卫生**：
+  - `crates/*/src`：**`148 <= 150`** `.rs`（`103,782` `.rs` + `1,649` `analyzer.go` = **`105,431`** LOC）；Top-3：`c_v2/mod.rs = 2,711 <= 2,720`、`parallel.rs = 2,657 <= 2,720`、`c_v2/lower/mod.rs = 2,636`；
+  - `plugins/*/src`：**`10`** `.rs`（`9,056` LOC）；max `intrinsics/mod.rs = 1,647 <= 1,800`；
+  - 保护文件 vs `main` 零 diff：`Cargo.toml`、`Cargo.lock`（`88` `[[package]]` / `71/71` 外部 crates）、`plugins/rustc_codegen_utiny/Cargo.toml`、`crates/utiny-ir/src/ssa/inst.rs`（`33/35`）；
+  - 卫生：`use super::*; = 0`、`*_fn.rs = 0`、零入库第三方源码、仓内零遗留追踪/未追踪 `*.profraw`/`lcov.info`/`*.o`、`rustup default = stable-x86_64-unknown-linux-gnu`；`/tmp/utiny-corpus/` 未修改。
+

@@ -7,6 +7,7 @@ pub mod inline;
 pub mod inst_combine;
 pub mod licm;
 pub mod mem2reg;
+pub mod mem_opt;
 pub mod simplify_cfg;
 pub mod sroa;
 
@@ -30,6 +31,7 @@ pub use dce::DcePass;
 pub use inline::InlinePass;
 pub use inst_combine::InstCombinePass;
 pub use licm::LicmPass;
+pub use mem_opt::MemOptPass;
 pub use mem2reg::Mem2RegPass;
 pub use simplify_cfg::SimplifyCfgPass;
 pub use sroa::SroaPass;
@@ -84,6 +86,7 @@ impl PassManager {
             pm.add_pass(SimplifyCfgPass);
             pm.add_pass(SroaPass);
             pm.add_pass(Mem2RegPass);
+            pm.add_pass(MemOptPass);
             pm.add_pass(InstCombinePass);
             pm.add_pass(ConstPropPass);
             pm.add_pass(CsePass);

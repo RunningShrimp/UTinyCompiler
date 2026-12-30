@@ -71,6 +71,10 @@ pub(crate) struct InlinedDepsRecord {
     pub(crate) deps: BTreeMap<String, BTreeSet<String>>,
     pub(crate) sibling_digests: BTreeMap<String, String>,
     pub(crate) external_file_hashes: BTreeMap<String, [u8; 32]>,
+    #[serde(default)]
+    pub(crate) included_files: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) has_included_closure: bool,
 }
 
 pub(crate) struct Cache {
@@ -395,7 +399,7 @@ impl Cache {
         &self,
         key: &str,
         ws_file_digests: &BTreeMap<&str, &str>,
-    ) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    ) -> Option<InlinedDepsRecord> {
         let is_fresh = |rec: &InlinedDepsRecord| -> bool {
             rec.sibling_digests
                 .iter()
@@ -405,7 +409,7 @@ impl Cache {
         if let Ok(map) = self.inlined_deps.lock() {
             if let Some(rec) = map.get(key) {
                 if is_fresh(rec) {
-                    return Some(rec.deps.clone());
+                    return Some(rec.clone());
                 }
             }
         }
@@ -416,11 +420,10 @@ impl Cache {
         if !is_fresh(&rec) {
             return None;
         }
-        let deps = rec.deps.clone();
         if let Ok(mut map) = self.inlined_deps.lock() {
-            map.insert(key.to_owned(), rec);
+            map.insert(key.to_owned(), rec.clone());
         }
-        Some(deps)
+        Some(rec)
     }
 
     pub(crate) fn store_inlined_deps(&self, key: &str, record: InlinedDepsRecord) {

@@ -26,7 +26,7 @@ pub use module::{
 };
 pub use passes::{
     ConstPropPass, CsePass, DcePass, InlinePass, InstCombinePass, LicmPass, Mem2RegPass,
-    PassManager, PassStats, SimplifyCfgPass, SroaPass, SsaPass, optimize_ssa,
+    MemOptPass, PassManager, PassStats, SimplifyCfgPass, SroaPass, SsaPass, optimize_ssa,
 };
 pub use text::dump_ssa_module;
 pub use types::{FloatKind, MAX_SSA_TYPE_DEPTH, SsaType, SsaTypeTable};

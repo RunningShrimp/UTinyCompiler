@@ -111,21 +111,53 @@ pub fn header_closure_digest(db: &dyn Db, ws: WorkspaceInput) -> [u8; 32] {
         blake3_write_field(&mut h, path.as_bytes());
         blake3_write_field(&mut h, bytes);
     }
+    hash_closure_flags(&mut h, db, flags);
+    *h.finalize().as_bytes()
+}
+
+fn hash_closure_flags(h: &mut blake3::Hasher, db: &dyn Db, flags: FlagsInput) {
     let mut defines = flags.defines(db).clone();
     defines.sort();
     for (k, v) in defines {
-        blake3_write_field(&mut h, b"D");
-        blake3_write_field(&mut h, k.as_bytes());
-        blake3_write_field(&mut h, v.as_deref().unwrap_or("").as_bytes());
+        blake3_write_field(h, b"D");
+        blake3_write_field(h, k.as_bytes());
+        blake3_write_field(h, v.as_deref().unwrap_or("").as_bytes());
     }
     for inc in flags.include_dirs(db) {
-        blake3_write_field(&mut h, b"I");
-        blake3_write_field(&mut h, inc.as_bytes());
+        blake3_write_field(h, b"I");
+        blake3_write_field(h, inc.as_bytes());
     }
     for forced in flags.forced_includes(db) {
-        blake3_write_field(&mut h, b"FI");
-        blake3_write_field(&mut h, forced.as_bytes());
+        blake3_write_field(h, b"FI");
+        blake3_write_field(h, forced.as_bytes());
     }
+}
+
+/// BLAKE3 digest over a single TU's workspace header closure, the workspace header-path set
+/// digest, and `-D`/`-I`/`forced_includes`, never reading `ws.headers` when `deps.headers` is `Some`.
+#[salsa::tracked(returns(copy))]
+pub fn unit_header_closure_digest(
+    db: &dyn Db,
+    deps: crate::inputs::UnitHeaderDepsInput,
+    ws: WorkspaceInput,
+) -> [u8; 32] {
+    let Some(hdrs) = deps.headers(db) else {
+        return header_closure_digest(db, ws);
+    };
+    let mut headers: Vec<(&str, &[u8])> = hdrs
+        .iter()
+        .map(|hdr| (hdr.logical_path(db).as_str(), hdr.bytes(db).as_slice()))
+        .collect();
+    headers.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+
+    let mut h = blake3::Hasher::new();
+    blake3_write_field(&mut h, b"utiny.unit_hdr_closure.v1");
+    h.update(&deps.header_paths_digest(db));
+    for (path, bytes) in headers {
+        blake3_write_field(&mut h, path.as_bytes());
+        blake3_write_field(&mut h, bytes);
+    }
+    hash_closure_flags(&mut h, db, ws.flags(db));
     *h.finalize().as_bytes()
 }
 
@@ -169,9 +201,33 @@ pub fn parse_unit(db: &dyn Db, src: SourceInput, ws: WorkspaceInput) -> TrackedO
         .parse_unit_with_path(src.logical_path(db), src.bytes(db), closure)
 }
 
+/// Parses a single unit scoped strictly to its `UnitHeaderDepsInput` header closure.
+#[salsa::tracked(returns(clone))]
+pub fn parse_unit_scoped(
+    db: &dyn Db,
+    src: SourceInput,
+    deps: crate::inputs::UnitHeaderDepsInput,
+    ws: WorkspaceInput,
+) -> TrackedOutput<Vec<u8>> {
+    let closure = unit_header_closure_digest(db, deps, ws);
+    db.hooks()
+        .parse_unit_with_path(src.logical_path(db), src.bytes(db), closure)
+}
+
 #[salsa::tracked(returns(copy))]
 fn unit_interface_digest(db: &dyn Db, src: SourceInput, ws: WorkspaceInput) -> [u8; 32] {
     parse_unit(db, src, ws).interface_digest
+}
+
+/// Interface digest extracted from `parse_unit_scoped` for Early Cutoff.
+#[salsa::tracked(returns(copy))]
+pub fn unit_interface_digest_scoped(
+    db: &dyn Db,
+    src: SourceInput,
+    deps: crate::inputs::UnitHeaderDepsInput,
+    ws: WorkspaceInput,
+) -> [u8; 32] {
+    parse_unit_scoped(db, src, deps, ws).interface_digest
 }
 
 /// Lowers a parsed unit to IR; Early Cutoff skips recomputation when only the
@@ -199,11 +255,61 @@ pub fn compile_unit_ir(
     out
 }
 
+/// Lowers a parsed unit to IR scoped strictly to `deps`.
+#[salsa::tracked(returns(clone))]
+pub fn compile_unit_ir_scoped(
+    db: &dyn Db,
+    src: SourceInput,
+    deps: crate::inputs::UnitHeaderDepsInput,
+    ws: WorkspaceInput,
+) -> TrackedOutput<Vec<u8>> {
+    let iface = unit_interface_digest_scoped(db, src, deps, ws);
+    let fdig = flags_digest(db, ws.flags(db));
+    let parsed = parse_unit_scoped(db, src, deps, ws);
+    let Some(bytes) = parsed.value else {
+        return TrackedOutput {
+            value: None,
+            diagnostics: parsed.diagnostics,
+            interface_digest: iface,
+        };
+    };
+    let mut out = db.hooks().compile_unit_ir(&bytes, iface, fdig);
+    let mut diags = parsed.diagnostics;
+    diags.extend(out.diagnostics);
+    out.diagnostics = diags;
+    out
+}
+
 /// Emits a target object from the compiled unit IR.
 #[salsa::tracked(returns(clone))]
 pub fn emit_object(db: &dyn Db, src: SourceInput, ws: WorkspaceInput) -> TrackedOutput<Vec<u8>> {
     let iface = unit_interface_digest(db, src, ws);
     let ir_out = compile_unit_ir(db, src, ws);
+    let Some(ir_bytes) = ir_out.value else {
+        return TrackedOutput {
+            value: None,
+            diagnostics: ir_out.diagnostics,
+            interface_digest: iface,
+        };
+    };
+    let triple = ws.flags(db).target_triple(db);
+    let mut out = db.hooks().emit_object(&ir_bytes, iface, triple);
+    let mut diags = ir_out.diagnostics;
+    diags.extend(out.diagnostics);
+    out.diagnostics = diags;
+    out
+}
+
+/// Emits a target object from the scoped compiled unit IR.
+#[salsa::tracked(returns(clone))]
+pub fn emit_object_scoped(
+    db: &dyn Db,
+    src: SourceInput,
+    deps: crate::inputs::UnitHeaderDepsInput,
+    ws: WorkspaceInput,
+) -> TrackedOutput<Vec<u8>> {
+    let iface = unit_interface_digest_scoped(db, src, deps, ws);
+    let ir_out = compile_unit_ir_scoped(db, src, deps, ws);
     let Some(ir_bytes) = ir_out.value else {
         return TrackedOutput {
             value: None,

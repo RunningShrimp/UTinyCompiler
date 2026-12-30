@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE8 · UTinyCompiler Wave 8 主计划规格（`8A → 8B → 8C → 8D`）
 
-- **状态**：已批准（用户于 2026-12-30 签核生效；开发分支 `feat/v2-wave8`）
+- **状态**：已批准并合入 main（2026-12-30；8A/8B/8B-fix/8C/8D/8D-fix 已通过 0 P0/0 P1 终审并 fast-forward 合入 main）
 - **基线提交**：`main` @ `0a371eef92eaad552384c0127168489844faaabf`（短 SHA：`0a371ee`）
 - **上游规格**：[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
 - **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5）。
@@ -319,7 +319,9 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
     - `serde_json`：`debug_allocas=53,155`、`release_allocas=13,296`、`stdout_bytes=697`（`debug`/`release` 均 `BYTE_IDENTICAL`）；隔离归因 `serde_json_iso_no_opt_allocas=47,701 → serde_json_iso_opt_allocas=13,296`（`delta=34,405`，`-72.1%`）。
     - `serde+anyhow`：`debug_allocas=27,439`、`release_allocas=10,952`、`stdout_bytes=773`（`BYTE_IDENTICAL`）；隔离归因 `28,375 → 10,952`（`delta=17,423`，`-61.4%`）。
 
-### 10.2 `P2-4` 断言收紧与全工作区覆盖率提升（`88.09% → 89.03%` LH/LF）
+### 10.2 `P2-4` 断言收紧与全工作区覆盖率提升（`8D-fix` 前初测表：`88.09% → 89.03%` LH/LF，已被 §10.3 / §10.5 取代）
+
+> **注（`P2-N2`）**：本节表格保留 `8D-fix` 之前的 Track 8D 初测快照（`89.03%`，`/tmp/utiny-w8d-lcov.info`）；因该轮包含 `--no-clean` 陈旧 `.profraw` 合并且测于 `abi.rs` 压缩前，**已被取代**。干净重跑的 `8D-fix` 最终基线（**`89.02%`**，`66,510/74,710`，DA **`89.75%`**，`/tmp/utiny-w8d-fix-lcov.info`）请以 **§10.3 / §10.5** 为准。
 
 - **Track 8C `P2-4` 收紧**：`tests/native_m2_c_llvm_ir.rs:2112-2124` 改为精确匹配内联 `g_cleanup_seen += 7` 的相邻三指令序列（`load i32, ptr @g_cleanup_seen` → `add i32 ..., 7` → `store i32 ..., ptr @g_cleanup_seen`），避免误命中函数返回处的 `load`。
 - **低覆盖加固（零空壳/伪覆盖）**：新增 `tests/v2_w8_track8d_coverage.rs`（`cov_01..11`，其中 `cov_07..10` 直调 `Session` 进程内插桩）、`crates/utiny-backend-llvm/src/toolchain/resolve.rs` / `crates/utiny-driver/src/workspace/mod.rs` / `crates/utiny-driver/src/outcomes.rs` / `crates/utiny-bridge-go/src/abi.rs` 单测，以及 `crates/utiny-frontend-kit/tests/frontend_kit_contract.rs` 断言补强。
@@ -348,7 +350,7 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
 
 注：顺带观察到 `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:2051-2058` 在非常量表达式 `int g = 1; int *p = (int *)(g * 2);` 上静默回退 `GlobalInit::ZeroInit` 而未发诊断；不在本轨修改语义，留作后续跟进项（R6）。
 
-### 10.3 出口门禁与棘轮核验（2026-12-30，`feat/v2-wave8` 待终审与用户签核）
+### 10.3 出口门禁与棘轮核验（2026-12-30，已通过 0 P0/0 P1 终审并合入 main）
 
 | 门禁 / 棘轮项 | 阈值 | 实测值 | 日志 / 证据 | 结果 |
 |---|---|---|---|---|
@@ -375,7 +377,7 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
 - **`P1-1` 内联汇编加固（`plugins/rustc_codegen_utiny/src/lower/term.rs`）**：拒绝 `InlineAsmOptions::RAW` 与 `InlineAsmOptions::MAY_UNWIND`；校验 `InOut` 输入/输出位宽一致；修饰符白名单 `'e'|'r'|'x'|'l'|'h'` 遇未知修饰符即 `fatal`；未声明 `PRESERVES_FLAGS` 时发射 `~{dirflag},~{fpsr},~{flags}`。`test_v2_w8_8d_fix_inline_asm_flags_clobber_and_fail_closed` 覆盖上述 5 类用例（Case 4/5 兼容 `rustc` 前端早拒及后端防御式 `fatal`）。
 - **`P2-1` 链接器不完整数组 rank 同步（`crates/utiny-ir/src/ssa/linker.rs`）**：在 `resolve_global_slot` 修复 `g_is_incomplete_arr` 情形下 `linkage_rank` 提升，并在 Pass 2 使用 `global_overrides` 将胜出者的 `linkage`/`ty` 盖回重定位全局；`test_v2_w8_8d_link_incomplete_array_extern_global` 已补齐 `ExternDecl [0 x i8]` + `ExternWeak [4 x i8]` 双向顺序断言（RED `/tmp/utiny-w8d-fix-p21-red.log` → GREEN）。
 - **`P2-2` 重叠拷贝安全**：`plugins/rustc_codegen_utiny/src/intrinsics.rs:1750` `simd_insert` 初始 `Inst::Memcpy` 置 `allow_overlap: true`（文件保持 `2,456 <= 2,500` LOC）。
-- **`P2-3` 干净全套门禁**：`cargo fmt --all` 后零代码修改复跑全部门禁（`/tmp/utiny-w8d-fix-{fmt,clippy,tests,arm64,plugin,llvmcov}.log` + `/tmp/utiny-w8d-fix-lcov.info`）。
+- **`P2-3` 干净全套门禁**：`/tmp/utiny-w8d-fix-plugin.log`（`22/22`）与 `/tmp/utiny-w8d-fix-arm64.log`（`6/6`）在全部插件与 crate 源码编辑完成后干净通过；`/tmp/utiny-w8d-fix-{fmt,clippy,llvmcov,tests}.log` 与 `/tmp/utiny-w8d-fix-lcov.info` 在最后一次互不相交的根测试文件编辑（`tests/v2_w8_track8d_coverage.rs`）后干净通过，此后零代码变更（`cargo fmt --all -- --check` diff 为 `0` 行）。
 - **`P2-4` 断言收紧与 `cov_08` 根因修复（`tests/v2_w8_track8d_coverage.rs`）**：收紧 4 处弱/丢弃断言（`discover_root` CMake → `E-PROJECT-DISCOVERY`、`session.graph(&bad_in)`、`py_err.json`、`py_cyc.json` 精确节点/边/空环断言）。同时查明 `cov_08` 原调 `Session::build` 走 `BridgeBuildKind::CheckOnly` 导致 `crates/utiny-bridge-python/src/ssa_lower/mod.rs:152-154` 早退（旧 `/tmp/utiny-w8d-lcov.info` 中 `mod.rs:671-702`/`func_emit.rs:116-121` 来自 `--no-clean` 陈旧 `.profraw` 合并，且旧 `abi.rs` 为压缩前 `785/899`）；改用 `Session::build_native_artifact(..., EmitKind::LlvmIr)` 并断言生成含 `compute` 定义的 LLVM IR 后，无陈旧 profile 实测全工作区 LH/LF 为 **`66,510 / 74,710`（`89.02%`）**、DA 为 **`66,127 / 73,677`（`89.75%`）**（`abi.rs = 738/852`、`ssa_lower/mod.rs = 1,044/1,243`、`func_emit.rs = 1,718/1,963`、`token_stream.rs = 58/60`、`linker.rs = 510/598`）。
 - **`P2-5` 文档同步**：§10.3 `self-check.sh` 更新为 `PASS`，本节与 `INSTANCE.md` 同步全部最新实测值；后续收尾跑 `bash scripts/self-check.sh` → `/tmp/utiny-w8d-fix-selfcheck.log`。
 
@@ -390,4 +392,4 @@ Wave 7（`7A → 7B → 7C → 7D` 及 P2 收口）已合入 `main @ 0a371ee`，
 | `AC-W8-05` | 8D | **PASS** | 仓外 `libuv`（`268 B`）与 `zlib v1.3.1`（`51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf`，`1,080 B`）`qemu-aarch64-static` 对比 `aarch64-linux-gnu-gcc -O2` 全 `BYTE_IDENTICAL`；ARM64 `6/6 PASS` / `0 SKIP`（§10.1、§10.3） |
 | `AC-W8-06` | 8D / 8D-fix | **PASS** | 仓外 `serde_json 1.0.157` `debug`/`--release` 均 `BYTE_IDENTICAL`（`697 B`，隔离归因 `47,701 → 13,296`，`delta=34,405`，`-72.1%`）；8D-fix 闭合内联汇编旗标/选项/修饰符防线与 `rlib`/外部库 `SimdVector` 边界（§10.5）；nightly 插件 **`22/22 PASS` / `0 SKIP` / `0` warning**（`188.08s`） |
 | `AC-W8-07` | 8D / 8D-fix | **PASS** | 清除陈旧 profile 并修复 `cov_08` `CheckOnly` 早退后，全工作区 `llvm-cov` LH/LF `65,426/74,273 (88.09%)` → **`66,510/74,710 (89.02%)`**（`+0.93 pp`，DA **`89.75%`**）；`/tmp/utiny-w8d-fix-lcov.info` 已留存且 `target/llvm-cov-target` 已清理（§10.2、§10.5） |
-| `AC-W8-08` | 全局 | **待终审与用户签核** | 保护文件零变更（`inst.rs = 33/35`）、零入库第三方源码、零遗留临时文件、`8/8` 仓外 C 语料、`6/6` ARM64、`22/22` nightly 插件、`139/1,076` 全量测试、`self-check.sh` **`4/4 PASS`**（`/tmp/utiny-w8d-fix-selfcheck.log`）；分支 `feat/v2-wave8` 尚未合入 `main`，等待最终只读审计（`0 P0 / 0 P1`）与用户签核 |
+| `AC-W8-08` | 全局 | **PASS（已签核并合入 main）** | 保护文件零变更（`inst.rs = 33/35`）、零入库第三方源码、零遗留临时文件、`8/8` 仓外 C 语料、`6/6` ARM64、`22/22` nightly 插件、`139/1,076` 全量测试、`self-check.sh` **`4/4 PASS`**（`/tmp/utiny-w8d-fix-selfcheck.log`）；最终独立只读复审结论 `PASS WITH NOTES (0 P0 / 0 P1 / 2 P2, 已于合入提交收口)`，已签核并 fast-forward 合入 `main` |

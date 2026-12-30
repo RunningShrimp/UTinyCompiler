@@ -1,0 +1,137 @@
+# SPEC-V2-WAVE10 · UTinyCompiler Wave 10 主计划规格（10A → 10B → 10C → 10D → 10E）
+
+- **状态**：已批准（2026-12-30；分支 `feat/v2-wave10`，待逐轨执行与独立只读审计）
+- **基线提交**：`main @ a01c5f5d06b1b35241896ae41a7aeea52c8f7a4e`（短 SHA：`a01c5f5`）
+- **上游规格**：[SPEC-V2-WAVE9](./SPEC-V2-WAVE9.md)、[SPEC-V2-WAVE8](./SPEC-V2-WAVE8.md)、[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
+- **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5）、严禁修改 `/tmp/utiny-corpus/`。
+
+## 1. 背景与定量基线（`main @ a01c5f5`，2026-12-30）
+
+Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `main @ a01c5f5`，现行实测基线如下：
+
+- **文件与代码规模**：
+  - `crates/*/src = 145/150` `.rs` 文件（`101,725` `.rs` + `1,649` `crates/utiny-bridge-go/src/analyzer.go` = **`103,374`** 总 LOC）。
+  - `crates/*/src` Top-3 单文件：`crates/utiny-frontend-c/src/c_v2/mod.rs = 2,710`、`crates/utiny-frontend-c/src/c_v2/lower/expr/builtins.rs = 2,683`、`crates/utiny-frontend-c/src/c_v2/lower/mod.rs = 2,636`（其后 `global_init.rs = 2,535`、`sema/decls.rs = 2,513`）。
+  - `plugins/*/src = 10` `.rs` 文件（**`9,056`** LOC；最大单文件 `plugins/rustc_codegen_utiny/src/intrinsics/mod.rs = 1,647 <= 1,800`）。
+- **测试与语料基线**：`144` suites / **`1,102` passed** / `0` failed / `0` ignored；nightly 插件 **`23/23 PASS`**（`0 SKIP`、`0` warnings）；仓外 C 语料 **`9/9 PASS`**（含锁定版 `sqlite3 3.49.2`）。
+- **干净覆盖率基线**（`/tmp/utiny-w9e-lcov.info`）：**`90.2850%` LH/LF（`67,962 / 75,275`）** / **`91.0607%` DA（`67,598 / 74,234`）**。
+- **空闲性能基线**（`Linux v6.6.70` 24-TU `-O2`）：`w=1 32.710s / w=4 8.191s`（较 Wave 5B `13.555s` 达 **`1.65x`**，产物 `183,128 B`）。
+- **IR、依赖与卫生**：`crates/utiny-ir/src/ssa/inst.rs = 33/35` 变体、`Cargo.lock = 71/71` 外部 crates（共 `88` 个 `[[package]]` 条目，含 `17` 个 workspace 成员）、`use super::*; = 0`、`*_fn.rs = 0`、`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+## 2. R5 与宪法硬约束（2026-12-30）
+
+| 约束项 | 范围与阈值 | 第三方 `Cargo.lock` 影响 | 状态 |
+|---|---|---|---|
+| 第三方依赖清单冻结 | `Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml`：`0` diff（`71/71` 外部 crates） | `0` | **硬约束（R5）** |
+| `inst.rs` 变体上限 | `crates/utiny-ir/src/ssa/inst.rs`：`33/35`（`0` 新增 `Inst` 变体） | `0` | **硬约束** |
+| 零入库第三方源码 | 所有外部语料严格隔离存于 `/tmp/utiny-corpus/`（锁定上游 SHA，禁止修改 `/tmp/utiny-corpus/`） | `0` | **硬约束** |
+| 源文件数与单文件棘轮 | `crates/*/src <= 150` `.rs` 文件（10A：`145 → 147`，10B：`147 → 148`）；max `crates/*/src <= 2,720` LOC；max `plugins/*/src <= 1,800` LOC | `0` | **硬约束** |
+| 代码与仓库卫生 | `use super::*; = 0`、`*_fn.rs = 0`、仓内零遗留 `*.profraw`/`lcov.info`/`*.o`（输出至 `/tmp/utiny-w10*-lcov.info` 并删 `target/llvm-cov-target`）、`rustup default = stable-x86_64-unknown-linux-gnu` | `0` | **硬约束** |
+
+## 3. 五轨路线图与任务分解（`10A → 10B → 10C → 10D → 10E`，2026-12-30 用户签核）
+
+### Track 10A：`builtins.rs` 无损拆分（`+2` → `147/150`）、4 项真实缺陷修复与微抛光
+
+- **无损领域拆分（`+2` `.rs` 槽位 → `147/150`）**：
+  - 将 `crates/utiny-frontend-c/src/c_v2/lower/expr/builtins.rs`（`2,683` LOC）按职责无损拆分为 `builtins/{mod,atomics,float_meta}.rs`（显式导入，零 `use super::*;`，零 `*_fn.rs`，符号与测试计数 100% 守恒，单文件远低于 `2,720` LOC）。
+- **Bug 1（`__has_builtin` 完整闭环 + 未知 `__builtin_*` 改发 `E-C-UNDEF`）**：
+  - 实现并同步在 `preproc/directives.rs` `__has_builtin` 表中登记 4 个 `l` 变体（`__builtin_huge_vall`、`__builtin_infl`、`__builtin_nanl`、`__builtin_fabsl`）及现行 `directives.rs:1390-1487` 已宣称但缺失语义/降低闭环的全部 14 个内建名（`__builtin_huge_val{,f}`、`__builtin_inf{,f}`、`__builtin_nan{,f}`、`__builtin_fabs{,f}`、`__builtin_bzero`、`__builtin_expect_with_probability`、`__builtin_assume_aligned`、`__builtin_launder`、`__builtin_classify_type`、`__builtin_bit_cast`）；
+  - 在 `crates/utiny-frontend-c/src/c_v2/sema/const_eval.rs` 补齐浮点内建常量求值；
+  - 移除 `crates/utiny-frontend-c/src/c_v2/sema/exprs.rs:644-646` 对未知 `__builtin_*` 的静默放行（原返回 `CTypeArena::ERROR` 后落入 `inttoptr 0` 运行时 SIGSEGV），改为发射 **`E-C-UNDEF`**。
+- **Bug 2（指数级宏展开 DoS 防护）**：
+  - 在 `crates/utiny-frontend-c/src/preproc/macro_expand.rs` 与 `directives.rs` 引入共享 `steps` 计数器与 `MAX_EXPAND_TOKENS` 预算，在调用 `try_expand_macro` **之前**执行预算检查，一旦超限立即跳出展开循环并仅发射单条诊断（瞬间阻断 `E20(1)` 指数爆炸，同时相对 Linux kernel 与 `sqlite3.c` 保留 `>= 10x` 余量）。
+- **Bug 3（C11 §6.3.1.4p1 位域浮点范围校验）**：
+  - 在 `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:1089-1115` 中先向零截断（`v.trunc()`），再按 `f.ty` 的精确 `int_bit_width` 与符号性执行精确 2 的幂边界检查（严禁使用 `i64::MAX as f64` 等有损转换），越界浮点统一发射 **`E-C-INIT`**。
+- **Bug 4 与微抛光**：
+  - 标量指针 `CompoundLiteral`（如 `(int *){ &g }`）直接降低，消除冗余 `.compound.N` 间接层；
+  - 收紧 `is_ptr_preserving_cast` 为精确指针位宽比较（`(int *)(unsigned __int128)&g` 发 **`E-C-INIT`**，与 `clang-18` 对齐）；
+  - `crates/utiny-frontend-c/src/preproc/lexer.rs:411-420` 在 `chain_len_capped` 缓存命中时跳过冗余写回；
+  - `macro_expand.rs` 去重 4 处重复 `call_loc_arc.get_or_insert_with`；
+  - `crates/utiny-frontend-c/src/c_v2/sema/stmts/dataflow.rs` 统一 `Assign` 与 `AddrOf` 的 `unwrap_paren_member`；
+  - `tests/v2_w9_track9d_coverage.rs` 收紧 3 处断言与注释（`:679-695`、`:797-804`、`:884-889`）。
+
+### Track 10B：中端 `mem_opt`（Store-to-Load Forwarding + DSE）与 `utiny-db` 单 TU 头文件闭包失效精度（`+1` → `148/150`）
+
+- **新增 `crates/utiny-ir/src/ssa/passes/mem_opt.rs`（`+1` `.rs` 槽位 → `148/150`，`inst.rs = 33/35`）**：
+  - 实现保守、基本块内（intra-block）、别名安全的 **Store-to-Load Forwarding** 与 **Dead Store Elimination (DSE)**；
+  - 严格尊重 `volatile`、原子访存、函数调用、`Memcpy`/`Memset`/`InlineAsm` 内存屏障，以及逃逸或潜在别名指针。
+- **`utiny-db` 单 TU 头文件闭包精度收敛（`0` 新增 `.rs` 槽位）**：
+  - 将 `parse_unit` 的失效粒度从全工作区 `ws.headers` 收敛为各 TU 实际 `#include` 依赖闭包；
+  - 完整保留 `-D`/`-I`/`forced_includes` 失效语义以及所有诊断与警告，严格满足增量/并行与 `--full --jobs 1` 等价。
+
+### Track 10C：重型多语言与跨架构仓外语料扩充（零入库第三方源码）
+
+- **新增锁定版 C 语料（`fetch-corpus.sh` `10/10 → 12/12`，`v2-native-corpus.sh` `9/9 → 11/11`）**：
+  - **`zstd v1.5.7`**（`f8745da6ff1ad1e7bab384bd1f9d742439278e99`）与 **`lua v5.4.7`**（`1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3`），均隔离存 `/tmp/utiny-corpus/`，完成 x86_64 与 ARM64 `qemu-aarch64-static` 差分验证（`BYTE_IDENTICAL`）。
+- **零下载 ARM64 核心子系统验证**：
+  - 复用盘上 **`musl 1.2.5`** 与 **`busybox 1.36.1`** 核心子系统，在 `qemu-aarch64-static` 下完成 ARM64 交叉差分验证（`BYTE_IDENTICAL`、`0 SKIP`）。
+- **离线 Rust 插件语料扩展（`rustc_codegen_utiny`，`23/23 → 25/25 PASS`）**：
+  - 离线验证 **`object-0.41.1` + `memchr-2.8.4` + `hashbrown-0.17.2` + `indexmap-2.15.0`** 组合，以及 **`rayon-1.12.0` + `clap-4.6.10`** 组合（`debug` / `--release` / 隔离 SSA 优化归因，对比 stock `rustc` 达到 **`BYTE_IDENTICAL`**、`0 SKIP`、`0` warnings）。
+
+### Track 10D：真测试冲刺干净覆盖率 `90.2850%` → `>= 91.0%` LH/LF
+
+通过补强真实边界与错误路径测试（严禁空壳或为凑行数编辑 `crates/*/src`），将全工作区干净 `llvm-cov` LH/LF 提升至 **`>= 91.0%`**（内部目标 `>= 91.2%`）。重点加固模块：
+
+- `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs`
+- `crates/utiny-driver/src/parallel.rs`
+- `crates/utiny-frontend-c/src/c_v2/lower/mod.rs`
+- `crates/utiny-frontend-c/src/c_v2/mod.rs`
+- `crates/utiny-frontend-c/src/c_v2/sema/decls.rs`
+- `crates/utiny-bridge-cpp/src/compiler.rs`
+- `crates/utiny-bridge-go/src/compiler.rs`
+- `crates/utiny-frontend-c/src/c_v2/lower/stmt/labels.rs`
+- `crates/utiny-bridge-python/src/ast_bridge/mod.rs`
+- `crates/utiny-ir/src/ssa/verify/inst_checks.rs`
+
+产物统一输出至 `/tmp/utiny-w10*-lcov.info` 并立即清理 `target/llvm-cov-target`。
+
+### Track 10E：剖析门控性能核验、终门禁与 Wave 10 收口
+
+- 在空闲环境下执行 `Linux v6.6.70` 24-TU `-O2` 与 `sqlite3.c` 的 BEFORE/AFTER 实测对比（仅对实测主导瓶颈采取零 `Cargo.lock` 改动，核验 `.o` SHA256 逐字节等价与增量/并行等价）；
+- 跑通 `11/11` 仓外 C 语料、`25/25` nightly 插件（`0 SKIP`、`0` warnings）、干净 `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w10e-lcov.info --fail-under-lines 91`、`bash scripts/self-check.sh`（`4/4 PASS`）；
+- 同步本规格实测章节与 [INSTANCE.md](../project/INSTANCE.md)（保持 `<= 80` 行）；
+- 完成全分支独立终审（`0 P0 / 0 P1`）并获得**用户签核**后方可合入 `main`。
+
+## 4. EARS 验收准则总表（`AC-W10-01..10`）
+
+| ID | 归属 | EARS 准则 | 对应测试 ID / 证据 |
+|---|---|---|---|
+| `AC-W10-01` | 10A | WHEN 将 `builtins.rs`（`2,683` LOC）无损拆分为 `builtins/{mod,atomics,float_meta}.rs`, THEN `crates/*/src` SHALL 为 `147 <= 150` 且最大单文件 `<= 2,720` LOC、`use super::*; = 0`、`*_fn.rs = 0`，符号与测试计数 100% 守恒。 | `TEST-V2-W10-10A-SPLIT-*` + 布局/行数校验 |
+| `AC-W10-02` | 10A | WHEN 编译调用 4 个 `l` 变体（`huge_vall`/`infl`/`nanl`/`fabsl`）、14 个缺失 `__has_builtin` 内建、浮点常量内建或未知 `__builtin_*`, THEN 18 项内建 SHALL 全部闭环可用且与 `__has_builtin` 一致、`const_eval.rs` 支持浮点内建常量求值、未知 `__builtin_*` SHALL 在 `sema/exprs.rs` 发 `E-C-UNDEF` 而非静默落入 `inttoptr 0` SIGSEGV。 | `TEST-V2-W10-10A-BUILTIN-*` |
+| `AC-W10-03` | 10A | WHEN 预处理遇到指数级宏展开（如 `E20(1)`）, THEN `macro_expand.rs` + `directives.rs` SHALL 在 `try_expand_macro` 之前校验共享 `steps` 与 `MAX_EXPAND_TOKENS` 预算并立即跳出仅发单条诊断，同时相对 Linux kernel 与 `sqlite3.c` 保留 `>= 10x` 余量。 | `TEST-V2-W10-10A-PREPROC-*` |
+| `AC-W10-04` | 10A | WHEN 执行位域浮点全局初始化、`CompoundLiteral` 标量指针初始化或超宽整型转指针全局初始化，及微抛光项（`lexer.rs`/`macro_expand.rs`/`dataflow.rs`/`tests/v2_w9_track9d_coverage.rs`）, THEN `global_init.rs` SHALL 按 `v.trunc()` 与精确 `int_bit_width` 发 `E-C-INIT`、`CompoundLiteral` 标量指针直降无冗余 `.compound.N`、`(int *)(unsigned __int128)&g` 发 `E-C-INIT`（对齐 `clang-18`），微抛光全部通过。 | `TEST-V2-W10-10A-INIT-*` / `TEST-V2-W10-10A-POLISH-*` |
+| `AC-W10-05` | 10B | WHEN 对 `SsaModule<Verified>` 运行新增 `passes/mem_opt.rs`, THEN SHALL 执行保守块内别名安全的 Store-to-Load Forwarding 与 DSE，严格遵守 `volatile`/原子/调用/`Memcpy`/`Memset`/`InlineAsm`/逃逸别名屏障，`crates/*/src = 148 <= 150`、`inst.rs = 33/35`。 | `TEST-V2-W10-10B-MEMOPT-*` |
+| `AC-W10-06` | 10B | WHEN 工作区中修改某个未被目标 TU `#include` 的头文件或修改其依赖头文件/`-D`/`-I`/`forced_includes`, THEN `utiny-db` 的 `parse_unit` SHALL 仅按该 TU 实际头文件闭包失效并保留全部诊断/警告，且与 `--full --jobs 1` 严格等价。 | `TEST-V2-W10-10B-DB-*` |
+| `AC-W10-07` | 10C | WHEN 通过 `fetch-corpus.sh`（`12/12`）与 `v2-native-corpus.sh`（`11/11`）验证锁定版 `zstd v1.5.7` 与 `lua v5.4.7`（x86_64 + ARM64）及零下载 ARM64 `musl 1.2.5` + `busybox 1.36.1` 核心子系统, THEN 全部差分 SHALL 达到 `BYTE_IDENTICAL`（`0 SKIP`、零入库第三方源码、不修改 `/tmp/utiny-corpus/`）。 | `TEST-V2-W10-10C-C-*` / `TEST-V2-W10-10C-ARM64-*` |
+| `AC-W10-08` | 10C | WHEN 使用 `rustc_codegen_utiny` 离线构建并实跑 `object-0.41.1`+`memchr-2.8.4`+`hashbrown-0.17.2`+`indexmap-2.15.0` 以及 `rayon-1.12.0`+`clap-4.6.10`（`debug`/`--release`/隔离 SSA 归因）, THEN SHALL 全部达到 `BYTE_IDENTICAL`（`25/25 PASS`、`0 SKIP`、`0` warnings）。 | `TEST-V2-W10-10C-RUST-*` |
+| `AC-W10-09` | 10D | WHEN 补强 10 个重点模块的真实边界与错误路径测试, THEN 全工作区干净 `llvm-cov` LH/LF SHALL `>= 91.0%`（目标 `>= 91.2%`），输出至 `/tmp/utiny-w10*-lcov.info` 并及时清理 `target/llvm-cov-target`。 | `TEST-V2-W10-10D-COV-*` + `llvm-cov` 报告 |
+| `AC-W10-10` | 10E / 全局 | WHEN Wave 10 收口申请合入 `main`, THEN `Cargo.toml`/`Cargo.lock`（`71/71`）/`plugins/rustc_codegen_utiny/Cargo.toml` 零 diff、`inst.rs = 33/35`、空闲 `Linux`/`sqlite3.c` BEFORE/AFTER SHA256 等价、`11/11` C 语料、`25/25` 插件、`llvm-cov --fail-under-lines 91`、`self-check.sh` `4/4 PASS`、`INSTANCE.md <= 80` 行、每轨与全分支独立只读审计 `0 P0 / 0 P1` 以及用户签核 SHALL 全部达成。 | 出口门禁与终审证据 |
+
+## 5. 稳定测试 ID 登记（`TEST-V2-W10-*`）
+
+- `TEST-V2-W10-10A-SPLIT-*`：`builtins/{mod,atomics,float_meta}.rs` 无损拆分与棘轮检查测试
+- `TEST-V2-W10-10A-BUILTIN-*`：4 个 `l` 变体、14 个缺失 `__has_builtin` 内建、浮点常量求值及未知 `__builtin_*` 报 `E-C-UNDEF` 回归测试
+- `TEST-V2-W10-10A-PREPROC-*`：`E20(1)` 指数级宏展开 DoS 预算瞬断单诊断测试与 Linux/`sqlite3.c` 余量回归
+- `TEST-V2-W10-10A-INIT-*`：C11 §6.3.1.4p1 位域浮点向零截断与精确位宽越界报 `E-C-INIT`、标量指针 `CompoundLiteral` 直降及 `(int *)(unsigned __int128)&g` 拒收测试
+- `TEST-V2-W10-10A-POLISH-*`：`lexer.rs` 缓存命中无冗余写回、`dataflow.rs` `unwrap_paren_member` 统一与 `v2_w9_track9d_coverage.rs` 断言收紧回归
+- `TEST-V2-W10-10B-MEMOPT-*`：`mem_opt.rs` 块内 Store-to-Load Forwarding、DSE 及 `volatile`/原子/调用/内存屏障/别名逃逸安全性测试
+- `TEST-V2-W10-10B-DB-*`：`utiny-db` 单 TU `#include` 闭包精确失效（含 `-D`/`-I`/`forced_includes`）与 `--full --jobs 1` 等价测试
+- `TEST-V2-W10-10C-C-*`：`zstd v1.5.7`、`lua v5.4.7` x86_64/ARM64 差分测试
+- `TEST-V2-W10-10C-ARM64-*`：零下载 ARM64 `musl 1.2.5` + `busybox 1.36.1` 核心子系统 `qemu-aarch64-static` 差分测试
+- `TEST-V2-W10-10C-RUST-*`：离线 `object`+`memchr`+`hashbrown`+`indexmap` 与 `rayon`+`clap` 插件 `debug`/`--release`/隔离 SSA 归因测试
+- `TEST-V2-W10-10D-COV-*`：10 个重点模块真实边界与错误路径加固测试
+- `TEST-V2-W10-10E-PERF-*`：剖析门控性能核验与 `.o` SHA256 / 增量并行等价回归测试
+
+## 6. 执行治理与出口门禁（Exit Gates）
+
+1. **严格 R2 TDD**：每一项新增行为或缺陷修复必须先编写稳定测试 ID（`TEST-V2-W10-*`）并保留红态输出，最小实现转绿后保留绿态输出。
+2. **保护文件与仓外语料**：零修改 `Cargo.toml` / `Cargo.lock`（`71/71`）/ `plugins/rustc_codegen_utiny/Cargo.toml` / `crates/utiny-ir/src/ssa/inst.rs`（`33/35`）；零入库第三方源码；所有仓外语料隔离存 `/tmp/utiny-corpus/` 并记录锁定 SHA，严禁修改 `/tmp/utiny-corpus/`。
+3. **每轨完整验证**：
+   - `cargo fmt --all -- --check`（及 `gofmt -l crates/utiny-bridge-go/src/analyzer.go`、插件修改文件 `rustfmt`）
+   - `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`
+   - `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`
+   - `plugins/rustc_codegen_utiny` nightly 测试全量通过（`0 SKIP`、`0` warnings）
+   - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w10*-lcov.info --fail-under-lines 90`（Track 10D/10E 收紧至 `--fail-under-lines 91`；结束后立即删除 `target/llvm-cov-target`）
+   - `bash scripts/self-check.sh`（`4/4 PASS`）
+4. **独立只读审计**：每一轨（`10A / 10B / 10C / 10D / 10E`）完成后须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可推进下一轨。
+5. **终审与合入守卫**：Wave 10 全轨完成后须完成全分支独立只读终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 `INSTANCE.md <= 80` 行）并获得**用户签核**，此前严禁合入 `main`。

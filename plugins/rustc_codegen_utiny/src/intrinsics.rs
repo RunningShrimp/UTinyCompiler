@@ -1747,7 +1747,7 @@ fn lower_simd_intrinsic<'a, 'tcx>(
                 src: v.ptr,
                 len: total_val,
                 volatile: false,
-                allow_overlap: false,
+                allow_overlap: true,
             });
             let idx_u = fx.coerce_int(idx, ptr_bits, false);
             let stride = fx.const_int(usize_ty, elem_bytes as u128);

@@ -12,8 +12,8 @@ use rustc_middle::ty::{Instance, InstanceKind, ShimKind, TyKind, TypingEnv};
 use rustc_span::Span;
 use rustc_target::asm::{InlineAsmRegClass, InlineAsmRegOrRegClass, X86InlineAsmRegClass};
 use utiny_ir::ssa::{
-    AsmDialect, FuncId, ICmpPred, InlineAsmPayload, Inst, SsaTypeTable, Term, TrapCode, TypeId,
-    ValueId,
+    AsmDialect, FuncId, ICmpPred, InlineAsmPayload, Inst, SsaType, SsaTypeTable, Term, TrapCode,
+    TypeId, ValueId,
 };
 
 use crate::intrinsics::lower_intrinsic;
@@ -518,7 +518,10 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 }
                 _ => {
                     if tcx.is_foreign_item(inst.def_id()) {
-                        let sig = tcx.fn_sig(inst.def_id()).instantiate_identity().skip_binder();
+                        let sig = tcx
+                            .fn_sig(inst.def_id())
+                            .instantiate_identity()
+                            .skip_binder();
                         if sig.abi() == rustc_abi::ExternAbi::LlvmIntrinsic {
                             let attrs = tcx.codegen_fn_attrs(inst.def_id());
                             let name = attrs
@@ -994,6 +997,18 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 self.instance
             ));
         }
+        if options.contains(InlineAsmOptions::RAW) {
+            self.cx.tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: InlineAsmOptions::RAW is not supported in `{}`",
+                self.instance
+            ));
+        }
+        if options.contains(InlineAsmOptions::MAY_UNWIND) {
+            self.cx.tcx.dcx().fatal(format!(
+                "rustc_codegen_utiny: InlineAsmOptions::MAY_UNWIND is not supported in `{}`",
+                self.instance
+            ));
+        }
         let is_noreturn = options.contains(InlineAsmOptions::NORETURN);
         if !is_noreturn && targets.len() != 1 {
             self.cx.tcx.dcx().fatal(format!(
@@ -1076,12 +1091,30 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     let c = reg_constraint(reg);
                     let val = self.eval_operand_scalar(in_value);
                     let ty = self.value_ty(val);
+                    let in_bits = match self.cx.module.types().get(ty) {
+                        Some(SsaType::Int { bits }) if matches!(bits, 8 | 16 | 32 | 64) => *bits,
+                        Some(SsaType::Ptr) => self.cx.ptr_bits,
+                        other => self.cx.tcx.dcx().fatal(format!(
+                            "rustc_codegen_utiny: unsupported InlineAsm InOut input type `{other:?}` in `{}`",
+                            self.instance
+                        )),
+                    };
+                    let dst = out_place.as_ref().map(|p| {
+                        let d = self.lower_place(p);
+                        let out_bits = d.layout.size.bits();
+                        if out_bits != u64::from(in_bits) {
+                            self.cx.tcx.dcx().fatal(format!(
+                                "rustc_codegen_utiny: mismatched InlineAsm InOut widths ({in_bits}b in vs {out_bits}b out) in `{}`",
+                                self.instance
+                            ));
+                        }
+                        d
+                    });
                     let out_sub = out_constraints.len();
                     out_constraints.push(format!("{}{c}", if *late { "=" } else { "=&" }));
                     in_constraints.push(out_sub.to_string());
                     in_args.push(val);
                     in_arg_types.push(ty);
-                    let dst = out_place.as_ref().map(|p| self.lower_place(p));
                     out_slots.push((dst, ty));
                     op_locs.push((true, out_sub));
                 }
@@ -1128,7 +1161,10 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                             'x' => 'w',
                             'l' => 'b',
                             'h' => 'h',
-                            other => *other,
+                            other => self.cx.tcx.dcx().fatal(format!(
+                                "rustc_codegen_utiny: unsupported InlineAsm template modifier `:{other}` in `{}`",
+                                self.instance
+                            )),
                         };
                         llvm_template.push_str(&format!("${{{llvm_idx}:{mapped}}}"));
                     } else {
@@ -1142,6 +1178,11 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
         all_constraints.extend(in_constraints);
         if !options.contains(InlineAsmOptions::NOMEM) {
             all_constraints.push("~{memory}".to_owned());
+        }
+        if !options.contains(InlineAsmOptions::PRESERVES_FLAGS) {
+            all_constraints.push("~{dirflag}".to_owned());
+            all_constraints.push("~{fpsr}".to_owned());
+            all_constraints.push("~{flags}".to_owned());
         }
         let arg_elem_types = vec![None; in_args.len()];
         let dialect = if options.contains(InlineAsmOptions::ATT_SYNTAX) {

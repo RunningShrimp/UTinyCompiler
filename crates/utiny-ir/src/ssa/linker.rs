@@ -148,6 +148,7 @@ pub fn link_ssa_modules(
     let mut global_maps: Vec<Vec<GlobalId>> = Vec::with_capacity(modules.len());
     let mut global_winners: BTreeMap<String, GlobalWinner> = BTreeMap::new();
     let mut global_owners: BTreeMap<GlobalId, (usize, u32)> = BTreeMap::new();
+    let mut global_overrides: BTreeMap<GlobalId, (Linkage, TypeId)> = BTreeMap::new();
     for (mod_idx, m) in modules.iter().enumerate() {
         let mut gmap = Vec::with_capacity(m.globals().len());
         for (raw_gid, g) in m.globals().iter() {
@@ -174,6 +175,7 @@ pub fn link_ssa_modules(
     }
     for w in global_winners.values() {
         global_owners.insert(w.slot, w.owner);
+        global_overrides.insert(w.slot, (w.linkage, w.ty));
     }
 
     let mut func_maps: Vec<Vec<FuncId>> = Vec::with_capacity(modules.len());
@@ -234,6 +236,10 @@ pub fn link_ssa_modules(
             .clone();
         relocated.name = out.globals.get(dst_gid.0).unwrap().name.clone();
         rewrite_global(&mut reloc, &mut relocated);
+        if let Some(&(linkage, ty)) = global_overrides.get(&dst_gid) {
+            relocated.linkage = linkage;
+            relocated.ty = ty;
+        }
         *out.globals.get_mut(dst_gid.0).unwrap() = relocated;
     }
     for (dst_fid, (mod_idx, raw_fid)) in func_owners {
@@ -550,7 +556,11 @@ fn resolve_global_slot(
             if linkage_rank(g.linkage) > linkage_rank(w.linkage) {
                 w.linkage = g.linkage;
             }
-        } else if !g_is_incomplete_arr && linkage_rank(g.linkage) > linkage_rank(w.linkage) {
+        } else if g_is_incomplete_arr {
+            if linkage_rank(g.linkage) > linkage_rank(w.linkage) {
+                w.linkage = g.linkage;
+            }
+        } else if linkage_rank(g.linkage) > linkage_rank(w.linkage) {
             w.linkage = g.linkage;
             w.owner = owner;
         }

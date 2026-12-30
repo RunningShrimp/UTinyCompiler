@@ -60,7 +60,8 @@ pub struct ModuleCtx<'tcx> {
     pub alloc_globals: BTreeMap<AllocId, GlobalId>,
     pub typeid_globals: BTreeMap<u128, GlobalId>,
     pub crate_defined_fns: BTreeMap<String, Linkage>,
-    pub has_library_output: bool,
+    pub has_rlib_output: bool,
+    pub has_foreign_library_output: bool,
     pub alloc_seq: u64,
     pub ptr_bytes: u64,
     pub ptr_bits: u16,
@@ -74,14 +75,11 @@ impl<'tcx> ModuleCtx<'tcx> {
     ) -> Self {
         let ptr_bytes = tcx.data_layout().pointer_size().bytes();
         let ptr_bits = (ptr_bytes * 8) as u16;
-        let has_library_output = tcx.crate_types().iter().any(|ct| {
+        let has_rlib_output = tcx.crate_types().contains(&CrateType::Rlib);
+        let has_foreign_library_output = tcx.crate_types().iter().any(|ct| {
             matches!(
                 ct,
-                CrateType::Rlib
-                    | CrateType::Cdylib
-                    | CrateType::Dylib
-                    | CrateType::StaticLib
-                    | CrateType::ProcMacro
+                CrateType::Cdylib | CrateType::Dylib | CrateType::StaticLib | CrateType::ProcMacro
             )
         });
         Self {
@@ -92,7 +90,8 @@ impl<'tcx> ModuleCtx<'tcx> {
             alloc_globals: BTreeMap::new(),
             typeid_globals: BTreeMap::new(),
             crate_defined_fns,
-            has_library_output,
+            has_rlib_output,
+            has_foreign_library_output,
             alloc_seq: 0,
             ptr_bytes,
             ptr_bits,
@@ -100,8 +99,16 @@ impl<'tcx> ModuleCtx<'tcx> {
     }
 
     /// Returns true only when `instance` is defined inside the current crate's CGUs
-    /// and is not an exported/externally reachable boundary symbol of a library output
-    /// (`rlib`/`cdylib`/`dylib`/`staticlib`/`proc-macro`).
+    /// and is permitted to use an internal `SimdVector` ABI boundary:
+    /// - Foreign library outputs (`cdylib`/`dylib`/`staticlib`/`proc-macro`) reject all
+    ///   exported and `is_reachable_non_generic` SIMD symbols;
+    /// - `rlib` outputs reject exported (`pub fn`), `extern`, and reified fn-pointer SIMD
+    ///   symbols, while permitting private (`!is_exported`) `CanonAbi::Rust` helpers
+    ///   reachable only via `#[inline]`/generic MIR under a homogeneous
+    ///   `-Zcodegen-backend=rustc_codegen_utiny` Cargo graph (mixing `rustc_codegen_utiny`
+    ///   `.rlib`s with stock `rustc_codegen_llvm` downstream crates is unsupported;
+    ///   cross-crate direct calls inside `rustc_codegen_utiny` still fail closed via
+    ///   `crate_defined_fns`).
     pub fn is_internal_simd_fn(&self, instance: Instance<'tcx>) -> bool {
         let name = self.tcx.symbol_name(instance).name;
         self.is_internal_simd_sym(name, instance)
@@ -116,10 +123,15 @@ impl<'tcx> ModuleCtx<'tcx> {
         if attrs.contains_extern_indicator() {
             return false;
         }
-        if self.has_library_output
-            && let Some(local_def_id) = def_id.as_local()
-            && self.tcx.effective_visibilities(()).is_exported(local_def_id)
+        let is_exported = def_id
+            .as_local()
+            .is_some_and(|local| self.tcx.effective_visibilities(()).is_exported(local));
+        if self.has_foreign_library_output
+            && (self.tcx.is_reachable_non_generic(def_id) || is_exported)
         {
+            return false;
+        }
+        if self.has_rlib_output && is_exported {
             return false;
         }
         true

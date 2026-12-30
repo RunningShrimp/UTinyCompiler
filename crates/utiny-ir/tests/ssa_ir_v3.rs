@@ -3075,6 +3075,40 @@ fn test_v2_w8_8d_link_incomplete_array_extern_global() {
         })
     );
 
+    // ExternDecl [0 x i8] + ExternWeak [4 x i8] in both orders must keep ExternDecl and [4 x i8].
+    let m_weak4_i8 = make_decl("weak4", "tbl", SsaTypeTable::I8, 4, Linkage::ExternWeak);
+    let linked_dw =
+        link_ssa_modules("dw", &[m_decl_i8.clone(), m_weak4_i8.clone()]).expect("decl0 then weak4");
+    let (_, g_dw) = linked_dw
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "tbl")
+        .expect("tbl present");
+    assert_eq!(g_dw.linkage, Linkage::ExternDecl);
+    assert_eq!(
+        linked_dw.types().get(g_dw.ty),
+        Some(&SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 4
+        })
+    );
+
+    let linked_wd =
+        link_ssa_modules("wd", &[m_weak4_i8, m_decl_i8.clone()]).expect("weak4 then decl0");
+    let (_, g_wd) = linked_wd
+        .globals()
+        .iter()
+        .find(|(_, g)| g.name == "tbl")
+        .expect("tbl present");
+    assert_eq!(g_wd.linkage, Linkage::ExternDecl);
+    assert_eq!(
+        linked_wd.types().get(g_wd.ty),
+        Some(&SsaType::Array {
+            elem: SsaTypeTable::I8,
+            len: 4
+        })
+    );
+
     // Negative: element mismatch [0 x i32] vs [4 x i8] must still fail with E-SSA-GLOBAL
     let m_decl_i32 = make_decl("decl32", "tbl", SsaTypeTable::I32, 0, Linkage::ExternDecl);
     let err_elem = link_ssa_modules("bad_elem", &[m_decl_i32, m_def_i8.clone()])

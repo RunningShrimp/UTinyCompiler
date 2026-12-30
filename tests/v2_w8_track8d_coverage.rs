@@ -478,7 +478,10 @@ fn test_v2_w8_8d_cov_05_driver_outcomes_session_and_workspace_edges() {
 
     let cmake_dir = TempDir::new("disc-cmake");
     cmake_dir.write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.16)\n");
-    let _ = discover_root(reg, &cmake_dir.0);
+    let cmake_err = discover_root(reg, &cmake_dir.0)
+        .expect("CMakeLists.txt triggers discovery")
+        .expect_err("CMake root without sources fails discovery");
+    assert_eq!(cmake_err.code, "E-PROJECT-DISCOVERY");
 
     // Explicit capture errors.
     assert!(validate_profile("unknown/0.0").is_err());
@@ -565,7 +568,7 @@ fn test_v2_w8_8d_cov_05_driver_outcomes_session_and_workspace_edges() {
     // Session::graph on missing root returns exit code 2.
     assert_eq!(session.graph(&missing_root).unwrap_err().exit_code, 2);
 
-    // Session::graph on cyclic Python/C header or mixed modules error bag path.
+    // Session::graph on C file with missing header returns Ok graph containing file:a.c without the unresolved header.
     let bad_c = TempDir::new("graph-bad");
     bad_c.write(
         "a.c",
@@ -579,7 +582,17 @@ fn test_v2_w8_8d_cov_05_driver_outcomes_session_and_workspace_edges() {
             files: vec!["a.c".to_owned()],
         },
     );
-    let _ = session.graph(&bad_in);
+    let bad_graph = session
+        .graph(&bad_in)
+        .expect("C extract_dependencies skips missing headers and returns Ok graph");
+    assert!(bad_graph.nodes.iter().any(|n| n.id == "file:a.c"));
+    assert!(
+        !bad_graph
+            .nodes
+            .iter()
+            .any(|n| n.id == "header:missing_header_cov.h")
+    );
+    assert!(bad_graph.cycles.is_empty());
 
     // Workspace capture non-UTF8 diagnostic & codegen flag digest branches.
     let bin_dir = TempDir::new("non-utf8");
@@ -912,8 +925,20 @@ def main() -> int:
     );
     let inp =
         ProjectInput::from_manifest_file(tmp.path("project.json")).expect("load project.json");
-    let out = sess.build(&inp).expect("python build should succeed");
-    assert!(!out.snapshot_id.is_empty());
+    let out_ir = tmp.path("out.ll");
+    let req = utiny_driver::artifact_io::NativeBuildRequest {
+        emit: utiny_backend_llvm::EmitKind::LlvmIr,
+        ..utiny_driver::artifact_io::NativeBuildRequest::default()
+    };
+    let res = sess
+        .build_native_artifact(&inp, &out_ir, &req)
+        .expect("python LLVM IR build should succeed");
+    assert!(!res.identity.snapshot_id.is_empty());
+    let ir = fs::read_to_string(&out_ir).expect("read python llvm ir");
+    assert!(
+        ir.contains("define ") && ir.contains("compute"),
+        "expected lowered Python LLVM IR defining compute, got:\n{ir}"
+    );
 }
 
 #[test]
@@ -1154,7 +1179,7 @@ fn test_v2_w8_8d_cov_11_registry_and_session_graph_errors() {
     assert!(!rules.is_empty());
 
     let tmp = TempDir::new("session-graph");
-    // Missing Python import in graph() exercises the Err(bag) enrichment path.
+    // Unresolved Python import produces an explicit py_import node and import edge.
     tmp.write(
         "entry.py",
         "from missing_mod import foo\n\ndef main() -> int:\n    return foo()\n",
@@ -1165,10 +1190,21 @@ fn test_v2_w8_8d_cov_11_registry_and_session_graph_errors() {
     );
     let sess = Session::new();
     let err_input = ProjectInput::from_manifest_file(tmp.path("py_err.json")).expect("load py_err");
-    let graph_err = sess.graph(&err_input);
-    assert!(graph_err.is_err() || !graph_err.unwrap().nodes.is_empty());
+    let graph_ok = sess
+        .graph(&err_input)
+        .expect("unresolved Python import yields external import node");
+    assert!(
+        graph_ok
+            .nodes
+            .iter()
+            .any(|n| n.id == "py_import:missing_mod" && n.kind == "import")
+    );
+    assert!(graph_ok.edges.iter().any(|e| {
+        e.from == "file:entry.py" && e.to == "py_import:missing_mod" && e.kind == "import"
+    }));
+    assert!(graph_ok.cycles.is_empty());
 
-    // Circular Python import exercises E-DEP-CYCLE if detected by graph builder.
+    // Circular file imports within a single Python module record bidirectional file edges without a module-level cycle.
     tmp.write(
         "cyc_a.py",
         "from cyc_b import b\n\ndef a() -> int:\n    return b()\n",
@@ -1182,10 +1218,22 @@ fn test_v2_w8_8d_cov_11_registry_and_session_graph_errors() {
         r#"{"schema_version":2,"abi":"utiny.abi.v1","language_profile":"python","target":"native","target_triple":"x86_64-unknown-linux-gnu","entry_module":"m","modules":[{"id":"m","language_profile":"python","files":["cyc_a.py","cyc_b.py"]}]}"#,
     );
     let cyc_input = ProjectInput::from_manifest_file(tmp.path("py_cyc.json")).expect("load py_cyc");
-    let cyc_res = sess.graph(&cyc_input);
-    if let Err(rep) = cyc_res {
-        assert!(!rep.diagnostics.is_empty());
-    }
+    let cyc_graph = sess
+        .graph(&cyc_input)
+        .expect("single-module Python file cycle returns Ok graph");
+    assert!(
+        cyc_graph
+            .edges
+            .iter()
+            .any(|e| e.from == "file:cyc_a.py" && e.to == "file:cyc_b.py" && e.kind == "import")
+    );
+    assert!(
+        cyc_graph
+            .edges
+            .iter()
+            .any(|e| e.from == "file:cyc_b.py" && e.to == "file:cyc_a.py" && e.kind == "import")
+    );
+    assert!(cyc_graph.cycles.is_empty());
 
     // Go package import cycle hits Session::graph E-DEP-CYCLE diagnostic enrichment path.
     let go_cyc = TempDir::new("go-graph-cyc");

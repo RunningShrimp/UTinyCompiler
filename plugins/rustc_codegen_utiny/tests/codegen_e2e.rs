@@ -3577,7 +3577,15 @@ fn test_v2_w6_rustcg_01_external_serde_derive_and_anyhow_debug_release() {
     let stock_rel_dir = tmp.path("target_stock_release");
     let utiny_rel_dir = tmp.path("target_utiny_release");
 
-    run_serde_anyhow_cargo(ws_root, "stock_debug", &stock_dbg_dir, false, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
+        "stock_debug",
+        &stock_dbg_dir,
+        false,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
     run_serde_anyhow_cargo(
         ws_root,
         "utiny_debug",
@@ -3587,7 +3595,15 @@ fn test_v2_w6_rustcg_01_external_serde_derive_and_anyhow_debug_release() {
         Some(&ir_debug_dir),
         None,
     );
-    run_serde_anyhow_cargo(ws_root, "stock_release", &stock_rel_dir, true, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
+        "stock_release",
+        &stock_rel_dir,
+        true,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
     run_serde_anyhow_cargo(
         ws_root,
         "utiny_release",
@@ -3940,7 +3956,15 @@ fn test_v2_w8_rust_01_external_serde_json_debug_release_differential() {
     let iso_no_opt_dir = tmp.path("target_iso_no_opt");
     let iso_opt_dir = tmp.path("target_iso_opt");
 
-    run_serde_anyhow_cargo(ws_root, "stock_debug", &stock_dbg_dir, false, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
+        "stock_debug",
+        &stock_dbg_dir,
+        false,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
     run_serde_anyhow_cargo(
         ws_root,
         "utiny_debug",
@@ -3950,7 +3974,15 @@ fn test_v2_w8_rust_01_external_serde_json_debug_release_differential() {
         Some(&ir_debug_dir),
         None,
     );
-    run_serde_anyhow_cargo(ws_root, "stock_release", &stock_rel_dir, true, "-Cpanic=abort", None, None);
+    run_serde_anyhow_cargo(
+        ws_root,
+        "stock_release",
+        &stock_rel_dir,
+        true,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
     run_serde_anyhow_cargo(
         ws_root,
         "utiny_release",
@@ -4005,10 +4037,30 @@ fn test_v2_w8_rust_01_external_serde_json_debug_release_differential() {
         out.stdout
     };
 
-    let s_dbg = run_bin("stock_debug", &stock_dbg_dir.join(HOST_TRIPLE).join("debug/w8d_serde_json_app"));
-    let u_dbg = run_bin("utiny_debug", &utiny_dbg_dir.join(HOST_TRIPLE).join("debug/w8d_serde_json_app"));
-    let s_rel = run_bin("stock_release", &stock_rel_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
-    let u_rel = run_bin("utiny_release", &utiny_rel_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
+    let s_dbg = run_bin(
+        "stock_debug",
+        &stock_dbg_dir
+            .join(HOST_TRIPLE)
+            .join("debug/w8d_serde_json_app"),
+    );
+    let u_dbg = run_bin(
+        "utiny_debug",
+        &utiny_dbg_dir
+            .join(HOST_TRIPLE)
+            .join("debug/w8d_serde_json_app"),
+    );
+    let s_rel = run_bin(
+        "stock_release",
+        &stock_rel_dir
+            .join(HOST_TRIPLE)
+            .join("release/w8d_serde_json_app"),
+    );
+    let u_rel = run_bin(
+        "utiny_release",
+        &utiny_rel_dir
+            .join(HOST_TRIPLE)
+            .join("release/w8d_serde_json_app"),
+    );
 
     assert_eq!(
         u_dbg,
@@ -4065,8 +4117,18 @@ fn test_v2_w8_rust_01_external_serde_json_debug_release_differential() {
         opt_allocas < no_opt_allocas,
         "expected isolated utiny-ir optimization to reduce allocas on serde_json --release (opt={opt_allocas}, no_opt={no_opt_allocas})"
     );
-    let r_no_opt = run_bin("iso_no_opt", &iso_no_opt_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
-    let r_opt = run_bin("iso_opt", &iso_opt_dir.join(HOST_TRIPLE).join("release/w8d_serde_json_app"));
+    let r_no_opt = run_bin(
+        "iso_no_opt",
+        &iso_no_opt_dir
+            .join(HOST_TRIPLE)
+            .join("release/w8d_serde_json_app"),
+    );
+    let r_opt = run_bin(
+        "iso_opt",
+        &iso_opt_dir
+            .join(HOST_TRIPLE)
+            .join("release/w8d_serde_json_app"),
+    );
     assert_eq!(
         r_opt,
         r_no_opt,
@@ -4076,3 +4138,217 @@ fn test_v2_w8_rust_01_external_serde_json_debug_release_differential() {
     );
 }
 
+// TEST-V2-W8-8D-FIX-ASM-01
+#[test]
+fn test_v2_w8_8d_fix_inline_asm_flags_clobber_and_fail_closed() {
+    let tmp = TempDir::new("w8d-fix-asm");
+    let read_dumped_ir = |dir: &Path| -> String {
+        let mut ir = String::new();
+        for entry in fs::read_dir(dir).expect("read ir dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|s| s.to_str()) == Some("ll") {
+                ir.push_str(&fs::read_to_string(&path).expect("read dumped ll"));
+            }
+        }
+        assert!(
+            !ir.is_empty(),
+            "expected non-empty dumped .ll in {}",
+            dir.display()
+        );
+        ir
+    };
+
+    // 1a. Default inline asm must emit ~{dirflag},~{fpsr},~{flags}.
+    let default_src = tmp.write(
+        "asm_default.rs",
+        r#"use std::arch::asm;
+#[unsafe(no_mangle)]
+pub extern "C" fn barrier_default(mut x: u64) -> u64 {
+    unsafe { asm!("/* barrier {0} */", inout(reg) x); }
+    x
+}
+fn main() {
+    println!("{}", barrier_default(42));
+}
+"#,
+    );
+    let default_ir_dir = tmp.path("ir_default");
+    fs::create_dir_all(&default_ir_dir).expect("mkdir ir_default");
+    let default_out = tmp.path("asm_default");
+    let default_build = run_rustc_utiny(&default_src, &default_out, &[], Some(&default_ir_dir));
+    assert!(
+        default_build.status.success(),
+        "default inline asm build failed:\n{}",
+        String::from_utf8_lossy(&default_build.stderr)
+    );
+    let default_ir = read_dumped_ir(&default_ir_dir);
+    assert!(
+        default_ir.contains("~{dirflag},~{fpsr},~{flags}"),
+        "expected default inline asm to emit ~{{dirflag}},~{{fpsr}},~{{flags}}, got IR:\n{default_ir}"
+    );
+
+    // 1b. options(preserves_flags) must omit ~{dirflag},~{fpsr},~{flags}.
+    let pf_src = tmp.write(
+        "asm_preserves_flags.rs",
+        r#"use std::arch::asm;
+#[unsafe(no_mangle)]
+pub extern "C" fn barrier_pf(mut x: u64) -> u64 {
+    unsafe { asm!("/* barrier {0} */", inout(reg) x, options(preserves_flags)); }
+    x
+}
+fn main() {
+    println!("{}", barrier_pf(42));
+}
+"#,
+    );
+    let pf_ir_dir = tmp.path("ir_pf");
+    fs::create_dir_all(&pf_ir_dir).expect("mkdir ir_pf");
+    let pf_out = tmp.path("asm_pf");
+    let pf_build = run_rustc_utiny(&pf_src, &pf_out, &[], Some(&pf_ir_dir));
+    assert!(
+        pf_build.status.success(),
+        "preserves_flags inline asm build failed:\n{}",
+        String::from_utf8_lossy(&pf_build.stderr)
+    );
+    let pf_ir = read_dumped_ir(&pf_ir_dir);
+    assert!(
+        !pf_ir.contains("~{dirflag}") && !pf_ir.contains("~{fpsr}") && !pf_ir.contains("~{flags}"),
+        "expected preserves_flags inline asm to omit flag clobbers, got IR:\n{pf_ir}"
+    );
+
+    // 2. options(raw) must fail closed.
+    let raw_src = tmp.write(
+        "asm_raw.rs",
+        r#"use std::arch::asm;
+fn main() {
+    unsafe { asm!("/* raw */", options(raw)); }
+}
+"#,
+    );
+    let raw_build = run_rustc_utiny(&raw_src, &tmp.path("asm_raw"), &[], None);
+    let raw_stderr = String::from_utf8_lossy(&raw_build.stderr);
+    assert!(
+        !raw_build.status.success() && raw_stderr.contains("InlineAsmOptions::RAW"),
+        "expected options(raw) to fail closed mentioning InlineAsmOptions::RAW, status={:?}, stderr:\n{raw_stderr}",
+        raw_build.status
+    );
+
+    // 3. options(may_unwind) must fail closed.
+    let unwind_src = tmp.write(
+        "asm_may_unwind.rs",
+        r#"#![feature(asm_unwind)]
+use std::arch::asm;
+fn main() {
+    unsafe { asm!("/* unwind */", options(may_unwind)); }
+}
+"#,
+    );
+    let unwind_build = run_rustc_utiny(&unwind_src, &tmp.path("asm_may_unwind"), &[], None);
+    let unwind_stderr = String::from_utf8_lossy(&unwind_build.stderr);
+    assert!(
+        !unwind_build.status.success() && unwind_stderr.contains("InlineAsmOptions::MAY_UNWIND"),
+        "expected options(may_unwind) to fail closed mentioning InlineAsmOptions::MAY_UNWIND, status={:?}, stderr:\n{unwind_stderr}",
+        unwind_build.status
+    );
+
+    // 4. Mismatched inout(reg) x_u64 => y_u32 must fail closed.
+    let mismatch_src = tmp.write(
+        "asm_inout_mismatch.rs",
+        r#"use std::arch::asm;
+#[unsafe(no_mangle)]
+pub extern "C" fn mismatch(x_u64: u64) -> u32 {
+    let y_u32: u32;
+    unsafe { asm!("/* mismatch {0} */", inout(reg) x_u64 => y_u32); }
+    y_u32
+}
+fn main() {
+    println!("{}", mismatch(7));
+}
+"#,
+    );
+    let mismatch_build = run_rustc_utiny(&mismatch_src, &tmp.path("asm_mismatch"), &[], None);
+    let mismatch_stderr = String::from_utf8_lossy(&mismatch_build.stderr);
+    assert!(
+        !mismatch_build.status.success()
+            && (mismatch_stderr.contains("incompatible types for asm inout argument")
+                || mismatch_stderr.contains("mismatched InlineAsm InOut widths")),
+        "expected mismatched inout widths to fail closed, status={:?}, stderr:\n{mismatch_stderr}",
+        mismatch_build.status
+    );
+
+    // 5. Unknown template modifier must fail closed.
+    let mod_src = tmp.write(
+        "asm_bad_mod.rs",
+        r#"use std::arch::asm;
+#[unsafe(no_mangle)]
+pub extern "C" fn bad_mod(mut x: u64) -> u64 {
+    unsafe { asm!("/* {0:z} */", inout(reg) x); }
+    x
+}
+fn main() {
+    println!("{}", bad_mod(7));
+}
+"#,
+    );
+    let mod_build = run_rustc_utiny(&mod_src, &tmp.path("asm_bad_mod"), &[], None);
+    let mod_stderr = String::from_utf8_lossy(&mod_build.stderr);
+    assert!(
+        !mod_build.status.success()
+            && (mod_stderr.contains("invalid asm template modifier")
+                || mod_stderr.contains("unsupported InlineAsm template modifier")),
+        "expected unknown template modifier to fail closed, status={:?}, stderr:\n{mod_stderr}",
+        mod_build.status
+    );
+}
+
+// TEST-V2-W8-8D-FIX-SIMD-DYLIB-01
+#[test]
+fn test_v2_w8_8d_fix_foreign_dylib_rejects_reachable_simd_helper() {
+    let tmp = TempDir::new("w8d-fix-simd-dylib");
+    let src = tmp.write(
+        "simd_dylib_helper.rs",
+        r#"#![feature(repr_simd)]
+#[repr(simd)]
+#[derive(Copy, Clone)]
+pub struct U32x4([u32; 4]);
+
+#[inline(never)]
+fn private_simd_helper(x: U32x4) -> U32x4 {
+    x
+}
+
+#[inline]
+pub fn call_helper(a: [u32; 4]) -> [u32; 4] {
+    let v = U32x4(a);
+    let r = private_simd_helper(v);
+    let mut out = [0u32; 4];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (&r as *const U32x4).cast::<u32>(),
+            out.as_mut_ptr(),
+            4,
+        );
+    }
+    out
+}
+"#,
+    );
+    let dylib_out = tmp.path("libsimd_dylib_helper.so");
+    let dylib_build = run_rustc_utiny(&src, &dylib_out, &["--crate-type=dylib"], None);
+    let dylib_stderr = String::from_utf8_lossy(&dylib_build.stderr);
+    assert!(
+        !dylib_build.status.success(),
+        "expected --crate-type=dylib with reachable private SimdVector helper to be rejected, stderr:\n{dylib_stderr}"
+    );
+    assert!(
+        dylib_stderr.contains("SimdVector"),
+        "expected fatal diagnostic mentioning SimdVector for dylib reachable helper, got:\n{dylib_stderr}"
+    );
+    let rlib_out = tmp.path("libsimd_dylib_helper.rlib");
+    let rlib_build = run_rustc_utiny(&src, &rlib_out, &["--crate-type=rlib"], None);
+    assert!(
+        rlib_build.status.success(),
+        "expected homogeneous --crate-type=rlib with private !is_exported SIMD helper to succeed, stderr:\n{}",
+        String::from_utf8_lossy(&rlib_build.stderr)
+    );
+}

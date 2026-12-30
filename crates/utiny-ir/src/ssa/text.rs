@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use crate::ssa::arena::{FuncId, GlobalId, SymbolRef, TypeId};
 use crate::ssa::inst::{GepIndex, Inst, Term, VaOp};
-use crate::ssa::module::{SsaModuleData, SymbolVisibility};
+use crate::ssa::module::{InlineHint, SsaModuleData, SymbolVisibility};
 use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 
 pub fn dump_ssa_module(module: &SsaModuleData) -> String {
@@ -99,9 +99,14 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             SymbolVisibility::Protected => " protected",
         };
         let nr_suffix = if f.is_noreturn { " noreturn" } else { "" };
+        let inl_suffix = match f.inline_hint {
+            InlineHint::None => "",
+            InlineHint::NoInline => " noinline",
+            InlineHint::AlwaysInline => " alwaysinline",
+        };
         let _ = writeln!(
             out,
-            "{link_prefix}func @{} (f{fid}) ({params}) -> {}{vis_suffix}{nr_suffix} {{",
+            "{link_prefix}func @{} (f{fid}) ({params}) -> {}{vis_suffix}{nr_suffix}{inl_suffix} {{",
             f.name,
             fmt_ty(&module.types, f.ret_ty, &name_counts)
         );

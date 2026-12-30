@@ -416,10 +416,16 @@ impl<'a> ModuleLowerer<'a> {
                     && ssa_ty == SsaTypeTable::I8
                 {
                     // P1 #9: normalize global _Bool initializer (e.g. `_Bool g = 5;` -> 1).
-                    let val = self
-                        .eval_global_const_for_type(e, c_ty)
-                        .map(|cv| u128::from(cv.is_nonzero()))
-                        .unwrap_or(0);
+                    let val = match self.eval_global_const_for_type(e, c_ty) {
+                        Some(cv) => u128::from(cv.is_nonzero()),
+                        None => {
+                            self.emit_global_init_error(
+                                "non-constant _Bool value in global initializer",
+                                &e.span,
+                            );
+                            return (ssa_ty, GlobalInit::ZeroInit);
+                        }
+                    };
                     return (
                         ssa_ty,
                         GlobalInit::Int {
@@ -440,12 +446,26 @@ impl<'a> ModuleLowerer<'a> {
                                 },
                             );
                         }
+                        if let Some(diff) = self.try_eval_const_ptr_diff(e) {
+                            let val = mask_to_bits(bits, diff as u128);
+                            return (
+                                ssa_ty,
+                                GlobalInit::Int {
+                                    ty: ssa_ty,
+                                    value: val,
+                                },
+                            );
+                        }
                         if bits == u16::from(self.config.target.pointer_width) * 8
                             && let Some((sym, off)) = self.try_resolve_global_sym_offset(e)
                         {
                             return (ssa_ty, Self::symbol_addr_or_offset(sym, off));
                         }
                     }
+                    self.emit_global_init_error(
+                        "non-constant integer value in global initializer",
+                        &e.span,
+                    );
                     (ssa_ty, GlobalInit::ZeroInit)
                 } else if self.type_cache.is_float(ssa_ty) {
                     if self.type_cache.float_bits(ssa_ty) == Some(80) {
@@ -461,8 +481,16 @@ impl<'a> ModuleLowerer<'a> {
                         };
                         return (ssa_ty, GlobalInit::Float { ty: ssa_ty, bits });
                     }
+                    self.emit_global_init_error(
+                        "non-constant floating-point value in global initializer",
+                        &e.span,
+                    );
                     (ssa_ty, GlobalInit::ZeroInit)
                 } else {
+                    self.emit_global_init_error(
+                        "non-constant scalar value in global initializer",
+                        &e.span,
+                    );
                     (ssa_ty, GlobalInit::ZeroInit)
                 }
             }
@@ -1147,6 +1175,11 @@ impl<'a> ModuleLowerer<'a> {
                             buf[off..off + copy].copy_from_slice(&le[..copy]);
                         }
                     }
+                } else {
+                    self.emit_global_init_error(
+                        "non-constant long double value in global initializer",
+                        &e.span,
+                    );
                 }
             }
             (_, Initializer::Expr(e)) => {
@@ -1163,11 +1196,35 @@ impl<'a> ModuleLowerer<'a> {
                         big_endian,
                     );
                 } else if self.checked.types.is_int(c_ty)
+                    && let Some(diff) = self.try_eval_const_ptr_diff(e)
+                {
+                    let sz = self.c_sizeof(c_ty) as usize;
+                    let cv = if self.checked.types.is_signed_int(c_ty) {
+                        crate::c_v2::sema::ConstVal::Int(diff)
+                    } else {
+                        crate::c_v2::sema::ConstVal::UInt(diff as u128)
+                    };
+                    relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
+                    write_scalar_const_bytes(
+                        buf,
+                        off,
+                        sz,
+                        c_ty,
+                        cv,
+                        &self.checked.types,
+                        big_endian,
+                    );
+                } else if self.checked.types.is_int(c_ty)
                     && self.c_sizeof(c_ty) as usize == ptr_w
                     && let Some((sym, sym_off)) = self.try_resolve_global_sym_offset(e)
                 {
                     relocs.retain(|&roff, _| roff + ptr_w <= off || off + ptr_w <= roff);
                     relocs.insert(off, Self::symbol_addr_or_offset(sym, sym_off));
+                } else {
+                    self.emit_global_init_error(
+                        "non-constant scalar value in global initializer",
+                        &e.span,
+                    );
                 }
             }
             _ => {}
@@ -2006,6 +2063,143 @@ impl<'a> ModuleLowerer<'a> {
         }
     }
 
+    fn try_eval_const_ptr_diff(&mut self, e: &Expr) -> Option<i128> {
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
+                self.try_eval_const_ptr_diff(inner)
+            }
+            ExprKind::Binary(BinaryOp::Sub, lhs, rhs) => {
+                let lhs_ty = self.checked.expr_type(lhs.expr_id);
+                let rhs_ty = self.checked.expr_type(rhs.expr_id);
+                let ptr_elem = self
+                    .ptr_or_array_elem_ty(lhs_ty)
+                    .filter(|_| self.ptr_or_array_elem_ty(rhs_ty).is_some());
+                let stride = if let Some((elem, _)) = ptr_elem {
+                    self.global_elem_stride(elem)
+                } else {
+                    1
+                };
+                if stride == 0 {
+                    return None;
+                }
+                if let (Some((sl, ol)), Some((sr, or))) = (
+                    self.try_resolve_global_sym_offset(lhs),
+                    self.try_resolve_global_sym_offset(rhs),
+                ) {
+                    if sl == sr {
+                        return (i128::from(ol) - i128::from(or)).checked_div(i128::from(stride));
+                    }
+                    return None;
+                }
+                if ptr_elem.is_some()
+                    && let (Some(al), Some(ar)) = (
+                        self.try_eval_const_addr_int(lhs),
+                        self.try_eval_const_addr_int(rhs),
+                    )
+                {
+                    let diff = i128::try_from(al)
+                        .ok()?
+                        .checked_sub(i128::try_from(ar).ok()?)?;
+                    return diff.checked_div(i128::from(stride));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn try_eval_const_lvalue_addr_int(&mut self, e: &Expr) -> Option<u128> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.try_eval_const_lvalue_addr_int(inner),
+            ExprKind::Member(obj, field) => {
+                let base = i128::try_from(self.try_eval_const_lvalue_addr_int(obj)?).ok()?;
+                let obj_ty = self.checked.expr_type(obj.expr_id);
+                let rid = self.c_is_record(obj_ty)?;
+                let found = self.checked.types.lookup_field(rid, field)?;
+                base.checked_add(i128::from(found.byte_offset))
+                    .map(|v| v as u128)
+            }
+            ExprKind::PtrMember(obj, field) => {
+                let base = i128::try_from(self.try_eval_const_addr_int(obj)?).ok()?;
+                let ptr_ty = self.checked.expr_type(obj.expr_id);
+                let (elem_ty, _) = self.ptr_or_array_elem_ty(ptr_ty)?;
+                let rid = self.c_is_record(elem_ty)?;
+                let found = self.checked.types.lookup_field(rid, field)?;
+                base.checked_add(i128::from(found.byte_offset))
+                    .map(|v| v as u128)
+            }
+            ExprKind::Index(obj, idx) => {
+                let obj_ty = self.checked.expr_type(obj.expr_id);
+                let idx_ty = self.checked.expr_type(idx.expr_id);
+                let (base_expr, idx_expr, elem_ty, is_array) =
+                    if let Some((elem, is_arr)) = self.ptr_or_array_elem_ty(obj_ty) {
+                        (obj.as_ref(), idx.as_ref(), elem, is_arr)
+                    } else if let Some((elem, is_arr)) = self.ptr_or_array_elem_ty(idx_ty) {
+                        (idx.as_ref(), obj.as_ref(), elem, is_arr)
+                    } else {
+                        return None;
+                    };
+                let base_u = if is_array {
+                    self.try_eval_const_lvalue_addr_int(base_expr)?
+                } else {
+                    self.try_eval_const_addr_int(base_expr)?
+                };
+                let base = i128::try_from(base_u).ok()?;
+                let idx_val = self.eval_const_expr(idx_expr)?.as_i128()?;
+                let stride = self.global_elem_stride(elem_ty);
+                if stride == 0 {
+                    return None;
+                }
+                let delta = idx_val.checked_mul(i128::from(stride))?;
+                base.checked_add(delta).map(|v| v as u128)
+            }
+            ExprKind::Unary(UnaryOp::Deref, ptr) => self.try_eval_const_addr_int(ptr),
+            _ => None,
+        }
+    }
+
+    fn try_eval_const_addr_int(&mut self, e: &Expr) -> Option<u128> {
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => {
+                self.try_eval_const_addr_int(inner)
+            }
+            ExprKind::Nullptr => Some(0),
+            ExprKind::Int(lit) => Some(lit.value),
+            ExprKind::Unary(UnaryOp::AddrOf, inner) => self.try_eval_const_lvalue_addr_int(inner),
+            ExprKind::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), lhs, rhs) => {
+                if let Some(cv) = self.eval_const_expr(e) {
+                    return cv.as_u128();
+                }
+                let lhs_ty = self.checked.expr_type(lhs.expr_id);
+                let rhs_ty = self.checked.expr_type(rhs.expr_id);
+                let (ptr_e, int_e, elem_ty, is_sub) =
+                    if let Some((elem, _)) = self.ptr_or_array_elem_ty(lhs_ty) {
+                        (lhs.as_ref(), rhs.as_ref(), elem, *op == BinaryOp::Sub)
+                    } else if *op == BinaryOp::Add
+                        && let Some((elem, _)) = self.ptr_or_array_elem_ty(rhs_ty)
+                    {
+                        (rhs.as_ref(), lhs.as_ref(), elem, false)
+                    } else {
+                        return None;
+                    };
+                let base = i128::try_from(self.try_eval_const_addr_int(ptr_e)?).ok()?;
+                let raw_idx = self.eval_const_expr(int_e)?.as_i128()?;
+                let signed_idx = if is_sub {
+                    raw_idx.checked_neg()?
+                } else {
+                    raw_idx
+                };
+                let stride = self.global_elem_stride(elem_ty);
+                if stride == 0 {
+                    return None;
+                }
+                let delta = signed_idx.checked_mul(i128::from(stride))?;
+                base.checked_add(delta).map(|v| v as u128)
+            }
+            _ => self.eval_const_expr(e).and_then(|v| v.as_u128()),
+        }
+    }
+
     fn lower_global_ptr_init(&mut self, e: &Expr) -> GlobalInit {
         match &e.kind {
             ExprKind::Paren(inner) | ExprKind::Cast(_, inner) => self.lower_global_ptr_init(inner),
@@ -2018,29 +2212,54 @@ impl<'a> ModuleLowerer<'a> {
             }
             ExprKind::CompoundLiteral(..) => match self.intern_compound_literal_global(e) {
                 Some(gid) => GlobalInit::SymbolAddr(SymbolRef::Global(gid)),
-                None => GlobalInit::ZeroInit,
-            },
-            ExprKind::Unary(UnaryOp::AddrOf, inner) => match self.resolve_global_addr(inner) {
-                Ok((sym, offset)) => Self::symbol_addr_or_offset(sym, offset),
-                Err(()) => GlobalInit::ZeroInit,
-            },
-            ExprKind::Ident(_) => {
-                if let Some(sym_ref) = self.resolve_expr_sym_ref(e) {
-                    GlobalInit::SymbolAddr(sym_ref)
-                } else {
+                None => {
+                    self.emit_global_init_error(
+                        "failed to materialize compound literal in global pointer initializer",
+                        &e.span,
+                    );
                     GlobalInit::ZeroInit
                 }
+            },
+            ExprKind::Unary(UnaryOp::AddrOf, inner) => {
+                if let Some(addr) = self.try_eval_const_lvalue_addr_int(inner) {
+                    return self.const_ptr_global_init(addr);
+                }
+                match self.resolve_global_addr(inner) {
+                    Ok((sym, offset)) => Self::symbol_addr_or_offset(sym, offset),
+                    Err(()) => GlobalInit::ZeroInit,
+                }
+            }
+            ExprKind::Ident(_) => {
+                let ty = self.checked.expr_type(e.expr_id);
+                if matches!(
+                    self.checked.types.get(ty).kind,
+                    CTypeKind::Array { .. } | CTypeKind::Func { .. }
+                ) {
+                    if let Some(sym_ref) = self.resolve_expr_sym_ref(e) {
+                        return GlobalInit::SymbolAddr(sym_ref);
+                    }
+                } else if let Some(cv) = self.eval_const_expr(e)
+                    && let Some(raw) = cv.as_u128()
+                {
+                    return self.const_ptr_global_init(raw);
+                }
+                self.emit_global_init_error(
+                    "non-constant identifier in global pointer initializer",
+                    &e.span,
+                );
+                GlobalInit::ZeroInit
             }
             ExprKind::Member(..) | ExprKind::PtrMember(..) | ExprKind::Index(..) => {
+                if let Some(addr) = self.try_eval_const_lvalue_addr_int(e) {
+                    return self.const_ptr_global_init(addr);
+                }
                 match self.resolve_global_addr(e) {
                     Ok((sym, offset)) => Self::symbol_addr_or_offset(sym, offset),
                     Err(()) => GlobalInit::ZeroInit,
                 }
             }
             ExprKind::Binary(BinaryOp::Add | BinaryOp::Sub, _, _) => {
-                if let Some(cv) = self.eval_const_expr(e)
-                    && let Some(raw) = cv.as_u128()
-                {
+                if let Some(raw) = self.try_eval_const_addr_int(e) {
                     return self.const_ptr_global_init(raw);
                 }
                 match self.resolve_global_ptr_offset(e) {
@@ -2054,6 +2273,7 @@ impl<'a> ModuleLowerer<'a> {
                 {
                     return self.const_ptr_global_init(raw);
                 }
+                self.emit_global_init_error("non-constant global pointer initializer", &e.span);
                 GlobalInit::ZeroInit
             }
         }

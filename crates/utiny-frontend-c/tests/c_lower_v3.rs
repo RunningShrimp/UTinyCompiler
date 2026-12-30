@@ -4915,8 +4915,6 @@ int tied_float(double f) {
     asm volatile("" : "=r"(d) : "0"(f));
     return d;
 }
-int g_sym;
-unsigned long narrow_cast = (unsigned long)(unsigned int)&g_sym;
 register long r __asm__("rsp");
 long shadow_r(long r) {
     return r;
@@ -4971,14 +4969,44 @@ long read_global_r(void) {
         flt_payload.arg_types
     );
 
-    let g_narrow = find_global(&m, "narrow_cast");
+    // Narrowing pointer-to-int cast `(unsigned long)(unsigned int)&g_sym` is rejected
+    // by clang/gcc as non-constant and must emit E-C-INIT rather than silent ZeroInit.
+    let narrow_src =
+        "int g_sym;\nunsigned long narrow_cast = (unsigned long)(unsigned int)&g_sym;\n";
+    let t = target();
+    let pp_cfg = PreprocConfig::new(t, CStandard::Gnu11);
+    let pp = preprocess(
+        "narrow_cast.c",
+        narrow_src,
+        &pp_cfg,
+        &MemoryHeaderProvider::default(),
+    );
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        t,
+        CStandard::Gnu11,
+    );
+    let checked = check_parsed(&parsed, &CSemaConfig::new(t, CStandard::Gnu11));
+    let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
+    let lowered = lower_checked_unit(
+        &parsed.tu,
+        &checked,
+        &CLowerConfig {
+            module_id: "test-3a4-28-narrow".to_owned(),
+            source_file: Some("narrow_cast.c".to_owned()),
+            target: t,
+            standard: CStandard::Gnu11,
+            freestanding: false,
+            ubsan: false,
+        },
+        &mut diags,
+    );
     assert!(
-        !matches!(
-            g_narrow.init,
-            GlobalInit::SymbolAddr(_) | GlobalInit::SymbolOffset { .. }
-        ),
-        "narrow_cast (unsigned long)(unsigned int)&g_sym must NOT emit untruncated SymbolAddr/SymbolOffset, got {:?}",
-        g_narrow.init
+        lowered.is_none() && diags.items().iter().any(|d| d.code == "E-C-INIT"),
+        "narrow_cast (unsigned long)(unsigned int)&g_sym must emit E-C-INIT, got lowered={} diags={:#?}",
+        lowered.is_some(),
+        diags.items()
     );
 
     let f_shadow = find_func(&m, "shadow_r");

@@ -8,7 +8,7 @@ use utiny_base::diagnostic_bag::DiagnosticBag;
 use crate::ssa::arena::{Arena, FuncId, GlobalId, SymbolRef, TypeId};
 use crate::ssa::inst::{CallingConv, Linkage};
 use crate::ssa::module::{
-    GlobalInit, SsaModule, SsaModuleData, SymbolAlias, SymbolVisibility, Verified,
+    GlobalInit, InlineHint, SsaModule, SsaModuleData, SymbolAlias, SymbolVisibility, Verified,
 };
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::verify_ssa;
@@ -48,6 +48,7 @@ struct FuncWinner {
     sig: (Vec<TypeId>, TypeId, bool, CallingConv),
     owner: (usize, u32),
     is_noreturn: bool,
+    inline_hint: InlineHint,
 }
 
 /// Links verified SSA modules into a single verified module, isolating
@@ -212,10 +213,14 @@ pub fn link_ssa_modules(
         func_maps.push(fmap);
     }
     let mut noreturn_slots: BTreeSet<FuncId> = BTreeSet::new();
+    let mut hint_slots: BTreeMap<FuncId, InlineHint> = BTreeMap::new();
     for w in func_winners.values() {
         func_owners.insert(w.slot, w.owner);
         if w.is_noreturn {
             noreturn_slots.insert(w.slot);
+        }
+        if w.inline_hint != InlineHint::None {
+            hint_slots.insert(w.slot, w.inline_hint);
         }
     }
     if bag.has_errors() {
@@ -255,6 +260,9 @@ pub fn link_ssa_modules(
             .clone();
         relocated.name = out.functions.get(dst_fid.0).unwrap().name.clone();
         relocated.is_noreturn |= noreturn_slots.contains(&dst_fid);
+        if let Some(&hint) = hint_slots.get(&dst_fid) {
+            relocated.inline_hint = relocated.inline_hint.merge(hint);
+        }
         rewrite_function(&mut reloc, &mut relocated);
         *out.functions.get_mut(dst_fid.0).unwrap() = relocated;
     }
@@ -609,6 +617,7 @@ fn resolve_func_slot(
             w.owner = owner;
         }
         w.is_noreturn |= f.is_noreturn;
+        w.inline_hint = w.inline_hint.merge(f.inline_hint);
         return w.slot;
     }
     let slot = FuncId(out.functions.alloc(f.clone()));
@@ -620,6 +629,7 @@ fn resolve_func_slot(
             sig,
             owner,
             is_noreturn: f.is_noreturn,
+            inline_hint: f.inline_hint,
         },
     );
     slot

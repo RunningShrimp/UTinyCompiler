@@ -5,8 +5,8 @@ use utiny_base::diagnostic::SourceSpan;
 use crate::ssa::arena::{Arena, BlockId, FuncId, GlobalId, SymbolRef, TypeId, ValueId};
 use crate::ssa::inst::{CallingConv, DebugLoc, Inst, InstNode, Linkage, Term};
 use crate::ssa::module::{
-    DebugSubprogram, GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModule, SsaModuleData,
-    SsaParam, SymbolAlias, SymbolVisibility, Unverified, ValueDef, ValueKind,
+    DebugSubprogram, GlobalData, GlobalInit, InlineHint, SsaBlock, SsaFunction, SsaModule,
+    SsaModuleData, SsaParam, SymbolAlias, SymbolVisibility, Unverified, ValueDef, ValueKind,
 };
 use crate::ssa::types::SsaType;
 
@@ -72,6 +72,12 @@ impl SsaModuleBuilder {
         }
     }
 
+    pub fn set_func_inline_hint(&mut self, id: FuncId, hint: InlineHint) {
+        if let Some(f) = self.data.functions.get_mut(id.0) {
+            f.inline_hint = hint;
+        }
+    }
+
     pub fn declare_function(
         &mut self,
         name: impl Into<String>,
@@ -112,6 +118,7 @@ impl SsaModuleBuilder {
             span: None,
             debug_subprogram: None,
             is_noreturn: false,
+            inline_hint: InlineHint::None,
         }))
     }
 
@@ -157,6 +164,7 @@ impl SsaModuleBuilder {
                 span: None,
                 debug_subprogram: None,
                 is_noreturn: false,
+                inline_hint: InlineHint::None,
             },
         }
     }
@@ -186,6 +194,10 @@ impl FuncBuilder {
 
     pub fn set_noreturn(&mut self, noreturn: bool) {
         self.func.is_noreturn = noreturn;
+    }
+
+    pub fn set_inline_hint(&mut self, hint: InlineHint) {
+        self.func.inline_hint = hint;
     }
 
     pub fn set_debug_subprogram(&mut self, dbg: DebugSubprogram) {

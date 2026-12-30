@@ -20,8 +20,9 @@ pub use inst::{
 };
 pub use linker::link_ssa_modules;
 pub use module::{
-    DebugSubprogram, GlobalData, GlobalInit, SsaBlock, SsaFunction, SsaModule, SsaModuleData,
-    SsaParam, SymbolAlias, SymbolVisibility, Unverified, ValueDef, ValueKind, Verified,
+    DebugSubprogram, GlobalData, GlobalInit, InlineHint, SsaBlock, SsaFunction, SsaModule,
+    SsaModuleData, SsaParam, SymbolAlias, SymbolVisibility, Unverified, ValueDef, ValueKind,
+    Verified,
 };
 pub use passes::{
     ConstPropPass, CsePass, DcePass, InlinePass, InstCombinePass, LicmPass, Mem2RegPass,

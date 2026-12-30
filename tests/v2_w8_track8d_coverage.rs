@@ -1001,7 +1001,7 @@ union U {
     char buf[8];
 };
 union U g_u_ptr = { .p = &g_table[3] };
-union U g_u_str = { "abc" };
+union U g_u_str = { .buf = "abc" };
 char g_s_wide_pad[10] = { "hi" };
 int g_arr_unbraced[2][2] = { 1, 2, 3, 4 };
 struct Outer g_nested_ptr_pad[2] = {

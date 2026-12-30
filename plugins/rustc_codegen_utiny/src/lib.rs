@@ -449,6 +449,7 @@ fn maybe_emit_entry_wrapper<'tcx>(
         span: None,
         debug_subprogram: None,
         is_noreturn: false,
+        inline_hint: utiny_ir::ssa::InlineHint::None,
     }));
     cx.func_ids.insert("main".to_owned(), fid);
 }

@@ -127,6 +127,7 @@ fn test_v2_w5_5d_verify_01_adversarial_invariants() {
             span: None,
             debug_subprogram: None,
             is_noreturn: false,
+            inline_hint: crate::ssa::module::InlineHint::None,
         };
         for (i, ty) in params.into_iter().enumerate() {
             let v = ValueId(f.values.alloc(ValueDef {

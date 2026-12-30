@@ -104,6 +104,7 @@ pub fn lower_function<'tcx>(cx: &mut ModuleCtx<'tcx>, instance: Instance<'tcx>, 
         span: None,
         debug_subprogram: None,
         is_noreturn: false,
+        inline_hint: utiny_ir::ssa::InlineHint::None,
     };
 
     let reachable = compute_reachable_blocks(body);

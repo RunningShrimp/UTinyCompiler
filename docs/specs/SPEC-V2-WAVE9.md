@@ -154,5 +154,60 @@ Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`�
 | Nightly `rustc_codegen_utiny` (`+nightly-2026-12-28`, `SYSROOT_LIB=.../lib`) | PASS（`22/22 PASS` / `0` failed / `0` ignored / `0` warnings） | `/tmp/utiny-w9a-plugin.log` |
 | `bash scripts/self-check.sh` | PASS（`4/4 PASS`） | `/tmp/utiny-w9a-selfcheck.log` |
 
-\* 注：首轮并行测试在 600s 超时后与重跑短时重叠，导致 `ssa_passes.rs` 的 `test result:` 行重复写入 2 次（原始正则汇总 `141` / `1,113`；去重后精确为基线 `139` suites / `1,076` passed / `0` failed / `0` ignored）。
+\* 注：首轮并行测试在 600s 超时后与重跑短时重叠，导致 `ssa_ir_v3.rs`（`20 passed`，`L1922`/`L1953`）与 `ssa_passes.rs`（`17 passed`，`L1945`/`L1976`）在 `L1947..1977` 处各重复写入 2 次（原始正则汇总 `141` / `1,113`；去重后 `1,113 - 20 - 17 = 1,076`，精确为基线 `139` suites / `1,076` passed / `0` failed / `0` ignored）。
+
+## 8. Track 9B 实测记录（2026-12-30）
+
+基线提交：`feat/v2-wave9 @ ca1a815`。同步修正 Track 9A 审计 `P2-1` 注脚（§7.3）。
+
+### 8.1 R2 TDD 红/绿证据
+
+- **红态**（`/tmp/utiny-w9b-red.log`）：
+  - `TEST-V2-W9-9B-01`（`tests/v2_w9_track9b.rs`）：`panicked at tests/v2_w9_track9b.rs:75:5: case ptr-cast-mul must fail with E-C-INIT, but succeeded`（`EXIT1=101`）。
+  - `TEST-V2-W9-9B-02`（`tests/v2_w9_track9b.rs`）：`panicked at tests/v2_w9_track9b.rs:268:5: expected noinline attribute on no_inl, got: define internal i32 @no_inl(i32 %__p0) {`（`EXIT1=101`）。
+  - `TEST-V2-W9-9B-03`（`crates/utiny-ir/tests/ssa_passes.rs`）：`assertion left == right failed: cumulative cross-round inline budget (16) must leave 9 of 25 calls un-inlined (left: 0, right: 9)`（`EXIT2=101`）。
+- **绿态**（`/tmp/utiny-w9b-green.log`）：`v2_w9_track9b` `2 passed; 0 failed`（`EXIT1=0`）+ `ssa_passes` `test_v2_w9_9b` `2 passed; 0 failed`（`EXIT2=0`）。
+
+### 8.2 `global_init.rs` 静默回退闭环与真实折叠/测试修正
+
+| 位置（现行行号） | 场景 | 改造结果 |
+|---|---|---|
+| `lower_global_init`（`L422`） | 非常量 `_Bool` | 改发 `E-C-INIT`（替代静默 `.unwrap_or(0)`） |
+| `lower_global_init`（`L465`） | 非常量标量整数 | 改发 `E-C-INIT`（替代静默 `ZeroInit`） |
+| `lower_global_init`（`L484` / `L490`） | 非常量浮点 / `f80` / 其他标量 | 改发 `E-C-INIT`（替代静默 `ZeroInit`） |
+| `fill_global_value_bytes`（`L1179` / `L1224`） | 结构体/数组/联合体字节缓冲区中的非常量 `f80` / 标量 | 改发 `E-C-INIT`（替代静默零字节） |
+| `lower_global_ptr_init`（`L2216` / `L2246` / `L2276`） | `CompoundLiteral` / 非数组非函数或未解析 `Ident` / `_ =>` 非常量指针 | 改发 `E-C-INIT`；`const_ptr_global_init(0)` 与空 `{}` 仍合法零初始化 |
+| `try_eval_const_ptr_diff`（`L2066`；调用 `L449`/`L1199`） | `(char *)&s_val.f - (char *)&s_val` 等同符号/常量地址差 | 新增真实常量折叠（不同符号仍拒收发 `E-C-INIT`） |
+| `try_eval_const_lvalue_addr_int` / `try_eval_const_addr_int`（`L2111` / `L2161`；调用 `L2224`/`L2253`/`L2262`） | `(char *)&((struct S *)0)->f` 等常量整数基址成员/下标偏移 | 新增真实常量偏移折叠（非常量基址/下标仍拒收发 `E-C-INIT`） |
+
+- **严格性顺带捕获的 2 处历史无效 C 测试**（均经 `clang`/`gcc` 实测确认拒收）：
+  1. `tests/v2_w8_track8d_coverage.rs:1004`：`union U g_u_str = { "abc" };`（首成员为 `int i`，`clang`/`gcc` 均报 `RC=1`）→ 补齐设计器为 `{ .buf = "abc" }`。
+  2. `crates/utiny-frontend-c/tests/c_lower_v3.rs:4919`：`unsigned long narrow_cast = (unsigned long)(unsigned int)&g_sym;`（`clang`/`gcc` 均报 `RC=1` `initializer element is not constant`）→ 拆分独立断言验证其拒收并报 `E-C-INIT`。
+
+### 8.3 `InlineHint` 全链路贯通与 `InlinePass` 跨轮累积预算（`P2-2`）
+
+- **`InlineHint`（`None`/`NoInline`/`AlwaysInline`，`NoInline` 优先，`#[serde(default)]`）**：
+  - IR 层：`crates/utiny-ir/src/ssa/module.rs` 定义枚举与 `InlineHint::merge`，`SsaFunction.inline_hint`；`ssa/mod.rs` 再导出；`builder.rs` 新增 `set_func_inline_hint` / `set_inline_hint`；`linker.rs` 在 `FuncWinner` 与 Pass 2 粘滞合并；`text.rs` 打印 ` noinline` / ` alwaysinline`。
+  - 前端层：`sema/mod.rs`（`AttrInfo` / `SymbolInfo`）→ `sema/decls.rs`（匹配 `"noinline"|"__noinline__"` 与 `"always_inline"|"__always_inline__"`，合并并在函数指针返回属性剥离处清零）→ `lower/mod.rs`（`PendingFunc`、`register_func_slot`、`lower_func_def`）。`preproc/directives.rs:1519-1520` 原有 `__has_attribute` 保持不变。
+  - 后端层：`crates/utiny-backend-llvm/src/emit/inst.rs` 在 `declare` 与 `define` 均发出 `" noinline"` / `" alwaysinline"`。
+  - 其余字面量同步：`verify/tests.rs`、`ssa_passes.rs`、`plugins/rustc_codegen_utiny/src/{lib,lower/mod,constant}.rs`。
+- **跨轮累积预算修复（Track 8C `P2-2`）**：
+  - `SsaPass`（`passes/mod.rs`）新增 `fn reset_state(&self) {}`，`PassManager::run` 入口复位所有 pass，且 `for_opt_level` 构造 `InlinePass::default()`。
+  - `InlinePass`（`passes/inline.rs`）持 `Mutex<BTreeMap<FuncId, (usize, usize)>>`（`unwrap_or_else(|e| e.into_inner())`），`eligible_callee_plan` 拒绝 `InlineHint::NoInline`，`inline_into_caller` 跨全部 `max_rounds=4` 累积持久化 `MAX_INLINES_PER_CALLER = 16` / `MAX_CALLER_GROWTH_INSTS = 256`。
+
+### 8.4 门禁、语料与棘轮实测
+
+| 门禁 / 指标 | 结果 | 证据日志 |
+|---|---|---|
+| `cargo fmt --all -- --check` | PASS（`EXIT=0`） | `/tmp/utiny-w9b-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | PASS（`0` warnings，`EXIT=0`） | `/tmp/utiny-w9b-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | PASS（**`140` suites / `1,080` passed / `0` failed / `0` ignored**，`dup_suites=0`） | `/tmp/utiny-w9b-tests.log` |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`, `SYSROOT_LIB=.../lib`） | PASS（**`22/22 PASS` / `0 SKIP` / `0` warnings**，`EXIT=0`） | `/tmp/utiny-w9b-plugin.log` |
+| ARM64 QEMU（`6b` + `7c` + `8d` `--nocapture`） | PASS（**`6/6 PASS` / `0 SKIP`**，`BYTE_IDENTICAL`，`EXIT=0`） | `/tmp/utiny-w9b-arm64.log` |
+| `8/8` 仓外 C 语料（release `utiny`：`cjson`/`lz4`/`xxhash`/`expat`/`libuv`/`musl`/`busybox`/`zlib`） | PASS（**`passed=8 failed=0`**，`EXIT_CORPUS=0`） | `/tmp/utiny-w9b-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2`（`w=4`，硬链隔离副本，未触碰 `/tmp/utiny-corpus/`） | PASS（**`24/24 PASS`**，`wall=8.858s`，`sum=34.462s`，`183,128 B`） | `/tmp/utiny-w9b-linux.log` |
+| `bash scripts/self-check.sh` | PASS（**`4/4 PASS`**，`EXIT=0`） | `/tmp/utiny-w9b-selfcheck.log` |
+
+- **棘轮与卫生核验**：`crates/*/src = 145 <= 150`（`101,404` LOC，最大 `c_v2/mod.rs = 2,710 <= 2,720`，`lower/mod.rs = 2,636`、`sema/decls.rs = 2,513`、`global_init.rs = 2,396`）；`plugins/*/src = 10`（`8,536` LOC，最大 `intrinsics/mod.rs = 1,647 <= 1,800`）；`use super::*; = 0`；`*_fn.rs = 0`；保护文件（`Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml`/`inst.rs`）相对 `main` 零 diff；`inst.rs = 33/35`；`rustup default = stable-x86_64-unknown-linux-gnu`（`rustc 1.100.0`）。
+
 

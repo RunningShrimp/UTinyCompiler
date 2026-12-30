@@ -19,9 +19,9 @@ use utiny_frontend_kit::TargetSpec;
 use utiny_frontend_kit::diag::type_error;
 use utiny_ir::ssa::{
     CallingConv, DebugLoc, DebugSubprogram, FieldLayout, FuncBuilder, FuncId, GlobalData, GlobalId,
-    GlobalInit, Inst, Linkage, ScalarAbiKind, SsaModule, SsaModuleBuilder, SsaType, SsaTypeTable,
-    SymbolRef, SymbolVisibility, Term, TypeId as SsaTypeId, TypeLayout, ValueId, Verified,
-    verify_ssa,
+    GlobalInit, InlineHint, Inst, Linkage, ScalarAbiKind, SsaModule, SsaModuleBuilder, SsaType,
+    SsaTypeTable, SymbolRef, SymbolVisibility, Term, TypeId as SsaTypeId, TypeLayout, ValueId,
+    Verified, verify_ssa,
 };
 
 use crate::c_v2::sema::{CheckedUnit, SymbolId, SymbolKind, SymbolStorage, Visibility};
@@ -194,6 +194,7 @@ struct PendingFunc<'a> {
     section: Option<String>,
     is_used: bool,
     is_noreturn: bool,
+    inline_hint: InlineHint,
     is_constructor: bool,
     is_destructor: bool,
     is_elidable_inline: bool,
@@ -1089,6 +1090,9 @@ impl<'a> ModuleLowerer<'a> {
         if pf.is_noreturn {
             self.mb.set_func_noreturn(fid, true);
         }
+        if pf.inline_hint != InlineHint::None {
+            self.mb.set_func_inline_hint(fid, pf.inline_hint);
+        }
         if pf.linkage != Linkage::Internal && pf.visibility != SymbolVisibility::Default {
             self.mb
                 .set_symbol_visibility(SymbolRef::Func(fid), pf.visibility);
@@ -1181,18 +1185,40 @@ impl<'a> ModuleLowerer<'a> {
                         && !sym.is_constructor
                         && !sym.is_destructor;
                     let sym_vis = lower_visibility(sym.visibility);
-                    let (prev_vis, prev_used, prev_noreturn, prev_ctor, prev_dtor) = pending_funcs
+                    let sym_inline_hint = if sym.is_noinline {
+                        InlineHint::NoInline
+                    } else if sym.is_always_inline {
+                        InlineHint::AlwaysInline
+                    } else {
+                        InlineHint::None
+                    };
+                    let (
+                        prev_vis,
+                        prev_used,
+                        prev_noreturn,
+                        prev_inline_hint,
+                        prev_ctor,
+                        prev_dtor,
+                    ) = pending_funcs
                         .get(&name)
                         .map(|p| {
                             (
                                 p.visibility,
                                 p.is_used,
                                 p.is_noreturn,
+                                p.inline_hint,
                                 p.is_constructor,
                                 p.is_destructor,
                             )
                         })
-                        .unwrap_or((SymbolVisibility::Default, false, false, false, false));
+                        .unwrap_or((
+                            SymbolVisibility::Default,
+                            false,
+                            false,
+                            InlineHint::None,
+                            false,
+                            false,
+                        ));
                     if !pending_funcs.contains_key(&name) {
                         func_order.push(name.clone());
                     }
@@ -1212,6 +1238,7 @@ impl<'a> ModuleLowerer<'a> {
                             section: sym.section.clone(),
                             is_used: prev_used || sym.is_used,
                             is_noreturn: prev_noreturn || sym.is_noreturn,
+                            inline_hint: prev_inline_hint.merge(sym_inline_hint),
                             is_constructor: prev_ctor || sym.is_constructor,
                             is_destructor: prev_dtor || sym.is_destructor,
                             is_elidable_inline,
@@ -1232,6 +1259,13 @@ impl<'a> ModuleLowerer<'a> {
                                 let name =
                                     sym.asm_label.clone().unwrap_or_else(|| sym.name.clone());
                                 let sym_vis = lower_visibility(sym.visibility);
+                                let sym_inline_hint = if sym.is_noinline {
+                                    InlineHint::NoInline
+                                } else if sym.is_always_inline {
+                                    InlineHint::AlwaysInline
+                                } else {
+                                    InlineHint::None
+                                };
                                 sym_to_ir_name.insert(sym.name.clone(), name.clone());
                                 if let Some(lbl) = &sym.asm_label {
                                     sym_to_ir_name.insert(lbl.clone(), name.clone());
@@ -1241,6 +1275,8 @@ impl<'a> ModuleLowerer<'a> {
                                         existing.visibility = existing.visibility.merge(sym_vis);
                                         existing.is_used |= sym.is_used;
                                         existing.is_noreturn |= sym.is_noreturn;
+                                        existing.inline_hint =
+                                            existing.inline_hint.merge(sym_inline_hint);
                                         existing.is_constructor |= sym.is_constructor;
                                         existing.is_destructor |= sym.is_destructor;
                                         continue;
@@ -1284,6 +1320,8 @@ impl<'a> ModuleLowerer<'a> {
                                         existing.visibility = existing.visibility.merge(sym_vis);
                                         existing.is_used |= sym.is_used;
                                         existing.is_noreturn |= sym.is_noreturn;
+                                        existing.inline_hint =
+                                            existing.inline_hint.merge(sym_inline_hint);
                                         existing.is_constructor |= sym.is_constructor;
                                         existing.is_destructor |= sym.is_destructor;
                                     } else {
@@ -1300,6 +1338,7 @@ impl<'a> ModuleLowerer<'a> {
                                                 section: sym.section.clone(),
                                                 is_used: sym.is_used,
                                                 is_noreturn: sym.is_noreturn,
+                                                inline_hint: sym_inline_hint,
                                                 is_constructor: sym.is_constructor,
                                                 is_destructor: sym.is_destructor,
                                                 is_elidable_inline: false,
@@ -1322,6 +1361,8 @@ impl<'a> ModuleLowerer<'a> {
                                     existing.visibility = existing.visibility.merge(sym_vis);
                                     existing.is_used |= sym.is_used;
                                     existing.is_noreturn |= sym.is_noreturn;
+                                    existing.inline_hint =
+                                        existing.inline_hint.merge(sym_inline_hint);
                                     existing.is_constructor |= sym.is_constructor;
                                     existing.is_destructor |= sym.is_destructor;
                                 } else {
@@ -1338,6 +1379,7 @@ impl<'a> ModuleLowerer<'a> {
                                             section: sym.section.clone(),
                                             is_used: sym.is_used,
                                             is_noreturn: sym.is_noreturn,
+                                            inline_hint: sym_inline_hint,
                                             is_constructor: sym.is_constructor,
                                             is_destructor: sym.is_destructor,
                                             is_elidable_inline: false,
@@ -1847,6 +1889,9 @@ impl<'a> ModuleLowerer<'a> {
         }
         if pf.is_noreturn {
             fb.set_noreturn(true);
+        }
+        if pf.inline_hint != InlineHint::None {
+            fb.set_inline_hint(pf.inline_hint);
         }
         let raw_dbg_file = self.unit.files.path(pf.span.file);
         let dbg_file = if raw_dbg_file.is_empty() {

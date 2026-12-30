@@ -10,7 +10,7 @@ use utiny_ir::ssa::inst::{
     AsmDialect, AtomicOrdering, CallingConv, GepIndex, InlineAsmPayload, Inst, InstNode, Linkage,
     Term, UnaryOp, VaOp,
 };
-use utiny_ir::ssa::module::SsaFunction;
+use utiny_ir::ssa::module::{InlineHint, SsaFunction};
 use utiny_ir::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use utiny_ir::ssa::verify::SsaCfg;
 
@@ -136,6 +136,11 @@ impl<'a> ModuleEmitter<'a> {
         };
         let cc = cc_prefix(func.calling_conv);
         let nr = if func.is_noreturn { " noreturn" } else { "" };
+        let inl = match func.inline_hint {
+            InlineHint::None => "",
+            InlineHint::NoInline => " noinline",
+            InlineHint::AlwaysInline => " alwaysinline",
+        };
         out.push_str("declare ");
         out.push_str(link);
         out.push_str(dso);
@@ -148,6 +153,7 @@ impl<'a> ModuleEmitter<'a> {
         out.push_str(&params);
         out.push(')');
         out.push_str(nr);
+        out.push_str(inl);
         out.push_str("\n\n");
         Ok(())
     }
@@ -220,6 +226,11 @@ impl<'a> ModuleEmitter<'a> {
             .unwrap_or_default();
         let san = self.sanitizer_attrs();
         let nr = if func.is_noreturn { " noreturn" } else { "" };
+        let inl = match func.inline_hint {
+            InlineHint::None => "",
+            InlineHint::NoInline => " noinline",
+            InlineHint::AlwaysInline => " alwaysinline",
+        };
 
         let dbg_scope = self.dwarf.as_mut().map(|d| {
             d.begin_function(
@@ -236,7 +247,7 @@ impl<'a> ModuleEmitter<'a> {
 
         let _ = writeln!(
             out,
-            "define {link}{dso}{vis}{cc}{ret} {}({params}){san}{nr}{sec}{dbg_attr} {{",
+            "define {link}{dso}{vis}{cc}{ret} {}({params}){san}{nr}{inl}{sec}{dbg_attr} {{",
             llvm_global_name(&func.name)
         );
 

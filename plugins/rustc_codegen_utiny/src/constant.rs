@@ -227,6 +227,7 @@ impl<'tcx> ModuleCtx<'tcx> {
                 span: None,
                 debug_subprogram: None,
                 is_noreturn: false,
+                inline_hint: utiny_ir::ssa::InlineHint::None,
             },
         ));
         if emitted_vis != SymbolVisibility::Default {
@@ -295,6 +296,7 @@ impl<'tcx> ModuleCtx<'tcx> {
                 span: None,
                 debug_subprogram: None,
                 is_noreturn: false,
+                inline_hint: utiny_ir::ssa::InlineHint::None,
             },
         ));
         self.func_ids.insert(name.to_owned(), fid);

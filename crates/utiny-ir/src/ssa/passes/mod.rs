@@ -37,6 +37,7 @@ pub use sroa::SroaPass;
 /// Single module-level transformation over mutable `SsaModuleData`.
 pub trait SsaPass: Send + Sync {
     fn name(&self) -> &'static str;
+    fn reset_state(&self) {}
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool;
 }
 
@@ -88,7 +89,7 @@ impl PassManager {
             pm.add_pass(CsePass);
             pm.add_pass(LicmPass);
             pm.add_pass(DcePass);
-            pm.add_pass(InlinePass);
+            pm.add_pass(InlinePass::default());
         }
         pm
     }
@@ -99,6 +100,9 @@ impl PassManager {
     ) -> Result<(SsaModule<Verified>, PassStats), DiagnosticBag> {
         if self.passes.is_empty() || self.max_rounds == 0 {
             return Ok((module, PassStats::default()));
+        }
+        for pass in &self.passes {
+            pass.reset_state();
         }
         let mut data = module.into_unverified().into_data();
         let mut stats = PassStats::default();

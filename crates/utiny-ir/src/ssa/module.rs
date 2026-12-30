@@ -87,6 +87,25 @@ pub struct SsaBlock {
     pub term: Term,
 }
 
+/// Conservative function-level inlining hint (`NoInline` wins over `AlwaysInline` and `None`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InlineHint {
+    #[default]
+    None,
+    NoInline,
+    AlwaysInline,
+}
+
+impl InlineHint {
+    pub fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::NoInline, _) | (_, Self::NoInline) => Self::NoInline,
+            (Self::AlwaysInline, _) | (_, Self::AlwaysInline) => Self::AlwaysInline,
+            (Self::None, Self::None) => Self::None,
+        }
+    }
+}
+
 /// Single SSA function definition or external declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SsaFunction {
@@ -105,6 +124,8 @@ pub struct SsaFunction {
     pub debug_subprogram: Option<DebugSubprogram>,
     #[serde(default)]
     pub is_noreturn: bool,
+    #[serde(default)]
+    pub inline_hint: InlineHint,
 }
 
 /// ELF / Mach-O symbol visibility for non-internal symbols.

@@ -1,10 +1,11 @@
 //! Small internal leaf function inlining pass for SSA IR v3.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use crate::ssa::arena::{BlockId, FuncId, ValueId};
 use crate::ssa::inst::{Inst, InstNode, Linkage, Term};
-use crate::ssa::module::{SsaBlock, SsaFunction, SsaModuleData, ValueDef, ValueKind};
+use crate::ssa::module::{InlineHint, SsaBlock, SsaFunction, SsaModuleData, ValueDef, ValueKind};
 use crate::ssa::passes::{SsaPass, compact_function, rewrite_uses_in_function};
 use crate::ssa::types::SsaTypeTable;
 use crate::ssa::verify::SsaCfg;
@@ -17,12 +18,29 @@ const MAX_CALLER_GROWTH_INSTS: usize = 256;
 
 /// Inlines small internal, stack-free, leaf functions while rewriting DWARF locations
 /// to the call site so debug subprograms never leak across function boundaries.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct InlinePass;
+/// Budgets are tracked cumulatively per caller across all `PassManager` rounds and
+/// cleared by [`SsaPass::reset_state`] at the start of each [`PassManager::run`].
+#[derive(Debug, Default)]
+pub struct InlinePass {
+    budgets: Mutex<BTreeMap<FuncId, (usize, usize)>>,
+}
+
+impl InlinePass {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 impl SsaPass for InlinePass {
     fn name(&self) -> &'static str {
         "inline"
+    }
+
+    fn reset_state(&self) {
+        self.budgets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
@@ -36,7 +54,7 @@ impl SsaPass for InlinePass {
             .collect();
         let mut changed = false;
         for caller_id in caller_ids {
-            changed |= inline_into_caller(caller_id, data);
+            changed |= inline_into_caller(caller_id, data, &self.budgets);
         }
         changed
     }
@@ -107,6 +125,7 @@ fn eligible_callee_plan(
         || callee.variadic
         || callee.section.is_some()
         || callee.is_noreturn
+        || callee.inline_hint == InlineHint::NoInline
         || callee.calling_conv != caller.calling_conv
         || args.len() != callee.params.len()
         || call_node.result_ty != callee.ret_ty
@@ -193,9 +212,18 @@ fn find_next_call_site(
     None
 }
 
-fn inline_into_caller(caller_id: FuncId, data: &mut SsaModuleData) -> bool {
-    let mut inlined = 0_usize;
-    let mut growth_insts = 0_usize;
+fn inline_into_caller(
+    caller_id: FuncId,
+    data: &mut SsaModuleData,
+    budgets: &Mutex<BTreeMap<FuncId, (usize, usize)>>,
+) -> bool {
+    let (mut inlined, mut growth_insts) = budgets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&caller_id)
+        .copied()
+        .unwrap_or((0, 0));
+    let mut changed_this_round = false;
 
     while inlined < MAX_INLINES_PER_CALLER {
         let Some(site) = find_next_call_site(caller_id, data, growth_insts) else {
@@ -214,9 +242,14 @@ fn inline_into_caller(caller_id: FuncId, data: &mut SsaModuleData) -> bool {
         }
         inlined += 1;
         growth_insts += site.callee_inst_count;
+        changed_this_round = true;
     }
 
-    if inlined > 0 {
+    if changed_this_round {
+        budgets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(caller_id, (inlined, growth_insts));
         let caller = data.functions.get_mut(caller_id.0).expect("caller exists");
         compact_function(caller, None);
         true

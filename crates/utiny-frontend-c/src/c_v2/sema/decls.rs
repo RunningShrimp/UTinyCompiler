@@ -32,6 +32,8 @@ impl<'a> Sema<'a> {
                 "packed" => info.packed = true,
                 "transparent_union" => info.transparent_union = true,
                 "noreturn" => info.noreturn = true,
+                "noinline" | "__noinline__" => info.noinline = true,
+                "always_inline" | "__always_inline__" => info.always_inline = true,
                 "weak" => info.weak = true,
                 "used" => info.used = true,
                 "unused" | "maybe_unused" => info.unused = true,
@@ -93,6 +95,8 @@ impl<'a> Sema<'a> {
         a.packed |= b.packed;
         a.transparent_union |= b.transparent_union;
         a.noreturn |= b.noreturn;
+        a.noinline |= b.noinline;
+        a.always_inline |= b.always_inline;
         a.weak |= b.weak;
         a.used |= b.used;
         a.unused |= b.unused;
@@ -502,6 +506,8 @@ impl<'a> Sema<'a> {
                     is_inline: false,
                     is_gnu_inline: false,
                     is_noreturn: false,
+                    is_noinline: false,
+                    is_always_inline: false,
                     is_thread_local: false,
                     is_weak: false,
                     is_used: false,
@@ -891,6 +897,8 @@ impl<'a> Sema<'a> {
                     is_inline: false,
                     is_gnu_inline: false,
                     is_noreturn: false,
+                    is_noinline: false,
+                    is_always_inline: false,
                     is_thread_local: false,
                     is_weak: false,
                     is_used: false,
@@ -1111,6 +1119,8 @@ impl<'a> Sema<'a> {
                         }
                         let mut p_info = self.parse_attrs(pattrs);
                         p_info.noreturn = false;
+                        p_info.noinline = false;
+                        p_info.always_inline = false;
                         Self::merge_attr_info(&mut attrs, p_info);
                     } else {
                         Self::merge_attr_info(&mut attrs, self.parse_attrs(pattrs));
@@ -1246,6 +1256,8 @@ impl<'a> Sema<'a> {
                 is_inline: decl.specs.func_specs.is_inline,
                 is_gnu_inline: attrs.gnu_inline,
                 is_noreturn: decl.specs.func_specs.is_noreturn || attrs.noreturn,
+                is_noinline: attrs.noinline,
+                is_always_inline: attrs.always_inline,
                 is_thread_local: is_tls,
                 is_weak: attrs.weak,
                 is_used: attrs.used,
@@ -1360,6 +1372,8 @@ impl<'a> Sema<'a> {
                 is_inline: decl.specs.func_specs.is_inline,
                 is_gnu_inline: attrs.gnu_inline,
                 is_noreturn: decl.specs.func_specs.is_noreturn || attrs.noreturn,
+                is_noinline: attrs.noinline,
+                is_always_inline: attrs.always_inline,
                 is_thread_local: is_tls,
                 is_weak: attrs.weak,
                 is_used: attrs.used,
@@ -1512,6 +1526,8 @@ impl<'a> Sema<'a> {
                 sym.is_inline |= incoming.is_inline;
                 sym.is_gnu_inline |= incoming.is_gnu_inline;
                 sym.is_noreturn |= incoming.is_noreturn;
+                sym.is_noinline |= incoming.is_noinline;
+                sym.is_always_inline |= incoming.is_always_inline;
                 sym.is_thread_local |= incoming.is_thread_local;
                 sym.is_weak |= incoming.is_weak;
                 sym.is_used |= incoming.is_used;
@@ -2174,6 +2190,8 @@ impl<'a> Sema<'a> {
                                 is_inline: false,
                                 is_gnu_inline: false,
                                 is_noreturn: false,
+                                is_noinline: false,
+                                is_always_inline: false,
                                 is_thread_local: false,
                                 is_weak: false,
                                 is_used: false,
@@ -2259,6 +2277,8 @@ impl<'a> Sema<'a> {
                             is_inline: false,
                             is_gnu_inline: false,
                             is_noreturn: false,
+                            is_noinline: false,
+                            is_always_inline: false,
                             is_thread_local: false,
                             is_weak: false,
                             is_used: false,
@@ -2324,6 +2344,8 @@ impl<'a> Sema<'a> {
             is_inline: fdef.specs.func_specs.is_inline,
             is_gnu_inline: attrs.gnu_inline,
             is_noreturn: fdef.specs.func_specs.is_noreturn || attrs.noreturn,
+            is_noinline: attrs.noinline,
+            is_always_inline: attrs.always_inline,
             is_thread_local: is_tls,
             is_weak: attrs.weak,
             is_used: attrs.used,

@@ -7,8 +7,9 @@
 
 use utiny_ir::ssa::{
     AsmDialect, AtomicOrdering, AtomicRmwOp, BinOp, CallingConv, ConstPropPass, DcePass, FCmpPred,
-    ICmpPred, InlineAsmPayload, Inst, Linkage, PassManager, PassStats, SimplifyCfgPass,
-    SsaFunction, SsaModuleBuilder, SsaType, SsaTypeTable, Term, VaOp, optimize_ssa, verify_ssa,
+    ICmpPred, InlineAsmPayload, InlineHint, Inst, Linkage, PassManager, PassStats, SimplifyCfgPass,
+    SsaFunction, SsaModuleBuilder, SsaType, SsaTypeTable, Term, VaOp, link_ssa_modules,
+    optimize_ssa, verify_ssa,
 };
 
 const X86_64: &str = "x86_64-unknown-linux-gnu";
@@ -7346,6 +7347,7 @@ fn test_v2_w8_opt_01_inline_small_internal_leaf_and_guards() {
             span: None,
             debug_subprogram: None,
             is_noreturn: false,
+            inline_hint: InlineHint::None,
         }));
         unverified = utiny_ir::ssa::SsaModule::from_data(mb);
         id
@@ -7405,6 +7407,7 @@ fn test_v2_w8_opt_01_inline_small_internal_leaf_and_guards() {
             span: None,
             debug_subprogram: None,
             is_noreturn: false,
+            inline_hint: InlineHint::None,
         });
         unverified = utiny_ir::ssa::SsaModule::from_data(mb);
     }
@@ -7412,7 +7415,7 @@ fn test_v2_w8_opt_01_inline_small_internal_leaf_and_guards() {
     let verified = verify_ssa(unverified).expect("inline test module must verify");
 
     // 1. Run InlinePass alone and verify direct effects & guards.
-    let (inlined, stats) = run_single_pass(InlinePass, verified.clone());
+    let (inlined, stats) = run_single_pass(InlinePass::default(), verified.clone());
     assert!(stats.changed_passes > 0, "InlinePass must report changes");
 
     let c_const = find_fn(&inlined, "caller_const");
@@ -8536,5 +8539,264 @@ fn test_v2_w8_opt_03_cse_gvn_ordered_icmp_trivial_phi_and_const_vn() {
         ),
         2,
         "+0.0 and -0.0 ConstFloat must NEVER be conflated"
+    );
+}
+
+// TEST-V2-W9-9B-03
+#[test]
+fn test_v2_w9_9b_03_inline_cross_round_cumulative_budget_and_reset() {
+    let i32_ty = SsaTypeTable::I32;
+    let mut b = SsaModuleBuilder::new("inline-budget-rounds", X86_64);
+
+    let mut leaf = b.begin_function(
+        "tiny_leaf",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    let lb = leaf.new_block("entry");
+    leaf.set_entry(lb);
+    let lp = leaf.param_value(0);
+    let lone = leaf.emit(
+        lb,
+        i32_ty,
+        Inst::ConstInt {
+            ty: i32_ty,
+            value: 1,
+        },
+    );
+    let lsum = leaf.emit(
+        lb,
+        i32_ty,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: lp,
+            rhs: lone,
+        },
+    );
+    leaf.terminate(lb, Term::Ret(Some(lsum)));
+    let leaf_id = b.finish_function(leaf);
+
+    let mut caller = b.begin_function(
+        "caller_25",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    let cb = caller.new_block("entry");
+    caller.set_entry(cb);
+    let mut acc = caller.param_value(0);
+    for _ in 0..25 {
+        acc = caller.emit(
+            cb,
+            i32_ty,
+            Inst::Call {
+                callee: leaf_id,
+                args: vec![acc],
+            },
+        );
+    }
+    caller.terminate(cb, Term::Ret(Some(acc)));
+    b.finish_function(caller);
+
+    let verified = verify_ssa(b.finish()).expect("module must verify");
+    let pm = PassManager::for_opt_level(2);
+
+    // First run across max_rounds = 4 must cap total inlines at MAX_INLINES_PER_CALLER = 16.
+    let (out1, _stats1) = pm.run(verified.clone()).expect("first run must verify");
+    let c1 = find_fn(&out1, "caller_25");
+    assert_eq!(
+        count_insts_matching(c1, |i| matches!(i, Inst::Call { .. })),
+        9,
+        "cumulative cross-round inline budget (16) must leave 9 of 25 calls un-inlined"
+    );
+
+    // Second run on a fresh clone must reset budget state and again inline 16 calls.
+    let (out2, _stats2) = pm.run(verified).expect("second run must verify");
+    let c2 = find_fn(&out2, "caller_25");
+    assert_eq!(
+        count_insts_matching(c2, |i| matches!(i, Inst::Call { .. })),
+        9,
+        "PassManager::run must reset InlinePass budget so second run also leaves 9 calls"
+    );
+}
+
+// TEST-V2-W9-9B-02
+#[test]
+fn test_v2_w9_9b_02_inline_hint_serde_linker_text_and_pass() {
+    use utiny_ir::ssa::InlinePass;
+
+    // 1. Merge precedence: NoInline beats AlwaysInline and None; AlwaysInline beats None.
+    assert_eq!(InlineHint::None.merge(InlineHint::None), InlineHint::None);
+    assert_eq!(
+        InlineHint::None.merge(InlineHint::AlwaysInline),
+        InlineHint::AlwaysInline
+    );
+    assert_eq!(
+        InlineHint::AlwaysInline.merge(InlineHint::None),
+        InlineHint::AlwaysInline
+    );
+    assert_eq!(
+        InlineHint::AlwaysInline.merge(InlineHint::NoInline),
+        InlineHint::NoInline
+    );
+    assert_eq!(
+        InlineHint::NoInline.merge(InlineHint::AlwaysInline),
+        InlineHint::NoInline
+    );
+
+    // 2. Build module with NoInline and AlwaysInline internal leaves.
+    let i32_ty = SsaTypeTable::I32;
+    let mut b = SsaModuleBuilder::new("inline-hint-unit", X86_64);
+
+    let mut no_inl = b.begin_function(
+        "no_inl",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    no_inl.set_inline_hint(InlineHint::NoInline);
+    let nb = no_inl.new_block("entry");
+    no_inl.set_entry(nb);
+    let np = no_inl.param_value(0);
+    no_inl.terminate(nb, Term::Ret(Some(np)));
+    let no_inl_id = b.finish_function(no_inl);
+
+    let mut alw_inl = b.begin_function(
+        "alw_inl",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    alw_inl.set_inline_hint(InlineHint::AlwaysInline);
+    let ab = alw_inl.new_block("entry");
+    alw_inl.set_entry(ab);
+    let ap = alw_inl.param_value(0);
+    alw_inl.terminate(ab, Term::Ret(Some(ap)));
+    let alw_inl_id = b.finish_function(alw_inl);
+
+    let mut caller = b.begin_function(
+        "caller",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    let cb = caller.new_block("entry");
+    caller.set_entry(cb);
+    let cp = caller.param_value(0);
+    let c_no = caller.emit(
+        cb,
+        i32_ty,
+        Inst::Call {
+            callee: no_inl_id,
+            args: vec![cp],
+        },
+    );
+    let c_alw = caller.emit(
+        cb,
+        i32_ty,
+        Inst::Call {
+            callee: alw_inl_id,
+            args: vec![c_no],
+        },
+    );
+    caller.terminate(cb, Term::Ret(Some(c_alw)));
+    b.finish_function(caller);
+
+    let verified = verify_ssa(b.finish()).expect("module must verify");
+    let dumped = verified.to_string();
+    assert!(
+        dumped.contains("func @no_inl") && dumped.contains(" noinline {"),
+        "text dump must include `noinline` suffix:\n{dumped}"
+    );
+    assert!(
+        dumped.contains("func @alw_inl") && dumped.contains(" alwaysinline {"),
+        "text dump must include `alwaysinline` suffix:\n{dumped}"
+    );
+
+    // 3. InlinePass must refuse NoInline leaf and inline AlwaysInline leaf.
+    let (after_inl, _) = run_single_pass(InlinePass::new(), verified.clone());
+    let caller_fn = find_fn(&after_inl, "caller");
+    let remaining_calls: Vec<_> = caller_fn
+        .blocks
+        .iter()
+        .flat_map(|(_, blk)| blk.insts.iter())
+        .filter_map(|n| match n.inst {
+            Inst::Call { callee, .. } => Some(callee),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        remaining_calls,
+        vec![no_inl_id],
+        "InlinePass must skip NoInline callee and inline AlwaysInline callee"
+    );
+
+    // 4. Legacy JSON without `inline_hint` defaults to InlineHint::None.
+    let mut json_val = serde_json::to_value(find_fn(&verified, "no_inl")).expect("serialize fn");
+    let obj = json_val.as_object_mut().expect("fn json must be object");
+    assert!(obj.remove("inline_hint").is_some());
+    let decoded: SsaFunction =
+        serde_json::from_value(json_val).expect("legacy SsaFunction JSON must deserialize");
+    assert_eq!(decoded.inline_hint, InlineHint::None);
+
+    // 5. Multi-module linker merges conflicting hints conservatively to NoInline.
+    let mut m1 = SsaModuleBuilder::new("m1", X86_64);
+    let d_f = m1.declare_function("f_decl_alw", CallingConv::C, vec![i32_ty], i32_ty, false);
+    m1.set_func_inline_hint(d_f, InlineHint::AlwaysInline);
+    let d_g = m1.declare_function("g_decl_no", CallingConv::C, vec![i32_ty], i32_ty, false);
+    m1.set_func_inline_hint(d_g, InlineHint::NoInline);
+    let v1 = verify_ssa(m1.finish()).expect("m1 verify");
+
+    let mut m2 = SsaModuleBuilder::new("m2", X86_64);
+    let mut fb_f = m2.begin_function(
+        "f_decl_alw",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    fb_f.set_inline_hint(InlineHint::NoInline);
+    let b_f = fb_f.new_block("entry");
+    fb_f.set_entry(b_f);
+    let p_f = fb_f.param_value(0);
+    fb_f.terminate(b_f, Term::Ret(Some(p_f)));
+    m2.finish_function(fb_f);
+
+    let mut fb_g = m2.begin_function(
+        "g_decl_no",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    fb_g.set_inline_hint(InlineHint::AlwaysInline);
+    let b_g = fb_g.new_block("entry");
+    fb_g.set_entry(b_g);
+    let p_g = fb_g.param_value(0);
+    fb_g.terminate(b_g, Term::Ret(Some(p_g)));
+    m2.finish_function(fb_g);
+    let v2 = verify_ssa(m2.finish()).expect("m2 verify");
+
+    let linked = link_ssa_modules("linked", &[v1, v2]).expect("link must succeed");
+    assert_eq!(
+        find_fn(&linked, "f_decl_alw").inline_hint,
+        InlineHint::NoInline
+    );
+    assert_eq!(
+        find_fn(&linked, "g_decl_no").inline_hint,
+        InlineHint::NoInline
     );
 }

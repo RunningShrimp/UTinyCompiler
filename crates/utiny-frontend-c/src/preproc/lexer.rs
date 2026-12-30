@@ -312,62 +312,147 @@ impl PpLocation {
     }
 }
 
-/// Zero-allocation fast path when attaching a pre-wrapped `Arc<PpLocation>` provenance node.
-pub(super) fn set_expansion_from_arc(loc: &mut PpLocation, origin: &Arc<PpLocation>) {
-    if loc.expansion_from.is_none() {
-        let mut depth = 0usize;
-        let mut cur = origin.expansion_from.as_deref();
-        let mut capped = false;
-        while let Some(next) = cur {
-            depth += 1;
-            if depth >= MAX_PROVENANCE_DEPTH {
-                capped = true;
-                break;
-            }
-            cur = next.expansion_from.as_deref();
-        }
-        if !capped {
-            loc.expansion_from = Some(Arc::clone(origin));
-            return;
-        }
-    }
-    set_expansion_from(loc, origin.as_ref());
-}
+const PROV_CACHE_CAP: usize = 16;
 
-/// Stamps macro callsite/definition provenance onto `loc` without creating unbounded chains.
-pub fn set_expansion_from(loc: &mut PpLocation, origin: &PpLocation) {
+#[inline]
+pub(super) fn provenance_depth_capped(origin: &PpLocation) -> bool {
     let mut depth = 0usize;
     let mut cur = origin.expansion_from.as_deref();
     while let Some(next) = cur {
         depth += 1;
         if depth >= MAX_PROVENANCE_DEPTH {
-            let mut capped = origin.clone();
-            capped.expansion_from = None;
-            loc.expansion_from = Some(Arc::new(capped));
-            return;
+            return true;
         }
         cur = next.expansion_from.as_deref();
     }
-    if loc.expansion_from.is_none() {
-        loc.expansion_from = Some(Arc::new(origin.clone()));
-    } else {
-        // Keep the innermost origin link while attaching the enclosing callsite.
-        let mut outer = origin.clone();
-        outer.expansion_from = None;
-        let outer_arc = Arc::new(outer);
-        let mut tail = loc.expansion_from.as_mut().map(Arc::make_mut);
-        let mut walked = 0usize;
-        while let Some(node) = tail {
-            walked += 1;
-            if walked >= MAX_PROVENANCE_DEPTH {
-                return;
-            }
-            if node.expansion_from.is_none() {
-                node.expansion_from = Some(outer_arc);
-                return;
-            }
-            tail = node.expansion_from.as_mut().map(Arc::make_mut);
+    false
+}
+
+#[inline]
+fn chain_len_capped(head: &PpLocation) -> bool {
+    let mut walked = 1usize;
+    let mut cur = head.expansion_from.as_deref();
+    while let Some(next) = cur {
+        if walked >= MAX_PROVENANCE_DEPTH {
+            return true;
         }
+        walked += 1;
+        cur = next.expansion_from.as_deref();
+    }
+    walked >= MAX_PROVENANCE_DEPTH
+}
+
+#[inline]
+fn strip_expansion_from(origin: &PpLocation) -> Arc<PpLocation> {
+    Arc::new(PpLocation {
+        file: Arc::clone(&origin.file),
+        line: origin.line,
+        col: origin.col,
+        byte_start: origin.byte_start,
+        byte_end: origin.byte_end,
+        expansion_from: None,
+    })
+}
+
+fn clone_spine_append(head: &PpLocation, outer: &Arc<PpLocation>) -> Arc<PpLocation> {
+    // Callers guarantee `head` has strictly fewer than MAX_PROVENANCE_DEPTH nodes.
+    let mut nodes: [&PpLocation; MAX_PROVENANCE_DEPTH] = [head; MAX_PROVENANCE_DEPTH];
+    let mut len = 1usize;
+    let mut cur = head.expansion_from.as_deref();
+    while let Some(next) = cur {
+        if len >= MAX_PROVENANCE_DEPTH {
+            break;
+        }
+        nodes[len] = next;
+        len += 1;
+        cur = next.expansion_from.as_deref();
+    }
+    let mut acc = Arc::clone(outer);
+    for node in nodes[..len].iter().rev() {
+        acc = Arc::new(PpLocation {
+            file: Arc::clone(&node.file),
+            line: node.line,
+            col: node.col,
+            byte_start: node.byte_start,
+            byte_end: node.byte_end,
+            expansion_from: Some(acc),
+        });
+    }
+    acc
+}
+
+/// Zero-allocation fast path when attaching a pre-wrapped `Arc<PpLocation>` provenance node.
+pub(super) fn set_expansion_from_arc(loc: &mut PpLocation, origin: &Arc<PpLocation>) {
+    if loc.expansion_from.is_none() && !provenance_depth_capped(origin.as_ref()) {
+        loc.expansion_from = Some(Arc::clone(origin));
+        return;
+    }
+    set_expansion_from(loc, origin.as_ref());
+}
+
+/// Cached variant of [`set_expansion_from_arc`] sharing `outer_arc` and identical
+/// immutable provenance spines across all tokens expanded from one macro invocation.
+pub(super) fn set_expansion_from_cached(
+    loc: &mut PpLocation,
+    origin: &Arc<PpLocation>,
+    origin_capped: bool,
+    outer_arc: &mut Option<Arc<PpLocation>>,
+    chain_cache: &mut Vec<(Arc<PpLocation>, Arc<PpLocation>)>,
+) {
+    if origin_capped {
+        let outer = outer_arc.get_or_insert_with(|| strip_expansion_from(origin.as_ref()));
+        loc.expansion_from = Some(Arc::clone(outer));
+        return;
+    }
+    let Some(ref head) = loc.expansion_from else {
+        loc.expansion_from = Some(Arc::clone(origin));
+        return;
+    };
+    if let Some((_, cached)) = chain_cache.iter().find(|(k, _)| Arc::ptr_eq(k, head)) {
+        loc.expansion_from = Some(Arc::clone(cached));
+        return;
+    }
+    if chain_len_capped(head.as_ref()) {
+        if chain_cache.len() < PROV_CACHE_CAP {
+            chain_cache.push((Arc::clone(head), Arc::clone(head)));
+        }
+        return;
+    }
+    let outer = outer_arc.get_or_insert_with(|| strip_expansion_from(origin.as_ref()));
+    let updated = clone_spine_append(head.as_ref(), outer);
+    if chain_cache.len() < PROV_CACHE_CAP {
+        chain_cache.push((Arc::clone(head), Arc::clone(&updated)));
+    }
+    loc.expansion_from = Some(updated);
+}
+
+/// Stamps macro callsite/definition provenance onto `loc` without creating unbounded chains.
+pub fn set_expansion_from(loc: &mut PpLocation, origin: &PpLocation) {
+    if provenance_depth_capped(origin) {
+        loc.expansion_from = Some(strip_expansion_from(origin));
+        return;
+    }
+    let Some(head) = loc.expansion_from.as_mut() else {
+        loc.expansion_from = Some(Arc::new(origin.clone()));
+        return;
+    };
+    // Check chain depth before allocating `outer_arc` or cloning spine nodes via `Arc::make_mut`.
+    if chain_len_capped(head.as_ref()) {
+        return;
+    }
+    let outer_arc = strip_expansion_from(origin);
+    let mut tail = Some(Arc::make_mut(head));
+    let mut walked = 0usize;
+    while let Some(node) = tail {
+        walked += 1;
+        if walked >= MAX_PROVENANCE_DEPTH {
+            return;
+        }
+        if node.expansion_from.is_none() {
+            node.expansion_from = Some(outer_arc);
+            return;
+        }
+        tail = node.expansion_from.as_mut().map(Arc::make_mut);
     }
 }
 

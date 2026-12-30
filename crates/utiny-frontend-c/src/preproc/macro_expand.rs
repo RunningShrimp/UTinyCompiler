@@ -17,7 +17,7 @@ use utiny_frontend_kit::diag::syntax_error;
 
 use crate::preproc::lexer::{
     PpLocation, PpToken, PpTokenKind, intern_small_num, intern_static_or_alloc, lex_pp_tokens,
-    set_expansion_from, set_expansion_from_arc,
+    provenance_depth_capped, set_expansion_from, set_expansion_from_arc, set_expansion_from_cached,
 };
 
 /// Kind of macro definition.
@@ -710,7 +710,9 @@ impl<'a> ExpandState<'a> {
         // Pre-expand each argument lazily only when needed for normal substitution.
         let mut expanded_fixed: Vec<Option<Vec<PpToken>>> = vec![None; fixed_args.len()];
         let mut expanded_va: Option<Vec<PpToken>> = None;
-        let mut call_loc_arc: Option<Arc<PpLocation>> = None;
+        let mut call_loc_arc: Option<(Arc<PpLocation>, bool)> = None;
+        let mut arg_outer_arc: Option<Arc<PpLocation>> = None;
+        let mut arg_chain_cache: Vec<(Arc<PpLocation>, Arc<PpLocation>)> = Vec::new();
         let mut cached_def_origin: Option<Option<Arc<PpLocation>>> = None;
 
         // C23 `__VA_OPT__(...)` only runs for variadic function-like macros and checks
@@ -793,7 +795,12 @@ impl<'a> ExpandState<'a> {
                     if raw.is_empty() {
                         vec![PpToken::new_placemarker(call_loc.clone())]
                     } else {
-                        let carc = call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
+                        let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
+                            (
+                                Arc::new(call_loc.clone()),
+                                provenance_depth_capped(call_loc),
+                            )
+                        });
                         raw.iter()
                             .enumerate()
                             .map(|(ri, t)| {
@@ -801,7 +808,13 @@ impl<'a> ExpandState<'a> {
                                 if ri == 0 && out.last().is_some_and(|l| l.is_punct(",")) {
                                     c.leading_space = true;
                                 }
-                                set_expansion_from_arc(&mut c.loc, carc);
+                                set_expansion_from_cached(
+                                    &mut c.loc,
+                                    carc,
+                                    *capped,
+                                    &mut arg_outer_arc,
+                                    &mut arg_chain_cache,
+                                );
                                 c
                             })
                             .collect()
@@ -809,8 +822,19 @@ impl<'a> ExpandState<'a> {
                 } else {
                     let mut c = rhs_tok.clone();
                     c.union_hide_arc(hide);
-                    let carc = call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
-                    set_expansion_from_arc(&mut c.loc, carc);
+                    let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
+                        (
+                            Arc::new(call_loc.clone()),
+                            provenance_depth_capped(call_loc),
+                        )
+                    });
+                    set_expansion_from_cached(
+                        &mut c.loc,
+                        carc,
+                        *capped,
+                        &mut arg_outer_arc,
+                        &mut arg_chain_cache,
+                    );
                     vec![c]
                 };
                 let pasted = paste_token_lists(lhs_tokens, rhs_tokens, call_loc);
@@ -828,14 +852,24 @@ impl<'a> ExpandState<'a> {
                         if raw.is_empty() {
                             out.push(PpToken::new_placemarker(call_loc.clone()));
                         } else {
-                            let carc =
-                                call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
+                            let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
+                                (
+                                    Arc::new(call_loc.clone()),
+                                    provenance_depth_capped(call_loc),
+                                )
+                            });
                             for (ri, rt) in raw.iter().enumerate() {
                                 let mut c = rt.clone();
                                 if ri == 0 {
                                     c.leading_space = tok.leading_space;
                                 }
-                                set_expansion_from_arc(&mut c.loc, carc);
+                                set_expansion_from_cached(
+                                    &mut c.loc,
+                                    carc,
+                                    *capped,
+                                    &mut arg_outer_arc,
+                                    &mut arg_chain_cache,
+                                );
                                 out.push(c);
                             }
                         }
@@ -874,7 +908,12 @@ impl<'a> ExpandState<'a> {
                                 expanded_va.as_deref().unwrap_or(&[])
                             }
                         };
-                        let carc = call_loc_arc.get_or_insert_with(|| Arc::new(call_loc.clone()));
+                        let (carc, capped) = call_loc_arc.get_or_insert_with(|| {
+                            (
+                                Arc::new(call_loc.clone()),
+                                provenance_depth_capped(call_loc),
+                            )
+                        });
                         for (ei, et) in exp.iter().enumerate() {
                             let mut c = et.clone();
                             if ei == 0 {
@@ -882,7 +921,13 @@ impl<'a> ExpandState<'a> {
                             }
                             c.union_hide_arc(hide);
                             // Provenance rule: stamp expansion_from onto substituted normal argument tokens too.
-                            set_expansion_from_arc(&mut c.loc, carc);
+                            set_expansion_from_cached(
+                                &mut c.loc,
+                                carc,
+                                *capped,
+                                &mut arg_outer_arc,
+                                &mut arg_chain_cache,
+                            );
                             out.push(c);
                         }
                     }

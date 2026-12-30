@@ -13,6 +13,7 @@ mod exprs;
 mod stmts;
 
 pub(crate) use const_eval::{classify_c_type, nan_tag_from_expr, parse_nan_payload_tag};
+pub(crate) use exprs::canonical_c11_atomic_name;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

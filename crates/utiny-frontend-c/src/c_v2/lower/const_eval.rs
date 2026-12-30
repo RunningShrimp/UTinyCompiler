@@ -707,6 +707,51 @@ impl<'a> ModuleLowerer<'a> {
                 let sym = self.checked.symbols.get(sid.0 as usize)?;
                 sym.const_val.map(ConstVal::Int)
             }
+            ExprKind::Call(callee, args) => {
+                let ExprKind::Ident(name) = &callee.kind else {
+                    return self.checked.const_values.get(&(e.expr_id as u32)).copied();
+                };
+                match name.as_str() {
+                    "__builtin_inf"
+                    | "__builtin_huge_val"
+                    | "__builtin_inff"
+                    | "__builtin_huge_valf"
+                    | "__builtin_infl"
+                    | "__builtin_huge_vall" => Some(ConstVal::Float(f64::INFINITY)),
+                    "__builtin_nan" | "__builtin_nanl" => {
+                        let tag = crate::c_v2::sema::nan_tag_from_expr(args.first())?;
+                        let payload =
+                            crate::c_v2::sema::parse_nan_payload_tag(&tag)? & ((1u64 << 51) - 1);
+                        Some(ConstVal::Float(f64::from_bits(
+                            0x7ff8_0000_0000_0000 | payload,
+                        )))
+                    }
+                    "__builtin_nanf" => {
+                        let tag = crate::c_v2::sema::nan_tag_from_expr(args.first())?;
+                        let payload = (crate::c_v2::sema::parse_nan_payload_tag(&tag)? as u32)
+                            & ((1u32 << 22) - 1);
+                        Some(ConstVal::Float(f64::from(f32::from_bits(
+                            0x7fc0_0000 | payload,
+                        ))))
+                    }
+                    "__builtin_fabs" | "__builtin_fabsl" => {
+                        let f = self.eval_const_expr_depth(args.first()?, next)?.as_f64();
+                        Some(ConstVal::Float(f64::from_bits(
+                            f.to_bits() & 0x7fff_ffff_ffff_ffff,
+                        )))
+                    }
+                    "__builtin_fabsf" => {
+                        let f = self.eval_const_expr_depth(args.first()?, next)?.as_f64() as f32;
+                        Some(ConstVal::Float(f64::from(f32::from_bits(
+                            f.to_bits() & 0x7fff_ffff,
+                        ))))
+                    }
+                    "__builtin_expect" | "__builtin_expect_with_probability" => {
+                        self.eval_const_expr_depth(args.first()?, next)
+                    }
+                    _ => self.checked.const_values.get(&(e.expr_id as u32)).copied(),
+                }
+            }
             _ => self.checked.const_values.get(&(e.expr_id as u32)).copied(),
         }
     }

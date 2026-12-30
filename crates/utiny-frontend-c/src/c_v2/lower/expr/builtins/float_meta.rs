@@ -18,11 +18,24 @@ impl<'a, 'b> FuncLower<'a, 'b> {
     ) -> Option<RValue> {
         match name {
             "__builtin_expect_with_probability" if !args.is_empty() => {
-                Some(self.lower_expr_rvalue(&args[0]))
+                let v = self.lower_expr_rvalue(&args[0]);
+                if let Some(exp) = args.get(1) {
+                    let _ = self.lower_expr_rvalue(exp);
+                }
+                if let Some(prob) = args.get(2) {
+                    let _ = self.lower_expr_rvalue(prob);
+                }
+                Some(v)
             }
             "__builtin_assume_aligned" if !args.is_empty() => {
                 let rv = self.lower_expr_rvalue(&args[0]);
                 let ptr = self.ensure_ptr(rv, &args[0].span);
+                if let Some(align) = args.get(1) {
+                    let _ = self.lower_expr_rvalue(align);
+                }
+                if let Some(off) = args.get(2) {
+                    let _ = self.lower_expr_rvalue(off);
+                }
                 Some(RValue {
                     val: ptr,
                     c_ty: CTypeArena::VOID_PTR,

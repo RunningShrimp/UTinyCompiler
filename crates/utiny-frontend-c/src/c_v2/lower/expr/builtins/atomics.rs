@@ -18,6 +18,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         span: &CSpan,
     ) -> Option<RValue> {
         let void_rv = |fl: &mut Self| fl.emit_builtin_void_rv(span);
+        let name = crate::c_v2::sema::canonical_c11_atomic_name(name);
 
         match name {
             "__atomic_load_n" | "__c11_atomic_load" if !args.is_empty() => {

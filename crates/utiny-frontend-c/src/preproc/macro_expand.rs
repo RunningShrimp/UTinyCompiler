@@ -352,6 +352,9 @@ impl<'a> ExpandState<'a> {
                     {
                         let new_len = pending.len().saturating_sub(consumed);
                         pending.truncate(new_len);
+                        if self.budget.tripped {
+                            break;
+                        }
                         self.pragmas.push((
                             pragma_base + (out.len() - base_out),
                             pragma_text,
@@ -562,6 +565,9 @@ impl<'a> ExpandState<'a> {
             .into_iter()
             .filter(|t| !t.placemarker)
             .collect();
+        if self.budget.tripped {
+            return Some((String::new(), consumed));
+        }
         if expanded.len() == 1 && expanded[0].kind == PpTokenKind::StringLit {
             let destringized = destringize_c_string(&expanded[0].text);
             Some((destringized, consumed))
@@ -585,12 +591,10 @@ impl<'a> ExpandState<'a> {
         pragma_base: usize,
     ) -> Option<(Vec<PpToken>, usize)> {
         if self.depth >= MAX_EXPAND_DEPTH {
-            self.diagnostics.push_boxed(syntax_error(
-                "E-C-PREPROC",
+            self.trip_expand_limit(
                 format!("macro expansion depth limit exceeded at `{}`", def.name),
-                call_tok.loc.to_source_span(),
-                "simplify deeply nested or cyclic macro expansions",
-            ));
+                &call_tok.loc,
+            );
             return None;
         }
         match &def.kind {

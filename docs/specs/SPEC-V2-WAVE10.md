@@ -173,7 +173,7 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 
 | 门禁 / 证据 | 结果 | 日志路径 |
 |---|---|---|
-| R2 RED（`tests/v2_w10_track10a.rs`） | `4` 用例全部红态失败（`builtins`、`bitfield`、`ptrinit` 断言失败，`E20(1)` `timeout 8` `RC_MACRO=124`，`EXIT=101`） | `/tmp/utiny-w10a-red.log` |
+| R2 RED（`tests/v2_w10_track10a.rs`） | `4` 用例全部红态失败：首跑 `3` 项（`bitfield`、`ptrinit` 断言失败；`builtins` 先因测试内 `clang-18` 拒收 `_Static_assert(__builtin_signbit)` 与 `-Wsuspicious-bzero` 失败），`E20(1)` 在 `timeout 8` 下 `RC_MACRO=124`；随后 `--exact` 补跑确认 `builtins-utiny` 因缺失 `__builtin_bit_cast` 报 `E-C-EXPR-01`/`E-C-PARSE-01` 失败（`EXIT=101`） | `/tmp/utiny-w10a-red.log` |
 | R2 GREEN（`v2_w10_track10a`） | `4/4 PASS`（`1.78s`，`EXIT=0`） | `/tmp/utiny-w10a-green.log` |
 | `cargo fmt --all -- --check` + `gofmt -l analyzer.go` | `PASS`（`EXIT=0`） | `/tmp/utiny-w10a-fmt.log` |
 | `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `PASS`（`0` warnings，`EXIT=0`） | `/tmp/utiny-w10a-clippy.log` |
@@ -190,3 +190,27 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 - 保护文件零变更（`git diff --name-only main` 为空）：`Cargo.toml`、`Cargo.lock`（`71/71`）、`plugins/rustc_codegen_utiny/Cargo.toml`、`crates/utiny-ir/src/ssa/inst.rs`（`33/35`）。
 - 卫生：`use super::*; = 0`、`*_fn.rs = 0`、零入库第三方源码、零遗留追踪/未追踪 `*.profraw`/`lcov.info`/`*.o`、`rustup default = stable-x86_64-unknown-linux-gnu`。
 
+### 7.5 Track 10A-fix 收口注（2026-12-30）
+
+依据独立审计 `e34cbd0e9ddef6fb72124f277c9691e3` 的 3 项 `P1` 与相关 `P2` 发现，在 `feat/v2-wave10` 上按严格 R2 TDD 完成闭环修复：
+
+- **`P1-1`（`__builtin_c11_atomic_*` 别名闭环）**：在 `c_v2/sema/exprs.rs` 新增零分配 `canonical_c11_atomic_name`（经 `sema/mod.rs` 导出），在 `sema/exprs.rs` 与 `lower/expr/builtins/atomics.rs` 复用同一分发路径，将 `is_known_builtin` 宣称的全部 12 个 `__builtin_c11_atomic_*` 映射至 `__c11_atomic_*`；全表 **`103/103`** 项在 `c_v2` 中 0 缺失、0 `E-C-UNDEF`。
+- **`P1-2`（元内建参数副作用保序）**：`lower/expr/builtins/float_meta.rs` 中 `__builtin_expect_with_probability` 与 `__builtin_assume_aligned` 在返回 `args[0]` 之前补齐 `args.get(1)` 与 `args.get(2)` 的副作用求值（与 `clang-18` 输出 `42 11` 逐字节一致，修复原 `42 0` 丢失副作用）。
+- **`P1-3`（`>64`-bit 位域全局初始化）**：`lower/global_init.rs` `write_bitfield_const` 改为原生 `u128` 掩码与逐位写入（`width.min(128)`、`w == 0` 提前返回、`w >= 128` 满掩码防移位溢出），修复 `s`/`s2`/`s3`/`s4`/`s5`（含 `-2^127`、`100`/`28`-bit 跨字节位域及 `±1e30`）高 64 位截断（与 `clang-18` 逐字节一致）。注：非位域标量全局浮点转整型 `global_init.rs:440`（`cv.as_u128().unwrap_or(0)`）按范围控制保持未动，留作后续独立跟进。
+- **`P2-2`（`_Bool` 位域 `inf`/`-inf`/`nan` 折叠）**：`lower/const_eval.rs` `eval_const_expr_depth` 补齐 `ExprKind::Call` 分支（复用 `nan_tag_from_expr` / `parse_nan_payload_tag` 折叠 `__builtin_inf`/`huge_val`/`nan`/`fabs`/`expect` 家族），`struct S { _Bool a : 1; }` 配合 `__builtin_inf()` / `-__builtin_inf()` / `__builtin_nan("")` 对齐 `clang-18` 输出 `1 1 1`。
+- **`P2-3`（深度超限与 `_Pragma` 炸弹单诊断）**：`preproc/macro_expand.rs` 中 `MAX_EXPAND_DEPTH` 改走 `self.trip_expand_limit(...)` 共享 `ExpandBudget.tripped`（`264` 层嵌套调用 `W(...EMPTY...)` 由 `18` 条收敛至 `1` 条 `E-C-PREPROC`），`try_consume_pragma_op` 与调用处遇到 `budget.tripped` 立即早退，不再发出次生 `_Pragma takes a single string literal` 诊断。
+- **`P2-4`（内建元数校验与文档勘误）**：`c_v2/sema/exprs.rs` 对 `__builtin_launder`、`__builtin_fabs{,f,l}`、`__builtin_nan{,f,l}` 强制精确 `1` 参数校验（错误元数报类型错误）；修正上表 `7.3` `w10a` R2 RED 日志描述。
+
+| 门禁 / 证据（Track 10A-fix） | 结果 | 日志路径 |
+|---|---|---|
+| R2 RED（`tests/v2_w10_track10a.rs` 新增 `TEST-V2-W10-10A-FIX-01..06`） | `4 passed; 6 failed`（全部 6 项新增回归按预期失败，`EXIT=101`） | `/tmp/utiny-w10a-fix-red.log` |
+| R2 GREEN（`v2_w10_track10a`） | `10 passed; 0 failed`（`2.00s`，`EXIT=0`） | `/tmp/utiny-w10a-fix-green.log` |
+| `cargo fmt --all -- --check` + `gofmt -l analyzer.go` | `PASS`（`gofmt clean`，`EXIT=0`） | `/tmp/utiny-w10a-fix-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `PASS`（`0` warnings，`EXIT=0`） | `/tmp/utiny-w10a-fix-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（单次全跑接近主机 10m 命令上限，按 `part1` `124` suites `815` passed + `part2` `21` suites `297` passed 零重叠执行） | **`145` suites / `1,112` passed / `0` failed / `0` ignored / `0` dup / `0` SKIP**（较 `w10a` `+6` tests，`EXIT=0`） | `/tmp/utiny-w10a-fix-tests.log`（及 `-part1.log` / `-part2.log`） |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`） | **`23/23 PASS`**（`0 SKIP`、`0` warnings，`112.46s`，`EXIT=0`） | `/tmp/utiny-w10a-fix-plugin.log` |
+| 仓外 C 语料 `9/9`（release `utiny` `-O2`） | **`passed=9 failed=0`**（`sqlite3.c` `sha256:aeb50f61ff4a78b0cb818202f4230b40f07ffaf76f20026687b5abb1f1fecc8e`，`EXIT=0`） | `/tmp/utiny-w10a-fix-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2`（`w=4`，隔离硬链副本） | **`24/24 PASS`**（`wall=8.767s`，`sum=32.306s`，`183,128 B`，`24/24` `.o` SHA256 前 16 位对齐 `w10a`/`w9e`，`EXIT=0`） | `/tmp/utiny-w10a-fix-linux.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10a-fix-selfcheck.log` |
+
+收口棘轮：`crates/*/src = 147 <= 150` `.rs`（`102,708` `.rs` + `1,649` `analyzer.go` = `104,357` LOC；Top-3：`c_v2/mod.rs = 2,711 <= 2,720`、`c_v2/lower/mod.rs = 2,636`、`c_v2/lower/global_init.rs = 2,622`）；`plugins/*/src = 10` `.rs`（`9,056` LOC；max `intrinsics/mod.rs = 1,647 <= 1,800`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff；`use super::*; = 0`；`*_fn.rs = 0`；`is_known_builtin = 103/103`；`rustup default = stable-x86_64-unknown-linux-gnu`。

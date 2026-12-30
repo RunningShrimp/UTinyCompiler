@@ -1416,7 +1416,7 @@ impl<'a> Sema<'a> {
 
     fn check_call(&mut self, callee: &Expr, args: &[Expr]) -> TypeId {
         if let ExprKind::Ident(name) = &callee.kind {
-            if let Some(ret_ty) = self.check_builtin_call_type(name, args) {
+            if let Some(ret_ty) = self.check_builtin_call_type(name, args, callee.span) {
                 return ret_ty;
             }
         }
@@ -1447,7 +1447,13 @@ impl<'a> Sema<'a> {
         if bad { CTypeArena::ERROR } else { ret }
     }
 
-    fn check_builtin_call_type(&mut self, name: &str, args: &[Expr]) -> Option<TypeId> {
+    fn check_builtin_call_type(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: CSpan,
+    ) -> Option<TypeId> {
+        let name = canonical_c11_atomic_name(name);
         match name {
             "__builtin_expect" | "__builtin_expect_with_probability" => {
                 let first_ty = args
@@ -1468,41 +1474,28 @@ impl<'a> Sema<'a> {
             "__builtin_huge_val" | "__builtin_inf" => Some(CTypeArena::DOUBLE),
             "__builtin_huge_valf" | "__builtin_inff" => Some(CTypeArena::FLOAT),
             "__builtin_huge_vall" | "__builtin_infl" => Some(CTypeArena::LONG_DOUBLE),
-            "__builtin_nan" => {
+            "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" | "__builtin_fabs"
+            | "__builtin_fabsf" | "__builtin_fabsl" => {
                 for a in args {
                     let _ = self.check_expr_decayed(a);
                 }
-                Some(CTypeArena::DOUBLE)
-            }
-            "__builtin_nanf" => {
-                for a in args {
-                    let _ = self.check_expr_decayed(a);
+                if args.len() != 1 {
+                    self.emit_type_error(
+                        format!(
+                            "wrong number of arguments to `{name}`: expected 1, got {}",
+                            args.len()
+                        ),
+                        span,
+                        "pass exactly 1 argument to this builtin",
+                    );
+                    return Some(CTypeArena::ERROR);
                 }
-                Some(CTypeArena::FLOAT)
-            }
-            "__builtin_nanl" => {
-                for a in args {
-                    let _ = self.check_expr_decayed(a);
-                }
-                Some(CTypeArena::LONG_DOUBLE)
-            }
-            "__builtin_fabs" => {
-                for a in args {
-                    let _ = self.check_expr_decayed(a);
-                }
-                Some(CTypeArena::DOUBLE)
-            }
-            "__builtin_fabsf" => {
-                for a in args {
-                    let _ = self.check_expr_decayed(a);
-                }
-                Some(CTypeArena::FLOAT)
-            }
-            "__builtin_fabsl" => {
-                for a in args {
-                    let _ = self.check_expr_decayed(a);
-                }
-                Some(CTypeArena::LONG_DOUBLE)
+                let ret = match name {
+                    "__builtin_nanf" | "__builtin_fabsf" => CTypeArena::FLOAT,
+                    "__builtin_nanl" | "__builtin_fabsl" => CTypeArena::LONG_DOUBLE,
+                    _ => CTypeArena::DOUBLE,
+                };
+                Some(ret)
             }
             "__builtin_launder" => {
                 let first_ty = args
@@ -1511,6 +1504,17 @@ impl<'a> Sema<'a> {
                     .unwrap_or(CTypeArena::VOID_PTR);
                 for a in args.iter().skip(1) {
                     let _ = self.check_expr_decayed(a);
+                }
+                if args.len() != 1 {
+                    self.emit_type_error(
+                        format!(
+                            "wrong number of arguments to `__builtin_launder`: expected 1, got {}",
+                            args.len()
+                        ),
+                        span,
+                        "pass exactly 1 pointer argument to `__builtin_launder`",
+                    );
+                    return Some(CTypeArena::ERROR);
                 }
                 Some(first_ty)
             }
@@ -1768,5 +1772,23 @@ impl<'a> Sema<'a> {
             );
             CTypeArena::ERROR
         }
+    }
+}
+
+pub(crate) fn canonical_c11_atomic_name(name: &str) -> &str {
+    match name {
+        "__builtin_c11_atomic_init" => "__c11_atomic_init",
+        "__builtin_c11_atomic_load" => "__c11_atomic_load",
+        "__builtin_c11_atomic_store" => "__c11_atomic_store",
+        "__builtin_c11_atomic_exchange" => "__c11_atomic_exchange",
+        "__builtin_c11_atomic_compare_exchange_strong" => "__c11_atomic_compare_exchange_strong",
+        "__builtin_c11_atomic_compare_exchange_weak" => "__c11_atomic_compare_exchange_weak",
+        "__builtin_c11_atomic_fetch_add" => "__c11_atomic_fetch_add",
+        "__builtin_c11_atomic_fetch_sub" => "__c11_atomic_fetch_sub",
+        "__builtin_c11_atomic_fetch_or" => "__c11_atomic_fetch_or",
+        "__builtin_c11_atomic_fetch_xor" => "__c11_atomic_fetch_xor",
+        "__builtin_c11_atomic_fetch_and" => "__c11_atomic_fetch_and",
+        "__builtin_c11_atomic_thread_fence" => "__c11_atomic_thread_fence",
+        _ => name,
     }
 }

@@ -523,3 +523,198 @@ int main(void) {
         "expected E-C-INIT for 128-bit symbol cast, got {err:?}"
     );
 }
+
+// TEST-V2-W10-10A-FIX-01 (P1-1: __builtin_c11_atomic_* aliases match __c11_atomic_*)
+#[test]
+fn test_v2_w10_10a_fix_builtin_c11_atomics() {
+    let ref_code = r#"
+#include <stdio.h>
+int main(void) {
+    _Atomic int x = 1;
+    __c11_atomic_init(&x, 5);
+    int a = __c11_atomic_load(&x, 5);
+    __c11_atomic_store(&x, 7, 5);
+    int b = __c11_atomic_exchange(&x, 10, 5);
+    int exp = 10;
+    int ok1 = __c11_atomic_compare_exchange_strong(&x, &exp, 12, 5, 5);
+    int exp2 = 99;
+    int ok2 = __c11_atomic_compare_exchange_weak(&x, &exp2, 20, 5, 5);
+    int f1 = __c11_atomic_fetch_add(&x, 3, 5);
+    int f2 = __c11_atomic_fetch_sub(&x, 1, 5);
+    int f3 = __c11_atomic_fetch_or(&x, 0x10, 5);
+    int f4 = __c11_atomic_fetch_xor(&x, 0x05, 5);
+    int f5 = __c11_atomic_fetch_and(&x, 0x1f, 5);
+    __c11_atomic_thread_fence(5);
+    int arr[4] = {10, 20, 30, 40};
+    _Atomic(int *) p;
+    __c11_atomic_init(&p, arr);
+    int *oldp = __c11_atomic_fetch_add(&p, 2, 5);
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+        a, b, ok1, ok2, exp2, f1, f2, f3, f4, f5,
+        __c11_atomic_load(&x, 5), *oldp, *__c11_atomic_load(&p, 5));
+    return 0;
+}
+"#;
+    let builtin_code = ref_code.replace("__c11_atomic_", "__builtin_c11_atomic_");
+    let want = build_and_run_clang("fix-c11-ref", "-std=gnu11", ref_code);
+    let got_base = build_and_run_c("fix-c11-base", "gnu11", ref_code);
+    assert_eq!(got_base, want, "__c11_atomic_* must match clang-18");
+    let got_builtin = build_and_run_c("fix-c11-builtin", "gnu11", &builtin_code);
+    assert_eq!(
+        got_builtin, want,
+        "__builtin_c11_atomic_* must match __c11_atomic_* / clang-18"
+    );
+}
+
+// TEST-V2-W10-10A-FIX-02 (P1-2: side effects in args 1 & 2 of assume_aligned / expect_with_probability)
+#[test]
+fn test_v2_w10_10a_fix_meta_builtin_side_effects() {
+    let code = r#"
+#include <stdio.h>
+int cnt = 0;
+int bump(int x) { cnt += x; return 0; }
+int main(void) {
+    int v = 42;
+    int *p = (int *)__builtin_assume_aligned(&v, 16, bump(1));
+    int r = __builtin_expect_with_probability(*p, bump(10), 0.9);
+    printf("%d %d\n", r, cnt);
+    return 0;
+}
+"#;
+    let want = build_and_run_clang("fix-sidefx-ref", "-std=gnu11", code);
+    let got = build_and_run_c("fix-sidefx-utiny", "gnu11", code);
+    assert_eq!(got, want, "meta builtin side effects must match clang-18");
+}
+
+// TEST-V2-W10-10A-FIX-03 (P1-3: >64-bit bitfield global initialization)
+#[test]
+fn test_v2_w10_10a_fix_bitfield_128bit_init() {
+    let code = r#"
+#include <stdio.h>
+struct S { __int128 a : 128; } s = { -170141183460469231731687303715884105728.0 };
+struct S2 { unsigned __int128 a : 100; unsigned __int128 b : 28; } s2 = { ((unsigned __int128)1 << 90) | 0x12345ULL, 0xabcdef };
+struct S3 { __int128 a : 128; } s3 = { 1e30 };
+struct S4 { __int128 a : 128; } s4 = { -1e30 };
+struct S5 { __int128 a : 128; } s5 = { -((__int128)1 << 126) - ((__int128)1 << 126) };
+static void pr(const char *tag, __int128 v) {
+    unsigned __int128 u = (unsigned __int128)v;
+    printf("%s hi=%016llx lo=%016llx lt0=%d\n",
+        tag, (unsigned long long)(u >> 64), (unsigned long long)u, v < 0);
+}
+int main(void) {
+    pr("s", s.a);
+    unsigned __int128 a2 = s2.a;
+    printf("s2 a_hi=%016llx a_lo=%016llx b=%x\n",
+        (unsigned long long)(a2 >> 64), (unsigned long long)a2, (unsigned)s2.b);
+    pr("s3", s3.a);
+    pr("s4", s4.a);
+    pr("s5", s5.a);
+    return 0;
+}
+"#;
+    let want = build_and_run_clang("fix-bf128-ref", "-std=gnu11", code);
+    let got = build_and_run_c("fix-bf128-utiny", "gnu11", code);
+    assert_eq!(got, want, "128-bit bitfield init must match clang-18");
+}
+
+// TEST-V2-W10-10A-FIX-04 (P2-2: _Bool bitfield initialized with inf / -inf / nan)
+#[test]
+fn test_v2_w10_10a_fix_bool_bitfield_inf_nan() {
+    let code = r#"
+#include <stdio.h>
+struct S { _Bool a : 1; } s1 = { __builtin_inf() }, s2 = { -__builtin_inf() }, s3 = { __builtin_nan("") };
+int main(void) {
+    printf("%d %d %d\n", s1.a, s2.a, s3.a);
+    return 0;
+}
+"#;
+    let want = build_and_run_clang("fix-boolbf-ref", "-std=gnu11", code);
+    let got = build_and_run_c("fix-boolbf-utiny", "gnu11", code);
+    assert_eq!(got, want, "_Bool bitfield inf/nan must match clang-18");
+}
+
+// TEST-V2-W10-10A-FIX-05 (P2-3: ExpandBudget depth-limit & _Pragma single diagnostic)
+#[test]
+fn test_v2_w10_10a_fix_macro_depth_and_pragma_single_diag() {
+    let g264 = |arg: &str| format!("{}EMPTY({arg}){}", "W(".repeat(264), ")".repeat(264));
+    let deep = format!(
+        "#define W(x) x\n#define EMPTY(x) x\nint main(void) {{ return {} + {}; }}\n",
+        g264("1"),
+        g264("2"),
+    );
+    let (ok_d, diags_d) = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || check_c("fix-macro-depth", "gnu11", &deep))
+        .expect("spawn depth check")
+        .join()
+        .expect("join depth check");
+    let preproc_d = diags_d.iter().filter(|(c, _)| c == "E-C-PREPROC").count();
+
+    let mut pragma_bomb = String::from("#define E0(x) x x\n");
+    for i in 1..=20 {
+        pragma_bomb.push_str(&format!("#define E{i}(x) E{}(E{}(x))\n", i - 1, i - 1));
+    }
+    pragma_bomb.push_str("_Pragma(E20(\"pack(1)\"))\nint main(void) { return 0; }\n");
+    let (ok_p, diags_p) = check_c("fix-pragma-bomb", "gnu11", &pragma_bomb);
+    let preproc_p = diags_p.iter().filter(|(c, _)| c == "E-C-PREPROC").count();
+
+    assert!(
+        !ok_d && preproc_d == 1,
+        "nested depth-264 calls must emit exactly 1 E-C-PREPROC diagnostic, got {diags_d:?}"
+    );
+    assert!(
+        !ok_p && preproc_p == 1,
+        "_Pragma bomb must emit exactly 1 E-C-PREPROC diagnostic, got {diags_p:?}"
+    );
+}
+
+// TEST-V2-W10-10A-FIX-06 (P2-4: builtin arity checks)
+#[test]
+fn test_v2_w10_10a_fix_builtin_arity_errors() {
+    let bad_cases = [
+        (
+            "launder-2",
+            "int main(void) { int v = 0; return __builtin_launder(&v, 1) != 0; }\n",
+        ),
+        (
+            "launder-0",
+            "int main(void) { return __builtin_launder() != 0; }\n",
+        ),
+        (
+            "fabs-0",
+            "int main(void) { return (int)__builtin_fabs(); }\n",
+        ),
+        (
+            "fabs-2",
+            "int main(void) { return (int)__builtin_fabs(1.0, 2.0); }\n",
+        ),
+        (
+            "fabsf-0",
+            "int main(void) { return (int)__builtin_fabsf(); }\n",
+        ),
+        (
+            "fabsl-0",
+            "int main(void) { return (int)__builtin_fabsl(); }\n",
+        ),
+        ("nan-0", "int main(void) { return (int)__builtin_nan(); }\n"),
+        (
+            "nan-2",
+            "int main(void) { return (int)__builtin_nan(\"\", 1); }\n",
+        ),
+        (
+            "nanf-0",
+            "int main(void) { return (int)__builtin_nanf(); }\n",
+        ),
+        (
+            "nanl-0",
+            "int main(void) { return (int)__builtin_nanl(); }\n",
+        ),
+    ];
+    for (tag, code) in bad_cases {
+        let (ok, diags) = check_c(tag, "gnu11", code);
+        assert!(
+            !ok && !diags.is_empty(),
+            "{tag}: expected error diagnostic for wrong builtin arity, got ok={ok} diags={diags:?}"
+        );
+    }
+}

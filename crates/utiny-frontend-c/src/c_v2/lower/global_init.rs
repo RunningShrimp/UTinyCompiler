@@ -2528,9 +2528,16 @@ fn write_bitfield_const(
     val: u128,
     big_endian: bool,
 ) {
-    let w = width.min(64) as usize;
-    let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-    let v = (val as u64) & mask;
+    let w = width.min(128) as usize;
+    if w == 0 {
+        return;
+    }
+    let mask = if w >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << w) - 1
+    };
+    let v = val & mask;
     for i in 0..w {
         let bit_pos = bit_off as usize + i;
         let b_idx = byte_off + bit_pos / 8;

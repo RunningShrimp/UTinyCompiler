@@ -24,7 +24,7 @@ Options:
   -h, --help  Show this help text
 
 Corpora (default: cjson xxhash lz4 expat):
-  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, linux
+  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, sqlite3, linux
 
 Environment variables:
   UTINY_CORPUS_DIR  External corpus directory (default: ${TMPDIR:-/tmp}/utiny-corpus)
@@ -82,7 +82,11 @@ build_object() {
 
   local stage="${WORK_DIR}/stage-${label}"
   mkdir -p "${stage}"
-  cp -a "${manifest_dir}/." "${stage}/"
+  if [[ "${label}" == "sqlite3" ]]; then
+    cp -a "${manifest_dir}/sqlite3.c" "${manifest_dir}/sqlite3.h" "${stage}/"
+  else
+    cp -a "${manifest_dir}/." "${stage}/"
+  fi
   cat > "${manifest}" <<EOF
 {
   "language_profile": "${profile}",
@@ -136,6 +140,7 @@ for name in "${TARGETS[@]}"; do
     musl)    rc=0; build_object "musl"    "${dir}" "src/string/strlen.c" '["arch/x86_64","arch/generic","obj/src/internal","src/include","src/internal","obj/include","include"]' false '{"_XOPEN_SOURCE":"700"}' '[]' 'c11-native/0.5' || rc=$? ;;
     busybox) rc=0; build_object "busybox" "${dir}" "libbb/xfuncs.c"      '["include","libbb"]' true '{"_GNU_SOURCE":"1","BB_VER":"\"1.36.1\"","BB_BT":"AUTOCONF_TIMESTAMP"}' '["include/autoconf.h"]' 'c11-native/0.5' || rc=$? ;;
     zlib)    rc=0; build_object "zlib"    "${dir}" "deflate.c"           '[]' true '{}' || rc=$? ;;
+    sqlite3) rc=0; build_object "sqlite3" "${dir}" "sqlite3.c"           '[]' true '{"SQLITE_THREADSAFE":"0","SQLITE_OMIT_LOAD_EXTENSION":"1"}' '[]' 'c11-native/0.5' || rc=$? ;;
     linux)
       echo "[v2-native-corpus] [SKIP] linux requires tinyconfig kbuild flags; run dedicated Wave 4B kernel driver"
       continue

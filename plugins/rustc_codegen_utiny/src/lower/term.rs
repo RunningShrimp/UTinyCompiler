@@ -10,7 +10,9 @@ use rustc_middle::mir::{
 };
 use rustc_middle::ty::{Instance, InstanceKind, ShimKind, TyKind, TypingEnv};
 use rustc_span::Span;
-use rustc_target::asm::{InlineAsmRegClass, InlineAsmRegOrRegClass, X86InlineAsmRegClass};
+use rustc_target::asm::{
+    InlineAsmReg, InlineAsmRegClass, InlineAsmRegOrRegClass, X86InlineAsmReg, X86InlineAsmRegClass,
+};
 use utiny_ir::ssa::{
     AsmDialect, FuncId, ICmpPred, InlineAsmPayload, Inst, SsaType, SsaTypeTable, Term, TrapCode,
     TypeId, ValueId,
@@ -18,7 +20,7 @@ use utiny_ir::ssa::{
 
 use crate::intrinsics::lower_intrinsic;
 use crate::types::{
-    AbiArgPlan, LoweredFnSig, fn_type, is_valid_mem_align, lower_fn_abi, mask_int,
+    AbiArgPlan, LoweredFnSig, fn_type, int_type, is_valid_mem_align, lower_fn_abi, mask_int,
     pair_second_offset, struct_type,
 };
 
@@ -1031,10 +1033,32 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
                     X86InlineAsmRegClass::reg_byte,
                 )) => "q",
+                InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
+                    X86InlineAsmRegClass::xmm_reg,
+                )) => "x",
+                InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(r)) => match r {
+                    X86InlineAsmReg::ax => "{ax}",
+                    X86InlineAsmReg::bx => "{bx}",
+                    X86InlineAsmReg::cx => "{cx}",
+                    X86InlineAsmReg::dx => "{dx}",
+                    X86InlineAsmReg::si => "{si}",
+                    X86InlineAsmReg::di => "{di}",
+                    other => tcx.dcx().fatal(format!(
+                        "rustc_codegen_utiny: unsupported InlineAsm x86 register `{other:?}` in `{instance}`",
+                    )),
+                },
                 other => tcx.dcx().fatal(format!(
                     "rustc_codegen_utiny: unsupported InlineAsm register `{other:?}` in `{instance}`",
                 )),
             }
+        };
+        let is_xmm_reg = |reg: &InlineAsmRegOrRegClass| -> bool {
+            matches!(
+                reg,
+                InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
+                    X86InlineAsmRegClass::xmm_reg
+                ))
+            )
         };
 
         let mut out_constraints: Vec<String> = Vec::new();
@@ -1049,8 +1073,18 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             match op {
                 InlineAsmOperand::In { reg, value } => {
                     let c = reg_constraint(reg);
-                    let val = self.eval_operand_scalar(value);
-                    let ty = self.value_ty(val);
+                    let (val, ty) =
+                        if is_xmm_reg(reg) && self.operand_layout(value).size.bits() == 128 {
+                            let p = self.eval_operand_to_place(value);
+                            let i128_ty = int_type(&mut self.cx.module, 128);
+                            let align = is_valid_mem_align(p.layout.align.bytes());
+                            let loaded = self.load_raw(p.ptr, i128_ty, align, false, None);
+                            (loaded, i128_ty)
+                        } else {
+                            let v = self.eval_operand_scalar(value);
+                            let t = self.value_ty(v);
+                            (v, t)
+                        };
                     let sub = in_constraints.len();
                     in_constraints.push(c.to_owned());
                     in_args.push(val);
@@ -1072,6 +1106,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                         16 => SsaTypeTable::I16,
                         32 => SsaTypeTable::I32,
                         64 => SsaTypeTable::I64,
+                        128 if is_xmm_reg(reg) => int_type(&mut self.cx.module, 128),
                         _ => self.cx.tcx.dcx().fatal(format!(
                             "rustc_codegen_utiny: unsupported InlineAsm Out size {bits}b in `{}`",
                             self.instance
@@ -1089,10 +1124,24 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     out_place,
                 } => {
                     let c = reg_constraint(reg);
-                    let val = self.eval_operand_scalar(in_value);
-                    let ty = self.value_ty(val);
+                    let is_xmm = is_xmm_reg(reg);
+                    let (val, ty) = if is_xmm && self.operand_layout(in_value).size.bits() == 128 {
+                        let p = self.eval_operand_to_place(in_value);
+                        let i128_ty = int_type(&mut self.cx.module, 128);
+                        let align = is_valid_mem_align(p.layout.align.bytes());
+                        let loaded = self.load_raw(p.ptr, i128_ty, align, false, None);
+                        (loaded, i128_ty)
+                    } else {
+                        let v = self.eval_operand_scalar(in_value);
+                        let t = self.value_ty(v);
+                        (v, t)
+                    };
                     let in_bits = match self.cx.module.types().get(ty) {
-                        Some(SsaType::Int { bits }) if matches!(bits, 8 | 16 | 32 | 64) => *bits,
+                        Some(SsaType::Int { bits })
+                            if matches!(bits, 8 | 16 | 32 | 64) || (is_xmm && *bits == 128) =>
+                        {
+                            *bits
+                        }
                         Some(SsaType::Ptr) => self.cx.ptr_bits,
                         other => self.cx.tcx.dcx().fatal(format!(
                             "rustc_codegen_utiny: unsupported InlineAsm InOut input type `{other:?}` in `{}`",
@@ -1125,14 +1174,6 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     ));
                 }
             }
-        }
-
-        if out_slots.len() > 1 {
-            self.cx.tcx.dcx().fatal(format!(
-                "rustc_codegen_utiny: InlineAsm with {} outputs is not yet supported in `{}`",
-                out_slots.len(),
-                self.instance
-            ));
         }
 
         let num_outs = out_constraints.len();
@@ -1201,7 +1242,25 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             dialect,
         };
 
-        if let Some((dst_opt, out_ty)) = out_slots.pop() {
+        if out_slots.len() > 1 {
+            let out_tys: Vec<TypeId> = out_slots.iter().map(|(_, ty)| *ty).collect();
+            let agg_ty = struct_type(&mut self.cx.module, out_tys, false);
+            let res = self.emit(agg_ty, Inst::InlineAsm(payload));
+            for (idx, (dst_opt, out_ty)) in out_slots.into_iter().enumerate() {
+                if let Some(dst) = dst_opt {
+                    let elem = self.emit(
+                        out_ty,
+                        Inst::ExtractValue {
+                            agg: res,
+                            agg_ty,
+                            indices: vec![idx as u32],
+                        },
+                    );
+                    let align = is_valid_mem_align(dst.layout.align.bytes());
+                    self.store_raw(dst.ptr, elem, out_ty, align, false, None);
+                }
+            }
+        } else if let Some((dst_opt, out_ty)) = out_slots.pop() {
             let res = self.emit(out_ty, Inst::InlineAsm(payload));
             if let Some(dst) = dst_opt {
                 let align = is_valid_mem_align(dst.layout.align.bytes());

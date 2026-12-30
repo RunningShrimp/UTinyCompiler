@@ -3,10 +3,11 @@
 #
 # Constitutional rule (C11 / R6 / SPEC-V2-WAVE4):
 # - Never vendor third-party source trees inside this repository.
-# - Never invent fake commit SHAs. All 9 verified 40-hex SHAs below are
+# - Never invent fake commit SHAs. All 10 verified 40-hex SHAs below are
 #   pinned: 7 from /tmp/utiny-corpus checkouts verified on 2026-12-28,
-#   linux v6.6.70 verified via `git ls-remote` on 2026-12-29, and
-#   zlib v1.3.1 verified via `git ls-remote` on 2026-12-30.
+#   linux v6.6.70 verified via `git ls-remote` on 2026-12-29,
+#   zlib v1.3.1 verified via `git ls-remote` on 2026-12-30, and
+#   sqlite3 version-3.49.2 verified via `git ls-remote` on 2026-12-30.
 set -euo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -17,7 +18,7 @@ usage() {
 Usage: scripts/corpus/fetch-corpus.sh [--list] <target>...
 
 Targets:
-  all      Fetch all 9 verification corpora (9/9 pinned to verified 40-hex SHAs)
+  all      Fetch all 10 verification corpora (10/10 pinned to verified 40-hex SHAs)
   libuv    https://github.com/libuv/libuv.git                           (pinned SHA, v1.49.2)
   musl     https://git.musl-libc.org/git/musl                           (pinned SHA, v1.2.5)
   busybox  https://git.busybox.net/busybox                              (pinned SHA, 1_36_1)
@@ -27,6 +28,7 @@ Targets:
   expat    https://github.com/libexpat/libexpat.git                     (pinned SHA, R_2_6_4)
   linux    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git (pinned SHA, v6.6.70)
   zlib     https://github.com/madler/zlib.git                           (pinned SHA, v1.3.1)
+  sqlite3  https://github.com/sqlite/sqlite.git                         (pinned SHA, version-3.49.2; generates amalgamation)
 
 Environment variables:
   UTINY_CORPUS_DIR  Destination directory outside the repository
@@ -40,6 +42,7 @@ Environment variables:
   EXPAT_REF         Override pinned libexpat commit SHA
   LINUX_REF         Override pinned linux v6.6.70 commit SHA
   ZLIB_REF          Override pinned zlib v1.3.1 commit SHA
+  SQLITE3_REF       Override pinned sqlite3 version-3.49.2 commit SHA
 
 Options:
   --list            Print configured repository URLs and refs without cloning
@@ -49,16 +52,17 @@ EOF
 
 # Verified upstream URLs and commit SHAs (7 verified from /tmp/utiny-corpus on
 # 2026-12-28; linux v6.6.70 verified via `git ls-remote` on 2026-12-29;
-# zlib v1.3.1 verified via `git ls-remote` on 2026-12-30):
-# - libuv   v1.49.2  : e1095c7a4373ce00cd8874d8e820de5afb25776e
-# - musl    v1.2.5   : 0784374d561435f7c787a555aeab8ede699ed298
-# - busybox 1_36_1   : 1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4
-# - cjson            : 6d9f2443ab071f86e5d9b43025a40929ec41c46c
-# - xxhash  v0.8.2   : bbb27a5efb85b92a0486cf361a8635715a53f6ba
-# - lz4     v1.9.4   : 5ff839680134437dbf4678f3d0c7b371d84f4964
-# - expat   R_2_6_4  : 2691aff4304a6d7e053199c205620136481b9dd1
-# - linux   v6.6.70  : 1acb10106df3062d221af9b3124de4d968ee34d2
-# - zlib    v1.3.1   : 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
+# zlib v1.3.1 and sqlite3 version-3.49.2 verified via `git ls-remote` on 2026-12-30):
+# - libuv   v1.49.2        : e1095c7a4373ce00cd8874d8e820de5afb25776e
+# - musl    v1.2.5         : 0784374d561435f7c787a555aeab8ede699ed298
+# - busybox 1_36_1         : 1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4
+# - cjson                  : 6d9f2443ab071f86e5d9b43025a40929ec41c46c
+# - xxhash  v0.8.2         : bbb27a5efb85b92a0486cf361a8635715a53f6ba
+# - lz4     v1.9.4         : 5ff839680134437dbf4678f3d0c7b371d84f4964
+# - expat   R_2_6_4        : 2691aff4304a6d7e053199c205620136481b9dd1
+# - linux   v6.6.70        : 1acb10106df3062d221af9b3124de4d968ee34d2
+# - zlib    v1.3.1         : 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
+# - sqlite3 version-3.49.2 : 1b571af11a0348773889f45b66d319577026b775
 corpus_url() {
   case "$1" in
     libuv)   printf '%s\n' "https://github.com/libuv/libuv.git" ;;
@@ -70,6 +74,7 @@ corpus_url() {
     expat)   printf '%s\n' "https://github.com/libexpat/libexpat.git" ;;
     linux)   printf '%s\n' "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git" ;;
     zlib)    printf '%s\n' "https://github.com/madler/zlib.git" ;;
+    sqlite3) printf '%s\n' "https://github.com/sqlite/sqlite.git" ;;
     *) return 1 ;;
   esac
 }
@@ -85,6 +90,7 @@ corpus_ref() {
     expat)   printf '%s\n' "${EXPAT_REF:-2691aff4304a6d7e053199c205620136481b9dd1}" ;;
     linux)   printf '%s\n' "${LINUX_REF:-1acb10106df3062d221af9b3124de4d968ee34d2}" ;;
     zlib)    printf '%s\n' "${ZLIB_REF:-51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf}" ;;
+    sqlite3) printf '%s\n' "${SQLITE3_REF:-1b571af11a0348773889f45b66d319577026b775}" ;;
     *) return 1 ;;
   esac
 }
@@ -100,6 +106,7 @@ corpus_ref_env_var() {
     expat)   printf '%s\n' "EXPAT_REF" ;;
     linux)   printf '%s\n' "LINUX_REF" ;;
     zlib)    printf '%s\n' "ZLIB_REF" ;;
+    sqlite3) printf '%s\n' "SQLITE3_REF" ;;
     *) return 1 ;;
   esac
 }
@@ -207,7 +214,7 @@ check_dst_safe() {
 
 list_targets() {
   local name url ref env_var note
-  for name in libuv musl busybox cjson xxhash lz4 expat linux zlib; do
+  for name in libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3; do
     url="$(corpus_url "$name")"
     ref="$(corpus_ref "$name")"
     env_var="$(corpus_ref_env_var "$name")"
@@ -222,6 +229,38 @@ list_targets() {
 
 is_full_sha() {
   [[ "$1" =~ ^[0-9a-f]{40}$ ]]
+}
+
+prepare_corpus() {
+  local name="$1"
+  local dst="$2"
+  case "$name" in
+    sqlite3)
+      if [[ -s "$dst/sqlite3.c" && -s "$dst/sqlite3.h" ]]; then
+        printf '[fetch-corpus] [OK cached amalgamation] sqlite3.c + sqlite3.h\n'
+        return
+      fi
+      if ! command -v tclsh >/dev/null 2>&1; then
+        echo "ERROR: tclsh is required to generate sqlite3.c amalgamation" >&2
+        exit 1
+      fi
+      if ! command -v make >/dev/null 2>&1; then
+        echo "ERROR: make is required to generate sqlite3.c amalgamation" >&2
+        exit 1
+      fi
+      printf '[fetch-corpus] generating sqlite3.c amalgamation in %s...\n' "$dst"
+      (
+        cd "$dst"
+        sh ./configure
+        make sqlite3.c
+      )
+      if [[ ! -s "$dst/sqlite3.c" || ! -s "$dst/sqlite3.h" ]]; then
+        echo "ERROR: failed to generate sqlite3.c / sqlite3.h in $dst" >&2
+        exit 1
+      fi
+      printf '[fetch-corpus] [OK amalgamation] sqlite3.c (%s lines)\n' "$(wc -l < "$dst/sqlite3.c" | tr -d ' ')"
+      ;;
+  esac
 }
 
 fetch_one() {
@@ -295,9 +334,9 @@ main() {
         exit 0
         ;;
       all)
-        requested+=(libuv musl busybox cjson xxhash lz4 expat linux zlib)
+        requested+=(libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3)
         ;;
-      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux|zlib)
+      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux|zlib|sqlite3)
         requested+=("$arg")
         ;;
       *)
@@ -350,6 +389,7 @@ main() {
   printf '[fetch-corpus] destination: %s\n' "$CORPUS_DIR"
   for name in "${targets[@]}"; do
     fetch_one "$name" "$(corpus_url "$name")" "$(corpus_ref "$name")"
+    prepare_corpus "$name" "$CORPUS_DIR/$name"
   done
 }
 

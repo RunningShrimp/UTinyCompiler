@@ -13,7 +13,7 @@ use crate::c_v2::{
 };
 
 use super::const_eval::string_code_unit_count;
-use super::{BreakTarget, ConstVal, Sema, SymbolKind, SymbolStorage};
+use super::{BreakTarget, ConstVal, Sema, SymbolId, SymbolKind, SymbolStorage};
 
 impl<'a> Sema<'a> {
     // ========================================================================
@@ -1002,7 +1002,8 @@ impl<'a> Sema<'a> {
             for s in &non_null {
                 self.null_ptr_locals.remove(s);
             }
-            Some(saved)
+            let before_rhs = self.null_ptr_locals.clone();
+            Some((saved, before_rhs))
         } else {
             None
         };
@@ -1011,7 +1012,9 @@ impl<'a> Sema<'a> {
         } else {
             self.check_expr_decayed(rhs)
         };
-        if let Some(saved) = saved_null {
+        if let Some((mut saved, before_rhs)) = saved_null {
+            let after_rhs = &self.null_ptr_locals;
+            saved.retain(|s| !before_rhs.contains(s) || after_rhs.contains(s));
             self.null_ptr_locals = saved;
         }
         if matches!(self.types.get(lt).kind, CTypeKind::Error)
@@ -1189,6 +1192,37 @@ impl<'a> Sema<'a> {
         }
     }
 
+    fn member_write_root_sym(&self, mut expr: &Expr) -> Option<SymbolId> {
+        let mut saw_member = false;
+        loop {
+            match &expr.kind {
+                ExprKind::Paren(inner) => expr = inner,
+                ExprKind::Member(base, _) => {
+                    saw_member = true;
+                    expr = base;
+                }
+                ExprKind::Ident(name) if saw_member => {
+                    return self.sym_scopes.lookup(name).copied();
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn check_member_write_lhs(&mut self, expr: &Expr) -> TypeId {
+        let ty = match &expr.kind {
+            ExprKind::Paren(inner) => self.check_member_write_lhs(inner),
+            ExprKind::Ident(name) => self.resolve_ident_mode(name, expr, false),
+            ExprKind::Member(base, field) => {
+                let bt = self.check_member_write_lhs(base);
+                self.check_member_access(bt, field, &expr.span)
+            }
+            _ => unreachable!("guarded by member_write_root_sym"),
+        };
+        self.set_expr_type(expr, ty);
+        ty
+    }
+
     fn check_assign(&mut self, op: AssignOp, lhs: &Expr, rhs: &Expr, span: &CSpan) -> TypeId {
         let mut parens = Vec::new();
         let mut target = lhs;
@@ -1196,6 +1230,7 @@ impl<'a> Sema<'a> {
             parens.push(target);
             target = inner;
         }
+        let mut member_write_sym = None;
         let lt = if op == AssignOp::Assign {
             if let ExprKind::Ident(name) = &target.kind {
                 let t = self.resolve_ident_mode(name, target, false);
@@ -1204,6 +1239,9 @@ impl<'a> Sema<'a> {
                     self.set_expr_type(p, t);
                 }
                 t
+            } else if let Some(sym_id) = self.member_write_root_sym(target) {
+                member_write_sym = Some(sym_id);
+                self.check_member_write_lhs(lhs)
             } else {
                 self.check_expr_raw(lhs)
             }
@@ -1247,6 +1285,17 @@ impl<'a> Sema<'a> {
                         self.null_ptr_locals.remove(&sym_id);
                     }
                 }
+            }
+        } else if let Some(sym_id) = member_write_sym {
+            self.initialized_locals.insert(sym_id);
+            self.written_locals.insert(sym_id);
+            if self.unevaluated_depth == 0 {
+                if let Some(edges) = &mut self.active_label_edges {
+                    for (_, consts) in edges.iter_mut() {
+                        consts.remove(&sym_id);
+                    }
+                }
+                self.const_locals.remove(&sym_id);
             }
         }
         self.types.unqual(lt)

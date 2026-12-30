@@ -4352,3 +4352,319 @@ pub fn call_helper(a: [u32; 4]) -> [u32; 4] {
         String::from_utf8_lossy(&rlib_build.stderr)
     );
 }
+
+fn require_registry_crate(name_ver: &str) -> PathBuf {
+    find_registry_crate(name_ver).unwrap_or_else(|| {
+        panic!("TEST-V2-W9-9C-RUST-01 requires cached offline crate `{name_ver}`")
+    })
+}
+
+fn setup_blake3_crc32fast_app(tag: &str) -> TempDir {
+    let blake3_dir = require_registry_crate("blake3-1.8.9");
+    let crc32fast_dir = require_registry_crate("crc32fast-1.5.6");
+    let arrayvec_dir = require_registry_crate("arrayvec-0.7.9");
+    let cfg_if_dir = require_registry_crate("cfg-if-1.0.5");
+    let cteq_dir = require_registry_crate("constant_time_eq-0.6.2");
+    let cpufeatures_dir = require_registry_crate("cpufeatures-0.3.2");
+    let cc_dir = require_registry_crate("cc-1.16.0");
+    let find_msvc_dir = require_registry_crate("find-msvc-tools-0.1.18");
+    let shlex_dir = require_registry_crate("shlex-2.0.1");
+    let rustversion_dir = require_registry_crate("rustversion-1.0.23");
+    let libc_dir = require_registry_crate("libc-0.2.191");
+
+    let tmp = TempDir::new(tag);
+    let cargo_toml = format!(
+        r#"[workspace]
+
+[package]
+name = "w9c_hash_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+blake3 = {{ path = "{}", default-features = false, features = ["pure", "std"] }}
+crc32fast = {{ path = "{}", default-features = true }}
+
+[patch.crates-io]
+arrayvec = {{ path = "{}" }}
+cfg-if = {{ path = "{}" }}
+constant_time_eq = {{ path = "{}" }}
+cpufeatures = {{ path = "{}" }}
+cc = {{ path = "{}" }}
+find-msvc-tools = {{ path = "{}" }}
+shlex = {{ path = "{}" }}
+rustversion = {{ path = "{}" }}
+libc = {{ path = "{}" }}
+"#,
+        blake3_dir.display(),
+        crc32fast_dir.display(),
+        arrayvec_dir.display(),
+        cfg_if_dir.display(),
+        cteq_dir.display(),
+        cpufeatures_dir.display(),
+        cc_dir.display(),
+        find_msvc_dir.display(),
+        shlex_dir.display(),
+        rustversion_dir.display(),
+        libc_dir.display(),
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r#"fn make_payload(len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15 ^ (len as u64);
+    for _ in 0..len {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        out.push((state >> 32) as u8);
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn main() {
+    let sizes = [0usize, 1, 63, 64, 1024, 4096, 16384];
+    for &sz in &sizes {
+        let data = make_payload(sz);
+        let one_shot = blake3::hash(&data);
+
+        let mut inc = blake3::Hasher::new();
+        let mut pos = 0usize;
+        let mut step = 1usize;
+        while pos < data.len() {
+            let end = (pos + step).min(data.len());
+            inc.update(&data[pos..end]);
+            pos = end;
+            step = (step * 7 + 3) % 257 + 1;
+        }
+        let inc_hash = inc.finalize();
+        assert_eq!(one_shot, inc_hash, "blake3 incremental mismatch for len={sz}");
+
+        let crc_one = crc32fast::hash(&data);
+        let mid = data.len() / 3;
+        let mut c1 = crc32fast::Hasher::new();
+        c1.update(&data[..mid]);
+        let mut c2 = crc32fast::Hasher::new();
+        c2.update(&data[mid..]);
+        c1.combine(&c2);
+        let crc_inc = c1.finalize();
+        assert_eq!(crc_one, crc_inc, "crc32fast combine mismatch for len={sz}");
+
+        println!("sz={sz} b3={} crc={crc_one:08x}", one_shot.to_hex());
+    }
+
+    let key_vec = make_payload(32);
+    let key: [u8; 32] = key_vec.try_into().expect("32-byte key");
+    let big = make_payload(16384);
+    let mut keyed = blake3::Hasher::new_keyed(&key);
+    keyed.update(&big);
+    println!("keyed={}", keyed.finalize().to_hex());
+
+    let mut derived = blake3::Hasher::new_derive_key("utiny-w9c-context");
+    derived.update(&big[..4096]);
+    let mut xof_64 = [0u8; 64];
+    derived.finalize_xof().fill(&mut xof_64);
+    println!("xof64={}", hex(&xof_64));
+}
+"#,
+    );
+    tmp
+}
+
+// TEST-V2-W9-9C-RUST-01
+#[test]
+fn test_v2_w9_9c_rust_01_blake3_crc32fast_debug_release_differential() {
+    let tmp = setup_blake3_crc32fast_app("w9c-blake3-crc32fast");
+    let ws_root = &tmp.0;
+    let ir_debug_dir = tmp.path("utiny_ir_debug");
+    let ir_release_dir = tmp.path("utiny_ir_release");
+    let ir_iso_no_opt_dir = tmp.path("utiny_ir_iso_no_opt");
+    let ir_iso_opt_dir = tmp.path("utiny_ir_iso_opt");
+    for d in [
+        &ir_debug_dir,
+        &ir_release_dir,
+        &ir_iso_no_opt_dir,
+        &ir_iso_opt_dir,
+    ] {
+        fs::create_dir_all(d).expect("create ir dir");
+    }
+
+    let so = plugin_so_path();
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+
+    let stock_dbg_dir = tmp.path("target_stock_debug");
+    let utiny_dbg_dir = tmp.path("target_utiny_debug");
+    let stock_rel_dir = tmp.path("target_stock_release");
+    let utiny_rel_dir = tmp.path("target_utiny_release");
+    let iso_no_opt_dir = tmp.path("target_iso_no_opt");
+    let iso_opt_dir = tmp.path("target_iso_opt");
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        "stock_debug",
+        &stock_dbg_dir,
+        false,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_debug",
+        &utiny_dbg_dir,
+        false,
+        &utiny_rustflags,
+        Some(&ir_debug_dir),
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "stock_release",
+        &stock_rel_dir,
+        true,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_release",
+        &utiny_rel_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_release_dir),
+        None,
+    );
+
+    let mut debug_allocas = 0usize;
+    let mut release_allocas = 0usize;
+    for (mode, ir_dir) in [("debug", &ir_debug_dir), ("release", &ir_release_dir)] {
+        let dumped_ll: Vec<String> = fs::read_dir(ir_dir)
+            .expect("read ir dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".ll"))
+            .collect();
+        for krate in ["blake3.", "crc32fast.", "w9c_hash_app."] {
+            assert!(
+                dumped_ll.iter().any(|n| n.starts_with(krate)),
+                "expected {mode} rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+            );
+        }
+        let allocas = count_allocas_in_dir(ir_dir);
+        if mode == "debug" {
+            debug_allocas = allocas;
+        } else {
+            release_allocas = allocas;
+        }
+    }
+
+    let run_bin = |label: &str, bin: &Path| -> Vec<u8> {
+        let out = run_with_timeout(bin, 15).expect("run binary");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{label} failed: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{label} produced empty stdout");
+        out.stdout
+    };
+
+    let s_dbg = run_bin(
+        "stock_debug",
+        &stock_dbg_dir.join(HOST_TRIPLE).join("debug/w9c_hash_app"),
+    );
+    let u_dbg = run_bin(
+        "utiny_debug",
+        &utiny_dbg_dir.join(HOST_TRIPLE).join("debug/w9c_hash_app"),
+    );
+    let s_rel = run_bin(
+        "stock_release",
+        &stock_rel_dir.join(HOST_TRIPLE).join("release/w9c_hash_app"),
+    );
+    let u_rel = run_bin(
+        "utiny_release",
+        &utiny_rel_dir.join(HOST_TRIPLE).join("release/w9c_hash_app"),
+    );
+
+    assert_eq!(
+        u_dbg,
+        s_dbg,
+        "blake3/crc32fast debug BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_dbg),
+        String::from_utf8_lossy(&u_dbg)
+    );
+    assert_eq!(
+        u_rel,
+        s_rel,
+        "blake3/crc32fast release BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_rel),
+        String::from_utf8_lossy(&u_rel)
+    );
+    assert_eq!(
+        u_dbg,
+        u_rel,
+        "blake3/crc32fast debug vs release BYTE_IDENTICAL mismatch!\ndebug:\n{}\nrelease:\n{}",
+        String::from_utf8_lossy(&u_dbg),
+        String::from_utf8_lossy(&u_rel)
+    );
+
+    // Isolated utiny-ir SSA optimization attribution on identical rustc --release MIR.
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_iso_no_opt",
+        &iso_no_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_no_opt_dir),
+        Some("1"),
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "utiny_iso_opt",
+        &iso_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_opt_dir),
+        Some("0"),
+    );
+    let no_opt_allocas = count_allocas_in_dir(&ir_iso_no_opt_dir);
+    let opt_allocas = count_allocas_in_dir(&ir_iso_opt_dir);
+    let delta = no_opt_allocas as isize - opt_allocas as isize;
+    println!(
+        "TEST-V2-W9-9C-RUST-01: debug_allocas={debug_allocas} release_allocas={release_allocas} iso_no_opt_allocas={no_opt_allocas} iso_opt_allocas={opt_allocas} delta={delta} stdout_bytes={}",
+        u_rel.len()
+    );
+    assert!(
+        opt_allocas < no_opt_allocas,
+        "expected isolated utiny-ir optimization to reduce allocas on blake3/crc32fast --release (opt={opt_allocas}, no_opt={no_opt_allocas})"
+    );
+    let r_no_opt = run_bin(
+        "iso_no_opt",
+        &iso_no_opt_dir
+            .join(HOST_TRIPLE)
+            .join("release/w9c_hash_app"),
+    );
+    let r_opt = run_bin(
+        "iso_opt",
+        &iso_opt_dir.join(HOST_TRIPLE).join("release/w9c_hash_app"),
+    );
+    assert_eq!(
+        r_opt,
+        r_no_opt,
+        "blake3/crc32fast isolated SSA opt BYTE_IDENTICAL mismatch!\nno_opt:\n{}\nopt:\n{}",
+        String::from_utf8_lossy(&r_no_opt),
+        String::from_utf8_lossy(&r_opt)
+    );
+}

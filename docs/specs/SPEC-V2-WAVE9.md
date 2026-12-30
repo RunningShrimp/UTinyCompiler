@@ -239,3 +239,52 @@ Wave 8（`8A → 8B → 8C → 8D` 及终审收口）已合入 `main @ 7431f16`�
 | `bash scripts/self-check.sh` | PASS（**`4/4 PASS`**，`EXIT=0`） | `/tmp/utiny-w9b-fix-selfcheck.log` |
 
 - **文件规模与卫生核验**：`crates/*/src = 145 <= 150`（`101,531` LOC，最大 `c_v2/mod.rs = 2,710 <= 2,720`，`global_init.rs = 2,520`、`inline.rs = 494`）；`plugins/*/src = 10`（`8,536` LOC，最大 `intrinsics/mod.rs = 1,647 <= 1,800`）；`use super::*; = 0`（仅 `tests/crate_file_layout.rs` 注释/测试夹具字面量）；`*_fn.rs = 0`；仓内零遗留 `*.profraw`/`lcov.info`/`*.o`；保护文件（`Cargo.toml`/`Cargo.lock` `71/71`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs` `33/35`）相对 `main` 零 diff；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+## 9. Track 9C 实测记录（2026-12-30）
+
+基线提交：`feat/v2-wave9 @ 44210d7`。全部外部语料隔离于 `/tmp/utiny-corpus/`（测试全程复制至 `TempDir`，零入库第三方源码、零修改 `/tmp/utiny-corpus/`）。
+
+### 9.1 外部语料锁定版本与哈希
+
+| 语料 | 上游 / 来源 | 锁定版本 / SHA | 生成 / 校验详情 |
+|---|---|---|---|
+| `sqlite3` amalgamation | `https://github.com/sqlite/sqlite.git` (`version-3.49.2`) | `1b571af11a0348773889f45b66d319577026b775` | `scripts/corpus/fetch-corpus.sh` 扩展为 `10/10` 锁定语料（`sh ./configure && make sqlite3.c`）：`sqlite3.c` = **`261,463`** 行（SHA256 `a891421dc9eb944bfa696458fa55e2676d6187378632563126b0d98c34c7ad07`），`sqlite3.h` = **`13,715`** 行（SHA256 `2198c66d4c59ae86421590c27fd53309ec14a595ae31c0c7143247444018a0bd`） |
+| `cpp/fmt` | `/tmp/utiny-corpus/cpp/fmt`（零下载） | `40626af88bd7df9a5fb80be7b25ac85b122d6c21` | `git status -s` 为空 |
+| `nlohmann/json` | `/tmp/utiny-corpus/cpp/json`（零下载） | `9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03` | `git status -s` 为空 |
+| `blake3` + `crc32fast`（离线 Rust） | `/opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/` | `blake3-1.8.9`（`pure` + `std`）、`crc32fast-1.5.6`（`default`） | 离线 `[patch.crates-io]`：`arrayvec-0.7.9`、`cfg-if-1.0.5`、`constant_time_eq-0.6.2`、`cpufeatures-0.3.2`、`cc-1.16.0`、`find-msvc-tools-0.1.18`、`shlex-2.0.1`、`rustversion-1.0.23`、`libc-0.2.191` |
+
+### 9.2 差分实测指标（`0 SKIP`）
+
+| 测试 ID | 目标与对比 | 结果与关键指标 |
+|---|---|---|
+| `TEST-V2-W9-9C-SQLITE-01` | `sqlite3.c`（`c11-native/0.5`、`SQLITE_THREADSAFE=0`、`SQLITE_OMIT_LOAD_EXTENSION=1`、`-O2 -lm`）：`:memory:` 多表/参数化预编译/`JOIN`/`GROUP BY`/`HAVING`/CTE/窗口函数/`SAVEPOINT`/`ROLLBACK`/`UNIQUE` 约束错误/`PRAGMA integrity_check` | x86_64 (`clang-18`) 与 ARM64 (`aarch64-linux-gnu-gcc` + `qemu-aarch64-static`, `ELF64 EM_AARCH64`) 均 **`BYTE_IDENTICAL`**（**`488 B`**，跨架构亦逐字节一致）；debug `utiny`：`ref_x86=33.74s` / `utiny_x86=98.24s` / `ref_arm64=48.47s` / `utiny_arm64=96.69s`（单测 `277.54s`）；**release `utiny`**（`--emit obj -O2`, `1.5M`）：**`41.504s`**（`1.23x` vs `clang-18`） |
+| `TEST-V2-W9-9C-CPP-01` | ARM64 `cpp/fmt` 与 `nlohmann/json`（`c++20 -O2`、`--linker aarch64-linux-gnu-g++ --sysroot /usr/aarch64-linux-gnu`、`qemu-aarch64-static`, `ELF64 EM_AARCH64`） | **`BYTE_IDENTICAL`**：`fmt` **`106 B`**（`utiny=7.03s`），`nlohmann/json` **`171 B`**（`utiny=6.63s`，含 `json::parse_error` / `json::out_of_range` 跨 ARM64 异常展开） |
+| `TEST-V2-W9-9C-RUST-01` | 离线 `blake3-1.8.9`（`pure` + `std`）+ `crc32fast-1.5.6`（`debug` / `--release` / 隔离 SSA 优化） | 全部 **`BYTE_IDENTICAL`**（**`820 B`**）；`.ll` 含 `blake3.`、`crc32fast.`、`w9c_hash_app.`；`debug_allocas=31,590`、`release_allocas=6,741`；隔离归因（`UTINY_CG_DISABLE_SSA_OPT=1` vs `0`）：**`17,765 → 6,741`**（`delta = 11,024`，`-62.05%`）；单测 `50.40s` |
+
+### 9.3 暴露并修复的真实缺陷（严格 R2 TDD）
+
+1. **C 语义分析（`crates/utiny-frontend-c/src/c_v2/sema/exprs.rs`，`1,695` LOC）**：
+   - **成员链赋值左值误报 `E-CHECK-UNINIT-READ`**（`sqlite3.c` `yylhsminor` `35` 处，`switch` 跳过声明的 Lemon 模式）：新增 `member_write_root_sym` 与 `check_member_write_lhs`，在 `check_assign`（`AssignOp::Assign`）中对根为 `Ident` 的 `.` 成员链按 `is_read = false` 检查并在 RHS 检查后登记 `initialized_locals`/`written_locals`（与 `dataflow.rs:704/1034` 对齐；`u.yy9 = u.yy9 + 1;` 仍报 `E-CHECK-UNINIT-READ`）。
+   - **`&&` / `||` 后盲目恢复 `null_ptr_locals` 误报 `E-CHECK-NULL-DEREF`**（`sqlite3.c:162890-162891` `isLikeOrGlob(..., &pStr1, ...)` `2` 处）：在 `BinaryOp::LogAnd | BinaryOp::LogOr` 中记录 `before_rhs`，回写时保留在 RHS 被清除（取址/重赋值）的指针移除结果（`p != 0 && p->v` 仍保留 `p` 为 must-be-null）。
+   - **RED/GREEN**：`TEST-V2-W9-9C-SQLITE-SEMA-01`（`crates/utiny-frontend-c/tests/c_sema_v3.rs`），RED `/tmp/utiny-w9c-red.log`（`EXIT=101`，同时复现 `E-CHECK-UNINIT-READ` 与 `E-CHECK-NULL-DEREF`），GREEN `/tmp/utiny-w9c-green.log`（`c_sema_v3` `62 passed; 0 failed`，`SEMA_EXIT=0`）。
+   - 注：`sqlite3.c` 切换为匹配 `clang-18`/`gcc -std=gnu11` 的 `c11-native/0.5` 后，`18` 处 `a[1]` flexible-array 误报自动消除，降低/后端/IR 零缺陷一次性跑通（`inst.rs` 维持 `33/35`）。
+2. **Rust 插件（`plugins/rustc_codegen_utiny/src/`）**：
+   - `intrinsics/simd.rs`（`981` LOC）与 `intrinsics/mod.rs`（`1,647` LOC）：实现 `llvm.x86.pclmulqdq` / `.128` / `.256` / `.512`（逐 128-bit lane 的 64x64→128 GF(2) 无进位乘法循环）、`simd_select`（逐 lane 掩码选择）、`llvm.prefetch` / `llvm.prefetch.p0`（纯缓存提示 no-op）及 `llvm.x86.xgetbv`（内联 `xgetbv` 返回 `(edx << 32) | eax`）。
+   - `lower/term.rs`（`1,280` LOC）：支持 `X86InlineAsmRegClass::xmm_reg`（`"x"` 约束，128-bit `I128` `In`/`Out`/`InOut`）、显式 x86 GPR 约束（`{ax}`/`{bx}`/`{cx}`/`{dx}`/`{si}`/`{di}`）及多输出 `InlineAsm`（结构体返回 + `ExtractValue` 解包，满足 `constant_time_eq-0.6.2` 与 `__cpuid_count`）。
+   - **RED/GREEN**：RED 见 `/tmp/utiny-w9c-probe-rust.log`（`llvm.x86.pclmulqdq.256`、`RegClass(X86(xmm_reg))`、`llvm.x86.pclmulqdq`、`simd_select`、`llvm.prefetch.p0`、`Reg(X86(ax))`、`llvm.x86.xgetbv`），GREEN `/tmp/utiny-w9c-plugin-green.log`（`EXIT=0`，`50.40s`）。
+
+### 9.4 门禁、语料与棘轮实测
+
+| 门禁 / 指标 | 结果 | 证据日志 |
+|---|---|---|
+| `cargo fmt --all -- --check` + `bash -n`（含插件修改文件 `rustfmt`） | PASS（`FMT_EXIT=0`, `BASH_N_EXIT=0`） | `/tmp/utiny-w9c-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | PASS（`0` warnings，`CLIPPY_EXIT=0`） | `/tmp/utiny-w9c-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets` | PASS（**`141` unique suites / `0` dup / `1,084` passed / `0` failed / `0` ignored**，含 `TEST-V2-W9-9C-SQLITE-01` & `CPP-01`，`v2_w9_track9c_corpus` `283.27s`，全量 wall **`~833s`** / `13m53s`）\* | `/tmp/utiny-w9c-tests.log` |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`, `SYSROOT_LIB`, `CARGO_INCREMENTAL=0`） | PASS（**`23/23 PASS` / `0 SKIP` / `0` warnings**，`116.60s`，`PLUGIN_EXIT=0`） | `/tmp/utiny-w9c-plugin.log` |
+| `9/9` 仓外 C 语料（release `utiny`：`cjson`/`xxhash`/`lz4`/`expat`/`libuv`/`musl`/`busybox`/`zlib`/`sqlite3`） | PASS（**`passed=9 failed=0`**，`CORPUS_EXIT=0`） | `/tmp/utiny-w9c-corpus.log` |
+| `bash scripts/self-check.sh` | PASS（**`4/4 PASS`**，`SELFCHECK_EXIT=0`） | `/tmp/utiny-w9c-selfcheck.log` |
+
+\* 注：`TEST-V2-W9-9C-SQLITE-01` 使用 debug `utiny`（`98.24s` x86_64 + `96.69s` ARM64 + `82.21s` 参考编译），导致全量 `cargo test --workspace` 总耗时约 `833s`（超出工具单次 `~600s` 等待上限，已在后台等该原进程自然退出，无重叠运行、无跳过）；release `utiny` 编译 `sqlite3.c` 仅需 `41.504s`。
+
+- **文件规模与卫生核验**：`crates/*/src = 145 <= 150`（`101,580` LOC，最大 `c_v2/mod.rs = 2,710 <= 2,720`，`exprs.rs = 1,695`）；`plugins/*/src = 10`（`9,046` LOC，最大 `intrinsics/mod.rs = 1,647 <= 1,800`，`term.rs = 1,280`，`simd.rs = 981`）；`use super::*; = 0`；`*_fn.rs = 0`；仓内零入库第三方源码、零遗留 `*.profraw`/`lcov.info`/`*.o`；保护文件（`Cargo.toml`/`Cargo.lock` `71/71`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs` `33/35`）相对 `main` 零 diff；`rustup default = stable-x86_64-unknown-linux-gnu`。
+

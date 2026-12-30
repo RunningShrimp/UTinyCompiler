@@ -3468,3 +3468,77 @@ int caller(int a) {
         "lazy macro origin spans must match eager extraction identically"
     );
 }
+
+// TEST-V2-W9-9C-SQLITE-SEMA-01
+#[test]
+fn test_v2_w9_9c_sqlite_sema_member_assign_and_logand_null() {
+    let ok_src = r#"
+union Minor { int yy9; const char *z; };
+struct Node { int v; };
+int init_ptr(struct Node **out);
+int use_union_and_logand(int sel, int flag, int x) {
+    int res = 0;
+    switch (sel) {
+        union Minor yylhsminor;
+        case 1:
+            yylhsminor.yy9 = x | 1;
+            res = yylhsminor.yy9;
+            break;
+        default:
+            break;
+    }
+
+    struct Node *p = 0;
+    if (flag && init_ptr(&p)) {
+        res += p->v;
+    }
+    return res;
+}
+"#;
+    let ok = check_src(ok_src, CStandard::Gnu11);
+    assert!(
+        !ok.diagnostics.has_errors(),
+        "valid union member write and LogAnd out-param init must pass sema without errors, got: {:#?}",
+        ok.diagnostics.items()
+    );
+
+    let bad_member_self = r#"
+union Minor { int yy9; };
+int bad(int sel) {
+    int res = 0;
+    switch (sel) {
+        union Minor u;
+        case 1:
+            u.yy9 = u.yy9 + 1;
+            res = u.yy9;
+            break;
+        default:
+            break;
+    }
+    return res;
+}
+"#;
+    let r_self = check_src(bad_member_self, CStandard::Gnu11);
+    assert!(
+        error_codes(&r_self).contains(&"E-CHECK-UNINIT-READ"),
+        "u.yy9 = u.yy9 + 1 after switch jump must still emit E-CHECK-UNINIT-READ, got: {:#?}",
+        r_self.diagnostics.items()
+    );
+
+    let bad_null_after_guard = r#"
+struct Node { int v; };
+int bad_null(void) {
+    struct Node *p = 0;
+    if (p != 0 && p->v) {
+        return 1;
+    }
+    return p->v;
+}
+"#;
+    let r_null = check_src(bad_null_after_guard, CStandard::Gnu11);
+    assert!(
+        error_codes(&r_null).contains(&"E-CHECK-NULL-DEREF"),
+        "p != 0 && p->v must not drop p from must-be-null set after if, got: {:#?}",
+        r_null.diagnostics.items()
+    );
+}

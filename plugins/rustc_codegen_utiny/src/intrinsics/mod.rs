@@ -1415,9 +1415,9 @@ pub fn lower_intrinsic<'a, 'tcx>(
             return true;
         }
         "simd_splat" | "simd_and" | "simd_or" | "simd_xor" | "simd_add" | "simd_sub"
-        | "simd_mul" | "simd_shl" | "simd_shr" | "simd_eq" | "simd_ne" | "simd_lt"
-        | "simd_le" | "simd_gt" | "simd_ge" | "simd_reduce_all" | "simd_reduce_any"
-        | "simd_bitmask" | "simd_shuffle" | "simd_extract" | "simd_insert" => {
+        | "simd_mul" | "simd_shl" | "simd_shr" | "simd_eq" | "simd_ne" | "simd_lt" | "simd_le"
+        | "simd_gt" | "simd_ge" | "simd_reduce_all" | "simd_reduce_any" | "simd_bitmask"
+        | "simd_shuffle" | "simd_select" | "simd_extract" | "simd_insert" => {
             lower_simd_intrinsic(fx, instance, name, args, dest);
             return true;
         }

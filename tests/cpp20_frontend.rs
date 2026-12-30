@@ -1154,3 +1154,54 @@ fn test_v2_bridge_cpp_fix_p2_toolchain_include_inl_and_std() {
     let run = Command::new(&exe).output().expect("run p2.bin");
     assert_eq!(run.status.code(), Some(42));
 }
+
+#[test]
+fn test_v2_w7c_fix_alignas_struct_abi_mismatch() {
+    let cases = [
+        (
+            "mid-aligned-attr",
+            "struct __attribute__((aligned(16))) Foo { int x; };\nextern \"C\" int take_foo(struct Foo f) { return f.x; }\n",
+        ),
+        (
+            "tail-aligned-attr",
+            "struct Foo { int x; } __attribute__((aligned(16)));\nextern \"C\" int take_foo(struct Foo f) { return f.x; }\n",
+        ),
+        (
+            "pragma-pack",
+            "#pragma pack(push, 1)\nstruct Foo { int x; };\n#pragma pack(pop)\nextern \"C\" int take_foo(struct Foo f) { return f.x; }\n",
+        ),
+        (
+            "gnu-attr-packed",
+            "struct [[gnu::packed]] Foo { int x; };\nextern \"C\" int take_foo(struct Foo f) { return f.x; }\n",
+        ),
+        (
+            "alignas-mid",
+            "struct alignas(16) Foo { int x; };\nextern \"C\" int take_foo(struct Foo f) { return f.x; }\n",
+        ),
+    ];
+    for (tag, cpp_src) in cases {
+        let p = TempProject::new(&format!("w7c-fix-{tag}"));
+        p.write(
+            "main.c",
+            "struct Foo { int x; };\nextern int take_foo(struct Foo f);\nint main(void) { struct Foo f = { 1 }; return take_foo(f); }\n",
+        );
+        p.write("mod.cpp", cpp_src);
+        let m = mixed_manifest(
+            "c_app",
+            r#"[{"id":"c_app","language_profile":"c","files":["main.c"]},{"id":"cpp_mod","language_profile":"cpp","files":["mod.cpp"]}]"#,
+        );
+        let input = load_input(&p, &m);
+        let chk = Session::new().check(&input);
+        assert!(
+            !chk.ok,
+            "[{tag}] modified C++ struct must not silently match unaligned C11 struct"
+        );
+        assert!(
+            chk.diagnostics
+                .iter()
+                .any(|d| d.code == "E-ABI-SIGNATURE-MISMATCH"),
+            "[{tag}] expected E-ABI-SIGNATURE-MISMATCH, got {:?}",
+            chk.diagnostics
+        );
+    }
+}

@@ -92,12 +92,14 @@ print(fops(-7.5, 2.0))
     let bad_input = ProjectInput::from_manifest_file(bad_manifest).expect("load bad py manifest");
     let bad_ll = bad.0.join("bad.ll");
     let bad_res = Session::new().build_native_artifact(&bad_input, &bad_ll, &req);
+    let bad_err = bad_res.expect_err("float bitwise xor must fail native build");
     assert!(
-        bad_res.is_err()
-            || !fs::read_to_string(&bad_ll)
-                .unwrap_or_default()
-                .contains("xor double"),
-        "float bitwise xor must not lower as float xor IR"
+        bad_err
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-PY-AOT-UNSUPPORTED"),
+        "expected E-PY-AOT-UNSUPPORTED, got {:?}",
+        bad_err.diagnostics
     );
 }
 
@@ -151,5 +153,10 @@ int main(void) {
     assert!(
         !bad_chk.ok,
         "non-constant subscript in global initializer must fail"
+    );
+    assert!(
+        bad_chk.diagnostics.iter().any(|d| d.code == "E-C-INIT"),
+        "expected E-C-INIT, got {:?}",
+        bad_chk.diagnostics
     );
 }

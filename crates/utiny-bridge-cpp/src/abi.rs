@@ -134,13 +134,25 @@ fn skip_char_literal(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
+fn match_directive_kw(bytes: &[u8], i: usize, kw: &[u8]) -> Option<usize> {
+    let end = i + kw.len();
+    if bytes.get(i..end) != Some(kw) {
+        return None;
+    }
+    if bytes.get(end).is_some_and(|b| is_ident_continue(*b)) {
+        return None;
+    }
+    Some(end)
+}
+
 /// Tokenizes C++ source skipping comments, string/raw-string/char literals, and
-/// preprocessor directive lines (other than collecting them via `extract_cpp_includes`).
-fn lex_cpp(src: &str) -> Vec<Tok> {
+/// preprocessor directive lines (other than recording whether `#pragma pack` appears).
+fn lex_cpp_with_pragma(src: &str) -> (Vec<Tok>, bool) {
     let bytes = src.as_bytes();
     let n = bytes.len();
     let mut i = 0usize;
     let mut at_line_start = true;
+    let mut has_pragma_pack = false;
     let mut out = Vec::new();
 
     while i < n {
@@ -170,6 +182,13 @@ fn lex_cpp(src: &str) -> Vec<Tok> {
             continue;
         }
         if at_line_start && b == b'#' {
+            let j = skip_hws_and_cont(bytes, i + 1);
+            if let Some(after_pragma) = match_directive_kw(bytes, j, b"pragma") {
+                let k = skip_hws_and_cont(bytes, after_pragma);
+                if match_directive_kw(bytes, k, b"pack").is_some() {
+                    has_pragma_pack = true;
+                }
+            }
             i = skip_directive_line(bytes, i + 1);
             continue;
         }
@@ -237,7 +256,7 @@ fn lex_cpp(src: &str) -> Vec<Tok> {
         at_line_start = false;
     }
 
-    out
+    (out, has_pragma_pack)
 }
 
 fn line_continuation_len(bytes: &[u8], i: usize) -> usize {
@@ -434,23 +453,95 @@ struct CStructDef {
     fields: Vec<Vec<Tok>>,
 }
 
-fn attrs_has_packed(toks: &[Tok]) -> bool {
-    let mut i = 0usize;
-    while i < toks.len() {
-        if is_ident(toks.get(i), "__attribute__") && is_punct(toks.get(i + 1), '(') {
-            let end = skip_balanced(toks, i + 1, '(', ')');
-            if toks[i + 1..end]
-                .iter()
-                .any(|t| matches!(&t.kind, TokKind::Ident(s) if s == "packed" || s == "__packed__"))
-            {
-                return true;
+fn classify_gnu_attr(toks: &[Tok]) -> (bool, bool) {
+    if toks.len() < 4 || !is_punct(toks.get(1), '(') || !is_punct(toks.last(), ')') {
+        return (false, true);
+    }
+    let mut inner = &toks[2..toks.len() - 1];
+    if inner.len() >= 2
+        && is_punct(inner.first(), '(')
+        && is_punct(inner.last(), ')')
+        && skip_balanced(inner, 0, '(', ')') == inner.len()
+    {
+        inner = &inner[1..inner.len() - 1];
+    }
+    let mut has_packed = false;
+    let mut has_unsupported = false;
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for idx in 0..=inner.len() {
+        let is_sep = idx == inner.len() || (depth == 0 && is_punct(inner.get(idx), ','));
+        if !is_sep {
+            if is_punct(inner.get(idx), '(') {
+                depth += 1;
+            } else if is_punct(inner.get(idx), ')') {
+                if depth == 0 {
+                    return (false, true);
+                }
+                depth -= 1;
             }
-            i = end;
             continue;
         }
-        i += 1;
+        let item = &inner[start..idx];
+        start = idx + 1;
+        if item.is_empty() {
+            continue;
+        }
+        match &item[0].kind {
+            TokKind::Ident(attr) => match attr.as_str() {
+                "packed" | "__packed__" if item.len() == 1 => has_packed = true,
+                "visibility"
+                | "__visibility__"
+                | "deprecated"
+                | "__deprecated__"
+                | "unused"
+                | "__unused__"
+                | "warn_unused_result"
+                | "__warn_unused_result__" => {}
+                _ => has_unsupported = true,
+            },
+            _ => has_unsupported = true,
+        }
     }
-    false
+    if depth != 0 {
+        has_unsupported = true;
+    }
+    (has_packed, has_unsupported)
+}
+
+fn is_pragma_pack_str(s: &str) -> bool {
+    s.trim_start()
+        .strip_prefix("pack")
+        .is_some_and(|rest| rest.is_empty() || !is_ident_continue(rest.as_bytes()[0]))
+}
+
+fn is_single_colon(toks: &[Tok], idx: usize) -> bool {
+    is_punct(toks.get(idx), ':')
+        && (!is_punct(toks.get(idx + 1), ':') || is_punct(toks.get(idx + 2), ':'))
+}
+
+fn is_alignas_tok(tok: Option<&Tok>) -> bool {
+    is_ident(tok, "alignas") || is_ident(tok, "_Alignas")
+}
+
+fn skip_alignas(toks: &[Tok], idx: usize) -> usize {
+    if is_punct(toks.get(idx + 1), '(') {
+        skip_balanced(toks, idx + 1, '(', ')')
+    } else {
+        idx + 1
+    }
+}
+
+fn is_tag_def_tail(toks: &[Tok], cursor: usize) -> bool {
+    if is_punct(toks.get(cursor), '{') || is_single_colon(toks, cursor) {
+        return true;
+    }
+    is_ident(toks.get(cursor), "final")
+        && (is_punct(toks.get(cursor + 1), '{')
+            || is_single_colon(toks, cursor + 1)
+            || is_punct(toks.get(cursor + 1), '[')
+            || is_ident(toks.get(cursor + 1), "__attribute__")
+            || is_alignas_tok(toks.get(cursor + 1)))
 }
 
 fn parse_c_struct_fields(body: &[Tok]) -> Option<Vec<Vec<Tok>>> {
@@ -583,10 +674,25 @@ fn insert_struct_def(
     }
 }
 
-fn collect_c_struct_defs(toks: &[Tok], out: &mut BTreeMap<String, Option<CStructDef>>) {
+fn collect_c_struct_defs(
+    toks: &[Tok],
+    file_has_pragma_pack: bool,
+    out: &mut BTreeMap<String, Option<CStructDef>>,
+) {
+    let has_pragma_pack = file_has_pragma_pack
+        || toks.windows(3).any(|w| {
+            is_ident(Some(&w[0]), "_Pragma")
+                && is_punct(Some(&w[1]), '(')
+                && matches!(&w[2].kind, TokKind::Str(s) if is_pragma_pack_str(s))
+        });
     let mut i = 0usize;
+    let mut block_is_ns: Vec<bool> = Vec::new();
+    let mut pending_typedef = false;
+    let mut pending_unsupported = false;
     while i < toks.len() {
         if is_ident(toks.get(i), "template") {
+            pending_typedef = false;
+            pending_unsupported = false;
             // Skip template declarations so template structs never pollute the C ABI map.
             if let Some(semi) = toks[i..].iter().position(|t| is_punct(Some(t), ';')) {
                 let before_brace = toks[i..i + semi]
@@ -601,21 +707,106 @@ fn collect_c_struct_defs(toks: &[Tok], out: &mut BTreeMap<String, Option<CStruct
             }
             break;
         }
-        // Enter `extern "C" { ... }` and `namespace ... { ... }` blocks to see wrapped structs.
+        // Enter `extern "C" { ... }` and `namespace ... { ... }` blocks; structs inside a
+        // namespace are poisoned so they cannot collide with global C ABI structs.
         if is_ident(toks.get(i), "extern")
             && matches!(toks.get(i + 1).map(|t| &t.kind), Some(TokKind::Str(_)))
             && is_punct(toks.get(i + 2), '{')
         {
+            pending_typedef = false;
+            pending_unsupported = false;
+            block_is_ns.push(false);
             i += 3;
             continue;
         }
         if let Some(after_ns) = match_namespace_open(toks, i) {
+            pending_typedef = false;
+            pending_unsupported = false;
+            block_is_ns.push(true);
             i = after_ns;
             continue;
         }
-        let is_typedef = is_ident(toks.get(i), "typedef");
-        let struct_pos = if is_typedef { i + 1 } else { i };
-        if !is_ident(toks.get(struct_pos), "struct") {
+        if is_punct(toks.get(i), '}') {
+            pending_typedef = false;
+            pending_unsupported = false;
+            block_is_ns.pop();
+            i += 1;
+            continue;
+        }
+        // Track struct-level modifiers that may precede `typedef` or `struct`.
+        if is_alignas_tok(toks.get(i)) {
+            pending_unsupported = true;
+            i = skip_alignas(toks, i);
+            continue;
+        }
+        if is_punct(toks.get(i), '[') && is_punct(toks.get(i + 1), '[') {
+            pending_unsupported = true;
+            i = skip_balanced(toks, i, '[', ']');
+            continue;
+        }
+        if is_ident(toks.get(i), "__attribute__") && is_punct(toks.get(i + 1), '(') {
+            let end = skip_balanced(toks, i + 1, '(', ')');
+            let (p, u) = classify_gnu_attr(&toks[i..end]);
+            // Pre-`struct` layout attributes are ambiguous across compilers; fail closed.
+            pending_unsupported |= p || u;
+            i = end;
+            continue;
+        }
+        if is_ident(toks.get(i), "typedef") {
+            pending_typedef = true;
+            i += 1;
+            continue;
+        }
+        // Poison `class`, `union`, and `enum` definitions so they cannot collide with `struct`.
+        if is_ident(toks.get(i), "class")
+            || is_ident(toks.get(i), "union")
+            || is_ident(toks.get(i), "enum")
+        {
+            let is_enum = is_ident(toks.get(i), "enum");
+            pending_typedef = false;
+            pending_unsupported = false;
+            let mut cursor = i + 1;
+            if is_enum
+                && (is_ident(toks.get(cursor), "class") || is_ident(toks.get(cursor), "struct"))
+            {
+                cursor += 1;
+            }
+            let mut tag_name: Option<String> = None;
+            while cursor < toks.len() {
+                if is_ident(toks.get(cursor), "__attribute__")
+                    && is_punct(toks.get(cursor + 1), '(')
+                {
+                    cursor = skip_balanced(toks, cursor + 1, '(', ')');
+                    continue;
+                }
+                if is_alignas_tok(toks.get(cursor)) {
+                    cursor = skip_alignas(toks, cursor);
+                    continue;
+                }
+                if is_punct(toks.get(cursor), '[') && is_punct(toks.get(cursor + 1), '[') {
+                    cursor = skip_balanced(toks, cursor, '[', ']');
+                    continue;
+                }
+                if tag_name.is_none() {
+                    if let Some(TokKind::Ident(name)) = toks.get(cursor).map(|t| &t.kind) {
+                        tag_name = Some(name.clone());
+                        cursor += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            if is_tag_def_tail(toks, cursor) {
+                if let Some(tag) = tag_name {
+                    insert_struct_def(tag, None, out);
+                }
+            }
+            i = cursor;
+            continue;
+        }
+        if !is_ident(toks.get(i), "struct") {
+            pending_typedef = false;
+            pending_unsupported = false;
             if is_punct(toks.get(i), '{') {
                 i = skip_balanced(toks, i, '{', '}');
                 continue;
@@ -623,16 +814,31 @@ fn collect_c_struct_defs(toks: &[Tok], out: &mut BTreeMap<String, Option<CStruct
             i += 1;
             continue;
         }
-        let mut cursor = struct_pos + 1;
+        let is_typedef = pending_typedef;
+        let in_ns = block_is_ns.iter().any(|ns| *ns);
+        let mut unsupported_layout = has_pragma_pack || pending_unsupported || in_ns;
+        pending_typedef = false;
+        pending_unsupported = false;
+        let mut cursor = i + 1;
         let mut packed = false;
         let mut tag_name: Option<String> = None;
         while cursor < toks.len() {
             if is_ident(toks.get(cursor), "__attribute__") && is_punct(toks.get(cursor + 1), '(') {
                 let end = skip_balanced(toks, cursor + 1, '(', ')');
-                if attrs_has_packed(&toks[cursor..end]) {
-                    packed = true;
-                }
+                let (p, u) = classify_gnu_attr(&toks[cursor..end]);
+                packed |= p;
+                unsupported_layout |= u;
                 cursor = end;
+                continue;
+            }
+            if is_alignas_tok(toks.get(cursor)) {
+                unsupported_layout = true;
+                cursor = skip_alignas(toks, cursor);
+                continue;
+            }
+            if is_punct(toks.get(cursor), '[') && is_punct(toks.get(cursor + 1), '[') {
+                unsupported_layout = true;
+                cursor = skip_balanced(toks, cursor, '[', ']');
                 continue;
             }
             if tag_name.is_none() {
@@ -645,8 +851,16 @@ fn collect_c_struct_defs(toks: &[Tok], out: &mut BTreeMap<String, Option<CStruct
             break;
         }
         if !is_punct(toks.get(cursor), '{') {
-            // Forward declaration, inheritance (`struct D : B {`), or variable/signature usage.
-            i += 1;
+            // Poison inherited or `final` struct definitions so they never reuse an earlier entry.
+            if is_tag_def_tail(toks, cursor) {
+                if let Some(tag) = tag_name {
+                    insert_struct_def(tag, None, out);
+                }
+                i = cursor + 1;
+                continue;
+            }
+            // Forward declaration or variable/signature usage.
+            i = cursor;
             continue;
         }
         let body_end = skip_balanced(toks, cursor, '{', '}');
@@ -657,10 +871,20 @@ fn collect_c_struct_defs(toks: &[Tok], out: &mut BTreeMap<String, Option<CStruct
         while tail < toks.len() && !is_punct(toks.get(tail), ';') {
             if is_ident(toks.get(tail), "__attribute__") && is_punct(toks.get(tail + 1), '(') {
                 let end = skip_balanced(toks, tail + 1, '(', ')');
-                if attrs_has_packed(&toks[tail..end]) {
-                    packed = true;
-                }
+                let (p, u) = classify_gnu_attr(&toks[tail..end]);
+                packed |= p;
+                unsupported_layout |= u;
                 tail = end;
+                continue;
+            }
+            if is_alignas_tok(toks.get(tail)) {
+                unsupported_layout = true;
+                tail = skip_alignas(toks, tail);
+                continue;
+            }
+            if is_punct(toks.get(tail), '[') && is_punct(toks.get(tail + 1), '[') {
+                unsupported_layout = true;
+                tail = skip_balanced(toks, tail, '[', ']');
                 continue;
             }
             if is_typedef && alias_name.is_none() {
@@ -673,7 +897,7 @@ fn collect_c_struct_defs(toks: &[Tok], out: &mut BTreeMap<String, Option<CStruct
             tail_ok = false;
             break;
         }
-        let parsed = if tail_ok {
+        let parsed = if tail_ok && !unsupported_layout {
             parse_c_struct_fields(body).map(|fields| CStructDef { packed, fields })
         } else {
             None
@@ -724,6 +948,7 @@ fn map_cpp_type_tokens_with_structs(
     }
     let mut has_ptr = false;
     let mut has_struct_kw = false;
+    let mut has_non_struct_tag = false;
     let mut idents: Vec<&str> = Vec::new();
     let mut i = 0usize;
     while i < toks.len() {
@@ -746,6 +971,11 @@ fn map_cpp_type_tokens_with_structs(
                     i += 1;
                     continue;
                 }
+                if id == "class" || id == "enum" {
+                    has_non_struct_tag = true;
+                    i += 1;
+                    continue;
+                }
                 if matches!(
                     id.as_str(),
                     "const"
@@ -758,8 +988,6 @@ fn map_cpp_type_tokens_with_structs(
                         | "consteval"
                         | "static"
                         | "extern"
-                        | "class"
-                        | "enum"
                         | "typename"
                         | "noexcept"
                 ) {
@@ -838,7 +1066,7 @@ fn map_cpp_type_tokens_with_structs(
         "float" => ("f32", "float"),
         "double" => ("f64", "double"),
         other => {
-            if idents.len() == 1 {
+            if !has_non_struct_tag && idents.len() == 1 {
                 if let Some(struct_key) = resolve_struct_key(other, structs, target_triple, depth) {
                     let spelling = if has_struct_kw {
                         format!("struct {other}")
@@ -1594,8 +1822,8 @@ pub fn extract_abi_surface_and_checks_with_headers(
     let mut structs: BTreeMap<String, Option<CStructDef>> = BTreeMap::new();
     for hdr in headers {
         if let Ok(src) = std::str::from_utf8(&hdr.bytes) {
-            let toks = lex_cpp(src);
-            collect_c_struct_defs(&toks, &mut structs);
+            let (toks, has_pragma_pack) = lex_cpp_with_pragma(src);
+            collect_c_struct_defs(&toks, has_pragma_pack, &mut structs);
         }
     }
 
@@ -1607,8 +1835,8 @@ pub fn extract_abi_surface_and_checks_with_headers(
         let Ok(src) = std::str::from_utf8(&captured.bytes) else {
             continue;
         };
-        let toks = lex_cpp(src);
-        collect_c_struct_defs(&toks, &mut structs);
+        let (toks, has_pragma_pack) = lex_cpp_with_pragma(src);
+        collect_c_struct_defs(&toks, has_pragma_pack, &mut structs);
         lexed_sources.push((&captured.logical_path, toks));
     }
 
@@ -1952,6 +2180,121 @@ extern "C" {
         assert_eq!(find("f_arr").params[0].key, "WithArray");
         assert_eq!(find("f_meth").params[0].key, "WithMethod");
         assert_eq!(find("f_conf").params[0].key, "Conflict");
+    }
+
+    #[test]
+    fn test_v2_w7c_fix_struct_layout_modifiers_fail_closed() {
+        let hdr_src = r#"
+[[nodiscard]] int benign_decl(void);
+struct Vec2 { float x; float y; };
+struct __attribute__((packed)) Pack1 { char a; int b; };
+struct Pack2 { char a; int b; } __attribute__((packed));
+alignas(16) struct Foo { int x; };
+struct __attribute__((aligned(16))) Bar { int x; };
+struct Baz { int x; } __attribute__((aligned(16)));
+[[gnu::packed]] struct Q { char a; int b; };
+struct alignas(16) AlignedMid { int x; };
+struct FinalS final { int x; };
+struct MixedPA { char a; int b; } __attribute__((packed, aligned(16)));
+struct D { int x; };
+struct DerivedRoot { int x; };
+struct WithClass { int x; };
+struct WithEnum { int x; };
+struct NsShadow { int x; };
+struct PlainAfterReset { int x; };
+"#;
+        let pack_hdr_src = r#"
+#pragma pack(push, 1)
+struct P { char a; int b; };
+#pragma pack(pop)
+"#;
+        let pragma_op_hdr_src = r#"
+_Pragma("pack(1)")
+struct PragmaOp { char a; int b; };
+"#;
+        let cpp_src = r#"
+struct D : B { int y; };
+struct DerivedRoot : ::ns::B { int y; };
+class WithClass { double y; };
+enum WithEnum { A, B };
+namespace inner_ns {
+    struct NsOnly { double y; };
+    struct NsShadow { double y; };
+}
+extern "C" {
+    struct Vec2 f_vec(struct Vec2 v);
+    struct Pack1 f_pack1(struct Pack1 p);
+    struct Pack2 f_pack2(struct Pack2 p);
+    struct Foo f_foo(struct Foo x);
+    struct Bar f_bar(struct Bar x);
+    struct Baz f_baz(struct Baz x);
+    struct P f_p(struct P x);
+    struct Q f_q(struct Q x);
+    struct AlignedMid f_amid(struct AlignedMid x);
+    struct FinalS f_final(struct FinalS x);
+    struct MixedPA f_mixed(struct MixedPA x);
+    struct D f_d(struct D x);
+    struct DerivedRoot f_droot(struct DerivedRoot x);
+    struct WithClass f_wclass(struct WithClass x);
+    struct WithEnum f_wenum(struct WithEnum x);
+    struct NsOnly f_nsonly(struct NsOnly x);
+    struct NsShadow f_nsshadow(struct NsShadow x);
+    struct PragmaOp f_pragma_op(struct PragmaOp x);
+    struct PlainAfterReset f_plain(struct PlainAfterReset x);
+}
+"#;
+        let hdrs = vec![
+            CapturedFile {
+                logical_path: "include/mod.h".to_owned(),
+                bytes: hdr_src.as_bytes().to_vec(),
+                digest: "h1".to_owned(),
+            },
+            CapturedFile {
+                logical_path: "include/pack.h".to_owned(),
+                bytes: pack_hdr_src.as_bytes().to_vec(),
+                digest: "h2".to_owned(),
+            },
+            CapturedFile {
+                logical_path: "include/pragma_op.h".to_owned(),
+                bytes: pragma_op_hdr_src.as_bytes().to_vec(),
+                digest: "h3".to_owned(),
+            },
+        ];
+        let s = snap("src/lib.cpp", cpp_src);
+        let (surf, diags) = super_extract_with_headers(&s, &hdrs);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        let key_of = |sym: &str| {
+            surf.imports
+                .iter()
+                .find(|f| f.symbol == sym)
+                .unwrap_or_else(|| panic!("missing import {sym}"))
+                .params[0]
+                .key
+                .as_str()
+        };
+
+        // Valid plain and GNU-packed structs remain structural.
+        assert_eq!(key_of("f_vec"), "struct{f32,f32}");
+        assert_eq!(key_of("f_pack1"), "packed:struct{i8,i32}");
+        assert_eq!(key_of("f_pack2"), "packed:struct{i8,i32}");
+        assert_eq!(key_of("f_plain"), "struct{i32}");
+
+        // All unsupported layout modifiers, pragma pack, inheritance, final, and collisions fail closed.
+        assert_eq!(key_of("f_foo"), "Foo");
+        assert_eq!(key_of("f_bar"), "Bar");
+        assert_eq!(key_of("f_baz"), "Baz");
+        assert_eq!(key_of("f_p"), "P");
+        assert_eq!(key_of("f_q"), "Q");
+        assert_eq!(key_of("f_amid"), "AlignedMid");
+        assert_eq!(key_of("f_final"), "FinalS");
+        assert_eq!(key_of("f_mixed"), "MixedPA");
+        assert_eq!(key_of("f_d"), "D");
+        assert_eq!(key_of("f_droot"), "DerivedRoot");
+        assert_eq!(key_of("f_wclass"), "WithClass");
+        assert_eq!(key_of("f_wenum"), "WithEnum");
+        assert_eq!(key_of("f_nsonly"), "NsOnly");
+        assert_eq!(key_of("f_nsshadow"), "NsShadow");
+        assert_eq!(key_of("f_pragma_op"), "PragmaOp");
     }
 
     fn super_extract_with_headers(

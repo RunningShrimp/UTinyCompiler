@@ -256,7 +256,7 @@ Wave 6（`6C / 6A / 6B / 6D` 及 P2 收口）已合入 `main @ 28ef648`，现行
 | `crates/utiny-bridge-python/src/ssa_lower/func_emit.rs` | `1,625/1,963`（`82.78%`） | **`1,700/1,963`（`86.60%`）** | `+75` / `+3.82 pp` | — |
 | **全工作区总计** | `62,176/71,706`（`86.71%`） | **`64,693/73,502`（`88.02%`）** | **`+2,517` / `+1.31 pp`** | **`64,330/72,480`（`88.76%`）** |
 
-> 注：`crates/utiny-bridge-go/src/compiler.rs` 的 LH/LF 为 `84.04%`（DA `85.68%`），距单文件 `85%` 软目标差 `0.96 pp`；生产代码行口径（排除 `#[cfg(test)]`）下上述六模块 DA 分别为 `82.58%` / `90.08%` / `79.86%` / `95.65%` / `84.06%` / `86.67%`。`/tmp/utiny-w7c-lcov.info` 采自 `clippy` 仅将 `scan_file_abi` 签名收敛为 `&mut AbiScanState<'_>`（净 `-18` 行参数样板，零行为变更）之前，随后全量门禁均在该最终代码上通过；`target/llvm-cov-target` 已删除。
+> 注：`crates/utiny-bridge-go/src/compiler.rs` 的 LH/LF 为 `84.04%`（DA `85.68%`），距单文件 `85%` 软目标差 `0.96 pp`；生产代码行口径（排除 `#[cfg(test)]`）下上述六模块 DA 分别为 `82.87%`（`692/835`） / `90.08%` / `79.86%` / `95.65%` / `83.27%`（`617/741`） / `86.67%`。`/tmp/utiny-w7c-lcov.info` 采自 `clippy` 仅将 `scan_file_abi` 签名收敛为 `&mut AbiScanState<'_>`（净 `-18` 行参数样板，零行为变更）之前；随后的 `7C-fix` 修复了审计 `P1-1`（`crates/utiny-bridge-cpp/src/abi.rs` 对 `#pragma pack`/`_Pragma("pack...")`、`alignas`/`_Alignas`、`[[...]]`、非白名单 `__attribute__`（如 `aligned`/`packed(...)`）、继承 `:`/`final`、`namespace` 内结构体与 `class`/`union`/`enum` 碰撞一律 fail-closed 为名义名，并收敛 `tests/v2_w7_track7c_coverage.rs` 的 2 处错误码断言），基于该最终代码重采 `/tmp/utiny-w7c-fix-lcov.info`：全工作区 **LH/LF `64,971/73,798`（`88.04%`）** / **DA `64,602/72,772`（`88.77%`）**，`crates/utiny-bridge-cpp/src/abi.rs` **LH/LF `1,739/1,957`（`88.86%`）** / **DA `1,740/1,918`（`90.72%`）**（生产行 DA `1,354/1,530`，`88.50%`）；全量测试 `137` suites / `1,047` passed / `0` failed / `0` ignored，`target/llvm-cov-target` 已删除。
 
 ### 9.4 严格 R2 TDD 红/绿证据（2026-12-30）
 

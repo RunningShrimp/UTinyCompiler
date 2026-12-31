@@ -279,3 +279,63 @@ fn test_v2_w9_9d_ir_linker_errors_and_alias_overrides() {
     assert_eq!(g_decl.linkage, Linkage::ExternDecl);
     assert!(matches!(g_decl.init, GlobalInit::Extern));
 }
+
+// TEST-V2-W10-10D-COV-IR-VERIFY-01
+#[test]
+fn test_v2_w10_10d_cov_verify_variadic_unsized() {
+    let x86 = "x86_64-unknown-linux-gnu";
+    let mut b = SsaModuleBuilder::new("vararg-unsized", x86);
+    let callee = b.begin_function(
+        "vf",
+        Linkage::ExternDecl,
+        CallingConv::C,
+        vec![("n", SsaTypeTable::I32)],
+        SsaTypeTable::VOID,
+        true,
+    );
+    let callee_id = b.finish_function(callee);
+    let mut f = b.begin_function(
+        "caller",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let entry = f.new_block("entry");
+    f.set_entry(entry);
+    let n = f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        },
+    );
+    let bad = f.emit(
+        entry,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Call {
+            callee: callee_id,
+            args: vec![n],
+        },
+    );
+    f.emit(
+        entry,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Call {
+            callee: callee_id,
+            args: vec![n, bad],
+        },
+    );
+    f.terminate(entry, utiny_ir::ssa::Term::Ret(None));
+    b.finish_function(f);
+    let err = verify_ssa(b.finish()).expect_err("unsized variadic arg must fail");
+    assert!(
+        err.items()
+            .iter()
+            .any(|d| d.code == "E-SSA-CALL" && d.message.contains("variadic arg")),
+        "expected E-SSA-CALL variadic arg diagnostic, got {:?}",
+        err.items()
+    );
+}

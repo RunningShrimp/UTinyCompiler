@@ -616,7 +616,13 @@ pub(crate) fn include_surface_paths_digest(
     let mut entries = Vec::new();
     let mut entries_seen = 0usize;
     let mut truncated = false;
-    for (inc_idx, inc) in ws.include_dirs.iter().enumerate() {
+    let mut seen_dirs = std::collections::BTreeSet::new();
+    let all_include_dirs = ws
+        .include_dirs
+        .iter()
+        .chain(ws.modules.iter().flat_map(|m| m.include_dirs.iter()))
+        .filter(|inc| seen_dirs.insert(inc.as_str()));
+    for (inc_idx, inc) in all_include_dirs.enumerate() {
         let trimmed = inc.trim();
         let dir_path = if trimmed.is_empty() || trimmed == "." {
             match ws.root_dir.as_deref() {

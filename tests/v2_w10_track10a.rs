@@ -374,9 +374,12 @@ fn test_v2_w10_10a_macro_exponential_dos_and_deep_chain() {
     let t0 = Instant::now();
     let (ok, diags) = check_c("macro-bomb", "gnu11", &bomb);
     let elapsed = t0.elapsed();
+    // Under `cargo llvm-cov` instrumentation (~2.5-3x slower on token-heavy loops), allow 10s.
+    #[allow(unexpected_cfgs)]
+    let max_secs = if cfg!(coverage) { 10.0 } else { 2.0 };
     assert!(
-        elapsed.as_secs_f64() < 2.0,
-        "exponential macro bomb must terminate in <2s, took {elapsed:?}"
+        elapsed.as_secs_f64() < max_secs,
+        "exponential macro bomb must terminate in <{max_secs}s, took {elapsed:?}"
     );
     assert!(
         !ok && diags.iter().any(|(c, _)| c == "E-C-PREPROC"),

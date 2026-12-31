@@ -11062,3 +11062,802 @@ fn test_v2_w10_10b_fix_memopt_01_depth_alias_and_i1_dse() {
         );
     }
 }
+
+// TEST-V2-W10-10D-COV-MEMOPT-01
+#[test]
+fn test_v2_w10_10d_cov_mem_opt_edges_and_aliases() {
+    use utiny_ir::ssa::{GepIndex, GlobalData, GlobalInit, SsaPass, SymbolAlias, SymbolRef};
+
+    let count_ops = |func: &SsaFunction| -> (usize, usize) {
+        let mut loads = 0usize;
+        let mut stores = 0usize;
+        for (_, bb) in func.blocks.iter() {
+            for n in &bb.insts {
+                match n.inst {
+                    Inst::Load { .. } => loads += 1,
+                    Inst::Store { .. } => stores += 1,
+                    _ => {}
+                }
+            }
+        }
+        (loads, stores)
+    };
+
+    assert_eq!(MemOptPass.name(), "mem-opt");
+
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+    let i1_ty = SsaTypeTable::I1;
+    let i8_ty = SsaTypeTable::I8;
+    let i16_ty = SsaTypeTable::I16;
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+
+    // 1. Multi-hop strong alias chain a2 -> a1 -> g0 forwards load and enables DSE.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-10d-multihop-alias", X86_64);
+        let g0 = b.add_global(GlobalData {
+            name: "g0".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::External,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Int {
+                ty: i32_ty,
+                value: 0,
+            },
+            span: None,
+        });
+        let g_a1 = b.add_global(GlobalData {
+            name: "a1".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        let g_a2 = b.add_global(GlobalData {
+            name: "a2".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "a1".to_owned(),
+            target: SymbolRef::Global(g0),
+            linkage: Linkage::External,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "a2".to_owned(),
+            target: SymbolRef::Global(g_a1),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let mut f = b.begin_function(
+            "multihop_fwd_and_dse",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let p0 = f.emit(
+            entry,
+            ptr_ty,
+            Inst::ConstAddr {
+                sym: SymbolRef::Global(g0),
+            },
+        );
+        let p2 = f.emit(
+            entry,
+            ptr_ty,
+            Inst::ConstAddr {
+                sym: SymbolRef::Global(g_a2),
+            },
+        );
+        let c7 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 7,
+            },
+        );
+        let c9 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 9,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p0,
+                val: c7,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p2,
+                val: c9,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let r = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p0,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(r)));
+        b.finish_function(f);
+        let mut raw = b.finish();
+        assert!(MemOptPass.run_on_module(raw.data_mut()));
+        let mf = raw
+            .data()
+            .functions
+            .iter()
+            .map(|(_, f)| f)
+            .find(|f| f.name == "multihop_fwd_and_dse")
+            .unwrap();
+        let ops = count_ops(mf);
+        assert_eq!(ops.0, 0, "a2 -> a1 -> g0 must forward load @g0");
+        assert_eq!(ops.1, 1, "store @a2 must overwrite dead store @g0");
+    }
+
+    // 2. ExternWeak alias/target, Func alias colliding with global name, duplicate alias, cyclic alias.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-10d-poisoned-aliases", X86_64);
+        let g_ew_tgt = b.add_global(GlobalData {
+            name: "ew_tgt".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternWeak,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        let g_ew_alias = b.add_global(GlobalData {
+            name: "ew_alias".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "ew_alias".to_owned(),
+            target: SymbolRef::Global(g_ew_tgt),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let g_real = b.add_global(GlobalData {
+            name: "real_for_ew".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::External,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Int {
+                ty: i32_ty,
+                value: 0,
+            },
+            span: None,
+        });
+        let g_ew_link = b.add_global(GlobalData {
+            name: "ew_link".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "ew_link".to_owned(),
+            target: SymbolRef::Global(g_real),
+            linkage: Linkage::ExternWeak,
+            span: None,
+        });
+        let g_dup = b.add_global(GlobalData {
+            name: "dup_a".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        let g_dup_t1 = b.add_global(GlobalData {
+            name: "dup_t1".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::External,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Int {
+                ty: i32_ty,
+                value: 1,
+            },
+            span: None,
+        });
+        let g_dup_t2 = b.add_global(GlobalData {
+            name: "dup_t2".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::External,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Int {
+                ty: i32_ty,
+                value: 2,
+            },
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "dup_a".to_owned(),
+            target: SymbolRef::Global(g_dup_t1),
+            linkage: Linkage::External,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "dup_a".to_owned(),
+            target: SymbolRef::Global(g_dup_t2),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let g_cyc1 = b.add_global(GlobalData {
+            name: "cyc1".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        let g_cyc2 = b.add_global(GlobalData {
+            name: "cyc2".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "cyc1".to_owned(),
+            target: SymbolRef::Global(g_cyc2),
+            linkage: Linkage::External,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "cyc2".to_owned(),
+            target: SymbolRef::Global(g_cyc1),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let mut callee = b.begin_function(
+            "fn_target",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let cbb = callee.new_block("entry");
+        callee.set_entry(cbb);
+        callee.terminate(cbb, Term::Ret(None));
+        let callee_fid = b.finish_function(callee);
+
+        let g_fn_collide = b.add_global(GlobalData {
+            name: "fn_collide".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "fn_collide".to_owned(),
+            target: SymbolRef::Func(callee_fid),
+            linkage: Linkage::External,
+            span: None,
+        });
+
+        let pairs = [
+            ("poison_ew_target", g_ew_tgt, g_ew_alias),
+            ("poison_ew_alias", g_real, g_ew_link),
+            ("poison_dup", g_dup_t1, g_dup),
+            ("poison_cyc", g_cyc1, g_cyc2),
+            ("poison_fn_collide", g_real, g_fn_collide),
+        ];
+        for (fname, ga, gb) in pairs {
+            let mut f = b.begin_function(
+                fname,
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                i32_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let pa = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(ga),
+                },
+            );
+            let pb = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(gb),
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 1,
+                },
+            );
+            let c2 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 2,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: pa,
+                    val: c1,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: pb,
+                    val: c2,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let r = f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: pa,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(Some(r)));
+            b.finish_function(f);
+        }
+        let mut raw = b.finish();
+        assert!(!MemOptPass.run_on_module(raw.data_mut()));
+        for (fname, _, _) in pairs {
+            let f = raw
+                .data()
+                .functions
+                .iter()
+                .map(|(_, f)| f)
+                .find(|f| f.name == fname)
+                .unwrap();
+            let ops = count_ops(f);
+            assert_eq!(ops.0, 1, "{fname}: poisoned alias must keep load");
+            assert_eq!(ops.1, 2, "{fname}: poisoned alias must keep both stores");
+        }
+    }
+
+    // 3. Pointer trace depth boundary: dist == 31 stays non-escaping, dist == 32 escapes.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-10d-trace-depth", X86_64);
+        for (fname, hops) in [("depth_31_safe", 31usize), ("depth_32_esc", 32)] {
+            let mut f = b.begin_function(
+                fname,
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                void_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let mut cur = f.emit(
+                entry,
+                ptr_ty,
+                Inst::Alloca {
+                    ty: i32_ty,
+                    align: 4,
+                    count: None,
+                },
+            );
+            for _ in 0..hops {
+                cur = f.emit(
+                    entry,
+                    ptr_ty,
+                    Inst::BitCast {
+                        val: cur,
+                        to: ptr_ty,
+                    },
+                );
+            }
+            let c42 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 42,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: cur,
+                    val: c42,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(None));
+            b.finish_function(f);
+        }
+        let verified = verify_ssa(b.finish()).expect("valid trace depth module");
+        let (opt, _) = run_single_pass(MemOptPass, verified);
+        assert_eq!(
+            count_ops(find_fn(&opt, "depth_31_safe")).1,
+            0,
+            "dist == 31 must stay non-escaping and allow exit DSE"
+        );
+        assert_eq!(
+            count_ops(find_fn(&opt, "depth_32_esc")).1,
+            1,
+            "dist == 32 must conservatively escape and preserve store"
+        );
+    }
+
+    // 4. Partial-byte DSE: i2/i4/i7/i12 must NOT kill i8/i16, same width kills itself, i8 kills i1, i16 kills i12.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-10d-partial-dse", X86_64);
+        let i2_ty = b.intern_type(SsaType::Int { bits: 2 });
+        let i4_ty = b.intern_type(SsaType::Int { bits: 4 });
+        let i7_ty = b.intern_type(SsaType::Int { bits: 7 });
+        let i12_ty = b.intern_type(SsaType::Int { bits: 12 });
+        let cases = [
+            ("i2_no_kill_i8", i8_ty, i2_ty, 2usize),
+            ("i4_no_kill_i8", i8_ty, i4_ty, 2),
+            ("i7_no_kill_i8", i8_ty, i7_ty, 2),
+            ("i12_no_kill_i16", i16_ty, i12_ty, 2),
+            ("i7_kills_i7", i7_ty, i7_ty, 1),
+            ("i12_kills_i12", i12_ty, i12_ty, 1),
+            ("i8_kills_i1", i1_ty, i8_ty, 1),
+            ("i16_kills_i12", i12_ty, i16_ty, 1),
+        ];
+        for (fname, first_ty, second_ty, _) in cases {
+            let mut f = b.begin_function(
+                fname,
+                Linkage::External,
+                CallingConv::C,
+                vec![("p", ptr_ty)],
+                void_ty,
+                false,
+            );
+            let p = f.param_value(0);
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let v1 = f.emit(
+                entry,
+                first_ty,
+                Inst::ConstInt {
+                    ty: first_ty,
+                    value: 1,
+                },
+            );
+            let v2 = f.emit(
+                entry,
+                second_ty,
+                Inst::ConstInt {
+                    ty: second_ty,
+                    value: 0,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p,
+                    val: v1,
+                    align: 2,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p,
+                    val: v2,
+                    align: 2,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(None));
+            b.finish_function(f);
+        }
+        let verified = verify_ssa(b.finish()).expect("valid partial dse module");
+        let (opt, _) = run_single_pass(MemOptPass, verified);
+        for (fname, _, _, expect_stores) in cases {
+            assert_eq!(
+                count_ops(find_fn(&opt, fname)).1,
+                expect_stores,
+                "{fname}: unexpected store count"
+            );
+        }
+    }
+
+    // 5. Volatile Memcpy/Memset backward DSE barriers + non-array GEP offset fallback.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-10d-volatile-mem-ops", X86_64);
+        let mut f = b.begin_function(
+            "vol_memcpy_memset_dse",
+            Linkage::External,
+            CallingConv::C,
+            vec![("dst", ptr_ty), ("src", ptr_ty)],
+            void_ty,
+            false,
+        );
+        let dst = f.param_value(0);
+        let src = f.param_value(1);
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let loc_a = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let loc_b = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Alloca {
+                ty: i32_ty,
+                align: 4,
+                count: None,
+            },
+        );
+        let c1 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let c2 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 2,
+            },
+        );
+        let z8 = f.emit(
+            entry,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let len4 = f.emit(
+            entry,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 4,
+            },
+        );
+        let idx0 = f.emit(
+            entry,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 0,
+            },
+        );
+        // Store to loc_a observed by volatile memcpy src, store to loc_b observed by volatile memset dst.
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: loc_a,
+                val: c1,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Memcpy {
+                dst,
+                src: loc_a,
+                len: len4,
+                volatile: true,
+                allow_overlap: false,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: loc_b,
+                val: c2,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Memset {
+                dst: loc_b,
+                val: z8,
+                len: len4,
+                volatile: true,
+            },
+        );
+        // Store to param followed by volatile memcpy/memset must stay preserved.
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: dst,
+                val: c1,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Memcpy {
+                dst,
+                src,
+                len: len4,
+                volatile: true,
+                allow_overlap: false,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: dst,
+                val: c2,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        // Non-array second GEP index exercises eval_gep_offset conservative None.
+        let weird_gep = f.emit(
+            entry,
+            ptr_ty,
+            Inst::Gep {
+                base: dst,
+                base_ty: i32_ty,
+                indices: vec![GepIndex::Elem(idx0), GepIndex::Elem(idx0)],
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: weird_gep,
+                val: c1,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Memset {
+                dst,
+                val: z8,
+                len: len4,
+                volatile: true,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: dst,
+                val: c2,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(None));
+        b.finish_function(f);
+
+        let mut raw = b.finish();
+        MemOptPass.run_on_module(raw.data_mut());
+        let vf = raw
+            .data()
+            .functions
+            .iter()
+            .map(|(_, f)| f)
+            .find(|f| f.name == "vol_memcpy_memset_dse")
+            .unwrap();
+        let ops = count_ops(vf);
+        assert!(
+            ops.1 >= 5,
+            "volatile memcpy/memset barriers must preserve preceding stores, got {} stores",
+            ops.1
+        );
+    }
+}

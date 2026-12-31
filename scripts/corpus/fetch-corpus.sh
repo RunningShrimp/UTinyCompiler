@@ -56,7 +56,7 @@ EOF
 
 # Verified upstream URLs and commit SHAs (7 verified from /tmp/utiny-corpus on
 # 2026-12-28; linux v6.6.70 verified via `git ls-remote` on 2026-12-29;
-# zlib v1.3.1 and sqlite3 version-3.49.2 verified via `git ls-remote` on 2026-12-30):
+# zlib v1.3.1, sqlite3 version-3.49.2, zstd v1.5.7, and lua v5.4.7 verified via `git ls-remote` on 2026-12-30):
 # - libuv   v1.49.2        : e1095c7a4373ce00cd8874d8e820de5afb25776e
 # - musl    v1.2.5         : 0784374d561435f7c787a555aeab8ede699ed298
 # - busybox 1_36_1         : 1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4

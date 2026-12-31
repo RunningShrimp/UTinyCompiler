@@ -841,3 +841,69 @@ fn test_v2_w4_sanitize_01_asan_ubsan_clean_and_fault_detection() {
         "expected UBSan signed integer overflow report, got: {ub_err}"
     );
 }
+
+// TEST-V2-W10-10D-COV-CLI-01
+#[test]
+fn test_v2_w10_10d_cov_cli_usage_edges() {
+    let bin = env!("CARGO_BIN_EXE_utiny");
+
+    // 1. --explain combined with a subcommand
+    let out = Command::new(bin)
+        .args(["--explain", "E-C-TYPE", "check"])
+        .output()
+        .expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--explain cannot be combined"));
+
+    // 2. No subcommand / no --explain
+    let out = Command::new(bin).output().expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("expected check, build, graph"));
+
+    // 3. --error-format json with usage error
+    let out = Command::new(bin)
+        .args(["--error-format", "json"])
+        .output()
+        .expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    let err_json: serde_json::Value =
+        serde_json::from_slice(&out.stderr).expect("json usage error");
+    assert_eq!(err_json["level"], "error");
+
+    // 4. Duplicate flag
+    let out = Command::new(bin)
+        .args(["check", "--manifest", "a.json", "--manifest", "b.json"])
+        .output()
+        .expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("duplicate argument"));
+
+    // 5. Missing required argument (--out for build)
+    let out = Command::new(bin)
+        .args(["build", "--manifest", "a.json"])
+        .output()
+        .expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("missing required argument"));
+
+    // 6. `utiny abi` missing subcommand
+    let out = Command::new(bin).args(["abi"]).output().expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("expected abi header or dump"));
+
+    // 7. `utiny abi bogus`
+    let out = Command::new(bin)
+        .args(["abi", "bogus"])
+        .output()
+        .expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("expected abi header or dump (got abi bogus)")
+    );
+
+    // 8. Removed `utiny run`
+    let out = Command::new(bin).args(["run"]).output().expect("run cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`utiny run` has been removed"));
+}

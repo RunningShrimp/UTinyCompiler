@@ -318,7 +318,14 @@ impl<'tcx> ModuleCtx<'tcx> {
         if let Some(&gid) = self.global_ids.get(&name) {
             return gid;
         }
-        let is_const = !self.tcx.is_mutable_static(def_id);
+        let is_const = !self.tcx.is_mutable_static(def_id)
+            && self
+                .tcx
+                .normalize_erasing_regions(
+                    TypingEnv::fully_monomorphized(),
+                    self.tcx.type_of(def_id).instantiate_identity(),
+                )
+                .is_freeze(self.tcx, TypingEnv::fully_monomorphized());
         let gid = GlobalId(self.module.globals_mut().alloc(GlobalData {
             name: name.clone(),
             ty: SsaTypeTable::I8,

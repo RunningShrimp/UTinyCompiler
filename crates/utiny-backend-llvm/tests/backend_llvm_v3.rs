@@ -6238,3 +6238,342 @@ fn test_v2_w10_10c_thread_local_globals_roundtrip_link_and_emit() {
         emitted.llvm_ir
     );
 }
+
+// TEST-V2-W11-11D-COV-TOOLCHAIN-01
+#[test]
+fn test_v2_w11_11d_cov_toolchain_error_branches() {
+    use std::collections::BTreeMap;
+
+    // 1. ProcessToolchainPort spawn failure -> E-NATIVE-TOOLCHAIN-NOT-FOUND
+    let port = ProcessToolchainPort;
+    let err_spawn = port
+        .run(&ToolchainCmd {
+            program: PathBuf::from("/nonexistent/utiny-no-such-bin"),
+            args: Vec::new(),
+            stdin: None,
+            env: BTreeMap::new(),
+        })
+        .expect_err("spawn nonexistent must fail");
+    assert_eq!(err_spawn.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND");
+
+    // 2. link_shared_inputs on wasm32 -> E-NATIVE-EMIT-UNSUPPORTED
+    let wasm_tc = host_toolchain(WASM32);
+    let tmp = TempDir::new("w11d-tc-err");
+    let err_wasm = wasm_tc
+        .link_shared(&[], &tmp.path("lib.so"), &LinkOpts::default())
+        .expect_err("wasm32 shared link must fail");
+    assert_eq!(err_wasm.code, "E-NATIVE-EMIT-UNSUPPORTED");
+
+    // 3. Mock port returning controlled responses after `--version` discovery succeeds
+    struct FixedPort {
+        exit_code: i32,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    }
+    impl ToolchainPort for FixedPort {
+        fn run(&self, cmd: &ToolchainCmd) -> DiagnosticResult<ToolchainOutput> {
+            if cmd.args.iter().any(|a| a == "--version") {
+                return ProcessToolchainPort.run(cmd);
+            }
+            Ok(ToolchainOutput {
+                exit_code: self.exit_code,
+                stdout: self.stdout.clone(),
+                stderr: self.stderr.clone(),
+            })
+        }
+    }
+
+    let make_tc = |exit_code: i32, stdout: Vec<u8>, stderr: Vec<u8>| {
+        HostToolchain::discover(
+            ToolchainConfig {
+                target_triple: Some(X86_64.to_owned()),
+                ..ToolchainConfig::default()
+            },
+            Arc::new(FixedPort {
+                exit_code,
+                stdout,
+                stderr,
+            }),
+        )
+        .expect("discover with FixedPort")
+    };
+
+    let tc_fail = make_tc(1, Vec::new(), b"boom".to_vec());
+    let e_sh_fail = tc_fail
+        .link_shared(&[b"obj".to_vec()], &tmp.path("a.so"), &LinkOpts::default())
+        .expect_err("shared link nonzero must fail");
+    assert_eq!(e_sh_fail.code, "E-NATIVE-LINKER-FAILED");
+
+    let e_link_fail = tc_fail
+        .link_and_optimize_llvm_ir(
+            &[
+                "define void @a() { ret void }\n",
+                "define void @b() { ret void }\n",
+            ],
+            2,
+        )
+        .expect_err("llvm-link nonzero must fail");
+    assert_eq!(e_link_fail.code, "E-NATIVE-TOOLCHAIN-FAILED");
+
+    let tc_nowrite = make_tc(0, Vec::new(), Vec::new());
+    let e_sh_nowrite = tc_nowrite
+        .link_shared(&[b"obj".to_vec()], &tmp.path("b.so"), &LinkOpts::default())
+        .expect_err("shared link missing output must fail");
+    assert_eq!(e_sh_nowrite.code, "E-NATIVE-LINKER-FAILED");
+
+    let e_link_empty = tc_nowrite
+        .link_and_optimize_llvm_ir(
+            &[
+                "define void @a() { ret void }\n",
+                "define void @b() { ret void }\n",
+            ],
+            0,
+        )
+        .expect_err("empty llvm-link stdout must fail");
+    assert_eq!(e_link_empty.code, "E-NATIVE-TOOLCHAIN-FAILED");
+
+    let e_opt_empty = tc_nowrite
+        .link_and_optimize_llvm_ir(&["define void @f() { ret void }\n"], 2)
+        .expect_err("empty opt stdout must fail");
+    assert_eq!(e_opt_empty.code, "E-NATIVE-TOOLCHAIN-FAILED");
+
+    let tc_bad_utf8 = make_tc(0, vec![0xff, 0xfe], Vec::new());
+    let e_link_utf8 = tc_bad_utf8
+        .link_and_optimize_llvm_ir(
+            &[
+                "define void @a() { ret void }\n",
+                "define void @b() { ret void }\n",
+            ],
+            0,
+        )
+        .expect_err("non-utf8 llvm-link stdout must fail");
+    assert_eq!(e_link_utf8.code, "E-NATIVE-TOOLCHAIN-FAILED");
+
+    let e_opt_utf8 = tc_bad_utf8
+        .link_and_optimize_llvm_ir(&["define void @f() { ret void }\n"], 2)
+        .expect_err("non-utf8 opt stdout must fail");
+    assert_eq!(e_opt_utf8.code, "E-NATIVE-TOOLCHAIN-FAILED");
+}
+
+// TEST-V2-W11-11D-COV-BACKEND-01
+#[test]
+fn test_v2_w11_11d_cov_abi_spills_archive_and_probe_cache() {
+    // 1. emit/abi.rs: SysV64 GPR spill for 1-field i128 struct, XMM spill for 1-field f64 struct,
+    //    and over-aligned aggregate param (byval_align > 16).
+    let mut b = SsaModuleBuilder::new("abi_spill_m", X86_64);
+    let i128_ty = b.intern_type(SsaType::Int { bits: 128 });
+    let s_i128 = b.intern_type(SsaType::Struct {
+        name: Some("S128".to_owned()),
+        fields: vec![i128_ty],
+        packed: false,
+    });
+    let s_f64 = b.intern_type(SsaType::Struct {
+        name: Some("SF64".to_owned()),
+        fields: vec![SsaTypeTable::F64],
+        packed: false,
+    });
+    let s_big_align = b.intern_type(SsaType::Struct {
+        name: Some("SAlign32".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+    let mut callee_b = b.begin_function(
+        "spill_target",
+        Linkage::External,
+        CallingConv::C,
+        vec![
+            ("g0", SsaTypeTable::I64),
+            ("g1", SsaTypeTable::I64),
+            ("g2", SsaTypeTable::I64),
+            ("g3", SsaTypeTable::I64),
+            ("g4", SsaTypeTable::I64),
+            ("si", s_i128),
+            ("x0", SsaTypeTable::F64),
+            ("x1", SsaTypeTable::F64),
+            ("x2", SsaTypeTable::F64),
+            ("x3", SsaTypeTable::F64),
+            ("x4", SsaTypeTable::F64),
+            ("x5", SsaTypeTable::F64),
+            ("x6", SsaTypeTable::F64),
+            ("x7", SsaTypeTable::F64),
+            ("sf", s_f64),
+            ("sa", s_big_align),
+        ],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let cbb = callee_b.new_block("entry");
+    callee_b.set_entry(cbb);
+    callee_b.terminate(cbb, Term::Ret(None));
+    let fid = b.finish_function(callee_b);
+
+    let mut f = b.begin_function(
+        "caller",
+        Linkage::External,
+        CallingConv::C,
+        vec![],
+        SsaTypeTable::VOID,
+        false,
+    );
+    let bb = f.new_block("entry");
+    f.set_entry(bb);
+    let z64 = f.emit(
+        bb,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 0,
+        },
+    );
+    let zf = f.emit(
+        bb,
+        SsaTypeTable::F64,
+        utiny_ir::ssa::Inst::ConstFloat {
+            ty: SsaTypeTable::F64,
+            bits: 0,
+        },
+    );
+    let a128 = f.emit(
+        bb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: s_i128,
+            align: 16,
+            count: None,
+        },
+    );
+    let v128 = f.emit(
+        bb,
+        s_i128,
+        utiny_ir::ssa::Inst::Load {
+            ptr: a128,
+            ty: s_i128,
+            align: 16,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let af64 = f.emit(
+        bb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: s_f64,
+            align: 8,
+            count: None,
+        },
+    );
+    let vf64 = f.emit(
+        bb,
+        s_f64,
+        utiny_ir::ssa::Inst::Load {
+            ptr: af64,
+            ty: s_f64,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let a32 = f.emit(
+        bb,
+        SsaTypeTable::PTR,
+        utiny_ir::ssa::Inst::Alloca {
+            ty: s_big_align,
+            align: 32,
+            count: None,
+        },
+    );
+    let v32 = f.emit(
+        bb,
+        s_big_align,
+        utiny_ir::ssa::Inst::Load {
+            ptr: a32,
+            ty: s_big_align,
+            align: 32,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    f.emit(
+        bb,
+        SsaTypeTable::VOID,
+        utiny_ir::ssa::Inst::Call {
+            callee: fid,
+            args: vec![
+                z64, z64, z64, z64, z64, v128, zf, zf, zf, zf, zf, zf, zf, zf, vf64, v32,
+            ],
+        },
+    );
+    f.terminate(bb, Term::Ret(None));
+    b.finish_function(f);
+    let mut unv = b.finish();
+    unv.data_mut().functions.get_mut(fid.0).expect("fid").params[15].byval_align = Some(32);
+    let vmod = verify_ssa(unv).expect("verify abi_spill_m");
+    let emitted = LlvmSsaEmitter
+        .emit(&vmod, &EmitOpts::default())
+        .expect("emit abi_spill_m");
+    assert!(emitted.llvm_ir.contains("byval("), "{}", emitted.llvm_ir);
+
+    // 2. archive.rs: corrupt archive, unsupported member format, mixed ELF+Mach-O
+    let err_parse = read_archive_symbols(b"not-an-archive").expect_err("corrupt archive");
+    assert_eq!(err_parse.code, "E-NATIVE-LINKER-FAILED");
+
+    let mut coff_bytes = vec![0u8; 20];
+    coff_bytes[0..2].copy_from_slice(&0x8664u16.to_le_bytes()); // IMAGE_FILE_MACHINE_AMD64
+    let err_fmt = build_static_archive(
+        &[ArchiveMemberInput {
+            name: "a.obj",
+            bytes: &coff_bytes,
+        }],
+        None,
+    )
+    .expect_err("coff unsupported");
+    assert_eq!(err_fmt.code, "E-NATIVE-LINKER-FAILED");
+
+    let mut elf = ObjWriter::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+    let esec = elf.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+    elf.append_section_data(esec, &[0xc3], 1);
+    let elf_bytes = elf.write().expect("write elf");
+
+    let mut macho = ObjWriter::new(
+        BinaryFormat::MachO,
+        Architecture::Aarch64,
+        Endianness::Little,
+    );
+    let msec = macho.section_id(StandardSection::Text);
+    macho.append_section_data(msec, &[0x00, 0x00, 0x00, 0xd6], 4);
+    let macho_bytes = macho.write().expect("write macho");
+    let err_mix = build_static_archive(
+        &[
+            ArchiveMemberInput {
+                name: "a.o",
+                bytes: &elf_bytes,
+            },
+            ArchiveMemberInput {
+                name: "b.o",
+                bytes: &macho_bytes,
+            },
+        ],
+        None,
+    )
+    .expect_err("mixed elf + macho");
+    assert_eq!(err_mix.code, "E-NATIVE-LINKER-FAILED");
+
+    // 3. probe_cache.rs: relative cc_override with ./ and ../ components
+    let rel_cc = PathBuf::from("./.././no-such-utiny-dir/clang-18");
+    let res_rel = HostToolchain::discover(
+        ToolchainConfig {
+            cc_override: Some(rel_cc),
+            target_triple: Some(X86_64.to_owned()),
+            ..ToolchainConfig::default()
+        },
+        Arc::new(ProcessToolchainPort),
+    );
+    match res_rel {
+        Ok(_) => panic!("relative nonexistent cc_override must fail"),
+        Err(e) => assert_eq!(e.code, "E-NATIVE-TOOLCHAIN-NOT-FOUND"),
+    }
+
+    // 4. utiny_abi::classify::AbiError Display
+    let msg = utiny_abi::classify::AbiError::OverAligned { align: 32 }.to_string();
+    assert!(msg.contains("32"), "unexpected AbiError message: {msg}");
+}

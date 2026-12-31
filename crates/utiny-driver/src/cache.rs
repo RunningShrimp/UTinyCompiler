@@ -597,6 +597,9 @@ fn walk_include_surface_dir(
                     truncated,
                     out,
                 );
+                if *truncated {
+                    return;
+                }
             } else {
                 *truncated = true;
                 return;

@@ -859,4 +859,72 @@ mod tests {
             .expect("matching TLS decl/def must succeed");
         assert_eq!(ok.thread_local_globals().len(), 1);
     }
+
+    // TEST-V2-W11-11D-COV-IR-LINK-01
+    #[test]
+    fn test_v2_w11_11d_cov_linker_dup_external_global_and_func() {
+        use crate::ssa::builder::SsaModuleBuilder;
+        use crate::ssa::inst::Linkage;
+        use crate::ssa::module::{GlobalData, GlobalInit};
+        use crate::ssa::types::SsaTypeTable;
+        use crate::ssa::verify::verify_ssa;
+
+        let make_g = |mname: &str, ty, init| {
+            let mut b = SsaModuleBuilder::new(mname, "x86_64-unknown-linux-gnu");
+            b.add_global(GlobalData {
+                name: "dup_g".to_owned(),
+                ty,
+                linkage: Linkage::External,
+                is_const: false,
+                align: 4,
+                section: None,
+                init,
+                span: None,
+            });
+            verify_ssa(b.finish()).expect("valid mod")
+        };
+        let m1 = make_g(
+            "m1",
+            SsaTypeTable::I32,
+            GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 1,
+            },
+        );
+        let m2 = make_g(
+            "m2",
+            SsaTypeTable::I32,
+            GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 2,
+            },
+        );
+        let err_dup = link_ssa_modules("linked", &[m1, m2]).expect_err("dup external global");
+        assert!(
+            err_dup.items().iter().any(|d| d.code == "E-SSA-LINK-DUP"),
+            "expected E-SSA-LINK-DUP, got {err_dup:?}"
+        );
+
+        let m_i32 = make_g(
+            "m3",
+            SsaTypeTable::I32,
+            GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 1,
+            },
+        );
+        let m_i64 = make_g(
+            "m4",
+            SsaTypeTable::I64,
+            GlobalInit::Int {
+                ty: SsaTypeTable::I64,
+                value: 1,
+            },
+        );
+        let err_ty = link_ssa_modules("linked", &[m_i32, m_i64]).expect_err("global type mismatch");
+        assert!(
+            err_ty.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "expected E-SSA-GLOBAL, got {err_ty:?}"
+        );
+    }
 }

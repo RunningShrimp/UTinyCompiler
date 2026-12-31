@@ -680,3 +680,45 @@ pub fn find_similar_name<'a>(
     }
     best.map(|(_, c)| c)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Diagnostic, RelatedSpan, SourceSpan, find_similar_name};
+    use std::collections::BTreeMap;
+
+    // TEST-V2-W11-11D-COV-BASE-DIAG-01
+    #[test]
+    fn test_v2_w11_11d_cov_diagnostic_ensure_metadata_and_suggestions() {
+        let mut d = Diagnostic::new("E-TEST", "user_source", "parse", "bad token", "fix it");
+        d.primary = Some(Box::new(SourceSpan {
+            file: "a.c".to_owned(),
+            start: 4,
+            end: 7,
+        }));
+        d.related.push(RelatedSpan {
+            file: "a.c".to_owned(),
+            start: 0,
+            end: 3,
+            label: "prior".to_owned(),
+            location: None,
+            kind: None,
+        });
+        d.fingerprint = None;
+        d.root_cause_rank = None;
+        d.explain_id = None;
+        let mut files = BTreeMap::new();
+        files.insert("a.c".to_owned(), "int foo = 1;\n".to_owned());
+        d.ensure_metadata(&files);
+        assert!(d.location.is_some());
+        assert!(d.related[0].location.is_some());
+        assert!(d.fingerprint.is_some());
+        assert!(d.root_cause_rank.is_some());
+        assert_eq!(d.explain_id.as_deref(), Some("E-TEST"));
+
+        assert_eq!(find_similar_name("x", ["y", "xy"]), None);
+        assert_eq!(
+            find_similar_name("prntf", ["__ut_priv", "prntf", "printf", "scanf"]),
+            Some("printf")
+        );
+    }
+}

@@ -326,3 +326,76 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 
 - **棘轮实测（11C）**：`crates/*/src = 142/150` `.rs` 文件（`105,773` `.rs` + `1,649` `analyzer.go` = **`107,422`** 总 LOC）；Top-5 `global_init.rs = 2,646`、`lower/mod.rs = 2,642`、`sema/decls.rs = 2,515`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（全部 **`<= 2,650`**）；`plugins/*/src = 10` `.rs` 文件（`9,350` LOC；最大 `intrinsics/mod.rs = 1,672 <= 1,800`、`intrinsics/simd.rs = 1,169`）；`inst.rs = 33/35`；`Cargo.toml` / `Cargo.lock`（`88` `[[package]]`）/ `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` 相对 `317b0a9` **零 diff**；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`rustup default = stable-x86_64-unknown-linux-gnu`。
 
+## 10. Track 11D 实测记录（2026-12-31，分支 `feat/v2-wave11`）
+
+### 10.1 干净分片 `cargo llvm-cov` 基线 → 终态（`>= 92.00%` LH/LF）
+
+- 基线（`5d59070`，`7` 不相交分片，`117` 根测试，`17` pkgs，`/tmp/utiny-w11d-cov-baseline.log`、`/tmp/utiny-w11d-baseline-lcov.info`）：**`LH=71,417 / LF=78,410 (91.0815%)`** | **`DA=71,006 / 77,311 (91.8446%)`** | `dup_sf=0 dup_da=0 sf_count=132`（`EXIT=0`）。
+- 终态（`7` 不相交分片，`118` 根测试，`17` pkgs，`--fail-under-lines 92`，`/tmp/utiny-w11d-cov.log`、`/tmp/utiny-w11d-lcov.info`）：**`LH=72,280 / LF=78,541 (92.0284%)`** | **`DA=71,860 / 77,439 (92.7956%)`** | **`ΔLH = +863` / `ΔDA = +854`** | `dup_sf=0 dup_da=0 sf_count=132`（`EXIT=0`）。
+- 覆盖率导出后立即清理 `target/llvm-cov-target` 与全部 `*.profraw`（零残留；仓内无 `lcov.info`）；注：`utiny-compiler` 根 `lib.rs` 为纯重导出，因此 `SF:` 记录覆盖 `16` 个产生代码行的 crate（`17/17` 包均传入 `report`）。终态 `llvm-cov` 后仅对 `crates/utiny-frontend-c/tests/c_lower_v3.rs` 的 3 处 `.blocks.len() >= 1` 改为 `!.blocks.is_empty()`（满足 `clippy::len_zero`）并执行 `cargo fmt --all`，无任何 `src/` 行为改动。
+
+| Crate | Baseline `LH/LF` | Final `LH/LF` | `ΔLH` | Baseline `DA` → Final `DA`（`ΔDA`） |
+|---|---:|---:|---:|---:|
+| `utiny-abi` | `490/508 (96.46%)` | `500/508 (98.43%)` | `+10` | `494/508 → 504/508 (+10)` |
+| `utiny-backend-llvm` | `6,494/7,192 (90.29%)` | `6,554/7,192 (91.13%)` | `+60` | `6,439/7,068 → 6,496/7,068 (+57)` |
+| `utiny-base` | `1,298/1,435 (90.45%)` | `1,346/1,466 (91.81%)` | `+48` | `1,282/1,416 → 1,332/1,447 (+50)` |
+| `utiny-bridge-cpp` | `4,060/4,530 (89.62%)` | `4,072/4,530 (89.89%)` | `+12` | `4,105/4,483 → 4,119/4,483 (+14)` |
+| `utiny-bridge-go` | `2,916/3,268 (89.23%)` | `2,970/3,293 (90.19%)` | `+54` | `2,918/3,226 → 2,971/3,251 (+53)` |
+| `utiny-bridge-kit` | `818/866 (94.46%)` | `819/866 (94.57%)` | `+1` | `801/843 → 802/843 (+1)` |
+| `utiny-bridge-python` | `6,220/6,824 (91.15%)` | `6,221/6,824 (91.16%)` | `+1` | `6,140/6,691 → 6,141/6,691 (+1)` |
+| `utiny-bridge-rust` | `3,025/3,346 (90.41%)` | `3,037/3,346 (90.77%)` | `+12` | `3,023/3,287 → 3,024/3,287 (+1)` |
+| `utiny-cli` | `903/969 (93.19%)` | `904/969 (93.29%)` | `+1` | `879/942 → 880/942 (+1)` |
+| `utiny-db` | `399/422 (94.55%)` | `399/422 (94.55%)` | `+0` | `394/416 → 394/416 (+0)` |
+| `utiny-driver` | `7,370/8,150 (90.43%)` | `7,425/8,153 (91.07%)` | `+55` | `7,264/7,944 → 7,323/7,947 (+59)` |
+| `utiny-frontend-c` | `29,235/32,116 (91.03%)` | `29,783/32,132 (92.69%)` | `+548` | `28,993/31,825 → 29,539/31,840 (+546)` |
+| `utiny-frontend-kit` | `329/348 (94.54%)` | `329/348 (94.54%)` | `+0` | `329/345 → 329/345 (+0)` |
+| `utiny-frontend-spi` | `260/294 (88.44%)` | `261/294 (88.78%)` | `+1` | `259/293 → 260/293 (+1)` |
+| `utiny-frontends` | `74/81 (91.36%)` | `74/81 (91.36%)` | `+0` | `73/80 → 73/80 (+0)` |
+| `utiny-ir` | `7,526/8,061 (93.36%)` | `7,586/8,117 (93.46%)` | `+60` | `7,613/7,944 → 7,673/7,998 (+60)` |
+| **TOTAL** | **`71,417/78,410 (91.0815%)`** | **`72,280/78,541 (92.0284%)`** | **`+863`** | **`71,006/77,311 (91.8446%) → 71,860/77,439 (92.7956%) (+854)`** |
+
+### 10.2 合入的 6 项审计 P2 精修
+
+1. **11A P2-1**（`crates/utiny-driver/src/parallel.rs:1413`）：`if mode == CacheMode::Default` → `if eff_mode == CacheMode::Default`，避免 fail-closed 时向即将丢弃的局部 `mem_units` 无效克隆/加锁/插入。
+2. **11A P2-4**（`crates/utiny-driver/src/cache.rs:600-602`）：在递归调用 `walk_include_surface_dir` 后新增 `if *truncated { return; }`，一旦截断立即终止兄弟目录遍历。
+3. **11A P2-3**（`crates/utiny-frontend-c/src/c_v2/lower/stmt/labels.rs:479-501`）：在 `collect_label_tags_in_expr` 中补齐 `PostInc`、`PostDec`、`VaArg`、`Assign` 遍历，与 `expr_has_target_label_depth` 对齐。
+4. **11A P2-6**（`crates/utiny-frontend-c/src/c_v2/sema/exprs.rs:1679-1722`）：`__builtin_assume_aligned` 支持 `unsigned __int128` 2 的幂（区分 `ConstVal::Int`/`ConstVal::UInt`/`ConstVal::Float`），并校验可选第 3 参数 `offset` 为整型。
+5. **11C P2-2**（`crates/utiny-frontend-c/src/c_v2/lower/stmt/local_init.rs:257-259`）：`RecordKind::Union` 在指定初始化器后将 `cursor = rec.fields.len()`，使 `{ .a = 1, 2 }` 对齐 `clang-18`/`gcc` 语义忽略多余位置元素而非覆写 `u.b`。
+6. **11C P2-1**（`tests/v2_w11_track11d_coverage.rs`）：补齐 `1.0 / -0.0`、`-1.0 / -0.0`、`f80` 除零（`1.0L / 0.0L`、`-1.0L / 0.0L`、`1.0L / -0.0L`、`0.0L / 0.0L`）与 `clang-18` 差分，以及 `int g = 1 / 0;` 拒绝断言（`E-C-INIT` / `E-CHECK-DIV-ZERO`）。
+
+### 10.3 新增真实行为覆盖测试（`+25` 项，`1,160 → 1,185`）
+
+- 新增根目录集成测试 `tests/v2_w11_track11d_coverage.rs`（`10` 项，根测试文件 `117 → 118`）：
+  - `TEST-V2-W11-11D-P2-POLISH-01` (`test_v2_w11_11d_p2_polishes_c_semantics`)
+  - `TEST-V2-W11-11D-COV-C-GLOBAL-01` (`test_v2_w11_11d_cov_c_global_init_slots_and_errors`)
+  - `TEST-V2-W11-11D-COV-C-ABI-01` (`test_v2_w11_11d_cov_c_abi_complex_i128_bitint`)
+  - `TEST-V2-W11-11D-COV-C-EXPR-LABELS-01` (`test_v2_w11_11d_cov_c_vla_bitcast_and_label_walkers`)
+  - `TEST-V2-W11-11D-COV-C-SEMA-01` (`test_v2_w11_11d_cov_c_sema_decls_and_enums`)
+  - `TEST-V2-W11-11D-COV-DRIVER-01` (`test_v2_w11_11d_cov_driver_artifact_and_discovery`)
+  - `TEST-V2-W11-11D-COV-BRIDGES-01` (`test_v2_w11_11d_cov_bridges_error_and_emit_paths`)
+  - `TEST-V2-W11-11D-COV-C-PREPROC-ASM-01` (`test_v2_w11_11d_cov_c_preproc_inline_asm_and_literals`)
+  - `TEST-V2-W11-11D-COV-C-FORCED-INC-01` (`test_v2_w11_11d_cov_forced_includes_and_py_errors`)
+  - `TEST-V2-W11-11D-COV-BRIDGE-ABI-01` (`test_v2_w11_11d_cov_bridge_abi_and_compile_commands`)
+- 新增各 crate 白盒/集成测试（`15` 项）：
+  - `crates/utiny-frontend-c/tests/c_lower_v3.rs`：`TEST-V2-W11-11D-COV-C-LOW-ABI-01`、`TEST-V2-W11-11D-COV-C-LOW-LABELS-ASM-01`、`TEST-V2-W11-11D-COV-C-LOW-GLOBAL-01`、`TEST-V2-W11-11D-COV-C-LOW-SEMA-01`、`TEST-V2-W11-11D-COV-C-LOW-ABI-FLAT-F80-01`、`TEST-V2-W11-11D-COV-C-CONST-BUILTIN-01`、`TEST-V2-W11-11D-COV-C-FINAL-01`、`TEST-V2-W11-11D-COV-C-FINAL-02`
+  - `crates/utiny-driver/tests/v2_parallel_db_hooks.rs`：`TEST-V2-W11-11D-P2-CACHE-01 / TEST-V2-W11-11D-COV-DRIVER-HOOKS-01`、`TEST-V2-W11-11D-COV-DRIVER-ANALYZE-01`
+  - `crates/utiny-backend-llvm/tests/backend_llvm_v3.rs`：`TEST-V2-W11-11D-COV-TOOLCHAIN-01`、`TEST-V2-W11-11D-COV-BACKEND-01`
+  - `crates/utiny-base/src/diagnostic.rs`：`TEST-V2-W11-11D-COV-BASE-DIAG-01`
+  - `crates/utiny-bridge-go/src/abi.rs`：`TEST-V2-W11-11D-COV-GO-CACHE-01`
+  - `crates/utiny-ir/src/ssa/linker.rs`：`TEST-V2-W11-11D-COV-IR-LINK-01`
+
+### 10.4 全量门禁日志与棘轮核验
+
+| 门禁 | 结果 | 日志路径 |
+|---|---|---|
+| 干净分片 `llvm-cov` 基线（`7` 分片，`117` 根测试，`17` pkgs） | `LH=71,417/78,410 (91.0815%)`、`DA=71,006/77,311 (91.8446%)`、`dup_sf=0`、`dup_da=0`（`EXIT=0`） | `/tmp/utiny-w11d-cov-baseline.log`、`/tmp/utiny-w11d-baseline-lcov.info` |
+| 干净分片 `llvm-cov` 终态（`7` 分片，`118` 根测试，`17` pkgs，`--fail-under-lines 92`） | **`LH=72,280/78,541 (92.0284%)`**、**`DA=71,860/77,439 (92.7956%)`**、`dup_sf=0`、`dup_da=0`（`EXIT=0`） | `/tmp/utiny-w11d-cov.log`、`/tmp/utiny-w11d-lcov.info` |
+| 格式校验（`cargo fmt` + nightly `rustfmt` + `gofmt` + `bash -n`） | `EXIT=0` | `/tmp/utiny-w11d-fmt.log` |
+| `clippy --locked --workspace --all-targets -- -D warnings` | `EXIT=0` | `/tmp/utiny-w11d-clippy.log` |
+| 分片全量测试（`5` 不相交分片，`118` 根测试：`58+57+2+1`、`dup=0`、`missed=0`、`extra=0`） | **`153` suites / `1,185` passed / `0` failed / `0` ignored / `0` filtered / `0` skips**（`EXIT=0`） | `/tmp/utiny-w11d-tests.log`（及 `-part{1..5}.log`） |
+| Nightly 插件测试（`rustc_codegen_utiny`） | **`29/29 PASS`**（`0` warnings、`0` ignored、`0 SKIP`、`532.41s`、`EXIT=0`） | `/tmp/utiny-w11d-plugin.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`EXIT=0`） | `/tmp/utiny-w11d-selfcheck.log` |
+
+- **棘轮实测（11D）**：`crates/*/src = 142/150` `.rs` 文件（`105,966` `.rs` + `1,649` `analyzer.go` = **`107,615`** 总 LOC）；Top-5 `global_init.rs = 2,646`、`lower/mod.rs = 2,642`、`sema/decls.rs = 2,515`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（全部 **`<= 2,650`**）；`plugins/*/src = 10` `.rs` 文件（`9,350` LOC；最大 `intrinsics/mod.rs = 1,672 <= 1,800`）；`inst.rs = 33/35`；`Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` 相对 `317b0a9` **零 diff**；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`target/llvm-cov-target`、`*.profraw`、仓内 `lcov.info` 均已清理；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+

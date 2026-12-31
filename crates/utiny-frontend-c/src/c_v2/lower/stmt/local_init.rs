@@ -254,7 +254,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                     &item.span,
                                 );
                             }
-                            if let Some(p) = rec
+                            if rec.kind == RecordKind::Union {
+                                cursor = rec.fields.len();
+                            } else if let Some(p) = rec
                                 .fields
                                 .iter()
                                 .position(|f| f.name.as_deref() == Some(fname.as_str()))

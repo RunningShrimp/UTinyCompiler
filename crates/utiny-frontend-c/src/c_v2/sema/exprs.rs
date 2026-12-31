@@ -1676,10 +1676,13 @@ impl<'a> Sema<'a> {
             }
             "__builtin_assume_aligned" => {
                 let mut align_ty = CTypeArena::ERROR;
+                let mut offset_ty = None;
                 for (idx, a) in args.iter().enumerate() {
                     let ty = self.check_expr_decayed(a);
                     if idx == 1 {
                         align_ty = ty;
+                    } else if idx == 2 {
+                        offset_ty = Some(ty);
                     }
                 }
                 if !(2..=3).contains(&args.len()) {
@@ -1694,15 +1697,26 @@ impl<'a> Sema<'a> {
                     return Some(CTypeArena::ERROR);
                 }
                 let align_ok = self.types.is_int(align_ty)
-                    && self
-                        .eval_const_expr(&args[1])
-                        .and_then(|cv| cv.as_i128())
-                        .is_some_and(|v| v > 0 && (v as u128).is_power_of_two());
+                    && self.eval_const_expr(&args[1]).is_some_and(|cv| match cv {
+                        ConstVal::Int(v) => v > 0 && (v as u128).is_power_of_two(),
+                        ConstVal::UInt(v) => v.is_power_of_two(),
+                        ConstVal::Float(_) => false,
+                    });
                 if !align_ok {
                     self.emit_type_error(
                         "alignment argument to `__builtin_assume_aligned` must be a compile-time constant positive power of 2",
                         args[1].span,
                         "pass a constant power-of-two integer alignment such as 8, 16, or 32",
+                    );
+                    return Some(CTypeArena::ERROR);
+                }
+                if let Some(oty) = offset_ty
+                    && !self.types.is_int(oty)
+                {
+                    self.emit_type_error(
+                        "offset argument to `__builtin_assume_aligned` must have integer type",
+                        args[2].span,
+                        "pass an integer misalignment offset",
                     );
                     return Some(CTypeArena::ERROR);
                 }

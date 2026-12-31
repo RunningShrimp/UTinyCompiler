@@ -476,6 +476,9 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             | ExprKind::Cast(_, e)
             | ExprKind::BitCast(_, e)
             | ExprKind::Unary(_, e)
+            | ExprKind::PostInc(e)
+            | ExprKind::PostDec(e)
+            | ExprKind::VaArg(e, _)
             | ExprKind::Member(e, _)
             | ExprKind::PtrMember(e, _) => self.collect_label_tags_in_expr(e, tags, next),
             ExprKind::CompoundLiteral(_, init) => {
@@ -492,7 +495,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 }
                 self.collect_label_tags_in_expr(else_expr, tags, next);
             }
-            ExprKind::Binary(_, a, b) | ExprKind::Comma(a, b) | ExprKind::Index(a, b) => {
+            ExprKind::Binary(_, a, b)
+            | ExprKind::Assign(_, a, b)
+            | ExprKind::Comma(a, b)
+            | ExprKind::Index(a, b) => {
                 self.collect_label_tags_in_expr(a, tags, next);
                 self.collect_label_tags_in_expr(b, tags, next);
             }

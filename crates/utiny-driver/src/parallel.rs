@@ -1410,7 +1410,7 @@ pub fn compile_modular_ssa_v3_parallel(
                             .get(&mid)
                             .map(|r| r.cache_key.clone())
                             .unwrap_or_default();
-                        if mode == CacheMode::Default
+                        if eff_mode == CacheMode::Default
                             && !prev_key.is_empty()
                             && !out.diagnostics.has_errors()
                         {

@@ -1075,4 +1075,62 @@ mod tests {
         );
         assert_eq!(imps, vec!["fmt", "strings"]);
     }
+
+    // TEST-V2-W11-11D-COV-GO-CACHE-01
+    #[test]
+    fn test_v2_w11_11d_cov_verify_cached_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("utiny-w11d-gocache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let bin = dir.join("analyzer");
+        let sidecar = dir.join("analyzer.sha256");
+
+        // Missing -> Ok(false)
+        assert_eq!(
+            crate::abi::verify_cached_binary(&bin, &sidecar, None),
+            Ok(false)
+        );
+
+        // Symlink bin -> Err
+        std::os::unix::fs::symlink(dir.join("target"), &bin).expect("symlink bin");
+        assert!(crate::abi::verify_cached_binary(&bin, &sidecar, None).is_err());
+        let _ = std::fs::remove_file(&bin);
+
+        // Group/world writable -> Err
+        std::fs::write(&bin, b"fake").expect("write bin");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+        assert!(crate::abi::verify_cached_binary(&bin, &sidecar, None).is_err());
+
+        // Non-executable -> Ok(false)
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert_eq!(
+            crate::abi::verify_cached_binary(&bin, &sidecar, None),
+            Ok(false)
+        );
+
+        // Executable with wrong uid -> Err
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(crate::abi::verify_cached_binary(&bin, &sidecar, Some(u32::MAX - 1)).is_err());
+
+        // Missing sidecar -> Ok(false)
+        assert_eq!(
+            crate::abi::verify_cached_binary(&bin, &sidecar, None),
+            Ok(false)
+        );
+
+        // Symlink sidecar -> Err
+        std::os::unix::fs::symlink(&bin, &sidecar).expect("symlink sidecar");
+        assert!(crate::abi::verify_cached_binary(&bin, &sidecar, None).is_err());
+        let _ = std::fs::remove_file(&sidecar);
+
+        // Mismatched sidecar digest -> Ok(false)
+        std::fs::write(&sidecar, "deadbeef").expect("write sidecar");
+        assert_eq!(
+            crate::abi::verify_cached_binary(&bin, &sidecar, None),
+            Ok(false)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

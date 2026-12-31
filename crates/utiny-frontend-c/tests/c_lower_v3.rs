@@ -5362,3 +5362,497 @@ int test_goto_and_dims(int m, int n, void *raw, int cond) {
         "expected my_cleanup before stackrestore:\n{dumped}"
     );
 }
+
+fn lower_with_diags(
+    module_id: &str,
+    src: &str,
+    standard: CStandard,
+    t: TargetSpec,
+) -> (Option<SsaModule<Verified>>, DiagnosticBag) {
+    let pp_cfg = PreprocConfig::new(t, standard);
+    let pp = preprocess("test.c", src, &pp_cfg, &MemoryHeaderProvider::default());
+    let parsed =
+        parse_translation_unit_with_pragmas(&pp.tokens, &pp.pragma_visibilities, t, standard);
+    let mut sema_cfg = CSemaConfig::new(t, standard);
+    sema_cfg.pragma_packs = pp.pragma_packs;
+    sema_cfg.macro_origins = extract_macro_origins(&pp.tokens);
+    let checked = check_parsed(&parsed, &sema_cfg);
+    let lower_cfg = CLowerConfig {
+        module_id: module_id.to_owned(),
+        source_file: Some("test.c".to_owned()),
+        target: t,
+        standard,
+        freestanding: false,
+        ubsan: false,
+    };
+    let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
+    let lowered = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut diags);
+    (lowered, diags)
+}
+
+// TEST-V2-W11-11D-COV-C-LOW-ABI-01
+#[test]
+fn test_v2_w11_11d_cov_c_low_abi_vla_and_bitcast() {
+    let abi_src = r#"
+struct S128 { __int128 a; };
+struct SU128 { unsigned __int128 a; };
+struct SBit { _BitInt(24) x; };
+struct SCf { _Complex float z; };
+struct SCd { _Complex double z; };
+struct SCld { _Complex long double z; };
+struct SMix { int k; _Complex float cf; __int128 b; };
+
+extern struct S128 ext_s128(struct S128 a);
+extern struct SU128 ext_su128(struct SU128 a);
+extern struct SBit ext_sbit(struct SBit a);
+extern struct SCf ext_scf(struct SCf a);
+extern struct SCd ext_scd(struct SCd a);
+extern struct SCld ext_scld(struct SCld a);
+extern struct SMix ext_smix(struct SMix a);
+
+struct S128 wrap_s128(struct S128 a) { return ext_s128(a); }
+struct SU128 wrap_su128(struct SU128 a) { return ext_su128(a); }
+struct SBit wrap_sbit(struct SBit a) { return ext_sbit(a); }
+struct SCf wrap_scf(struct SCf a) { return ext_scf(a); }
+struct SCd wrap_scd(struct SCd a) { return ext_scd(a); }
+struct SCld wrap_scld(struct SCld a) { return ext_scld(a); }
+struct SMix wrap_smix(struct SMix a) { return ext_smix(a); }
+
+int vla_sizeof_and_bitcast(int n, void *raw, int flag, long double ld) {
+    typedef int (*RowPtr)[n];
+    int (*p)[n] = (int (*)[n])raw;
+    RowPtr q = (RowPtr)raw;
+    int (*pp[2])[n] = { p, q };
+    int s1 = (int)sizeof(*((int (*)[n])raw));
+    int s2 = (int)sizeof(*((RowPtr)raw));
+    int s3 = (int)sizeof(*(p + 1));
+    int s4 = (int)sizeof(*(1 + p));
+    int s5 = (int)sizeof(*(pp[0]));
+    int s6 = (int)sizeof(**(&p));
+    int s7 = (int)sizeof(*(flag ? p : q));
+    int s8 = (int)sizeof(*(1 ? p : q));
+    int s9 = (int)sizeof(*(0 ? q : p));
+    int s10 = (int)sizeof(*(0, p));
+
+    struct Wide { unsigned char b[16]; };
+    struct Wide w = __builtin_bit_cast(struct Wide, ld);
+    long double ld2 = __builtin_bit_cast(long double, w);
+    struct Pair { unsigned a; unsigned b; };
+    struct Pair pr = { 1, 2 };
+    unsigned long long u = __builtin_bit_cast(unsigned long long, pr);
+    struct Pair pr2 = __builtin_bit_cast(struct Pair, u);
+    1 ? (void)0 : (void)0;
+    0 ? (void)0 : (void)0;
+    return s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + (int)pr2.a + (int)(ld2 > 0.0L);
+}
+"#;
+    let m_x86 = lower_src("abi_x86", "test.c", abi_src, CStandard::C23);
+    assert!(m_x86.functions().len() >= 8);
+    let arm64 =
+        TargetSpec::from_triple("aarch64-unknown-linux-gnu").expect("aarch64 target triple");
+    let m_arm = lower_src_for_target("abi_arm64", "test.c", abi_src, CStandard::C23, arm64);
+    assert!(m_arm.functions().len() >= 8);
+}
+
+// TEST-V2-W11-11D-COV-C-LOW-LABELS-ASM-01
+#[test]
+fn test_v2_w11_11d_cov_c_low_labels_and_inline_asm() {
+    let lbl_src = r#"
+#include <stdarg.h>
+void *helper(void *p) { return p; }
+int fn_lbl(int sel, ...) {
+    va_list ap;
+    va_start(ap, sel);
+    int k = 0;
+    static void *x = ({
+        void *tmp = &&L0;
+        if (0) { tmp = &&L1; } else { tmp = &&L2; }
+        switch (0) { case 0: tmp = &&L3; break; default: tmp = &&L4; break; }
+        while (0) { tmp = &&L5; }
+        do { tmp = &&L6; } while (0);
+        for (int i = 0; i < 0; i++) { tmp = &&L7; }
+        for (k = 0; k < 0; k++) { tmp = (0, &&L8); }
+        tmp = helper(0 ? &&L9 : &&L10);
+        tmp = _Generic(0, int: &&L11, default: &&L12);
+        tmp = __builtin_choose_expr(1, &&L13, &&L14);
+        tmp++;
+        tmp--;
+        (void)va_arg(ap, void *);
+        tmp;
+    });
+    va_end(ap);
+    goto *x;
+L0: return 0;
+L1: return 1;
+L2: return 2;
+L3: return 3;
+L4: return 4;
+L5: return 5;
+L6: return 6;
+L7: return 7;
+L8: return 8;
+L9: return 9;
+L10: return 10;
+L11: return 11;
+L12: return 12;
+L13: return 13;
+L14: return 14;
+}
+"#;
+    let (_m_lbl, d_lbl) = lower_with_diags("lbl_cov", lbl_src, CStandard::Gnu11, target());
+    assert!(
+        !d_lbl.items().is_empty() || _m_lbl.is_some(),
+        "label walker lowering must produce either a verified module or diagnostics"
+    );
+
+    // Global register variable single & multi-output inline asm + int->ptr output conversion
+    let asm_src = r#"
+register long g_r12 __asm__("r12");
+register long g_r13 __asm__("r13");
+void *fn_asm(long x) {
+    void *p = 0;
+    __asm__ volatile("mov %1, %0" : "=r"(p) : "0"(x));
+    __asm__ volatile("" : "=r"(g_r12) : "r"(x));
+    __asm__ volatile("" : "+r"(g_r12) : "r"(x));
+    __asm__ volatile("" : "=r"(g_r12), "=r"(g_r13) : "r"(x));
+    __asm__ volatile("" : "=m"(x + 1));
+    return p;
+}
+"#;
+    let (m_asm, d_asm) = lower_with_diags("asm_cov", asm_src, CStandard::Gnu11, target());
+    if let Some(m) = m_asm {
+        let f = find_func(&m, "fn_asm");
+        let asm_count = f
+            .blocks
+            .iter()
+            .flat_map(|(_, b)| b.insts.iter())
+            .filter(|n| matches!(n.inst, Inst::InlineAsm { .. }))
+            .count();
+        assert!(
+            asm_count >= 3,
+            "expected >=3 InlineAsm insts, got {asm_count}"
+        );
+    } else {
+        assert!(d_asm.has_errors());
+    }
+}
+
+// TEST-V2-W11-11D-COV-C-LOW-GLOBAL-01
+#[test]
+fn test_v2_w11_11d_cov_c_low_global_init_slots_and_errors() {
+    let slot_src = r#"
+union U { char c; long long ll; };
+struct PadRec { char a; union U u; int z; char tail; };
+struct WithFam { int len; char data[]; };
+union U g_uarr[3] = { { .c = 1 }, { .ll = 2LL }, { 0 } };
+struct PadRec g_p1 = { 'a', { .c = 2 }, 3, 'b' };
+struct PadRec g_p2 = { 'x', { 0 }, 0, 'y' };
+struct PadRec g_parr[2] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+struct WithFam g_fam = { 4, { 1, 2, 3, 4 } };
+struct Outer { int a; union U u; } g_o[2] = { 10, 20, 30, 40 };
+"#;
+    let (m_ok, d_ok) = lower_with_diags("gslot_ok", slot_src, CStandard::Gnu11, target());
+    assert!(m_ok.is_some() || d_ok.has_errors());
+
+    // Invoke lower_checked_unit directly on malformed global initializers so
+    // global_init.rs defensive E-C-INIT error paths run even when sema reports errors.
+    let bad_cases = [
+        "int k = 1; double g = (double)k;\n",
+        "int k = 1; int g = k;\n",
+        "int x = 1; void *p = &(((int)x).foo);\n",
+        "struct S { int a; } s; void *p = &s.missing;\n",
+        "struct S { int a; } s; void *p = &s->a;\n",
+        "int x = 1; void *p = &((x)[0]);\n",
+        "int a[4]; int i = 1; int *p = &a[i];\n",
+        "int *q = 0; int *p = q;\n",
+        "struct S { int x; } s; int *p = s.x;\n",
+        "int a[4]; int n = 1; int *p = a + n;\n",
+        "int x = 1; int *p = (int *)(x + 2);\n",
+        "int k = 1; int *p = (int *){ &k, &k };\n",
+        "int fn(void){ return 1; } void *p = &((void *)0);\n",
+        "int x = 3; int *p = x;\n",
+        "int *q = 0; int *p = &(*q);\n",
+        "int f(void); struct S { int a; }; struct S *p = &(struct S){ f() };\n",
+        "double f(void); double g = f();\n",
+        "struct BF { int a : 4; } g_bf = { { 1, 2 } };\n",
+    ];
+    let mut saw_init_err = 0usize;
+    for (i, src) in bad_cases.iter().enumerate() {
+        let (_m, diags) = lower_with_diags(&format!("gbad_{i}"), src, CStandard::Gnu11, target());
+        if diags.has_errors() {
+            saw_init_err += 1;
+        }
+    }
+    assert!(
+        saw_init_err >= 3,
+        "expected >=3 lowering errors from malformed globals, got {saw_init_err}"
+    );
+}
+
+// TEST-V2-W11-11D-COV-C-LOW-SEMA-01
+#[test]
+fn test_v2_w11_11d_cov_c_low_sema_decls_edge_paths() {
+    let cases = [
+        ("int foo; extern foo x;\n", false),
+        ("extern NoSuchType x;\n", false),
+        (
+            "enum __attribute__((packed)) E_U32 { A = 0, B = 70000 }; int x = sizeof(enum E_U32);\n",
+            true,
+        ),
+        (
+            "typedef int __attribute__((mode(HI))) hi_t; int s = sizeof(int __attribute__((mode(QI))));\n",
+            true,
+        ),
+        (
+            "struct S { int x; }; typedef union __attribute__((transparent_union)) { struct S *p; char *c; } tu_t; void f(tu_t a, struct S *b) { a = b; }\n",
+            true,
+        ),
+        (
+            "struct A { int x; }; struct B { int x; }; void f(struct A a, struct B b) { a = b; }\n",
+            false,
+        ),
+    ];
+    for (i, (src, expect_ok)) in cases.iter().enumerate() {
+        let (m, d) = lower_with_diags(&format!("sema_cov_{i}"), src, CStandard::Gnu11, target());
+        if *expect_ok {
+            assert!(m.is_some(), "case {i} expected ok, diags={:?}", d.items());
+        }
+    }
+}
+
+// TEST-V2-W11-11D-COV-C-LOW-ABI-FLAT-F80-01
+#[test]
+fn test_v2_w11_11d_cov_c_low_abi_flatten_and_f80_hex() {
+    // Unions / _Alignas(16) / bitfield structs force lower_record_type -> flatten_record_layout
+    // -> flatten_c_type_layout for Int128, UInt128, BitInt, ComplexFloat, ComplexDouble, ComplexLongDouble.
+    let src = r#"
+union U128 { __int128 a; unsigned __int128 b; };
+union UBit { _BitInt(24) x; unsigned _BitInt(40) y; };
+union UCf { _Complex float z; };
+union UCd { _Complex double z; };
+struct __attribute__((aligned(16))) ACld { _Complex long double z; };
+struct __attribute__((aligned(16))) A128 { __int128 a; };
+struct __attribute__((aligned(16))) ACf { _Complex float z; };
+struct __attribute__((aligned(16))) ACd { _Complex double z; };
+struct BFC { unsigned flag : 1; _Complex float cf; _Complex double cd; _BitInt(24) bi; };
+struct SCld2 { unsigned char tag : 2; _Complex long double z; };
+
+extern union U128 ex_u128(union U128 a);
+extern union UBit ex_ubit(union UBit a);
+extern union UCf ex_ucf(union UCf a);
+extern union UCd ex_ucd(union UCd a);
+extern struct ACld ex_acld(struct ACld a);
+extern struct A128 ex_a128(struct A128 a);
+extern struct ACf ex_acf(struct ACf a);
+extern struct ACd ex_acd(struct ACd a);
+extern struct BFC ex_bfc(struct BFC a);
+extern struct SCld2 ex_scld2(struct SCld2 a);
+
+union U128 f1(union U128 a) { return ex_u128(a); }
+union UBit f2(union UBit a) { return ex_ubit(a); }
+union UCf f3(union UCf a) { return ex_ucf(a); }
+union UCd f4(union UCd a) { return ex_ucd(a); }
+struct ACld f5(struct ACld a) { return ex_acld(a); }
+struct A128 f6(struct A128 a) { return ex_a128(a); }
+struct ACf f7(struct ACf a) { return ex_acf(a); }
+struct ACd f8(struct ACd a) { return ex_acd(a); }
+struct BFC f9(struct BFC a) { return ex_bfc(a); }
+struct SCld2 f10(struct SCld2 a) { return ex_scld2(a); }
+
+// Hex f80 edge cases: zero, fraction-only, mantissa carry overflow -> inf, huge +/- exponent
+const long double g_h0 = 0x0p0L;
+const long double g_hfrac = 0x0.001p0L;
+const long double g_hsub = 0x0.1p-16380L;
+const long double g_hover = 0x1.ffffffffffffffffp16383L;
+const long double g_hhuge = 0x1p99999999999999999999999L;
+const long double g_htiny = 0x1p-99999999999999999999999L;
+"#;
+    let m_x86 = lower_src("flat_x86", "test.c", src, CStandard::C23);
+    assert!(m_x86.functions().len() >= 10);
+    assert!(!m_x86.data().abi_layouts.is_empty());
+    let arm64 =
+        TargetSpec::from_triple("aarch64-unknown-linux-gnu").expect("aarch64 target triple");
+    let m_arm = lower_src_for_target("flat_arm64", "test.c", src, CStandard::C23, arm64);
+    assert!(m_arm.functions().len() >= 10);
+}
+
+// TEST-V2-W11-11D-COV-C-CONST-BUILTIN-01
+#[test]
+fn test_v2_w11_11d_cov_c_const_eval_builtins_and_parser_origins() {
+    let src = r#"
+_Static_assert(__builtin_ctzl(8UL) == 3, "ctzl");
+_Static_assert(__builtin_ctzll(16ULL) == 4, "ctzll");
+_Static_assert(__builtin_ffs(0) == 0 && __builtin_ffs(8) == 4, "ffs");
+_Static_assert(__builtin_ffsl(0UL) == 0 && __builtin_ffsl(4UL) == 3, "ffsl");
+_Static_assert(__builtin_ffsll(0ULL) == 0 && __builtin_ffsll(32ULL) == 6, "ffsll");
+_Static_assert(__builtin_popcount(0x55u) == 4, "popcount");
+_Static_assert(__builtin_popcountl(0x0f0fUL) == 8, "popcountl");
+_Static_assert(__builtin_popcountll(0xffULL) == 8, "popcountll");
+_Static_assert(__builtin_parity(7u) == 1, "parity");
+_Static_assert(__builtin_parityl(6UL) == 0, "parityl");
+_Static_assert(__builtin_parityll(15ULL) == 0, "parityll");
+_Static_assert(__builtin_bswap16(0x1234u) == 0x3412u, "bswap16");
+_Static_assert(__builtin_bswap32(0x12345678u) == 0x78563412u, "bswap32");
+_Static_assert(__builtin_bswap64(0x0102030405060708ULL) == 0x0807060504030201ULL, "bswap64");
+int g_ok = 1;
+"#;
+    let m64 = lower_src("ce_x64", "test.c", src, CStandard::Gnu11);
+    assert_eq!(m64.globals().len(), 1);
+    let wasm = TargetSpec::from_triple("wasm32-unknown-unknown").expect("wasm32 target triple");
+    let m32 = lower_src_for_target("ce_w32", "test.c", src, CStandard::Gnu11, wasm);
+    assert_eq!(m32.globals().len(), 1);
+
+    let parsed =
+        utiny_frontend_c::c_v2::parse_c_tokens_with_origins(&[], &[], target(), CStandard::C11);
+    assert!(!parsed.diagnostics.has_errors());
+    assert!(parsed.tu.decls.is_empty());
+}
+
+// TEST-V2-W11-11D-COV-C-FINAL-01
+#[test]
+fn test_v2_w11_11d_cov_c_cast_nan_local_range_bf_and_span() {
+    // 1. cast.rs:389-405 (float->ptr cast)
+    //    float_meta.rs:135-157 (__builtin_nan with runtime tag & no args)
+    //    float_meta.rs:506-521 (signbit/isnan/isinf on long double on aarch64 f128)
+    //    local_init.rs:406-442 (local array range designator + bitfield designator)
+    //    dataflow.rs:595-608 (nested shadowing, extern, typedef)
+    //    lvalue.rs:483-518 (file-scope global & function lvalue)
+    let src = r#"
+int g_lv = 10;
+int h_fn(void) { return 7; }
+
+int cov_misc(double d, const char *tag, long double ld) {
+    void *fp_ptr = (void *)d;
+    double n1 = __builtin_nan(tag);
+    double n2 = __builtin_nan("");
+    double n3 = __builtin_nanf(tag);
+    int sb = __builtin_signbit(ld);
+    int inf = __builtin_isinf(ld);
+    int fin = __builtin_isfinite(ld);
+    struct BF { unsigned a : 4; unsigned b : 4; } arr[4] = { [1 ... 2].a = 5, [0 ... 1].b = 3 };
+    int x = 1;
+    { int x = 2; (void)x; }
+    { extern int x; (void)x; }
+    { typedef int x; x y = 3; (void)y; }
+    int (*fn_p)(void) = &h_fn;
+    g_lv += 1;
+    __asm__ volatile("" : "+m"(g_lv));
+    return (int)(long)fp_ptr + (int)(n1 == n2) + (int)(n3 == n3) + sb + inf + fin
+        + (int)arr[1].a + (int)arr[0].b + fn_p() + g_lv;
+}
+"#;
+    let m64 = lower_src("final_x64", "test.c", src, CStandard::Gnu11);
+    assert!(!find_func(&m64, "cov_misc").blocks.is_empty());
+    let arm64 =
+        TargetSpec::from_triple("aarch64-unknown-linux-gnu").expect("aarch64 target triple");
+    let m_arm = lower_src_for_target("final_arm64", "test.c", src, CStandard::Gnu11, arm64);
+    assert!(!find_func(&m_arm, "cov_misc").blocks.is_empty());
+
+    // 2. span.rs:130-141 (FileTable::intern_str empty, fresh, cached last, cached index)
+    let mut ft = utiny_frontend_c::c_v2::span::FileTable::new();
+    let e = ft.intern_str("");
+    let a1 = ft.intern_str("a.c");
+    let a2 = ft.intern_str("a.c");
+    let b1 = ft.intern_str("b.c");
+    let a3 = ft.intern_str("a.c");
+    assert_eq!(e.0, 0);
+    assert_eq!(a1, a2);
+    assert_eq!(a1, a3);
+    assert_ne!(a1, b1);
+    assert_eq!(ft.path(b1), "b.c");
+}
+
+// TEST-V2-W11-11D-COV-C-FINAL-02
+#[test]
+fn test_v2_w11_11d_cov_c_preproc_errors_alignof_constexpr_nested_range() {
+    let pp_c11 = PreprocConfig::new(target(), CStandard::C11);
+    let mem = MemoryHeaderProvider::default();
+
+    // 1. preproc/lexer.rs:630-638 (bare CR line ending)
+    let cr_res = preprocess("cr.c", "int a = 1;\rint b = 2;\n", &pp_c11, &mem);
+    assert!(!cr_res.diagnostics.has_errors());
+    assert!(cr_res.tokens.len() >= 8);
+
+    // 2. preproc/lexer.rs:800-809 (missing terminating `>` in #include)
+    let inc_res = preprocess(
+        "inc_err.c",
+        "#include <missing_angle\nint x;\n",
+        &pp_c11,
+        &mem,
+    );
+    assert!(inc_res.diagnostics.has_errors());
+    assert!(
+        inc_res
+            .diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-C-PREPROC" && d.message.contains("missing terminating `>`"))
+    );
+
+    // 3. preproc/directives.rs:189-197 (invalid non-ident preprocessing directive)
+    let dir_res = preprocess("dir_err.c", "#@\nint x;\n", &pp_c11, &mem);
+    assert!(dir_res.diagnostics.has_errors());
+    assert!(
+        dir_res
+            .diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-C-PREPROC"
+                && d.message.contains("invalid preprocessing directive"))
+    );
+
+    // 4. sema/decls.rs:1340-1348 (C23 constexpr with braced list initializer)
+    let pp_c23 = PreprocConfig::new(target(), CStandard::C23);
+    let ce_pp = preprocess(
+        "ce.c",
+        "constexpr int ce_arr[2] = { 1, 2 };\n",
+        &pp_c23,
+        &mem,
+    );
+    assert!(!ce_pp.diagnostics.has_errors());
+    let ce_parsed = parse_translation_unit_with_pragmas(
+        &ce_pp.tokens,
+        &ce_pp.pragma_visibilities,
+        target(),
+        CStandard::C23,
+    );
+    let ce_sema = CSemaConfig::new(target(), CStandard::C23);
+    let ce_checked = check_parsed(&ce_parsed, &ce_sema);
+    assert!(
+        ce_checked
+            .diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-C23-CONSTEXPR")
+    );
+
+    // 5. parser/expr.rs:408-416 (_Alignof compound literal)
+    //    local_init.rs:406-420 (nested IndexRange inside struct field)
+    //    global_init.rs:585-596 (heterogeneous union array slots with padding)
+    //    expr/mod.rs:1015-1031 (cast to VLA pointer used in subscript)
+    //    inline_asm.rs:555-564, 592-603, 631-651 (int->ptr tied asm, 1-out and 2-out global reg asm)
+    let src = r#"
+union HU {
+    double d;
+    int i;
+};
+union HU g_hu[3] = { { .d = 1.5 }, { .i = 42 }, { 0 } };
+register long g_r10 __asm__("r10");
+register long g_r8 __asm__("r8");
+
+int cov_final2(int n, void *p, long v) {
+    struct S { int a[4]; };
+    int al = (int)_Alignof((struct S){ 1, 2 });
+    struct S s = { .a[1 ... 2] = 5 };
+    int elem = ((int (*)[n])p)[0][1];
+    __asm__ volatile("mov %1, %0" : "=r"(g_r10) : "r"(v));
+    __asm__ volatile("nop" : "=r"(g_r10), "=r"(g_r8) : "r"(v));
+    void *rp;
+    __asm__ volatile("nop" : "=r"(rp) : "0"(v));
+    return al + s.a[1] + s.a[2] + elem + (int)(g_r10 + g_r8) + (int)(long)rp + g_hu[1].i;
+}
+"#;
+    let m = lower_src("final2_x64", "final2.c", src, CStandard::Gnu11);
+    assert!(!find_func(&m, "cov_final2").blocks.is_empty());
+    assert!(m.globals().iter().any(|(_, g)| g.name == "g_hu"));
+}

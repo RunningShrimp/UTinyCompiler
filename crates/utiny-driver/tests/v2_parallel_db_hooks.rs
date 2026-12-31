@@ -363,3 +363,175 @@ fn test_v2_w11_11a_bug_08_include_surface_canonical_dedup_and_bounds() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+// TEST-V2-W11-11D-P2-CACHE-01 / TEST-V2-W11-11D-COV-DRIVER-HOOKS-01
+#[test]
+fn test_v2_w11_11d_ssa_db_hooks_errors_and_cache_p2() {
+    // 1. SsaDbHooks called without active context -> E-DB-CONTEXT
+    let hooks = SsaDbHooks::new();
+    let d1 = hooks.parse_unit(b"", [0u8; 32]);
+    assert!(d1.diagnostics.iter().any(|d| d.code == "E-DB-CONTEXT"));
+    let d2 = hooks.compile_unit_ir(b"{}", [0u8; 32], [0u8; 32]);
+    assert!(d2.diagnostics.iter().any(|d| d.code == "E-DB-CONTEXT"));
+
+    // 2. SsaDbHooks with active context: missing unit & invalid PreparedSsaUnit bytes
+    let dir = std::env::temp_dir().join(format!("utiny-w11d-hooks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join("main.c"), "int main(void) { return 0; }\n").expect("write");
+    let registry = FrontendRegistry::builtin_copy();
+    let c_frontend = registry.get("c11/0.3").expect("c11 frontend");
+    let ws = empty_ws(&dir.to_string_lossy(), Vec::new());
+    let wave_ctx = Arc::new(SsaWaveRunCtx {
+        ws: Arc::new(ws.clone()),
+        units_by_id: Arc::new(BTreeMap::new()),
+        module_deps: Arc::new(BTreeMap::new()),
+        dep_interfaces: BTreeMap::new(),
+        inlined_sources: Arc::new(BTreeSet::new()),
+        inlined_by_includer: Arc::new(BTreeMap::new()),
+        profile: "c11/0.3".to_owned(),
+        ssa_cfg: SsaBuildConfig {
+            target_triple: host_default_triple().to_owned(),
+            ..SsaBuildConfig::default()
+        },
+        mode: CacheMode::Full,
+        limits: DiagnosticLimits::default(),
+        frontend: Arc::clone(c_frontend),
+        shared_state: c_frontend.create_shared_state(),
+        mem_units: Arc::new(Mutex::new(BTreeMap::new())),
+        disk_dir: None,
+        max_bytes: 1024 * 1024,
+        run_meta: Mutex::new(BTreeMap::new()),
+    });
+    hooks.set_ctx(Some(wave_ctx));
+    let miss = hooks.parse_unit_with_path("no_such.c", b"", [1u8; 32]);
+    assert!(
+        miss.diagnostics
+            .iter()
+            .any(|d| d.code == "E-PROJECT-MISSING-FILE")
+    );
+    let bad_deser = hooks.compile_unit_ir(b"not-json", [2u8; 32], [3u8; 32]);
+    assert!(
+        bad_deser
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-DB-DESERIALIZE")
+    );
+
+    // 3. Non-SSA frontend (cpp20 bridge) -> E-SPI-MODE
+    let cpp_frontend = registry.get("cpp20/0.1").expect("cpp frontend");
+    let cpp_ctx = Arc::new(SsaWaveRunCtx {
+        ws: Arc::new(ws),
+        units_by_id: Arc::new(BTreeMap::new()),
+        module_deps: Arc::new(BTreeMap::new()),
+        dep_interfaces: BTreeMap::new(),
+        inlined_sources: Arc::new(BTreeSet::new()),
+        inlined_by_includer: Arc::new(BTreeMap::new()),
+        profile: "cpp20/0.1".to_owned(),
+        ssa_cfg: SsaBuildConfig {
+            target_triple: host_default_triple().to_owned(),
+            ..SsaBuildConfig::default()
+        },
+        mode: CacheMode::Full,
+        limits: DiagnosticLimits::default(),
+        frontend: Arc::clone(cpp_frontend),
+        shared_state: cpp_frontend.create_shared_state(),
+        mem_units: Arc::new(Mutex::new(BTreeMap::new())),
+        disk_dir: None,
+        max_bytes: 1024 * 1024,
+        run_meta: Mutex::new(BTreeMap::new()),
+    });
+    hooks.set_ctx(Some(cpp_ctx));
+    let spi_err = hooks.parse_unit_with_path("a.cpp", b"", [4u8; 32]);
+    assert!(spi_err.diagnostics.iter().any(|d| d.code == "E-SPI-MODE"));
+    hooks.set_ctx(None);
+
+    // 4. 11A P2-4: deep sibling directory after first truncated dir still returns None promptly
+    let deep_a = dir.join("inc/a_deep/d1/d2/d3/d4/d5/d6/d7/d8/d9");
+    let deep_b = dir.join("inc/b_sib/sub");
+    fs::create_dir_all(&deep_a).expect("mkdir deep_a");
+    fs::create_dir_all(&deep_b).expect("mkdir deep_b");
+    fs::write(deep_a.join("x.h"), "/* x */\n").expect("write x.h");
+    fs::write(deep_b.join("y.h"), "/* y */\n").expect("write y.h");
+    let root = dir.to_string_lossy().into_owned();
+    assert_eq!(
+        include_surface_paths_digest(&empty_ws(&root, vec!["inc".to_owned()])),
+        None
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// TEST-V2-W11-11D-COV-DRIVER-ANALYZE-01
+#[test]
+fn test_v2_w11_11d_cov_driver_invalid_profile_and_error_report() {
+    let dir = std::env::temp_dir().join(format!("utiny-w11d-drv-an-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(
+        dir.join("main.c"),
+        "int main(void) { return missing_sym; }\n",
+    )
+    .expect("write");
+
+    let bad_input = ProjectInput {
+        root: dir.clone(),
+        manifest: Manifest {
+            language_profile: "nonexistent/0.1".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["main.c".to_owned()],
+        },
+        workspace: None,
+    };
+    let bad_chk = Session::new().check(&bad_input);
+    assert!(!bad_chk.ok);
+    assert!(
+        bad_chk
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E-PROJECT-UNKNOWN-PROFILE")
+    );
+
+    // Trigger session.rs Err(DiagnosticReport) enrichment path with source error
+    let err_input = ProjectInput {
+        root: dir.clone(),
+        manifest: Manifest {
+            language_profile: "c11-native/0.5".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["main.c".to_owned()],
+        },
+        workspace: None,
+    };
+    let err_res = Session::new().build_native_artifact(
+        &err_input,
+        &dir.join("app"),
+        &utiny_driver::artifact_io::NativeBuildRequest::default(),
+    );
+    assert!(err_res.is_err());
+
+    // Exercise CFrontend::discover_unit_inlined_deps (non-opt forwarding entrypoint)
+    let reg = FrontendRegistry::builtin_copy();
+    let c_fe = reg.get("c11/0.3").expect("c11 fe");
+    let ssa_c = c_fe.as_ssa_unit_compiler().expect("ssa compiler");
+    let ws = empty_ws(&dir.to_string_lossy(), Vec::new());
+    let mod_snap = ModuleSnapshot {
+        module_id: "main.c".to_owned(),
+        language_profile: "c11/0.3".to_owned(),
+        dir: None,
+        files: vec!["main.c".to_owned()],
+        include_dirs: Vec::new(),
+        defines: BTreeMap::new(),
+    };
+    let disc = ssa_c.discover_unit_inlined_deps(
+        &ws,
+        &mod_snap,
+        host_default_triple(),
+        None,
+        false,
+        DiagnosticLimits::default(),
+        None,
+    );
+    assert!(disc.included_files.is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -302,7 +302,7 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
   1. `crates/utiny-frontend-c/src/preproc/predefined.rs`：移除虚假 x86_64 预定义宏 `__SSE__` / `__SSE2__` / `__MMX__`（对齐 Wave 6 移除虚假 `__ARM_NEON`），消除 `zstd/lib/common/xxhash.h` 误引入 `<emmintrin.h>` 触发 266 个 `E-C-UNDEF`（回归 `preproc_v3::test_v2_w10_10c_no_false_x86_sse_predefined_macros`）。
   2. `crates/utiny-frontend-c/src/c_v2/lower/{mod.rs,global_init.rs,stmt/labels.rs,stmt/mod.rs}`：新增 `active_label_tags` 与 `collect_static_init_label_tags`，支持函数内静态常量数组引用局部标签地址（`ExprKind::LabelAddr`，解阻塞 Lua `ljumptab.h` `&&L_OP_*` 跳转表）。
   3. `crates/utiny-backend-llvm/src/emit/inst.rs`：为 `emit_inst` 传入 `cur_bb` 并新增 `term_emitted_edge_count`，省略指向 `default_bb` 的冗余 `Term::Switch` case，并按实际终结符边重数重复 `Inst::Phi` 入边，修复 `luaV_execute` `-O2` `opt-18 -passes=verify` 失败与运行时 SIGSEGV（回归 `backend_llvm_v3::test_v2_w10_10c_phi_switch_multiedge_llvm_verify`）。
-- **IR 与 Rust 插件（10 项，含 TLS 侧表与 `dyn` drop 空指针守卫）**：
+- **IR 与 Rust 插件（7 项；连同上列 C 前端/LLVM 共 10 项，含 TLS 侧表与 `dyn` drop 空指针守卫）**：
   4. `plugins/rustc_codegen_utiny/src/intrinsics/atomic_float.rs`：修正 `atomic_xchg`/`max`/`min`/`umax`/`umin` 的 `ord_idx=1`（其余 `2`），并对 `SsaTypeTable::PTR` 类型的 `Inst::AtomicRmw` 包裹 `PtrToInt`/`IntToPtr`。
   5. `crates/utiny-ir/src/ssa/verify/inst_checks.rs`：按 LLVM 18 / Rust 1.66+ / C++20 / C23 放宽 `CmpXchg` 序校验为 `!matches!(failure, AtomicOrdering::Release | AtomicOrdering::AcqRel)`。
   6. `plugins/rustc_codegen_utiny/src/intrinsics/simd.rs`：新增 x86/x86_64 `llvm.x86.sse2.pause`（`Inst::InlineAsm "pause"`）。
@@ -372,4 +372,54 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 | `bash scripts/self-check.sh` | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10d-selfcheck.log` |
 
 收口棘轮：`crates/*/src = 148 <= 150` `.rs`（`+0` 新增文件；`104,298` `.rs` + `1,649` `analyzer.go` = **`105,947`** LOC；Top-5：`c_v2/mod.rs = 2,711 <= 2,720`、`parallel.rs = 2,649 <= 2,720`、`c_v2/lower/mod.rs = 2,639`、`global_init.rs = 2,634`、`sema/decls.rs = 2,513`）；`plugins/*/src = 10` `.rs`（**`9,189`** LOC；max `intrinsics/mod.rs = 1,672 <= 1,800`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff（`Cargo.lock = 88` `[[package]]` / `71` 外部 crates）；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`target/llvm-cov-target` 已删除；仓内零遗留 `*.profraw`/`lcov.info`/非缓存 `*.o`；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+## 11. Track 10E 实测记录与 Wave 10 收口总结（2026-12-30）
+
+### 11.1 空闲基准核验与 `walk_include_surface_dir` 热点微修
+
+在隔离临时副本（严禁修改 `/tmp/utiny-corpus/`）上执行 release `utiny` 基准核验，首轮剖析发现 Track 10B-fix 新增的 `crates/utiny-driver/src/cache.rs` `walk_include_surface_dir` 逐条调用 `fs::symlink_metadata(&path)`（Linux `include/` 8,192 条目触发 8,192 次 `lstat` 系统调用，Python 对照 `use_lstat=True 66.58–80.05 ms` vs `d_type 19.71–20.18 ms`，`gcd.c` 从 `w9e` `0.15–0.16s` 升至 `0.20–0.22s`）。施加零 `Cargo.lock` 最小修复：改为复用 `DirEntry::file_type()`（不跟随符号链接，语义与排序 100% 等价，`cache.rs` `674 → 672` LOC，净 `-2` 行）。
+
+| 基准项（release `utiny`，隔离副本，`-O2 --full`） | Wave 9E (`a01c5f5`) | 10E BEFORE（`lstat`，`/tmp/utiny-w10e-bench-before.log`） | 10E AFTER（`DirEntry::file_type()`，`/tmp/utiny-w10e-bench.log`） | 对比与 SHA256 等价证明 |
+|---|---:|---:|---:|---|
+| `Linux v6.6.70` 24-TU **`w=1`** | `32.710s` (`sum=32.599s`) | `33.419s` (`sum=33.332s`) \* | **`31.348s`** (`sum=31.266s`) | **`-4.2%`** vs `w9e` / **`-6.2%`** vs BEFORE / **`1.67x`** vs 5B (`52.394s`)；`183,128 B`；`598891f0794e5762dfcf97f5b7f15aa718b76fe98fa0309e0d09c0b77261f0d1`（`IDENTICAL` vs `w9e`） |
+| `Linux v6.6.70` 24-TU **`w=4`** | `8.191s` (`sum=30.846s`) | `9.159s` (`sum=35.000s`) \* | **`8.847s`** (`sum=33.438s`) | **`-3.4%`** vs BEFORE / **`+8.0%`** vs `w9e`（`loadavg_before=1.76`，`sysctl.c`/`mprotect.c`/`backing-dev.c` 存在多核调度波动）/ **`1.53x`** vs 5B (`13.555s`)；`w=1 == w=4` `24/24 IDENTICAL` |
+| `sqlite3.c`（`261,463` LOC） | `39.148s` / `1,572,152 B` | `38.439s` / `1,572,072 B` | **`39.354s`** / **`1,572,072 B`** | **`+0.5%`** vs `w9e`，体积 **`-80 B`**（`MemOptPass`）；`sha256=bdee1093234679b6916eb370e2820091bcd0b4db15e285d6eac67bda29409286`（与 10B/10B-fix/10C 一致） |
+| `zstd` `lib/compress/zstd_compress.c` | — | `2.498s` / `107,592 B` | **`2.596s`** / **`107,592 B`** | `sha256=e15b28b5330bfdcb21a00f64088c4379959a652bf1b8b2185e90900be6c3f11d`（与 10C 一致） |
+| `lua` `lvm.c` | — | `10.555s` / `233,376 B` | **`11.378s`** / **`233,376 B`** | `sha256=9ad2368560d25ff18f8a2a411f0f50f8a36ade5bfd3d74996291ad74917ce7b2`（与 10C 一致） |
+
+\* 注：BEFORE 复测（仅 Linux 24-TU）为 `w=1 31.870s (sum=31.787s)` / `w=4 9.663s (sum=35.733s)`，第三轮 `w=4 8.901s (sum=34.258s)`；AFTER `lib/math/gcd.c` 由 `0.20–0.22s` 回落至 `0.17–0.18s`。
+
+### 11.2 确定性与增量/并行等价回归（`TEST-V2-W10-10E-PERF-01`）
+
+新增 `tests/v2_w10_track10e_perf.rs`（`+1 suite / +1 test`）：构建 3 TU C 工程（`a.c -> a.h`、`b.c -> b.h`、`c.c`），包含深层嵌套宏（`##`/`#` 及 9 层转发）、`W-UNUSED-PARAM` 与 `W-C11-IMPLICIT-NARROWING` 警告溯源、块内 Store-to-Load Forwarding 与 DSE 候选；在 **`-O0`**（单 TU `utiny-db` 闭包生效）与 **`-O2`**（`MemOptPass` 生效）两档下分别验证 5 种模式（`--full --jobs 1` 两次、增量 `--jobs 1`、`--full --jobs 4`、增量 `--jobs 4`），断言 `.o` 字节与全部 JSON 诊断（含警告与宏溯源，零丢警告）100% 逐字节一致，且 `bytes_o0 != bytes_o2`（实测 `1.75s` 通过）。
+
+### 11.3 `AC-W10-01..10` 闭环验收表
+
+| ID | 状态 | 关键证据与日志 |
+|---|---|---|
+| `AC-W10-01` | ✅ 完成（10A） | §7.1：`builtins.rs` → `builtins/{mod,atomics,float_meta}.rs`；`crates/*/src = 148 <= 150`、max `2,711 <= 2,720`、`use super::*; = 0`、`*_fn.rs = 0` |
+| `AC-W10-02` | ✅ 完成（10A/10A-fix） | §7.2/§7.5：18 项内建 + 12 个 `__builtin_c11_atomic_*`（`103/103` 全闭环）、浮点常量求值、未知 `__builtin_*` 发 `E-C-UNDEF` |
+| `AC-W10-03` | ✅ 完成（10A/10A-fix） | §7.2/§7.5：`ExpandBudget` + `MAX_EXPAND_DEPTH` 单诊断停机；`E20(1)` debug `< 2s` |
+| `AC-W10-04` | ✅ 完成（10A/10A-fix） | §7.2/§7.5：128-bit 位域精确范围校验与写入、标量指针 `CompoundLiteral` 直降、`(int *)(unsigned __int128)&g` 发 `E-C-INIT`、微抛光完成 |
+| `AC-W10-05` | ✅ 完成（10B/10B-fix） | §8.1/§8.5：`MemOptPass` 块内转发/DSE、32 步截断逃逸、`SymbolAlias` 双向投毒、非整字节整数 DSE 守卫、`inst.rs = 33/35` |
+| `AC-W10-06` | ✅ 完成（10B/10B-fix/10D/10E） | §8.1/§8.5/§10.1/§11.1：`utiny-db` 单 TU `#include` 闭包、`include_surface_paths_digest` 改用 `DirEntry::file_type()`、`TEST-V2-W10-10E-PERF-01` |
+| `AC-W10-07` | ✅ 完成（10C/10E） | §9.1/§11.4：`zstd v1.5.7`（26 TUs `1,507 B`）、`lua v5.4.7`（32 TUs `307 B`）、ARM64 `musl 1.2.5`/`busybox 1.36.1` `BYTE_IDENTICAL`；`11/11` `/tmp/utiny-w10e-corpus.log` |
+| `AC-W10-08` | ✅ 完成（10C/10E） | §9.1/§11.4：离线 `object`/`memchr`/`hashbrown`/`indexmap`（`202 B`）+ `rayon`/`clap`（`328 B`）`BYTE_IDENTICAL`；`25/25` `/tmp/utiny-w10e-plugin.log` |
+| `AC-W10-09` | ✅ 完成（10D/10E） | §10.2/§11.4：clean sharded `llvm-cov` **`70,307 / 77,241 = 91.0229%` LH/LF**、**`69,912 / 76,169 = 91.7854%` DA**（`--fail-under-lines 91`, `/tmp/utiny-w10e-lcov.info`） |
+| `AC-W10-10` | ⏳ 待终审与签核 | 全部技术门禁与文档同步已达成（见 §11.4）；**分支 `feat/v2-wave10` 尚未合入 `main`**，待全分支独立只读终审（`0 P0 / 0 P1`）与用户签核 |
+
+### 11.4 最终全量门禁与宪法棘轮（2026-12-30）
+
+| 门禁 | 结果 | 日志路径 |
+|---|---|---|
+| `cargo fmt --all -- --check` + nightly `rustfmt` + `gofmt -l analyzer.go` + `bash -n` | `PASS`（`rc_fmt=0 rc_plugin_fmt=0 rc_gofmt=0 rc_bash=0`，`EXIT=0`） | `/tmp/utiny-w10e-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `PASS`（`0` warnings，`12.41s`，`EXIT=0`） | `/tmp/utiny-w10e-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（4 个严格零重叠分片：`part1` `33/436`、`part2` `2/5`、`part3` `57/366`、`part4` `57/331`） | **`149` suites / `1,138` passed / `0` failed / `0` ignored / `0` filtered / `0` SKIP / `dup=0` / `overlap=0` / `missed=0`**，`EXIT=0` | `/tmp/utiny-w10e-tests.log`（及 `-part{1..4}.log`） |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`, `SYSROOT_LIB`, `-- --nocapture`） | **`25/25 PASS`**（`0 SKIP`、`0` warnings，`229.76s` / `ELAPSED=230.07s`，`EXIT=0`） | `/tmp/utiny-w10e-plugin.log` |
+| 仓外 C 语料 **`11/11`**（release `utiny` `-O2`） | **`passed=11 failed=0`**（`ELAPSED=71.83s`，`EXIT=0`） | `/tmp/utiny-w10e-corpus.log` |
+| Clean sharded `llvm-cov`（6 零重叠分片、17 个 `-p` 全覆盖，`--fail-under-lines 91`） | **`70,307 / 77,241 = 91.0229%` LH/LF**、**`69,912 / 76,169 = 91.7854%` DA**（`dup_sf=0`、`dup_da=0`，`target/llvm-cov-target` 与 `*.profraw` 已清除，`EXIT=0`） | `/tmp/utiny-w10e-cov.log`、`/tmp/utiny-w10e-lcov.info` |
+| `bash scripts/self-check.sh`（于 `INSTANCE.md` 同步后运行） | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10e-selfcheck.log` |
+
+最终棘轮核验：`crates/*/src = 148 <= 150` `.rs`（`104,297` `.rs` + `1,649` `analyzer.go` = **`105,946`** LOC；Top-5：`c_v2/mod.rs = 2,711 <= 2,720`、`parallel.rs = 2,649 <= 2,720`、`c_v2/lower/mod.rs = 2,639`、`global_init.rs = 2,634`、`sema/decls.rs = 2,513`）；`plugins/*/src = 10` `.rs`（**`9,189`** LOC；Top-3：`intrinsics/mod.rs = 1,672 <= 1,800`、`lower/rvalue.rs = 1,308`、`lower/term.rs = 1,305`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff（`Cargo.toml`、`Cargo.lock = 88` `[[package]]` / `71/71` 外部 crates、`plugins/rustc_codegen_utiny/Cargo.toml`、`crates/utiny-ir/src/ssa/inst.rs`）；`docs/project/INSTANCE.md = 78 <= 80` 行且保留全部必需标记；`use super::*; = 0`（非测试 `crates/` 与 `plugins/`）；`*_fn.rs = 0`；零入库第三方源码；`target/llvm-cov-target` 不存在；仓内零遗留 `*.profraw`/`lcov.info`/非目标 `*.o`；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
 

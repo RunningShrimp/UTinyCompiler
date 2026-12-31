@@ -555,20 +555,19 @@ fn walk_include_surface_dir(
     let Ok(read_dir) = fs::read_dir(dir) else {
         return;
     };
-    let mut children: Vec<(std::ffi::OsString, PathBuf)> = read_dir
+    let mut children: Vec<(std::ffi::OsString, PathBuf, fs::FileType)> = read_dir
         .flatten()
-        .map(|e| (e.file_name(), e.path()))
+        .filter_map(|e| {
+            let ft = e.file_type().ok()?;
+            Some((e.file_name(), e.path(), ft))
+        })
         .collect();
     children.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, path) in children {
+    for (name, path, ft) in children {
         if *entries_seen >= MAX_INCLUDE_SURFACE_ENTRIES {
             *truncated = true;
             return;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        let ft = meta.file_type();
         let name_str = name.to_string_lossy();
         let rel = if rel_prefix.is_empty() {
             name_str.into_owned()

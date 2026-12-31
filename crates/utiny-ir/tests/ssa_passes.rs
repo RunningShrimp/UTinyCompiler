@@ -10090,3 +10090,975 @@ fn test_v2_w10_10b_memopt_01_soundness_negative_guards() {
         );
     }
 }
+
+// TEST-V2-W10-10B-FIX-MEMOPT-01
+#[test]
+fn test_v2_w10_10b_fix_memopt_01_depth_alias_and_i1_dse() {
+    use utiny_ir::ssa::{GlobalData, GlobalInit, SymbolAlias, SymbolRef};
+
+    let i1_ty = SsaTypeTable::I1;
+    let i8_ty = SsaTypeTable::I8;
+    let i32_ty = SsaTypeTable::I32;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+
+    let returned_const = |func: &SsaFunction| -> Option<u128> {
+        let bb = func.blocks.get(func.entry.unwrap().0).unwrap();
+        let Term::Ret(Some(rv)) = bb.term else {
+            return None;
+        };
+        let def = func.values.get(rv.0)?;
+        match def.kind {
+            utiny_ir::ssa::ValueKind::Inst { block, index } => {
+                match func.blocks.get(block.0)?.insts.get(index as usize)?.inst {
+                    Inst::ConstInt { value, .. } => Some(value),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    };
+    let count_ops = |func: &SsaFunction| -> (usize, usize) {
+        let bb = func.blocks.get(func.entry.unwrap().0).unwrap();
+        let loads = bb
+            .insts
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Load { .. }))
+            .count();
+        let stores = bb
+            .insts
+            .iter()
+            .filter(|n| matches!(n.inst, Inst::Store { .. }))
+            .count();
+        (loads, stores)
+    };
+
+    // P1-1: 32-step Gep chain from Alloca must not poison ptr_memo or miscompile.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-fix-depth", X86_64);
+        // Case A: forward miscompile repro.
+        {
+            let mut f = b.begin_function(
+                "gep32_fwd",
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                i32_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let a = f.emit(
+                entry,
+                ptr_ty,
+                Inst::Alloca {
+                    ty: i32_ty,
+                    align: 4,
+                    count: None,
+                },
+            );
+            let z = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 0,
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 1,
+                },
+            );
+            let c2 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 2,
+                },
+            );
+            let c99 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 99,
+                },
+            );
+            let mut cur = a;
+            let mut g1 = a;
+            for step in 1..=32 {
+                cur = f.emit(
+                    entry,
+                    ptr_ty,
+                    Inst::Gep {
+                        base: cur,
+                        base_ty: i32_ty,
+                        indices: vec![utiny_ir::ssa::GepIndex::Elem(z)],
+                    },
+                );
+                if step == 1 {
+                    g1 = cur;
+                }
+            }
+            let g32 = cur;
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: g32,
+                    val: c99,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: a,
+                    val: c1,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: g1,
+                    val: c2,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let r = f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: a,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(Some(r)));
+            b.finish_function(f);
+        }
+
+        // Case B: backward DSE miscompile repro.
+        {
+            let mut f = b.begin_function(
+                "gep32_dse",
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                i32_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let a = f.emit(
+                entry,
+                ptr_ty,
+                Inst::Alloca {
+                    ty: i32_ty,
+                    align: 4,
+                    count: None,
+                },
+            );
+            let z = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 0,
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 1,
+                },
+            );
+            let c99 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 99,
+                },
+            );
+            let mut cur = a;
+            let mut g1 = a;
+            for step in 1..=32 {
+                cur = f.emit(
+                    entry,
+                    ptr_ty,
+                    Inst::Gep {
+                        base: cur,
+                        base_ty: i32_ty,
+                        indices: vec![utiny_ir::ssa::GepIndex::Elem(z)],
+                    },
+                );
+                if step == 1 {
+                    g1 = cur;
+                }
+            }
+            let g32 = cur;
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: g32,
+                    val: c99,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: a,
+                    val: c1,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let r = f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: g1,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(Some(r)));
+            b.finish_function(f);
+        }
+
+        let verified = verify_ssa(b.finish()).expect("valid gep32 module");
+        let (opt, _) = run_single_pass(MemOptPass, verified);
+        let fwd = find_fn(&opt, "gep32_fwd");
+        assert_ne!(
+            returned_const(fwd),
+            Some(1),
+            "P1-1 Case A: MemOptPass must not fold load %a to stale 1 across store %g1, 2"
+        );
+        let (fwd_loads, _) = count_ops(fwd);
+        assert!(
+            fwd_loads >= 1 || returned_const(fwd) == Some(2),
+            "P1-1 Case A: must either keep load %a or forward 2"
+        );
+        let dse = find_fn(&opt, "gep32_dse");
+        let dse_bb = dse.blocks.get(dse.entry.unwrap().0).unwrap();
+        let has_store_1 = dse_bb.insts.iter().any(|n| match n.inst {
+            Inst::Store { val, .. } => is_const_int(dse, val, 1),
+            _ => false,
+        });
+        assert!(
+            has_store_1,
+            "P1-1 Case B: MemOptPass must not delete live store %a, 1 read by load %g1"
+        );
+        assert_ne!(
+            returned_const(dse),
+            Some(99),
+            "P1-1 Case B: must not return overwritten 99"
+        );
+    }
+
+    // P1-2: SymbolAlias global aliasing (strong alias).
+    {
+        let mut b = SsaModuleBuilder::new("memopt-fix-alias-strong", X86_64);
+        let g0 = b.add_global(GlobalData {
+            name: "real_g".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::External,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Int {
+                ty: i32_ty,
+                value: 0,
+            },
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "alias_g".to_owned(),
+            target: SymbolRef::Global(g0),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let g1 = b.add_global(GlobalData {
+            name: "alias_g".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+
+        // Case A: store @real_g, 1; store @alias_g, 2; %r = load @real_g; ret %r
+        {
+            let mut f = b.begin_function(
+                "alias_fwd",
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                i32_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let p_real = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g0),
+                },
+            );
+            let p_alias = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g1),
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 1,
+                },
+            );
+            let c2 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 2,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_real,
+                    val: c1,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_alias,
+                    val: c2,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let r = f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: p_real,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(Some(r)));
+            b.finish_function(f);
+        }
+
+        // Case B: store @real_g, 1; %r = load @alias_g; store @real_g, 2; ret %r
+        {
+            let mut f = b.begin_function(
+                "alias_dse",
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                i32_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let p_real = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g0),
+                },
+            );
+            let p_alias = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g1),
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 1,
+                },
+            );
+            let c2 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 2,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_real,
+                    val: c1,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let r = f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: p_alias,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_real,
+                    val: c2,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(Some(r)));
+            b.finish_function(f);
+        }
+
+        let verified = verify_ssa(b.finish()).expect("valid strong alias module");
+        let (opt, _) = run_single_pass(MemOptPass, verified);
+        let fwd = find_fn(&opt, "alias_fwd");
+        assert_ne!(
+            returned_const(fwd),
+            Some(1),
+            "P1-2 Case A: MemOptPass must not fold load @real_g to stale 1 across store @alias_g, 2"
+        );
+        let (fwd_loads, _) = count_ops(fwd);
+        assert!(
+            fwd_loads >= 1 || returned_const(fwd) == Some(2),
+            "P1-2 Case A: must either keep load or forward 2"
+        );
+        let dse = find_fn(&opt, "alias_dse");
+        let (dse_loads, dse_stores) = count_ops(dse);
+        let dse_bb = dse.blocks.get(dse.entry.unwrap().0).unwrap();
+        let has_store_2 = dse_bb.insts.iter().any(|n| match n.inst {
+            Inst::Store { val, .. } => is_const_int(dse, val, 2),
+            _ => false,
+        });
+        assert!(
+            has_store_2
+                && ((dse_loads == 0 && returned_const(dse) == Some(1) && dse_stores == 1)
+                    || (dse_loads == 1 && dse_stores == 2)),
+            "P1-2 Case B: must either forward load @alias_g to 1 (keeping store 2) or keep load @alias_g and store @real_g, 1 (loads={dse_loads}, stores={dse_stores}, ret={:?})",
+            returned_const(dse)
+        );
+    }
+
+    // P1-2 Case C: weak alias + sibling strong alias targeting same global must be Unknown.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-fix-alias-weak", X86_64);
+        let g0 = b.add_global(GlobalData {
+            name: "real_w".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::External,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Int {
+                ty: i32_ty,
+                value: 0,
+            },
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "weak_alias".to_owned(),
+            target: SymbolRef::Global(g0),
+            linkage: Linkage::Weak,
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "strong_sib".to_owned(),
+            target: SymbolRef::Global(g0),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let g_weak = b.add_global(GlobalData {
+            name: "weak_alias".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        let g_sib = b.add_global(GlobalData {
+            name: "strong_sib".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        {
+            let mut f = b.begin_function(
+                "weak_fwd",
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                i32_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let p_real = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g0),
+                },
+            );
+            let p_weak = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g_weak),
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 1,
+                },
+            );
+            let c2 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 2,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_real,
+                    val: c1,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_weak,
+                    val: c2,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let r = f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: p_real,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(Some(r)));
+            b.finish_function(f);
+        }
+        {
+            let mut f = b.begin_function(
+                "weak_sib_fwd",
+                Linkage::External,
+                CallingConv::C,
+                vec![],
+                i32_ty,
+                false,
+            );
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let p_sib = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g_sib),
+                },
+            );
+            let p_weak = f.emit(
+                entry,
+                ptr_ty,
+                Inst::ConstAddr {
+                    sym: SymbolRef::Global(g_weak),
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 1,
+                },
+            );
+            let c2 = f.emit(
+                entry,
+                i32_ty,
+                Inst::ConstInt {
+                    ty: i32_ty,
+                    value: 2,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_sib,
+                    val: c1,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p_weak,
+                    val: c2,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let r = f.emit(
+                entry,
+                i32_ty,
+                Inst::Load {
+                    ptr: p_sib,
+                    ty: i32_ty,
+                    align: 4,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(Some(r)));
+            b.finish_function(f);
+        }
+
+        let verified = verify_ssa(b.finish()).expect("valid weak alias module");
+        let (opt, _) = run_single_pass(MemOptPass, verified);
+        let wf = find_fn(&opt, "weak_fwd");
+        assert_eq!(
+            count_ops(wf).0,
+            1,
+            "P1-2 Case C: weak alias must keep load @real_w (neither identical nor disjoint)"
+        );
+        let wsf = find_fn(&opt, "weak_sib_fwd");
+        assert_eq!(
+            count_ops(wsf).0,
+            1,
+            "P1-2 Case C: sibling strong alias of weak-aliased global must also stay Unknown"
+        );
+    }
+
+    // P1-2 Case D: strong alias targeting a Weak global must stay Unknown.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-fix-alias-weak-target", X86_64);
+        let g0 = b.add_global(GlobalData {
+            name: "weak_target".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::Weak,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Int {
+                ty: i32_ty,
+                value: 0,
+            },
+            span: None,
+        });
+        b.add_alias(SymbolAlias {
+            name: "alias_to_weak".to_owned(),
+            target: SymbolRef::Global(g0),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let g1 = b.add_global(GlobalData {
+            name: "alias_to_weak".to_owned(),
+            ty: i32_ty,
+            linkage: Linkage::ExternDecl,
+            is_const: false,
+            align: 4,
+            section: None,
+            init: GlobalInit::Extern,
+            span: None,
+        });
+        let mut f = b.begin_function(
+            "weak_target_fwd",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let entry = f.new_block("entry");
+        f.set_entry(entry);
+        let p_real = f.emit(
+            entry,
+            ptr_ty,
+            Inst::ConstAddr {
+                sym: SymbolRef::Global(g0),
+            },
+        );
+        let p_alias = f.emit(
+            entry,
+            ptr_ty,
+            Inst::ConstAddr {
+                sym: SymbolRef::Global(g1),
+            },
+        );
+        let c1 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let c2 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 2,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p_real,
+                val: c1,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.emit(
+            entry,
+            void_ty,
+            Inst::Store {
+                ptr: p_alias,
+                val: c2,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let r = f.emit(
+            entry,
+            i32_ty,
+            Inst::Load {
+                ptr: p_real,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(entry, Term::Ret(Some(r)));
+        b.finish_function(f);
+
+        let verified = verify_ssa(b.finish()).expect("valid weak-target alias module");
+        let (opt, _) = run_single_pass(MemOptPass, verified);
+        assert_eq!(
+            count_ops(find_fn(&opt, "weak_target_fwd")).0,
+            1,
+            "P1-2 Case D: alias targeting a Weak global must stay Unknown"
+        );
+    }
+
+    // P2-4: store i1 must NOT kill store i8 at the same offset.
+    {
+        let mut b = SsaModuleBuilder::new("memopt-fix-i1-dse", X86_64);
+        {
+            let mut f = b.begin_function(
+                "i1_must_not_kill_i8",
+                Linkage::External,
+                CallingConv::C,
+                vec![("p", ptr_ty)],
+                void_ty,
+                false,
+            );
+            let p = f.param_value(0);
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let cff = f.emit(
+                entry,
+                i8_ty,
+                Inst::ConstInt {
+                    ty: i8_ty,
+                    value: 0xff,
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i1_ty,
+                Inst::ConstInt {
+                    ty: i1_ty,
+                    value: 1,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p,
+                    val: cff,
+                    align: 1,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p,
+                    val: c1,
+                    align: 1,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(None));
+            b.finish_function(f);
+        }
+        {
+            let mut f = b.begin_function(
+                "i1_kills_i1",
+                Linkage::External,
+                CallingConv::C,
+                vec![("p", ptr_ty)],
+                void_ty,
+                false,
+            );
+            let p = f.param_value(0);
+            let entry = f.new_block("entry");
+            f.set_entry(entry);
+            let c0 = f.emit(
+                entry,
+                i1_ty,
+                Inst::ConstInt {
+                    ty: i1_ty,
+                    value: 0,
+                },
+            );
+            let c1 = f.emit(
+                entry,
+                i1_ty,
+                Inst::ConstInt {
+                    ty: i1_ty,
+                    value: 1,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p,
+                    val: c0,
+                    align: 1,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.emit(
+                entry,
+                void_ty,
+                Inst::Store {
+                    ptr: p,
+                    val: c1,
+                    align: 1,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            f.terminate(entry, Term::Ret(None));
+            b.finish_function(f);
+        }
+        let verified = verify_ssa(b.finish()).expect("valid i1 dse module");
+        let (opt, _) = run_single_pass(MemOptPass, verified);
+        assert_eq!(
+            count_ops(find_fn(&opt, "i1_must_not_kill_i8")).1,
+            2,
+            "P2-4: store i1 must not kill store i8"
+        );
+        assert_eq!(
+            count_ops(find_fn(&opt, "i1_kills_i1")).1,
+            1,
+            "P2-4: store i1 should still kill earlier store i1 at same offset"
+        );
+    }
+}

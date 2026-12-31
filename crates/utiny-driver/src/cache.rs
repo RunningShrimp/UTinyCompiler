@@ -305,6 +305,7 @@ impl Cache {
         freestanding: bool,
         ws: &utiny_base::workspace_model::WorkspaceSnapshot,
         mod_snap: &utiny_base::workspace_model::ModuleSnapshot,
+        include_surface_digest: [u8; 32],
     ) -> String {
         let mut buf = Vec::new();
         let write = |buf: &mut Vec<u8>, b: &[u8]| {
@@ -379,6 +380,8 @@ impl Cache {
             write(&mut buf, p.as_bytes());
             write(&mut buf, d.as_bytes());
         }
+        write(&mut buf, b"surf");
+        write(&mut buf, &include_surface_digest);
         // Track workspace source logical paths (names only, not bytes) so unrelated
         // file edits never invalidate this unit's cached inlined_deps record.
         let mut all_paths: Vec<&str> = ws
@@ -527,4 +530,138 @@ pub(crate) fn included_files_fresh(hashes: &BTreeMap<String, [u8; 32]>) -> bool 
             .ok()
             .is_some_and(|bytes| utiny_base::hash::blake3_digest(&bytes) == *expected)
     })
+}
+
+const MAX_INCLUDE_SURFACE_DEPTH: usize = 8;
+const MAX_INCLUDE_SURFACE_ENTRIES: usize = 8_192;
+
+fn push_len_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) {
+    buf.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+fn walk_include_surface_dir(
+    dir: &Path,
+    inc_idx: usize,
+    rel_prefix: &str,
+    depth: usize,
+    entries_seen: &mut usize,
+    truncated: &mut bool,
+    out: &mut Vec<(usize, String, u8, Vec<u8>)>,
+) {
+    if *truncated {
+        return;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<(std::ffi::OsString, PathBuf)> = read_dir
+        .flatten()
+        .map(|e| (e.file_name(), e.path()))
+        .collect();
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in children {
+        if *entries_seen >= MAX_INCLUDE_SURFACE_ENTRIES {
+            *truncated = true;
+            return;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let ft = meta.file_type();
+        let name_str = name.to_string_lossy();
+        let rel = if rel_prefix.is_empty() {
+            name_str.into_owned()
+        } else {
+            format!("{rel_prefix}/{name_str}")
+        };
+        *entries_seen += 1;
+        if ft.is_symlink() {
+            let target = fs::read_link(&path)
+                .map(|p| p.as_os_str().to_string_lossy().into_owned().into_bytes())
+                .unwrap_or_default();
+            out.push((inc_idx, rel, b'L', target));
+        } else if ft.is_dir() {
+            out.push((inc_idx, rel.clone(), b'D', Vec::new()));
+            if depth < MAX_INCLUDE_SURFACE_DEPTH {
+                walk_include_surface_dir(
+                    &path,
+                    inc_idx,
+                    &rel,
+                    depth + 1,
+                    entries_seen,
+                    truncated,
+                    out,
+                );
+            } else {
+                out.push((inc_idx, rel, b'T', Vec::new()));
+            }
+        } else if ft.is_file() {
+            out.push((inc_idx, rel, b'F', Vec::new()));
+        }
+    }
+}
+
+pub(crate) fn include_surface_paths_digest(
+    ws: &utiny_base::workspace_model::WorkspaceSnapshot,
+) -> [u8; 32] {
+    let mut buf = Vec::new();
+    push_len_prefixed(&mut buf, b"utiny.inc_surface.v1");
+    let mut header_paths: Vec<&str> = ws.headers.iter().map(|h| h.logical_path.as_str()).collect();
+    header_paths.sort_unstable();
+    for p in header_paths {
+        push_len_prefixed(&mut buf, b"H");
+        push_len_prefixed(&mut buf, p.as_bytes());
+    }
+    let mut entries = Vec::new();
+    let mut entries_seen = 0usize;
+    let mut truncated = false;
+    for (inc_idx, inc) in ws.include_dirs.iter().enumerate() {
+        let trimmed = inc.trim();
+        let dir_path = if trimmed.is_empty() || trimmed == "." {
+            match ws.root_dir.as_deref() {
+                Some(root) => PathBuf::from(root),
+                None => continue,
+            }
+        } else {
+            let p = Path::new(trimmed);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else if let Some(root) = ws.root_dir.as_deref() {
+                Path::new(root).join(p)
+            } else {
+                continue;
+            }
+        };
+        push_len_prefixed(&mut buf, b"I");
+        push_len_prefixed(&mut buf, &(inc_idx as u64).to_be_bytes());
+        push_len_prefixed(&mut buf, inc.as_bytes());
+        walk_include_surface_dir(
+            &dir_path,
+            inc_idx,
+            "",
+            0,
+            &mut entries_seen,
+            &mut truncated,
+            &mut entries,
+        );
+    }
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    for (inc_idx, rel, kind, target) in entries {
+        push_len_prefixed(&mut buf, &[kind]);
+        push_len_prefixed(&mut buf, &(inc_idx as u64).to_be_bytes());
+        push_len_prefixed(&mut buf, rel.as_bytes());
+        if kind == b'L' {
+            push_len_prefixed(&mut buf, &target);
+        }
+    }
+    if truncated {
+        push_len_prefixed(&mut buf, b"TRUNC");
+    }
+    utiny_base::hash::blake3_digest(&buf)
 }

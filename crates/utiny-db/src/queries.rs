@@ -142,7 +142,11 @@ pub fn unit_header_closure_digest(
     ws: WorkspaceInput,
 ) -> [u8; 32] {
     let Some(hdrs) = deps.headers(db) else {
-        return header_closure_digest(db, ws);
+        let mut h = blake3::Hasher::new();
+        blake3_write_field(&mut h, b"utiny.unit_hdr_closure.none.v1");
+        h.update(&deps.header_paths_digest(db));
+        h.update(&header_closure_digest(db, ws));
+        return *h.finalize().as_bytes();
     };
     let mut headers: Vec<(&str, &[u8])> = hdrs
         .iter()

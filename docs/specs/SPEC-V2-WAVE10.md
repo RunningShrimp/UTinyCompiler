@@ -219,14 +219,14 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 
 ### 8.1 实现摘要
 
-- **中端 `MemOptPass`（`crates/utiny-ir/src/ssa/passes/mem_opt.rs`，`794` LOC，`+1` `.rs` → `148/150`，`inst.rs = 33/35`）**：
+- **中端 `MemOptPass`（`crates/utiny-ir/src/ssa/passes/mem_opt.rs`，初始 `794` LOC → `10B-fix` `973` LOC，`+1` `.rs` → `148/150`，`inst.rs = 33/35`）**：
   - 实现保守、基本块内（intra-block）、别名安全的 **Store-to-Load Forwarding**、**冗余 Load 消除（Load-to-Load）** 与 **Dead Store Elimination (DSE)**（含覆盖写 DSE 与 `Term::Ret(_)` / `Term::Unreachable` 前对非逃逸 `Alloca` 的死写消除），在 `PassManager::for_opt_level(opt_level >= 1)` 中紧接 `Mem2RegPass` 后注册并经 `utiny_ir::ssa` 重导出；
-  - `BasePtr` 溯源 `Alloca { count: None }`、`ConstAddr(SymbolRef::Global)`、`Param` 与 `Unknown`，通过 `Gep` / `BitCast` 链做 `i128` 溢出安全偏移与 `abi_layouts` 核验；全量穷举 33 个 `Inst` 变体判定逃逸 `Alloca`；
-  - 严格阻断 `volatile` / `atomic`、类型/宽度不匹配、可能别名的 `Param`/`Unknown` 指针、逃逸 `Alloca`、非 `Ret`/`Unreachable` 终结符及 `Call`/`CallIndirect`/`InlineAsm`/`Fence`/`AtomicRmw`/`CmpXchg`/`Memcpy`/`Memset`/`VaCtl`/`VaArg` 屏障（同时允许非逃逸 `Alloca` 跨越无关屏障）。
+  - `BasePtr` 溯源 `Alloca { count: None }`、`ConstAddr(SymbolRef::Global)`（经 `10B-fix` `SymbolAlias` 双向弱/循环投毒解析）、`Param` 与 `Unknown`，通过 `Gep` / `BitCast` 链做 `i128` 溢出安全偏移与 `abi_layouts` 核验（超 `MAX_PTR_TRACE_DEPTH = 32` 链在 `10B-fix` 中标记根 `Alloca` 逃逸且截断结果禁止写入 `ptr_memo`）；全量穷举 33 个 `Inst` 变体判定逃逸 `Alloca`；
+  - 严格阻断 `volatile` / `atomic`、类型/宽度不匹配（`10B-fix` 补充非整字节整数如 `i1` 禁止覆盖杀除整字节 `store i8`）、可能别名的 `Param`/`Unknown` 指针、逃逸 `Alloca`、非 `Ret`/`Unreachable` 终结符及 `Call`/`CallIndirect`/`InlineAsm`/`Fence`/`AtomicRmw`/`CmpXchg`/`Memcpy`/`Memset`/`VaCtl`/`VaArg` 屏障（同时允许非逃逸 `Alloca` 跨越无关屏障）。
 - **`utiny-db` 单 TU 头文件闭包精度收敛（`+0` `.rs` 文件）**：
-  - `crates/utiny-db/src/{inputs,queries,lib}.rs` 新增 `UnitHeaderDepsInput`、`unit_header_closure_digest`、`parse_unit_scoped`、`unit_interface_digest_scoped`、`compile_unit_ir_scoped`、`emit_object_scoped`（保留全部旧查询兼容），提取共享 `hash_closure_flags`；当 `deps.headers` 为 `Some` 时绝不读取 `ws.headers`，同时绑定 `header_paths_digest` 以捕获 `__has_include` 与新头文件遮蔽，`None` 时保守回退至 `header_closure_digest`；
-  - `crates/utiny-driver/src/cache.rs` 在 `InlinedDepsRecord` 中以 `#[serde(default)]` 持久化 `included_files` 与 `has_included_closure`，`load_inlined_deps` 返回完整记录；
-  - `crates/utiny-driver/src/parallel.rs`（**`2,657 <= 2,720`** LOC）移除整会话 `included_files_fresh` 清空逻辑，按 TU 拆分工作区头文件（写入 `UnitHeaderDepsInput`）与外部磁盘头文件（实时 BLAKE3 写入 `pack_ssa_unit_bytes`），仅在 `ssa_cfg.opt_level == 0` 时启用预发现闭包（因 `CFrontend::discover_unit_inlined_deps` 未携带 `__OPTIMIZE__`，`-O1+` 保守回退至 `None`）。
+  - `crates/utiny-db/src/{inputs,queries,lib}.rs` 新增 `UnitHeaderDepsInput`、`unit_header_closure_digest`、`parse_unit_scoped`、`unit_interface_digest_scoped`、`compile_unit_ir_scoped`、`emit_object_scoped`（保留全部旧查询兼容），提取共享 `hash_closure_flags`；当 `deps.headers` 为 `Some` 时绝不读取 `ws.headers`，同时绑定 `header_paths_digest` 以捕获 `__has_include` 与新头文件遮蔽，`None` 时保守回退至 `header_closure_digest`（`10B-fix` 修正为同时混入 `header_paths_digest`）；
+  - `crates/utiny-driver/src/cache.rs`（`667` LOC）在 `InlinedDepsRecord` 中以 `#[serde(default)]` 持久化 `included_files` 与 `has_included_closure`，`load_inlined_deps` 返回完整记录；`10B-fix` 新增有界递归目录面摘要 `include_surface_paths_digest` 覆盖工作区 `-I` 子目录、绝对外部 `-I` 目录及符号链接（增/改目标/删）；
+  - `crates/utiny-driver/src/parallel.rs`（初始 `2,657` LOC → `10B-fix` **`2,649 <= 2,720`** LOC）移除整会话 `included_files_fresh` 清空逻辑，按 TU 拆分工作区头文件（写入 `UnitHeaderDepsInput`）与外部磁盘头文件（实时 BLAKE3 写入 `pack_ssa_unit_bytes`；`10B-fix` 对存在/缺失文件加 `b'F'` / `b"M"` 域分离标签），仅在 `ssa_cfg.opt_level == 0` 时启用预发现闭包（因 `CFrontend::discover_unit_inlined_deps` 未携带 `__OPTIMIZE__`，`-O1+` 保守回退至 `None`）。
 
 ### 8.2 R2 TDD 与全量门禁证据（2026-12-30）
 
@@ -254,4 +254,30 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
   - `plugins/*/src`：**`10`** `.rs`（`9,056` LOC）；max `intrinsics/mod.rs = 1,647 <= 1,800`；
   - 保护文件 vs `main` 零 diff：`Cargo.toml`、`Cargo.lock`（`88` `[[package]]` / `71/71` 外部 crates）、`plugins/rustc_codegen_utiny/Cargo.toml`、`crates/utiny-ir/src/ssa/inst.rs`（`33/35`）；
   - 卫生：`use super::*; = 0`、`*_fn.rs = 0`、零入库第三方源码、仓内零遗留追踪/未追踪 `*.profraw`/`lcov.info`/`*.o`、`rustup default = stable-x86_64-unknown-linux-gnu`；`/tmp/utiny-corpus/` 未修改。
+
+### 8.5 Track 10B-fix 收口注（2026-12-30）
+
+依据独立只读审计 `39f5f7025a66a9cde257e37b9bcbfb1e` 的全部 3 项 `P1`（`P1-1`/`P1-2`/`P1-3`）与相关 `P2`（`P2-2`/`P2-3`/`P2-4`/`P2-5`）发现，在 `feat/v2-wave10` 上按严格 R2 TDD 完成闭环修复：
+
+- **`P1-1`（32 步 `Gep`/`BitCast` 链逃逸与 `ptr_memo` 防投毒）**：`crates/utiny-ir/src/ssa/passes/mem_opt.rs` 以迭代 `trace_root_alloca` 取代递归 `resolve_root_alloca`，精确记录跳数并在 `dist >= MAX_PTR_TRACE_DEPTH`（`32`）时将根 `Alloca` 标记为逃逸；`resolve_ptr_loc` 改为返回 `(PtrLoc, truncated: bool)`，仅在 `!truncated` 时写入 `ptr_memo`，消除 `%g32` 截断回溯污染 `%g1` 导致的前向误折叠与反向误 DSE。
+- **`P1-2`（`SymbolAlias` 全局别名解析与双向弱/循环投毒）**：`mem_opt.rs` 新增 `build_global_alias_resolution(data)`，在 `MemOptPass::run_on_module` 一次构建 `BTreeMap<GlobalId, Option<GlobalId>>` 并传入 `mem_opt_function`：强别名链按 `visited` 防环归并到根 `GlobalId`；任何 `Weak`/`ExternWeak` 别名、指向弱全局变量的别名、函数目标别名、重复别名名或环均经双向闭包投毒至 `None`（映射到 `BasePtr::Unknown(val)`），确保兄弟强别名亦同步保守降级。
+- **`P2-4`（非整字节 `store i1` 禁止杀除 `store i8`）**：`MemRange` 增加 `ty: TypeId` 并新增 `is_partial_byte_int`，反向覆盖写 DSE 仅允许 `i1`（及其他位宽非 8 倍数整数）杀除同类型 `store`，禁止 `store i1` 杀除 `store i8`（同时保留 `i1` 杀 `i1` 与 `i8` 杀 `i1`）。
+- **`P1-3`（递归有界头文件目录面摘要 + `queries.rs` `None` 回退修复）**：在 `crates/utiny-driver/src/cache.rs` 新增 `include_surface_paths_digest(ws)`（`MAX_INCLUDE_SURFACE_DEPTH = 8`、`MAX_INCLUDE_SURFACE_ENTRIES = 8_192`，基于 `fs::symlink_metadata` 不跟随符号链接目录，确定性排序记录 `(inc_idx, rel, 'F'|'D'|'L'|'T', read_link_target)` 及截断标记），每轮编译仅计算一次并同时注入 `Cache::inlined_deps_key` 与 `UnitHeaderDepsInput.header_paths_digest`；同步修复 `crates/utiny-db/src/queries.rs` 中 `unit_header_closure_digest` 的 `None` 回退分支此前丢弃 `deps.header_paths_digest(db)` 的真实缺陷（覆盖 `-O2` 与单 TU/无 `modules` 场景）。
+- **`P2-3`（外部文件存在/缺失域分离）**：`crates/utiny-driver/src/parallel.rs` `split_unit_headers` 对存在文件使用 `b'F' || blake3(bytes)`、对缺失文件使用 `blake3(b"M")`，消除字面内容 `"\0missing"` 与缺失文件的哈希碰撞。
+- **`P2-2` 与 `P2-5`**：`tests/v2_w10_track10b_db.rs` 新增 `TEST-V2-W10-10B-FIX-DB-01` 覆盖未变更全命中（`3 hits / 0 misses`）、外部 `-I` 新增 `ext_new.h`、工作区 `-I` 子目录新增 `inc/sub/sub_new.h`、外部 `-I` 符号链接增/改目标/删回退（注：工作区 `capture.rs` 按安全策略拒收工作区相对 `inc/` 内符号链接）、`a.h` 新增 `#include "c.h"`（验证 `b.c` 保持 `session_hit`）及 `-O2` `build_native_artifact(EmitKind::Object)` 经 `b.h`+`ext_o2.h` 修改后与 `--full --jobs 1` 逐字节一致；同步修正上文 `§8.1` 精确措辞。
+
+| 门禁 / 证据（Track 10B-fix） | 结果 | 日志路径 |
+|---|---|---|
+| R2 RED（`TEST-V2-W10-10B-FIX-MEMOPT-01` + `TEST-V2-W10-10B-FIX-DB-01`） | 精准复现 `P1-1 Case A`（`Some(1)` 误折叠）与 `P1-3A`（`"session_hit"` 漏失效）（`RC_MEMOPT=101 RC_DB=101`，`EXIT=101`） | `/tmp/utiny-w10b-fix-red.log` |
+| R2 GREEN（`ssa_passes` + `v2_w10_track10b_db`） | `ssa_passes` **`22/22 PASS`**（`0.02s`），`v2_w10_track10b_db` **`2/2 PASS`**（`0.73s`，`EXIT=0`） | `/tmp/utiny-w10b-fix-green.log` |
+| `cargo fmt --all -- --check` + `gofmt -l analyzer.go` | `PASS`（`EXIT=0`） | `/tmp/utiny-w10b-fix-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `PASS`（`0` warnings，`EXIT=0`） | `/tmp/utiny-w10b-fix-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（零重叠分片：`part1` `33` suites / `429` passed + `part2` `109` suites / `665` passed + `part3` `4` suites / `23` passed） | **`146` suites / `1,117` passed / `0` failed / `0` ignored / `0` dup / `0` SKIP**（较 `w10b` `+2` tests，`EXIT=0`） | `/tmp/utiny-w10b-fix-tests.log`（及 `-part{1,2,3}.log`） |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`） | **`23/23 PASS`**（`0 SKIP`、`0` warnings，`116.08s`，`EXIT=0`） | `/tmp/utiny-w10b-fix-plugin.log` |
+| 仓外 C 语料 `9/9`（release `utiny` `-O2`） | **`passed=9 failed=0`**（`sqlite3.o` `sha256:bdee1093234679b6916eb370e2820091bcd0b4db15e285d6eac67bda29409286`，对齐 `w10b`，`EXIT=0`） | `/tmp/utiny-w10b-fix-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2`（`w=4`，隔离硬链副本） | **`24/24 PASS`**（`wall=8.625s`，`sum=32.544s`，`183,128 B`，**`LINUX_24_SHA_IDENTICAL`** vs `w10b`，`EXIT=0`） | `/tmp/utiny-w10b-fix-linux.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10b-fix-selfcheck.log` |
+
+收口棘轮：`crates/*/src = 148 <= 150` `.rs`（`104,094` `.rs` + `1,649` `analyzer.go` = **`105,743`** LOC；Top-3：`c_v2/mod.rs = 2,711 <= 2,720`、`parallel.rs = 2,649 <= 2,720`（较 `w10b` **`-8`** 行）、`c_v2/lower/mod.rs = 2,636`；`cache.rs = 667`、`mem_opt.rs = 973`、`queries.rs = 330`）；`plugins/*/src = 10` `.rs`（`9,056` LOC；max `intrinsics/mod.rs = 1,647 <= 1,800`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff（`Cargo.lock = 88` `[[package]]` / `71/71` 外部 crates）；`use super::*; = 0`（`crates/`、`plugins/`）；`*_fn.rs = 0`；零遗留 `*.profraw`/`lcov.info`/`*.o`；`rustup default = stable-x86_64-unknown-linux-gnu`；`/tmp/utiny-corpus/` 未修改。
+
 

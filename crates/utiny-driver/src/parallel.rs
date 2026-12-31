@@ -763,21 +763,6 @@ fn build_header_path_map(ws: &WorkspaceSnapshot) -> BTreeMap<String, String> {
     map
 }
 
-fn workspace_header_paths_digest(ws: &WorkspaceSnapshot) -> [u8; 32] {
-    let mut paths: Vec<&str> = ws.headers.iter().map(|h| h.logical_path.as_str()).collect();
-    paths.sort_unstable();
-    let mut buf = Vec::new();
-    let push = |b: &mut Vec<u8>, bytes: &[u8]| {
-        b.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-        b.extend_from_slice(bytes);
-    };
-    push(&mut buf, b"utiny.hdr_paths.v1");
-    for p in paths {
-        push(&mut buf, p.as_bytes());
-    }
-    utiny_base::hash::blake3_digest(&buf)
-}
-
 type SplitUnitHeaders = (Option<Vec<utiny_db::HeaderInput>>, Vec<(String, [u8; 32])>);
 
 fn split_unit_headers(
@@ -811,9 +796,15 @@ fn split_unit_headers(
         {
             ext_hashes.insert(norm, utiny_base::hash::blake3_digest(digest.as_bytes()));
         } else {
-            let dig = std::fs::read(raw)
-                .map(|b| utiny_base::hash::blake3_digest(&b))
-                .unwrap_or_else(|_| utiny_base::hash::blake3_digest(b"\0missing"));
+            let dig = match std::fs::read(raw) {
+                Ok(b) => {
+                    let mut buf = [0u8; 33];
+                    buf[0] = b'F';
+                    buf[1..].copy_from_slice(&utiny_base::hash::blake3_digest(&b));
+                    utiny_base::hash::blake3_digest(&buf)
+                }
+                Err(_) => utiny_base::hash::blake3_digest(b"M"),
+            };
             ext_hashes.insert(norm, dig);
         }
     }
@@ -1050,6 +1041,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     let mut inlined_by_includer: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut inlined_targets: BTreeSet<String> = BTreeSet::new();
     let mut unit_included_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let paths_digest = crate::cache::include_surface_paths_digest(ws);
     if let Some(ssa_compiler) = frontend.as_ssa_unit_compiler() {
         let mut misses: Vec<(String, ModuleSnapshot)> = Vec::new();
         for mod_snap in units_arc.values() {
@@ -1060,6 +1052,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                 ssa_cfg.freestanding,
                 ws,
                 mod_snap,
+                paths_digest,
             );
             if mode == CacheMode::Default {
                 if let Some(rec) = shared_cache.load_inlined_deps(&key, &ws_file_digests) {
@@ -1159,7 +1152,6 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
         );
     }
     let header_map = build_header_path_map(ws);
-    let paths_digest = workspace_header_paths_digest(ws);
     let inlined_sources = Arc::new(inlined_targets);
     let inlined_by_includer_arc = Arc::new(inlined_by_includer);
     let mut dep_interfaces: BTreeMap<String, String> = BTreeMap::new();

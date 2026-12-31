@@ -1,5 +1,4 @@
-mod abi_header;
-mod abi_manifest;
+mod abi_export;
 mod analyze;
 pub mod artifact_io;
 pub mod cache;
@@ -7,7 +6,8 @@ mod compile;
 pub mod diagnostics;
 pub mod graph;
 mod outcomes;
-mod parallel;
+#[doc(hidden)]
+pub mod parallel;
 mod session;
 pub mod workspace;
 

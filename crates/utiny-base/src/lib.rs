@@ -1,6 +1,6 @@
 //! Pure zero-IO foundation crate for UTinyCompiler (`utiny-base`).
 //!
-//! Contains only deterministic domain primitives: hashing, string interning,
+//! Contains only deterministic domain primitives: hashing,
 //! source spans & line indices, diagnostics, explain registry, arbitrary-precision
 //! numerics, and pure workspace/manifest data models.
 
@@ -8,7 +8,6 @@ pub mod diagnostic;
 pub mod diagnostic_bag;
 pub mod diagnostic_explain;
 pub mod hash;
-pub mod intern;
 pub mod numerics;
 pub mod source;
 pub mod workspace_model;
@@ -22,7 +21,6 @@ pub use diagnostic::{
 };
 pub use diagnostic_bag::{DiagnosticBag, FinalizedDiagnostics};
 pub use diagnostic_explain::{ExplainExample, ExplainRegistry, ExplainRule};
-pub use intern::{InternedStr, StringInterner};
 pub use source::{CapturedFile, LineIndex, Snapshot, SourceId, SourceSpan, Span, digest_bytes};
 pub use workspace_model::{
     DiscoveryMode, EntrySignaturePolicy, IrVersion, Manifest, ModuleImportSpec, ModuleSnapshot,

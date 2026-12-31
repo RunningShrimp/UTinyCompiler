@@ -39,6 +39,7 @@ struct GlobalWinner {
     slot: GlobalId,
     linkage: Linkage,
     ty: TypeId,
+    is_tls: bool,
     owner: (usize, u32),
 }
 
@@ -161,11 +162,13 @@ pub fn link_ssa_modules(
                 global_owners.insert(id, (mod_idx, raw_gid));
                 id
             } else {
+                let is_tls = m.thread_local_globals().contains(&GlobalId(raw_gid));
                 resolve_global_slot(
                     &mut out,
                     &mut global_winners,
                     g,
                     remapped_ty,
+                    is_tls,
                     (mod_idx, raw_gid),
                     &mut bag,
                 )
@@ -542,6 +545,7 @@ fn resolve_global_slot(
     winners: &mut BTreeMap<String, GlobalWinner>,
     g: &crate::ssa::module::GlobalData,
     remapped_ty: TypeId,
+    is_tls: bool,
     owner: (usize, u32),
     bag: &mut DiagnosticBag,
 ) -> GlobalId {
@@ -558,6 +562,15 @@ fn resolve_global_slot(
                 "link",
                 format!("global `{}` type mismatch across modules", g.name),
                 "declare matching types for cross-module globals",
+            ));
+            return w.slot;
+        }
+        if w.is_tls != is_tls {
+            bag.push_boxed(Diagnostic::ir_invalid(
+                "E-SSA-GLOBAL",
+                "link",
+                format!("global `{}` thread-local mismatch across modules", g.name),
+                "declare matching _Thread_local storage across all modules",
             ));
             return w.slot;
         }
@@ -591,6 +604,7 @@ fn resolve_global_slot(
             slot,
             linkage: g.linkage,
             ty: remapped_ty,
+            is_tls,
             owner,
         },
     );
@@ -776,5 +790,73 @@ mod tests {
             err.items().iter().any(|d| d.code == "E-SSA-LINK-DUP"),
             "expected E-SSA-LINK-DUP, got: {err:?}"
         );
+    }
+
+    // TEST-V2-W11-11A-BUG-03
+    #[test]
+    fn test_v2_w11_11a_bug_03_link_rejects_tls_mismatch() {
+        use crate::ssa::arena::GlobalId;
+        use crate::ssa::inst::Linkage;
+        use crate::ssa::module::{GlobalData, GlobalInit};
+
+        let make_mod = |name: &str, linkage: Linkage, init: GlobalInit, tls: bool| {
+            let mut d = SsaModuleData::new(name, "x86_64-unknown-linux-gnu");
+            let gid = GlobalId(d.globals.alloc(GlobalData {
+                name: "tls_sym".to_owned(),
+                ty: SsaTypeTable::I32,
+                linkage,
+                init,
+                align: 4,
+                is_const: false,
+                section: None,
+                span: None,
+            }));
+            if tls {
+                d.thread_local_globals.insert(gid);
+            }
+            verify_ssa(SsaModule::from_data(d)).expect("valid single module")
+        };
+
+        let def_init = || GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 7,
+        };
+
+        // Case A: non-TLS extern decl + TLS def
+        let m_decl_plain = make_mod("m1", Linkage::ExternDecl, GlobalInit::Extern, false);
+        let m_def_tls = make_mod("m2", Linkage::External, def_init(), true);
+        let err_a = link_ssa_modules("linked", &[m_decl_plain, m_def_tls])
+            .expect_err("non-TLS decl + TLS def must fail");
+        assert!(
+            err_a.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "expected E-SSA-GLOBAL for Case A, got: {err_a:?}"
+        );
+
+        // Case B: TLS extern decl + non-TLS def
+        let m_decl_tls = make_mod("m1", Linkage::ExternDecl, GlobalInit::Extern, true);
+        let m_def_plain = make_mod("m2", Linkage::External, def_init(), false);
+        let err_b = link_ssa_modules("linked", &[m_decl_tls, m_def_plain])
+            .expect_err("TLS decl + non-TLS def must fail");
+        assert!(
+            err_b.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "expected E-SSA-GLOBAL for Case B, got: {err_b:?}"
+        );
+
+        // Case C: weak TLS def + weak non-TLS def
+        let m_wk_tls = make_mod("m1", Linkage::Weak, def_init(), true);
+        let m_wk_plain = make_mod("m2", Linkage::Weak, def_init(), false);
+        let err_c = link_ssa_modules("linked", &[m_wk_tls, m_wk_plain])
+            .expect_err("mixed weak TLS/non-TLS defs must fail");
+        assert!(
+            err_c.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "expected E-SSA-GLOBAL for Case C, got: {err_c:?}"
+        );
+
+        // Case D: matching TLS decl + TLS def succeeds and stays TLS
+        let m_decl_tls2 = make_mod("m1", Linkage::ExternDecl, GlobalInit::Extern, true);
+        let m_def_tls2 = make_mod("m2", Linkage::External, def_init(), true);
+        let ok = link_ssa_modules("linked", &[m_decl_tls2, m_def_tls2])
+            .expect("matching TLS decl/def must succeed");
+        assert_eq!(ok.thread_local_globals().len(), 1);
     }
 }

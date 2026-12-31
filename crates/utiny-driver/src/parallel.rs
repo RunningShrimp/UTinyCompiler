@@ -49,24 +49,25 @@ pub(crate) fn is_mixed_workspace(ws: &WorkspaceSnapshot, entry_profile: &str) ->
     })
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub(crate) struct SsaBuildConfig {
-    pub(crate) target_triple: String,
-    pub(crate) sysroot: Option<String>,
-    pub(crate) freestanding: bool,
-    pub(crate) unsigned_char: bool,
-    pub(crate) short_wchar: bool,
-    pub(crate) undefs: Vec<String>,
-    pub(crate) codegen_flags: Vec<String>,
-    pub(crate) opt_level: u8,
-    pub(crate) debug: bool,
-    pub(crate) pic: bool,
-    pub(crate) lto: bool,
-    pub(crate) bridge_build_kind: utiny_frontends::spi::BridgeBuildKind,
-    pub(crate) link_dirs: Vec<String>,
-    pub(crate) link_libs: Vec<String>,
-    pub(crate) sanitizers: Vec<String>,
-    pub(crate) toolchain_fp: String,
+pub struct SsaBuildConfig {
+    pub target_triple: String,
+    pub sysroot: Option<String>,
+    pub freestanding: bool,
+    pub unsigned_char: bool,
+    pub short_wchar: bool,
+    pub undefs: Vec<String>,
+    pub codegen_flags: Vec<String>,
+    pub opt_level: u8,
+    pub debug: bool,
+    pub pic: bool,
+    pub lto: bool,
+    pub bridge_build_kind: utiny_frontends::spi::BridgeBuildKind,
+    pub link_dirs: Vec<String>,
+    pub link_libs: Vec<String>,
+    pub sanitizers: Vec<String>,
+    pub toolchain_fp: String,
 }
 
 impl Default for SsaBuildConfig {
@@ -92,7 +93,8 @@ impl Default for SsaBuildConfig {
     }
 }
 
-pub(crate) fn host_default_triple() -> &'static str {
+#[doc(hidden)]
+pub fn host_default_triple() -> &'static str {
     if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         "x86_64-unknown-linux-gnu"
     } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
@@ -123,9 +125,10 @@ pub(crate) fn ssa_build_config_for_input(
     }
 }
 
-pub(crate) struct SsaModularCompileOutcome {
-    pub(crate) modules: Vec<SsaModule<Verified>>,
-    pub(crate) diagnostics: DiagnosticBag,
+#[doc(hidden)]
+pub struct SsaModularCompileOutcome {
+    pub modules: Vec<SsaModule<Verified>>,
+    pub diagnostics: DiagnosticBag,
 }
 
 pub(crate) struct MixedModularCompileOutcome {
@@ -177,7 +180,8 @@ fn unit_inlined_deps_subset(
     out.into_iter().collect()
 }
 
-struct SsaUnitRunMeta {
+#[doc(hidden)]
+pub struct SsaUnitRunMeta {
     source_digest: String,
     interface_digest: String,
     cache_key: String,
@@ -188,37 +192,45 @@ struct SsaUnitRunMeta {
     reason: &'static str,
 }
 
-struct SsaWaveRunCtx {
-    ws: Arc<WorkspaceSnapshot>,
-    units_by_id: Arc<BTreeMap<String, ModuleSnapshot>>,
-    module_deps: Arc<BTreeMap<String, Vec<String>>>,
-    dep_interfaces: BTreeMap<String, String>,
-    inlined_sources: Arc<BTreeSet<String>>,
-    inlined_by_includer: Arc<BTreeMap<String, BTreeSet<String>>>,
-    profile: String,
-    ssa_cfg: SsaBuildConfig,
-    mode: CacheMode,
-    limits: DiagnosticLimits,
-    frontend: Arc<dyn LanguageFrontend>,
-    shared_state: Option<Arc<dyn std::any::Any + Send + Sync>>,
-    mem_units: crate::cache::SsaMemUnits,
-    disk_dir: Option<std::path::PathBuf>,
-    max_bytes: u64,
-    run_meta: std::sync::Mutex<BTreeMap<String, SsaUnitRunMeta>>,
+#[doc(hidden)]
+pub struct SsaWaveRunCtx {
+    pub ws: Arc<WorkspaceSnapshot>,
+    pub units_by_id: Arc<BTreeMap<String, ModuleSnapshot>>,
+    pub module_deps: Arc<BTreeMap<String, Vec<String>>>,
+    pub dep_interfaces: BTreeMap<String, String>,
+    pub inlined_sources: Arc<BTreeSet<String>>,
+    pub inlined_by_includer: Arc<BTreeMap<String, BTreeSet<String>>>,
+    pub profile: String,
+    pub ssa_cfg: SsaBuildConfig,
+    pub mode: CacheMode,
+    pub limits: DiagnosticLimits,
+    pub frontend: Arc<dyn LanguageFrontend>,
+    pub shared_state: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    pub mem_units: crate::cache::SsaMemUnits,
+    pub disk_dir: Option<std::path::PathBuf>,
+    pub max_bytes: u64,
+    pub run_meta: std::sync::Mutex<BTreeMap<String, SsaUnitRunMeta>>,
 }
 
-struct SsaDbHooks {
+#[doc(hidden)]
+pub struct SsaDbHooks {
     active: std::sync::RwLock<Option<Arc<SsaWaveRunCtx>>>,
 }
 
+impl Default for SsaDbHooks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SsaDbHooks {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             active: std::sync::RwLock::new(None),
         }
     }
 
-    fn set_ctx(&self, ctx: Option<Arc<SsaWaveRunCtx>>) {
+    pub fn set_ctx(&self, ctx: Option<Arc<SsaWaveRunCtx>>) {
         if let Ok(mut guard) = self.active.write() {
             *guard = ctx;
         }
@@ -959,8 +971,9 @@ fn sync_salsa_workspace_inputs(
 /// Wave-parallel compiler for any `LanguageFrontend` implementing
 /// `CompilationMode::ModularSsaV3` + `SsaUnitCompiler`, backed by real `utiny-db`
 /// Salsa tracked queries (`SsaDbHooks`) and atomic `.utenv` disk caching.
+#[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_modular_ssa_v3_parallel(
+pub fn compile_modular_ssa_v3_parallel(
     frontend: Arc<dyn LanguageFrontend>,
     ws: &WorkspaceSnapshot,
     _snapshot: &Snapshot,
@@ -996,10 +1009,16 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
         };
     };
 
+    let paths_digest_opt = crate::cache::include_surface_paths_digest(ws);
+    let eff_mode = if paths_digest_opt.is_none() {
+        CacheMode::Full
+    } else {
+        mode
+    };
     let eff_toolchain_fp = ssa_effective_toolchain_fp(ws, ssa_cfg);
     let session_fp = ssa_session_fp(profile, ws, ssa_cfg);
 
-    let mut state = match mode {
+    let mut state = match eff_mode {
         CacheMode::Full => {
             init_salsa_state(session_fp, profile, ws, ssa_cfg, eff_toolchain_fp.clone())
         }
@@ -1018,12 +1037,12 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
 
     sync_salsa_workspace_inputs(&mut state, profile, ws, ssa_cfg, &eff_toolchain_fp);
 
-    let mem_units = if mode == CacheMode::Default {
+    let mem_units = if eff_mode == CacheMode::Default {
         shared_cache.ssa_mem_units()
     } else {
         Arc::new(std::sync::Mutex::new(BTreeMap::new()))
     };
-    let disk_dir = if mode == CacheMode::Default {
+    let disk_dir = if eff_mode == CacheMode::Default {
         shared_cache.directory.clone()
     } else {
         None
@@ -1041,7 +1060,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     let mut inlined_by_includer: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut inlined_targets: BTreeSet<String> = BTreeSet::new();
     let mut unit_included_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let paths_digest = crate::cache::include_surface_paths_digest(ws);
+    let paths_digest = paths_digest_opt.unwrap_or([0; 32]);
     if let Some(ssa_compiler) = frontend.as_ssa_unit_compiler() {
         let mut misses: Vec<(String, ModuleSnapshot)> = Vec::new();
         for mod_snap in units_arc.values() {
@@ -1050,11 +1069,12 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                 &ssa_cfg.target_triple,
                 ssa_cfg.sysroot.as_deref(),
                 ssa_cfg.freestanding,
+                ssa_cfg.opt_level,
                 ws,
                 mod_snap,
                 paths_digest,
             );
-            if mode == CacheMode::Default {
+            if eff_mode == CacheMode::Default {
                 if let Some(rec) = shared_cache.load_inlined_deps(&key, &ws_file_digests) {
                     if rec.has_included_closure && !rec.included_files.is_empty() {
                         unit_included_files.insert(mod_snap.module_id.clone(), rec.included_files);
@@ -1072,17 +1092,19 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             let target_triple = ssa_cfg.target_triple.clone();
             let sysroot = ssa_cfg.sysroot.clone();
             let freestanding = ssa_cfg.freestanding;
+            let opt_level = ssa_cfg.opt_level;
             let discovered: Vec<(String, String, utiny_frontends::spi::UnitInlinedDiscovery)> =
                 if workers <= 1 || misses.len() <= 1 {
                     misses
                         .into_iter()
                         .map(|(key, mod_snap)| {
-                            let disc = ssa_compiler.discover_unit_inlined_deps(
+                            let disc = ssa_compiler.discover_unit_inlined_deps_with_opt(
                                 &ws_arc,
                                 &mod_snap,
                                 &target_triple,
                                 sysroot.as_deref(),
                                 freestanding,
+                                opt_level,
                                 limits,
                                 shared_state.as_deref(),
                             );
@@ -1098,12 +1120,13 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                             .into_par_iter()
                             .filter_map(|(key, mod_snap)| {
                                 let sc = frontend_par.as_ssa_unit_compiler()?;
-                                let disc = sc.discover_unit_inlined_deps(
+                                let disc = sc.discover_unit_inlined_deps_with_opt(
                                     &ws_par,
                                     &mod_snap,
                                     &target_triple,
                                     sysroot.as_deref(),
                                     freestanding,
+                                    opt_level,
                                     limits,
                                     shared_par.as_deref(),
                                 );
@@ -1117,7 +1140,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                 if has_included_closure {
                     unit_included_files.insert(module_id, disc.included_files.clone());
                 }
-                if mode == CacheMode::Default {
+                if eff_mode == CacheMode::Default {
                     let mut sibling_digests = BTreeMap::new();
                     for sib_path in disc.includer_to_siblings.values().flatten() {
                         if let Some(&digest) = ws_file_digests.get(sib_path.as_str()) {
@@ -1218,9 +1241,9 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                     }
                 }
             }
-            // Only trust pre-discovered closures at opt_level == 0 because
-            // CFrontend::discover_unit_inlined_deps runs without `__OPTIMIZE__`.
-            let scoped_inc = if ssa_cfg.opt_level == 0 {
+            // Discovery now runs with `ssa_cfg.opt_level` (`__OPTIMIZE__`), so scoped closures
+            // apply at all opt levels whenever the include surface digest succeeded (fail closed otherwise).
+            let scoped_inc = if paths_digest_opt.is_some() {
                 unit_included_files.get(&mid)
             } else {
                 None
@@ -1276,7 +1299,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
             inlined_by_includer: Arc::clone(&inlined_by_includer_arc),
             profile: profile.to_owned(),
             ssa_cfg: ssa_cfg.clone(),
-            mode,
+            mode: eff_mode,
             limits,
             frontend: Arc::clone(&frontend),
             shared_state: shared_state.clone(),
@@ -1474,7 +1497,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
                 cache.reuse.modules.hits += 1;
             } else if !out.diagnostics.has_errors() {
                 cache.reuse.modules.misses += 1;
-                if mode == CacheMode::Default && !out.interface_digest.is_empty() {
+                if eff_mode == CacheMode::Default && !out.interface_digest.is_empty() {
                     if let Some(prev) = shared_cache.load_v3_interface(profile, &out.module_id) {
                         if prev.source_digest != out.source_digest
                             && prev.interface_digest == out.interface_digest
@@ -1508,7 +1531,7 @@ pub(crate) fn compile_modular_ssa_v3_parallel(
     }
 
     state.hooks.set_ctx(None);
-    if mode == CacheMode::Default && !total_bag.has_errors() && !salsa_stale_recompiled {
+    if eff_mode == CacheMode::Default && !total_bag.has_errors() && !salsa_stale_recompiled {
         if let Ok(mut slot) = shared_cache.salsa_slot.lock() {
             *slot = Some(state);
         }
@@ -2363,287 +2386,4 @@ fn per_module_schedule(
     }
     let layers = topo_layers_deps_first(&mod_nodes, &module_deps);
     Some((map, layers, module_deps))
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::cache::CacheMode;
-    use crate::parallel::{
-        SsaBuildConfig, SsaDbHooks, SsaWaveRunCtx, compile_modular_ssa_v3_parallel,
-        host_default_triple,
-    };
-    use crate::session::Session;
-    use crate::workspace::ProjectInput;
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::fs;
-    use std::sync::{Arc, Mutex};
-    use utiny_base::diagnostic::DiagnosticLimits;
-    use utiny_base::workspace_model::{DiscoveryMode, Manifest, ModuleSnapshot, WorkspaceConfig};
-    use utiny_db::{CompilationDb, CompilerHooks, FlagsInput, SourceInput, WorkspaceInput};
-    use utiny_frontends::registry::FrontendRegistry;
-    use utiny_ir::ssa::{BlockId, SsaBlock, SsaFunction, SsaModuleData, Term};
-
-    fn is_valid_native_obj(bytes: &[u8]) -> bool {
-        (bytes.len() >= 4 && &bytes[..4] == b"\x7fELF")
-            || (bytes.len() >= 4
-                && matches!(
-                    &bytes[..4],
-                    [0xcf, 0xfa, 0xed, 0xfe] | [0xfe, 0xed, 0xfa, 0xcf]
-                ))
-    }
-
-    #[test]
-    fn test_v2_m4_p1_04_ssa_db_hooks_drive_full_pipeline_and_verify_ir() {
-        let dir = std::env::temp_dir().join(format!("utiny-ssa-db-hooks-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        fs::write(dir.join("main.c"), "int main(void) { return 7; }\n").expect("write main.c");
-
-        let input = ProjectInput {
-            root: dir.clone(),
-            manifest: Manifest {
-                language_profile: "c11/0.3".to_owned(),
-                target: "native".to_owned(),
-                files: vec!["main.c".to_owned()],
-            },
-            workspace: Some(WorkspaceConfig {
-                discovery: DiscoveryMode::Explicit,
-                module_path: None,
-                modules: Vec::new(),
-                include_dirs: Vec::new(),
-                defines: BTreeMap::new(),
-                forced_includes: Vec::new(),
-                stdlib: true,
-                entry_module: None,
-                schema_version: None,
-                abi: None,
-                target_triple: None,
-                std: None,
-                freestanding: false,
-                unsigned_char: false,
-                short_wchar: false,
-                undefs: Vec::new(),
-                codegen_flags: Vec::new(),
-            }),
-        };
-        let registry = FrontendRegistry::builtin_copy();
-        let ws = input
-            .capture_workspace_with_registry(&registry)
-            .expect("capture ws");
-        let frontend = registry.get("c11/0.3").expect("c11 frontend");
-        let triple = host_default_triple().to_owned();
-        let mod_snap = ModuleSnapshot {
-            module_id: "main.c".to_owned(),
-            language_profile: "c11/0.3".to_owned(),
-            dir: None,
-            files: vec!["main.c".to_owned()],
-            include_dirs: Vec::new(),
-            defines: BTreeMap::new(),
-        };
-        let mut units = BTreeMap::new();
-        units.insert("main.c".to_owned(), mod_snap);
-
-        let hooks = Arc::new(SsaDbHooks::new());
-        let wave_ctx = Arc::new(SsaWaveRunCtx {
-            ws: Arc::new(ws.clone()),
-            units_by_id: Arc::new(units),
-            module_deps: Arc::new(BTreeMap::new()),
-            dep_interfaces: BTreeMap::new(),
-            inlined_sources: Arc::new(BTreeSet::new()),
-            inlined_by_includer: Arc::new(BTreeMap::new()),
-            profile: "c11/0.3".to_owned(),
-            ssa_cfg: SsaBuildConfig {
-                target_triple: triple.clone(),
-                ..SsaBuildConfig::default()
-            },
-            mode: CacheMode::Full,
-            limits: DiagnosticLimits::default(),
-            frontend: Arc::clone(frontend),
-            shared_state: frontend.create_shared_state(),
-            mem_units: Arc::new(Mutex::new(BTreeMap::new())),
-            disk_dir: None,
-            max_bytes: 1024 * 1024,
-            run_meta: Mutex::new(BTreeMap::new()),
-        });
-        hooks.set_ctx(Some(wave_ctx));
-
-        let hooks_dyn: Arc<dyn CompilerHooks> = Arc::clone(&hooks) as Arc<dyn CompilerHooks>;
-        let db = CompilationDb::new(hooks_dyn);
-        let src = SourceInput::new(
-            &db,
-            "main.c".to_owned(),
-            b"int main(void) { return 7; }\n".to_vec(),
-        );
-        let flags = FlagsInput::new(
-            &db,
-            "c11/0.3".to_owned(),
-            triple.clone(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            0,
-            false,
-            Vec::new(),
-            "test-fp".to_owned(),
-        );
-        let ws_in = WorkspaceInput::new(&db, vec![src], Vec::new(), flags);
-
-        let parsed = utiny_db::parse_unit(&db, src, ws_in);
-        assert!(
-            parsed.value.is_some(),
-            "parse_unit failed: {:?}",
-            parsed.diagnostics
-        );
-
-        let ir_out = utiny_db::compile_unit_ir(&db, src, ws_in);
-        assert!(
-            ir_out.value.is_some(),
-            "compile_unit_ir failed: {:?}",
-            ir_out.diagnostics
-        );
-
-        let obj_out = utiny_db::emit_object(&db, src, ws_in);
-        let obj_bytes = obj_out
-            .value
-            .expect("emit_object must produce object bytes");
-        assert!(
-            is_valid_native_obj(&obj_bytes),
-            "expected valid ELF/Mach-O object header, got {:?}",
-            &obj_bytes[..obj_bytes.len().min(8)]
-        );
-
-        // Corrupt JSON IR bytes fail cleanly.
-        let bad_json = hooks.emit_object(b"{corrupt", [0; 32], &triple);
-        assert!(bad_json.value.is_none());
-        assert!(!bad_json.diagnostics.is_empty());
-
-        // Structurally invalid SSA IR fails verify_ssa (R4).
-        let mut bad_data: SsaModuleData =
-            serde_json::from_slice(ir_out.value.as_deref().expect("ir bytes")).expect("json ir");
-        let bad_fn: &mut SsaFunction = bad_data.functions.iter_mut().next().expect("main fn").1;
-        let bad_blk_id = bad_fn.entry.unwrap_or(BlockId(0));
-        let bad_blk: &mut SsaBlock = bad_fn.blocks.get_mut(bad_blk_id.0).expect("entry block");
-        bad_blk.term = Term::Br(BlockId(999));
-        let bad_bytes = serde_json::to_vec(&bad_data).expect("serialize bad ir");
-        let bad_ssa = hooks.emit_object(&bad_bytes, [0; 32], &triple);
-        assert!(
-            bad_ssa.value.is_none(),
-            "corrupt SSA must be rejected by verify_ssa"
-        );
-        assert!(!bad_ssa.diagnostics.is_empty());
-
-        // Toggling freestanding invalidates Salsa cleanly (no stale green hit).
-        let sess = Session::new();
-        let mut cache1 = sess.cache_access(&input);
-        let cfg_hosted = SsaBuildConfig {
-            freestanding: false,
-            ..SsaBuildConfig::default()
-        };
-        let out1 = compile_modular_ssa_v3_parallel(
-            Arc::clone(frontend),
-            &ws,
-            &ws.snapshot,
-            "c11/0.3",
-            &cfg_hosted,
-            &mut cache1,
-            1,
-            DiagnosticLimits::default(),
-        );
-        assert!(!out1.diagnostics.has_errors());
-        assert_eq!(cache1.reuse.modules.misses, 1);
-
-        let mut cache2 = sess.cache_access(&input);
-        let cfg_free = SsaBuildConfig {
-            freestanding: true,
-            ..SsaBuildConfig::default()
-        };
-        let out2 = compile_modular_ssa_v3_parallel(
-            Arc::clone(frontend),
-            &ws,
-            &ws.snapshot,
-            "c11/0.3",
-            &cfg_free,
-            &mut cache2,
-            1,
-            DiagnosticLimits::default(),
-        );
-        assert!(!out2.diagnostics.has_errors());
-        assert_eq!(
-            cache2.reuse.modules.hits, 0,
-            "freestanding toggle must invalidate Salsa"
-        );
-        assert_eq!(cache2.reuse.modules.misses, 1);
-
-        // TEST-V2-3A4-06: toggling unsigned_char / short_wchar / codegen_flags invalidates Salsa.
-        let mut cache3 = sess.cache_access(&input);
-        let cfg_uchar = SsaBuildConfig {
-            freestanding: true,
-            unsigned_char: true,
-            ..SsaBuildConfig::default()
-        };
-        let out3 = compile_modular_ssa_v3_parallel(
-            Arc::clone(frontend),
-            &ws,
-            &ws.snapshot,
-            "c11/0.3",
-            &cfg_uchar,
-            &mut cache3,
-            1,
-            DiagnosticLimits::default(),
-        );
-        assert!(!out3.diagnostics.has_errors());
-        assert_eq!(
-            cache3.reuse.modules.hits, 0,
-            "unsigned_char toggle must invalidate Salsa"
-        );
-
-        let mut cache4 = sess.cache_access(&input);
-        let cfg_swchar = SsaBuildConfig {
-            freestanding: true,
-            unsigned_char: true,
-            short_wchar: true,
-            ..SsaBuildConfig::default()
-        };
-        let out4 = compile_modular_ssa_v3_parallel(
-            Arc::clone(frontend),
-            &ws,
-            &ws.snapshot,
-            "c11/0.3",
-            &cfg_swchar,
-            &mut cache4,
-            1,
-            DiagnosticLimits::default(),
-        );
-        assert!(!out4.diagnostics.has_errors());
-        assert_eq!(
-            cache4.reuse.modules.hits, 0,
-            "short_wchar toggle must invalidate Salsa"
-        );
-
-        let mut cache5 = sess.cache_access(&input);
-        let cfg_cg = SsaBuildConfig {
-            freestanding: true,
-            unsigned_char: true,
-            short_wchar: true,
-            codegen_flags: vec!["-mcmodel=kernel".to_owned()],
-            ..SsaBuildConfig::default()
-        };
-        let out5 = compile_modular_ssa_v3_parallel(
-            Arc::clone(frontend),
-            &ws,
-            &ws.snapshot,
-            "c11/0.3",
-            &cfg_cg,
-            &mut cache5,
-            1,
-            DiagnosticLimits::default(),
-        );
-        assert!(!out5.diagnostics.has_errors());
-        assert_eq!(
-            cache5.reuse.modules.hits, 0,
-            "codegen_flags toggle must invalidate Salsa"
-        );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

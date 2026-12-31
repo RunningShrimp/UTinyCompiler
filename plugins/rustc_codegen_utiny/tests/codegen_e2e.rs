@@ -5368,3 +5368,100 @@ fn test_v2_w10_10c_rust_02_rayon_clap_differential() {
         String::from_utf8_lossy(&r_opt)
     );
 }
+
+// TEST-V2-W11-11A-BUG-07
+#[test]
+fn test_v2_w11_11a_bug_07_unsize_phantom_data_tail() {
+    let tmp = TempDir::new("w11a-unsize-phantom");
+    let src = tmp.write(
+        "unsize_phantom.rs",
+        r#"#![feature(coerce_unsized, unsize)]
+use core::marker::{PhantomData, Unsize};
+use core::ops::CoerceUnsized;
+
+trait Speak {
+    fn val(&self) -> u32;
+}
+
+struct Impl(u32);
+impl Speak for Impl {
+    fn val(&self) -> u32 {
+        self.0 * 7
+    }
+}
+
+struct UnitImpl;
+impl Speak for UnitImpl {
+    fn val(&self) -> u32 {
+        99
+    }
+}
+
+struct MyPtr<T: ?Sized> {
+    _m: PhantomData<T>,
+    _z: (),
+    ptr: *const T,
+}
+impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<MyPtr<U>> for MyPtr<T> {}
+
+struct MySlicePtr<T: ?Sized> {
+    _m: PhantomData<fn() -> *const T>,
+    _z: (),
+    ptr: *const T,
+}
+impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<MySlicePtr<U>> for MySlicePtr<T> {}
+
+fn main() {
+    let x = Impl(6);
+    let u = UnitImpl;
+    let p: MyPtr<Impl> = MyPtr {
+        _m: PhantomData,
+        _z: (),
+        ptr: &x,
+    };
+    let q: MyPtr<dyn Speak> = p;
+    let pu: MyPtr<UnitImpl> = MyPtr {
+        _m: PhantomData,
+        _z: (),
+        ptr: &u,
+    };
+    let qu: MyPtr<dyn Speak> = pu;
+    let a = [10u8, 20, 30, 40];
+    let sp: MySlicePtr<[u8; 4]> = MySlicePtr {
+        _m: PhantomData,
+        _z: (),
+        ptr: &a,
+    };
+    let sq: MySlicePtr<[u8]> = sp;
+    unsafe {
+        let s = (&*sq.ptr).iter().fold(0u32, |acc, &b| acc + u32::from(b));
+        println!("{} {} {} {}", (&*q.ptr).val(), (&*qu.ptr).val(), (&*sq.ptr).len(), s);
+    }
+}
+"#,
+    );
+    let stock_bin = tmp.path("stock");
+    let utiny_bin = tmp.path("utiny");
+    let s_compile = run_rustc_stock(&src, &stock_bin, &[]);
+    assert!(
+        s_compile.status.success(),
+        "stock rustc failed: {}",
+        String::from_utf8_lossy(&s_compile.stderr)
+    );
+    let u_compile = run_rustc_utiny(&src, &utiny_bin, &[], None);
+    assert!(
+        u_compile.status.success(),
+        "utiny rustc failed: {}",
+        String::from_utf8_lossy(&u_compile.stderr)
+    );
+    let s_out = Command::new(&stock_bin).output().expect("run stock");
+    let u_out = Command::new(&utiny_bin).output().expect("run utiny");
+    assert!(s_out.status.success() && u_out.status.success());
+    assert_eq!(
+        u_out.stdout,
+        s_out.stdout,
+        "BYTE_IDENTICAL mismatch!\nstock: {}\nutiny: {}",
+        String::from_utf8_lossy(&s_out.stdout),
+        String::from_utf8_lossy(&u_out.stdout)
+    );
+}

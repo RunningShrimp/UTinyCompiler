@@ -540,17 +540,23 @@ pub(super) fn find_unsize_tails<'tcx>(
 ) -> Option<(Ty<'tcx>, Ty<'tcx>)> {
     match (src.kind(), dst.kind()) {
         (TyKind::Adt(s_def, s_args), TyKind::Adt(d_def, d_args)) if s_def == d_def => {
+            let env = TypingEnv::fully_monomorphized();
             let var = s_def.non_enum_variant();
             for field in var.fields.iter() {
-                let s_f = tcx.normalize_erasing_regions(
-                    TypingEnv::fully_monomorphized(),
-                    field.ty(tcx, s_args),
-                );
-                let d_f = tcx.normalize_erasing_regions(
-                    TypingEnv::fully_monomorphized(),
-                    field.ty(tcx, d_args),
-                );
+                let s_f = tcx.normalize_erasing_regions(env, field.ty(tcx, s_args));
+                let d_f = tcx.normalize_erasing_regions(env, field.ty(tcx, d_args));
                 if s_f != d_f {
+                    let both_sized_zst = s_f.is_sized(tcx, env)
+                        && d_f.is_sized(tcx, env)
+                        && tcx
+                            .layout_of(env.as_query_input(s_f))
+                            .is_ok_and(|l| l.is_zst())
+                        && tcx
+                            .layout_of(env.as_query_input(d_f))
+                            .is_ok_and(|l| l.is_zst());
+                    if both_sized_zst {
+                        continue;
+                    }
                     return find_unsize_tails(tcx, s_f, d_f).or(Some((s_f, d_f)));
                 }
             }

@@ -1455,13 +1455,62 @@ impl<'a> Sema<'a> {
     ) -> Option<TypeId> {
         let name = canonical_c11_atomic_name(name);
         match name {
-            "__builtin_expect" | "__builtin_expect_with_probability" => {
+            "__builtin_expect" => {
                 let first_ty = args
                     .first()
                     .map(|a| self.check_expr_decayed(a))
                     .unwrap_or(CTypeArena::LONG);
                 for a in args.iter().skip(1) {
                     let _ = self.check_expr_decayed(a);
+                }
+                if args.len() != 2 {
+                    self.emit_type_error(
+                        format!(
+                            "wrong number of arguments to `__builtin_expect`: expected 2, got {}",
+                            args.len()
+                        ),
+                        span,
+                        "pass `(expr, expected)` to `__builtin_expect`",
+                    );
+                    return Some(CTypeArena::ERROR);
+                }
+                Some(first_ty)
+            }
+            "__builtin_expect_with_probability" => {
+                let first_ty = args
+                    .first()
+                    .map(|a| self.check_expr_decayed(a))
+                    .unwrap_or(CTypeArena::LONG);
+                let mut third_ty = CTypeArena::ERROR;
+                for (idx, a) in args.iter().enumerate().skip(1) {
+                    let ty = self.check_expr_decayed(a);
+                    if idx == 2 {
+                        third_ty = ty;
+                    }
+                }
+                if args.len() != 3 {
+                    self.emit_type_error(
+                        format!(
+                            "wrong number of arguments to `__builtin_expect_with_probability`: expected 3, got {}",
+                            args.len()
+                        ),
+                        span,
+                        "pass `(expr, expected, probability)` to `__builtin_expect_with_probability`",
+                    );
+                    return Some(CTypeArena::ERROR);
+                }
+                let prob_ok = self.types.is_arithmetic(third_ty)
+                    && self.eval_const_expr(&args[2]).is_some_and(|cv| {
+                        let p = cv.as_f64();
+                        p.is_finite() && (0.0..=1.0).contains(&p)
+                    });
+                if !prob_ok {
+                    self.emit_type_error(
+                        "probability argument to `__builtin_expect_with_probability` must be a compile-time constant in [0.0, 1.0]",
+                        args[2].span,
+                        "pass a finite constant probability between 0.0 and 1.0",
+                    );
+                    return Some(CTypeArena::ERROR);
                 }
                 Some(first_ty)
             }
@@ -1625,12 +1674,45 @@ impl<'a> Sema<'a> {
                 }
                 Some(CTypeArena::VOID)
             }
+            "__builtin_assume_aligned" => {
+                let mut align_ty = CTypeArena::ERROR;
+                for (idx, a) in args.iter().enumerate() {
+                    let ty = self.check_expr_decayed(a);
+                    if idx == 1 {
+                        align_ty = ty;
+                    }
+                }
+                if !(2..=3).contains(&args.len()) {
+                    self.emit_type_error(
+                        format!(
+                            "wrong number of arguments to `__builtin_assume_aligned`: expected 2 or 3, got {}",
+                            args.len()
+                        ),
+                        span,
+                        "pass `(ptr, align[, offset])` to `__builtin_assume_aligned`",
+                    );
+                    return Some(CTypeArena::ERROR);
+                }
+                let align_ok = self.types.is_int(align_ty)
+                    && self
+                        .eval_const_expr(&args[1])
+                        .and_then(|cv| cv.as_i128())
+                        .is_some_and(|v| v > 0 && (v as u128).is_power_of_two());
+                if !align_ok {
+                    self.emit_type_error(
+                        "alignment argument to `__builtin_assume_aligned` must be a compile-time constant positive power of 2",
+                        args[1].span,
+                        "pass a constant power-of-two integer alignment such as 8, 16, or 32",
+                    );
+                    return Some(CTypeArena::ERROR);
+                }
+                Some(CTypeArena::VOID_PTR)
+            }
             "__builtin_alloca"
             | "__builtin_alloca_uninitialized"
             | "__builtin_memcpy"
             | "__builtin_memmove"
             | "__builtin_memset"
-            | "__builtin_assume_aligned"
             | "__builtin_return_address"
             | "__builtin_frame_address"
             | "__builtin_extract_return_addr"

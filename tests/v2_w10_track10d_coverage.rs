@@ -108,12 +108,12 @@ fn build_and_run_c(tag: &str, std_ver: &str, code: &str) -> String {
     String::from_utf8(run.stdout).expect("utf8 stdout")
 }
 
-// TEST-V2-W10-10D-COV-CACHE-INCDIRS-01 (Track 10B-fix P2-NEW-1)
+// TEST-V2-W10-10D-COV-CACHE-INCDIRS-01 (Track 10B-fix P2-NEW-1; fixed in Track 11A Bug 8)
 #[test]
 fn test_v2_w10_10d_cov_module_include_dirs_invalidation() {
     let dir = TempDir::new("mod-incdirs");
     dir.write("shared_inc/common.h", "#define BASE_VAL 10\n");
-    dir.write("mod_b_inc/cfg.h", "#define CFG_VAL 1\n");
+    dir.write("shared_inc/cfg.h", "#define CFG_VAL 1\n");
     dir.write(
         "a.c",
         "#include \"common.h\"\nint helper_a(void) { return BASE_VAL; }\n",
@@ -134,35 +134,51 @@ fn test_v2_w10_10d_cov_module_include_dirs_invalidation() {
             "language_profile": "c11-native/0.5",
             "target": "native",
             "target_triple": "x86_64-unknown-linux-gnu",
-            "include_dirs": ["shared_inc"],
+            "include_dirs": [],
             "modules": [
                 {"id": "a", "language_profile": "c11-native/0.5", "files": ["a.c"], "include_dirs": ["shared_inc"]},
-                {"id": "b", "language_profile": "c11-native/0.5", "files": ["b.c"], "include_dirs": ["mod_b_inc"]},
+                {"id": "b", "language_profile": "c11-native/0.5", "files": ["b.c"], "include_dirs": ["mod_b_inc", "shared_inc"]},
                 {"id": "main", "language_profile": "c11-native/0.5", "files": ["main.c"], "imports": [{"symbol": "helper_a", "module": "a"}, {"symbol": "helper_b", "module": "b"}]}
             ],
             "entry_module": "main"
         }"#,
     );
+    let sess = Session::new();
     let exe = dir.path("app");
     let req = NativeBuildRequest {
         emit: EmitKind::Executable,
         ..NativeBuildRequest::default()
     };
     let input1 = ProjectInput::from_manifest_file(&manifest).expect("manifest 1");
-    Session::new()
+    let b1 = sess
         .build_native_artifact(&input1, &exe, &req)
         .expect("build 1");
+    assert_eq!(b1.reuse.modules.hits, 0);
+    assert_eq!(b1.reuse.modules.misses, 3);
     let out1 = Command::new(&exe).output().expect("run 1");
     assert_eq!(out1.status.code(), Some(21));
 
-    // Mutate header inside module-only include_dirs (`mod_b_inc`) and add a sibling header to
-    // exercise `include_surface_paths_digest` walking module-level `include_dirs`.
+    // Warm no-op rebuild hits every module in the shared Session cache.
+    let input_warm = ProjectInput::from_manifest_file(&manifest).expect("manifest warm");
+    let bw = sess
+        .build_native_artifact(&input_warm, &exe, &req)
+        .expect("build warm");
+    assert_eq!(bw.reuse.modules.hits, 3, "warm rebuild must reuse all 3");
+    assert_eq!(bw.reuse.modules.misses, 0);
+
+    // Shadow `shared_inc/cfg.h` by dropping `mod_b_inc/cfg.h` into module `b`'s include_dirs:
+    // `include_surface_paths_digest` detects the new file and invalidates module `b`'s resolution
+    // so the shadowed header wins inside the same Session.
     dir.write("mod_b_inc/cfg.h", "#define CFG_VAL 31\n");
-    dir.write("mod_b_inc/extra_shadow.h", "/* surface change */\n");
     let input2 = ProjectInput::from_manifest_file(&manifest).expect("manifest 2");
-    Session::new()
+    let b2 = sess
         .build_native_artifact(&input2, &exe, &req)
         .expect("build 2");
+    assert!(
+        b2.reuse.modules.misses >= 1,
+        "shadowing header in module include_dirs must miss cache, got {:?}",
+        b2.reuse.modules
+    );
     let out2 = Command::new(&exe).output().expect("run 2");
     assert_eq!(out2.status.code(), Some(51));
 }

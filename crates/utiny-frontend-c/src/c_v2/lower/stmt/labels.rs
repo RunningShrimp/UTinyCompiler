@@ -311,6 +311,107 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         }
     }
 
+    fn collect_label_tags_in_stmt(
+        &mut self,
+        stmt: &Stmt,
+        tags: &mut BTreeMap<String, u64>,
+        depth: usize,
+    ) {
+        if depth > MAX_LABEL_SCAN_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match stmt {
+            Stmt::Compound(items, _) => {
+                for it in items {
+                    self.collect_label_tags_in_block_item(it, tags, next);
+                }
+            }
+            Stmt::Decl(d) => {
+                for id in &d.declarators {
+                    if let Some(init) = &id.init {
+                        self.collect_label_tags_in_init(init, tags, next);
+                    }
+                }
+            }
+            Stmt::Expr(Some(e), _) | Stmt::Return(Some(e), _) | Stmt::GotoExpr(e, _) => {
+                self.collect_label_tags_in_expr(e, tags, next);
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.collect_label_tags_in_expr(cond, tags, next);
+                self.collect_label_tags_in_stmt(then_branch, tags, next);
+                if let Some(el) = else_branch {
+                    self.collect_label_tags_in_stmt(el, tags, next);
+                }
+            }
+            Stmt::Switch { cond, body, .. }
+            | Stmt::While { cond, body, .. }
+            | Stmt::DoWhile { body, cond, .. } => {
+                self.collect_label_tags_in_expr(cond, tags, next);
+                self.collect_label_tags_in_stmt(body, tags, next);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                if let Some(fi) = init.as_deref() {
+                    match fi {
+                        ForInit::Decl(d) => {
+                            for id in &d.declarators {
+                                if let Some(i) = &id.init {
+                                    self.collect_label_tags_in_init(i, tags, next);
+                                }
+                            }
+                        }
+                        ForInit::Expr(e) => self.collect_label_tags_in_expr(e, tags, next),
+                    }
+                }
+                if let Some(c) = cond {
+                    self.collect_label_tags_in_expr(c, tags, next);
+                }
+                if let Some(s) = step {
+                    self.collect_label_tags_in_expr(s, tags, next);
+                }
+                self.collect_label_tags_in_stmt(body, tags, next);
+            }
+            Stmt::Label(_, _, inner, _)
+            | Stmt::Case { stmt: inner, .. }
+            | Stmt::Default(inner, _) => self.collect_label_tags_in_stmt(inner, tags, next),
+            _ => {}
+        }
+    }
+
+    fn collect_label_tags_in_block_item(
+        &mut self,
+        item: &BlockItem,
+        tags: &mut BTreeMap<String, u64>,
+        depth: usize,
+    ) {
+        if depth > MAX_LABEL_SCAN_DEPTH {
+            return;
+        }
+        let next = depth + 1;
+        match item {
+            BlockItem::Stmt(s) => self.collect_label_tags_in_stmt(s, tags, next),
+            BlockItem::Decl(d) => {
+                for id in &d.declarators {
+                    if let Some(init) = &id.init {
+                        self.collect_label_tags_in_init(init, tags, next);
+                    }
+                }
+            }
+            BlockItem::StaticAssert(_) | BlockItem::LocalLabels(..) => {}
+        }
+    }
+
     fn collect_label_tags_in_expr(
         &mut self,
         expr: &Expr,
@@ -320,6 +421,7 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         if depth > MAX_LABEL_SCAN_DEPTH {
             return;
         }
+        let next = depth + 1;
         match &expr.kind {
             ExprKind::LabelAddr(name) => {
                 let tag = self.get_or_create_label_tag(name);
@@ -328,24 +430,51 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             ExprKind::Paren(e)
             | ExprKind::Cast(_, e)
             | ExprKind::BitCast(_, e)
-            | ExprKind::Unary(_, e) => self.collect_label_tags_in_expr(e, tags, depth + 1),
+            | ExprKind::Unary(_, e)
+            | ExprKind::Member(e, _)
+            | ExprKind::PtrMember(e, _) => self.collect_label_tags_in_expr(e, tags, next),
             ExprKind::CompoundLiteral(_, init) => {
-                self.collect_label_tags_in_init(init, tags, depth + 1);
+                self.collect_label_tags_in_init(init, tags, next);
             }
             ExprKind::Conditional {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                self.collect_label_tags_in_expr(cond, tags, depth + 1);
+                self.collect_label_tags_in_expr(cond, tags, next);
                 if let Some(t) = then_expr {
-                    self.collect_label_tags_in_expr(t, tags, depth + 1);
+                    self.collect_label_tags_in_expr(t, tags, next);
                 }
-                self.collect_label_tags_in_expr(else_expr, tags, depth + 1);
+                self.collect_label_tags_in_expr(else_expr, tags, next);
             }
-            ExprKind::Binary(_, a, b) | ExprKind::Comma(a, b) => {
-                self.collect_label_tags_in_expr(a, tags, depth + 1);
-                self.collect_label_tags_in_expr(b, tags, depth + 1);
+            ExprKind::Binary(_, a, b) | ExprKind::Comma(a, b) | ExprKind::Index(a, b) => {
+                self.collect_label_tags_in_expr(a, tags, next);
+                self.collect_label_tags_in_expr(b, tags, next);
+            }
+            ExprKind::Generic {
+                controlling,
+                assocs,
+            } => {
+                self.collect_label_tags_in_expr(controlling, tags, next);
+                for a in assocs {
+                    self.collect_label_tags_in_expr(&a.expr, tags, next);
+                }
+            }
+            ExprKind::ChooseExpr(cond, a, b) => {
+                self.collect_label_tags_in_expr(cond, tags, next);
+                self.collect_label_tags_in_expr(a, tags, next);
+                self.collect_label_tags_in_expr(b, tags, next);
+            }
+            ExprKind::Call(callee, args) => {
+                self.collect_label_tags_in_expr(callee, tags, next);
+                for a in args {
+                    self.collect_label_tags_in_expr(a, tags, next);
+                }
+            }
+            ExprKind::StmtExpr(items) => {
+                for it in items {
+                    self.collect_label_tags_in_block_item(it, tags, next);
+                }
             }
             _ => {}
         }

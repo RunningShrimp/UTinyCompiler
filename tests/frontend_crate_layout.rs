@@ -67,8 +67,8 @@ const FRONTEND_CRATES: [(&str, &[&str]); 7] = [
 /// `utiny-base` and `utiny-ir`.
 const FACADE_CRATE: &str = "utiny-frontends";
 
-/// Files the facade crate keeps: the re-export root and the registry mechanism.
-const FACADE_SRC_FILES: [&str; 2] = ["lib.rs", "registry.rs"];
+/// Files the facade crate keeps: only the re-export root (registry inlined in Wave 11 Track 11A).
+const FACADE_SRC_FILES: [&str; 1] = ["lib.rs"];
 
 /// Canonical built-in languages registered by `FrontendRegistry::builtin()`.
 const BUILTIN_PROFILES: [&str; 5] = ["c", "cpp", "go", "python", "rust"];
@@ -216,7 +216,7 @@ fn test_layout_03_facade_keeps_only_the_composition_root() {
     let expected: BTreeSet<String> = FACADE_SRC_FILES.iter().map(|s| (*s).to_owned()).collect();
     assert_eq!(
         entries, expected,
-        "TEST-LAYOUT-03: crates/{FACADE_CRATE}/src must hold exactly lib.rs, registry.rs and stdlib.rs"
+        "TEST-LAYOUT-03: crates/{FACADE_CRATE}/src must hold exactly lib.rs (registry inlined in Wave 11 Track 11A)"
     );
 }
 

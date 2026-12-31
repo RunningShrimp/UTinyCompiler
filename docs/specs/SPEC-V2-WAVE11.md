@@ -151,3 +151,46 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
    - `bash scripts/self-check.sh`（`4/4 PASS`）
 4. **逐轨独立只读审计**：每一轨（`11A / 11B / 11C / 11D / 11E`）完成后必须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可进入下一轨。
 5. **终审与合入守卫**：Wave 11 全轨完成后须完成全分支独立只读终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 `INSTANCE.md <= 80` 行）并经 **`ask_question` 获得用户签核**，此前严禁合入 `main`。
+
+## 7. Track 11A 实测记录（2026-12-30，分支 `feat/v2-wave11`）
+
+### 7.1 C11 槽位回收与单文件棘轮（`148 → 142/150`，max `<= 2,650`）
+
+- **净 `-6` `.rs` 文件（`148 → 142/150`）**：
+  - 删除 `crates/utiny-base/src/intern.rs`（`-1`，确认全仓零调用方/契约引用，移除 `utiny-base/src/lib.rs` 的 `mod`/`pub use`）；
+  - 内联 `crates/utiny-bridge-kit/src/process.rs`（`-1`）、`crates/utiny-db/src/inputs.rs`（`-1`）、`crates/utiny-frontends/src/registry.rs`（`-1`，同步更新 `tests/frontend_crate_layout.rs` 的 `FACADE_SRC_FILES = ["lib.rs"]`）、`crates/utiny-frontend-kit/src/{diag.rs,token_stream.rs}`（`-2`）至各自 `lib.rs`；
+  - 合并私有 `crates/utiny-driver/src/{abi_header.rs,abi_manifest.rs}` → `crates/utiny-driver/src/abi_export.rs`（`-1`，更新 `analyze.rs` 的 `ssa_type_key` 引用）；
+  - 抽离 `crates/utiny-frontend-c/src/c_v2/f80.rs`（`+1`，`935` LOC，显式导入零 `use super::*;`），`c_v2/mod.rs` 由 `2,711 → 1,786` LOC；
+  - 外移 `crates/utiny-driver/src/parallel.rs` 尾部 `#[cfg(test)] mod tests`（281 LOC）至 `crates/utiny-driver/tests/v2_parallel_db_hooks.rs`（`+0` `src/` 槽位；`parallel.rs` 由 `2,649 → 2,389` LOC）。
+- **规模与棘轮实测**：
+  - `crates/*/src = 142/150` `.rs` 文件（`104,599` `.rs` + `1,649` `crates/utiny-bridge-go/src/analyzer.go` = **`106,248`** 总 LOC）；
+  - Top-5 单文件：`global_init.rs = 2,646`、`lower/mod.rs = 2,639`、`sema/decls.rs = 2,513`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（全部 **`<= 2,650`**）；
+  - `plugins/*/src = 10` `.rs` 文件（`9,195` LOC；最大 `intrinsics/mod.rs = 1,672 <= 1,800`）；
+  - `crates/utiny-ir/src/ssa/inst.rs = 33/35` 变体；`Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` 相对 `317b0a9` **零 diff**；`use super::*;`（非测试）= `0`；`*_fn.rs = 0`；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+### 7.2 8 项真实缺陷修复（严格 R2 TDD：红 `/tmp/utiny-w11a-tdd-red.log` → 绿 `/tmp/utiny-w11a-tdd-green.log`）
+
+| # | 文件与修复 | TDD 测试 ID | 红态 | 绿态 |
+|---|---|---|---|---|
+| 1 | `c_v2/lower/global_init.rs`：抽取共享 `checked_int_const_bits`，修复非位域标量/结构体/fallback 字节路径浮点转整型（C11 §6.3.1.4p1 截断及 NaN/±Inf/越界发 `E-C-INIT`），消除 `as_u128().unwrap_or(0)` 静默归零 | `TEST-V2-W11-11A-BUG-01` (`tests/v2_w11_track11a.rs`) | exit `1`（`g_pos == 0`） | PASS |
+| 2 | `c_v2/lower/global_init.rs`：`write_bitfield_const` 大端按 `w - 1 - i` 取位（LE 保持不变） | `TEST-V2-W11-11A-BUG-02` (`crates/utiny-frontend-c/src/adapters.rs`) | `[52, 0] != [88, 0]` | PASS |
+| 3 | `utiny-ir/src/ssa/linker.rs`：`GlobalWinner` 增加 `is_tls`，`resolve_global_slot` 检测跨模块 TLS/非 TLS 冲突并发 `E-SSA-GLOBAL` | `TEST-V2-W11-11A-BUG-03` (`crates/utiny-ir/src/ssa/linker.rs`) | 返回 `Ok`（未拦截） | PASS |
+| 4 | `utiny-ir/src/ssa/passes/simplify_cfg.rs`：`fold_const_terminators` 对 `ConstInt` 与 `Switch` case 标签按 `mask_u128(bits)` 掩码 | `TEST-V2-W11-11A-BUG-04` (`crates/utiny-ir/src/ssa/passes/mod.rs`) | `cond_mask` 返回 `10`（误走 `then_bb`） | PASS |
+| 5 | `c_v2/lower/stmt/labels.rs`：`collect_label_tags_in_expr` 补齐 `Member`/`PtrMember`/`Index`/`Generic`/`ChooseExpr`/`Call`/`StmtExpr` 递归标签收集 | `TEST-V2-W11-11A-BUG-05` (`tests/v2_w11_track11a.rs`) | `E-C-INIT`（`&&L1..&&L7` 未注册） | PASS |
+| 6 | `c_v2/sema/exprs.rs`：`__builtin_expect` 校验 2 参；`__builtin_expect_with_probability` 校验 3 参及 `[0.0, 1.0]` 有限常量；`__builtin_assume_aligned` 校验 2–3 参及正 2 的幂整型常量 | `TEST-V2-W11-11A-BUG-06` (`tests/v2_w11_track11a.rs`) | `exp-1` 误判 `ok=true` | PASS |
+| 7 | `plugins/rustc_codegen_utiny/src/lower/place.rs`：`find_unsize_tails` 跳过两侧均为 sized ZST（如 `PhantomData<T>`）的字段 | `TEST-V2-W11-11A-BUG-07` (`plugins/rustc_codegen_utiny/tests/codegen_e2e.rs`) | `unsupported Unsize MyPtr<Impl> -> MyPtr<dyn Speak>` | PASS（`BYTE_IDENTICAL`） |
+| 8 | `utiny-driver/src/{cache.rs,parallel.rs}` + `utiny-frontend-spi/src/spi.rs` + `utiny-frontend-c/src/adapters.rs` + `tests/v2_w10_track10d_coverage.rs`：`include_surface_paths_digest` 改为 fail-closed `Option<[u8; 32]>` 并规范化去重 `include_dirs`；`inlined_deps_key` 与 `discover_unit_inlined_deps_with_opt` 传入 `opt_level` 以在 `-O1/-O2/-O3` 启用单 TU 作用域头文件闭包；修复 `test_v2_w10_10d_cov_module_include_dirs_invalidation` 单 `Session` 真实遮蔽（`mod_b_inc` 先于 `shared_inc`） | `TEST-V2-W11-11A-BUG-08` (`tests/v2_w11_track11a.rs`、`crates/utiny-driver/tests/v2_parallel_db_hooks.rs`、`tests/v2_w10_track10d_coverage.rs`) | `-O2` `hits: 0, misses: 3` | PASS（`a.c` `session_hit` / 深度 9 fail-closed / 规范化去重 / 单 `Session` 遮蔽均绿） |
+
+### 7.3 全量门禁日志
+
+| 门禁 | 结果 | 日志路径 |
+|---|---|---|
+| 格式校验（`cargo fmt` + nightly `fmt` + `gofmt` + `bash -n`） | `EXIT=0` | `/tmp/utiny-w11a-fmt.log` |
+| `clippy --locked --workspace --all-targets -- -D warnings` | `EXIT=0` | `/tmp/utiny-w11a-clippy.log` |
+| 分片全量测试（4 分片 + `frontend_crate_layout` 复跑，`116` 根测试） | **`151` suites / `1,145` passed / `0` failed / `0` ignored / `0` filtered / `0` skips / `0` overlap / `0` missed**（`EXIT=0`） | `/tmp/utiny-w11a-tests.log`（及 `-part{1..4,3-fix}.log`） |
+| Nightly 插件测试（`rustc_codegen_utiny`） | **`26/26 PASS`**（`0` warnings、`0` ignored、`0 SKIP`、`EXIT=0`） | `/tmp/utiny-w11a-plugin.log` |
+| 仓外 C 语料（release `utiny`，`v2-native-corpus.sh`） | **`11/11 PASS`**（`EXIT=0`） | `/tmp/utiny-w11a-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2 --full`（隔离 `cp -al` 临时副本，`w=4`） | **`24/24 PASS`**、**`24/24 SHA_EQ`** vs `/tmp/utiny-w10e-linux.sha256`（`wall=10.94s`、`EXIT=0`） | `/tmp/utiny-w11a-linux.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`EXIT=0`） | `/tmp/utiny-w11a-selfcheck.log` |
+| TDD 红/绿记录 | RED `EXIT=1`（8/8 实测红）→ GREEN `EXIT=0`（8/8 转绿） | `/tmp/utiny-w11a-tdd-red.log`、`/tmp/utiny-w11a-tdd-green.log` |
+

@@ -145,6 +145,31 @@ pub trait SsaUnitCompiler: Send + Sync {
         UnitInlinedDiscovery::default()
     }
 
+    /// Discovers sibling source files and included headers for `module` using the
+    /// frontend preprocessor configured with `opt_level` (e.g., `__OPTIMIZE__`).
+    #[allow(clippy::too_many_arguments)]
+    fn discover_unit_inlined_deps_with_opt(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        target_triple: &str,
+        sysroot: Option<&str>,
+        freestanding: bool,
+        _opt_level: u8,
+        limits: DiagnosticLimits,
+        shared_state: Option<&(dyn Any + Send + Sync)>,
+    ) -> UnitInlinedDiscovery {
+        self.discover_unit_inlined_deps(
+            ws,
+            module,
+            target_triple,
+            sysroot,
+            freestanding,
+            limits,
+            shared_state,
+        )
+    }
+
     /// Seeds the resolved workspace-wide set of inlined sibling source files into
     /// `shared_state` before wave compilation begins.
     fn seed_inlined_sources(

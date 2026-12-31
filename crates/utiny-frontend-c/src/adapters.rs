@@ -628,13 +628,36 @@ impl SsaUnitCompiler for CFrontend {
         limits: utiny_base::diagnostic::DiagnosticLimits,
         shared_state: Option<&(dyn Any + Send + Sync)>,
     ) -> UnitInlinedDiscovery {
-        self.discover_unit_inlined_deps_with_opt(
+        self.discover_unit_inlined_deps_with_opt_impl(
             ws,
             module,
             target_triple,
             sysroot,
             freestanding,
             0,
+            limits,
+            shared_state,
+        )
+    }
+
+    fn discover_unit_inlined_deps_with_opt(
+        &self,
+        ws: &WorkspaceSnapshot,
+        module: &ModuleSnapshot,
+        target_triple: &str,
+        sysroot: Option<&str>,
+        freestanding: bool,
+        opt_level: u8,
+        limits: utiny_base::diagnostic::DiagnosticLimits,
+        shared_state: Option<&(dyn Any + Send + Sync)>,
+    ) -> UnitInlinedDiscovery {
+        self.discover_unit_inlined_deps_with_opt_impl(
+            ws,
+            module,
+            target_triple,
+            sysroot,
+            freestanding,
+            opt_level,
             limits,
             shared_state,
         )
@@ -720,7 +743,7 @@ impl SsaUnitCompiler for CFrontend {
                             {
                                 continue;
                             }
-                            let disc = self.discover_unit_inlined_deps_with_opt(
+                            let disc = self.discover_unit_inlined_deps_with_opt_impl(
                                 ctx.workspace,
                                 m,
                                 target.triple,
@@ -917,7 +940,7 @@ impl SsaUnitCompiler for CFrontend {
 
 impl CFrontend {
     #[allow(clippy::too_many_arguments)]
-    fn discover_unit_inlined_deps_with_opt(
+    fn discover_unit_inlined_deps_with_opt_impl(
         &self,
         ws: &WorkspaceSnapshot,
         module: &ModuleSnapshot,
@@ -1518,6 +1541,35 @@ mod tests {
         assert!(
             cache.contains_key(&key_opt2),
             "opt_level=2 compilation must populate inlined_cache under the opt_level=2 key"
+        );
+    }
+
+    // TEST-V2-W11-11A-BUG-02
+    #[test]
+    fn test_v2_w11_11a_bug_02_write_bitfield_const_big_endian() {
+        use crate::c_v2::lower::global_init::write_bitfield_const;
+
+        // Multi-bit within single byte: bit_off=1, width=5, val=0b10110 -> bits 1..=5 MSB-first.
+        let mut buf = [0u8; 2];
+        write_bitfield_const(&mut buf, 0, 1, 5, 0b10110, true);
+        assert_eq!(buf, [0b0101_1000, 0x00], "single-byte BE bitfield order");
+
+        // Cross-byte BE bitfield preserving surrounding bits.
+        let mut cross = [0xFFu8; 2];
+        write_bitfield_const(&mut cross, 0, 5, 6, 0b101011, true);
+        assert_eq!(
+            cross,
+            [0b1111_1101, 0b0111_1111],
+            "cross-byte BE bitfield order"
+        );
+
+        // Preserve exact LE behavior.
+        let mut le = [0u8; 2];
+        write_bitfield_const(&mut le, 0, 5, 6, 0b101011, false);
+        assert_eq!(
+            le,
+            [0b0110_0000, 0b0000_0101],
+            "cross-byte LE bitfield order"
         );
     }
 }

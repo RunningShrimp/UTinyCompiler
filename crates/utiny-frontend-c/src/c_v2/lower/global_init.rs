@@ -437,12 +437,14 @@ impl<'a> ModuleLowerer<'a> {
                 if self.type_cache.is_int(ssa_ty) {
                     if let Some(bits) = self.type_cache.int_bits(ssa_ty) {
                         if let Some(cv) = self.eval_global_const_for_type(e, c_ty) {
-                            let val = mask_to_bits(bits, cv.as_u128().unwrap_or(0));
+                            let Some(raw) = self.checked_int_const_bits(cv, c_ty, &e.span) else {
+                                return (ssa_ty, GlobalInit::ZeroInit);
+                            };
                             return (
                                 ssa_ty,
                                 GlobalInit::Int {
                                     ty: ssa_ty,
-                                    value: val,
+                                    value: mask_to_bits(bits, raw),
                                 },
                             );
                         }
@@ -1089,41 +1091,10 @@ impl<'a> ModuleLowerer<'a> {
                     let raw = if matches!(self.checked.types.get(f.ty).kind, CTypeKind::Bool) {
                         u128::from(cv.is_nonzero())
                     } else {
-                        match cv {
-                            ConstVal::Int(i) => i as u128,
-                            ConstVal::UInt(u) => u,
-                            ConstVal::Float(v) => {
-                                if !v.is_finite() {
-                                    self.emit_global_init_error(
-                                        "non-finite floating-point bitfield global initializer",
-                                        &e.span,
-                                    );
-                                    return;
-                                }
-                                let t = v.trunc();
-                                let bits = self.checked.types.int_bit_width(f.ty).clamp(1, 128);
-                                let signed = self.c_is_signed(f.ty);
-                                let in_range = if signed {
-                                    let bound = 2.0_f64.powi(bits as i32 - 1);
-                                    t >= -bound && t < bound
-                                } else {
-                                    let bound = 2.0_f64.powi(bits as i32);
-                                    t >= 0.0 && t < bound
-                                };
-                                if !in_range {
-                                    self.emit_global_init_error(
-                                        "floating-point bitfield global initializer is out of range of target type",
-                                        &e.span,
-                                    );
-                                    return;
-                                }
-                                if signed {
-                                    (t as i128) as u128
-                                } else {
-                                    t as u128
-                                }
-                            }
-                        }
+                        let Some(v) = self.checked_int_const_bits(cv, f.ty, &e.span) else {
+                            return;
+                        };
+                        v
                     };
                     let bit_off = f.bit_offset.unwrap_or(0) as usize;
                     let byte_start = off + bit_off / 8;
@@ -1235,6 +1206,16 @@ impl<'a> ModuleLowerer<'a> {
             }
             (_, Initializer::Expr(e)) => {
                 if let Some(cv) = self.eval_global_const_for_type(e, c_ty) {
+                    let cv = if self.checked.types.is_int(c_ty)
+                        && !matches!(self.checked.types.get(c_ty).kind, CTypeKind::Bool)
+                    {
+                        let Some(raw) = self.checked_int_const_bits(cv, c_ty, &e.span) else {
+                            return;
+                        };
+                        ConstVal::UInt(raw)
+                    } else {
+                        cv
+                    };
                     let sz = self.c_sizeof(c_ty) as usize;
                     relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
                     write_scalar_const_bytes(
@@ -2530,9 +2511,43 @@ impl<'a> ModuleLowerer<'a> {
         }
         None
     }
+    fn checked_int_const_bits(
+        &mut self,
+        cv: ConstVal,
+        c_ty: CTypeId,
+        span: &CSpan,
+    ) -> Option<u128> {
+        let ConstVal::Float(v) = cv else {
+            return cv.as_u128();
+        };
+        let (t, w) = (
+            v.trunc(),
+            self.checked.types.int_bit_width(c_ty).clamp(1, 128) as i32,
+        );
+        let signed = self.c_is_signed(c_ty);
+        let in_range = if signed {
+            let b = 2.0_f64.powi(w - 1);
+            t >= -b && t < b
+        } else {
+            t >= 0.0 && t < 2.0_f64.powi(w)
+        };
+        let msg = if !v.is_finite() {
+            "non-finite floating-point value in integer global initializer"
+        } else if !in_range {
+            "floating-point value in integer global initializer is out of range of target type"
+        } else {
+            return Some(if signed {
+                (t as i128) as u128
+            } else {
+                t as u128
+            });
+        };
+        self.emit_global_init_error(msg, span);
+        None
+    }
 }
 
-fn write_bitfield_const(
+pub(crate) fn write_bitfield_const(
     buf: &mut [u8],
     byte_off: usize,
     bit_off: u32,
@@ -2553,15 +2568,16 @@ fn write_bitfield_const(
     for i in 0..w {
         let bit_pos = bit_off as usize + i;
         let b_idx = byte_off + bit_pos / 8;
+        if b_idx >= buf.len() {
+            break;
+        }
         let b_bit = if big_endian {
             7 - (bit_pos % 8)
         } else {
             bit_pos % 8
         };
-        if b_idx >= buf.len() {
-            break;
-        }
-        if (v >> i) & 1 != 0 {
+        let src_bit = if big_endian { w - 1 - i } else { i };
+        if (v >> src_bit) & 1 != 0 {
             buf[b_idx] |= 1 << b_bit;
         } else {
             buf[b_idx] &= !(1 << b_bit);
@@ -2581,39 +2597,36 @@ fn write_scalar_const_bytes(
     if byte_off >= buf.len() {
         return;
     }
-    let avail = buf.len() - byte_off;
-    let n = size.min(avail);
+    let n = size.min(buf.len() - byte_off);
     let val_bytes: Vec<u8> = if types.is_float(c_ty) {
         let f = cv.as_f64();
         if n == 4 {
-            let b = if big_endian {
-                (f as f32).to_be_bytes()
+            let f32v = f as f32;
+            (if big_endian {
+                f32v.to_be_bytes()
             } else {
-                (f as f32).to_le_bytes()
-            };
-            b.to_vec()
+                f32v.to_le_bytes()
+            })
+            .to_vec()
         } else if n >= 10 && matches!(types.get(c_ty).kind, CTypeKind::LongDouble) {
-            let bits = crate::c_v2::f64_to_f80_bits(f);
+            let le = crate::c_v2::f64_to_f80_bits(f).to_le_bytes();
             let mut out = vec![0u8; n];
-            let le = bits.to_le_bytes();
             let copy = n.min(10);
             if big_endian {
-                let mut rev = [0u8; 10];
-                for i in 0..10 {
-                    rev[i] = le[9 - i];
+                for (i, dst) in out[..copy].iter_mut().enumerate() {
+                    *dst = le[9 - i];
                 }
-                out[..copy].copy_from_slice(&rev[..copy]);
             } else {
                 out[..copy].copy_from_slice(&le[..copy]);
             }
             out
         } else {
-            let b = if big_endian {
+            (if big_endian {
                 f.to_be_bytes()
             } else {
                 f.to_le_bytes()
-            };
-            b.to_vec()
+            })
+            .to_vec()
         }
     } else {
         let raw = if matches!(types.get(c_ty).kind, CTypeKind::Bool) {
@@ -2623,8 +2636,7 @@ fn write_scalar_const_bytes(
         };
         if big_endian {
             let full = raw.to_be_bytes();
-            let start = full.len().saturating_sub(n);
-            full[start..].to_vec()
+            full[full.len().saturating_sub(n)..].to_vec()
         } else {
             raw.to_le_bytes().to_vec()
         }

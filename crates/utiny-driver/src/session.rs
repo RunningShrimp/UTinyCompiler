@@ -99,7 +99,8 @@ impl Session {
         }
     }
 
-    pub(crate) fn cache_access<'a>(&'a self, input: &'a ProjectInput) -> CacheAccess<'a> {
+    #[doc(hidden)]
+    pub fn cache_access<'a>(&'a self, input: &'a ProjectInput) -> CacheAccess<'a> {
         let allow_inserted = self
             .registry()
             .lookup_descriptor(&input.manifest.language_profile)

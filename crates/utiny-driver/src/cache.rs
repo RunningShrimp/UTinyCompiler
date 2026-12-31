@@ -49,15 +49,17 @@ pub enum CacheMode {
     Full,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub(crate) struct SsaUnitMemEntry {
-    pub(crate) module: SsaModule<Verified>,
-    pub(crate) interface_digest: String,
-    pub(crate) included_file_hashes: BTreeMap<String, [u8; 32]>,
-    pub(crate) warnings: Vec<Diagnostic>,
+pub struct SsaUnitMemEntry {
+    pub module: SsaModule<Verified>,
+    pub interface_digest: String,
+    pub included_file_hashes: BTreeMap<String, [u8; 32]>,
+    pub warnings: Vec<Diagnostic>,
 }
 
-pub(crate) type SsaMemUnits = Arc<Mutex<BTreeMap<String, SsaUnitMemEntry>>>;
+#[doc(hidden)]
+pub type SsaMemUnits = Arc<Mutex<BTreeMap<String, SsaUnitMemEntry>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SsaUnitDiskPayload {
@@ -169,11 +171,12 @@ pub struct FileReuse {
     pub reason: &'static str,
 }
 
-pub(crate) struct CacheAccess<'a> {
+#[doc(hidden)]
+pub struct CacheAccess<'a> {
     cache: &'a Cache,
     mode: CacheMode,
-    pub(crate) jobs: usize,
-    pub(crate) reuse: Reuse,
+    pub jobs: usize,
+    pub reuse: Reuse,
 }
 
 impl Cache {
@@ -303,6 +306,7 @@ impl Cache {
         target_triple: &str,
         sysroot: Option<&str>,
         freestanding: bool,
+        opt_level: u8,
         ws: &utiny_base::workspace_model::WorkspaceSnapshot,
         mod_snap: &utiny_base::workspace_model::ModuleSnapshot,
         include_surface_digest: [u8; 32],
@@ -312,7 +316,7 @@ impl Cache {
             buf.extend_from_slice(&(b.len() as u64).to_be_bytes());
             buf.extend_from_slice(b);
         };
-        write(&mut buf, b"utiny.inlined.v1");
+        write(&mut buf, b"utiny.inlined.v2");
         write(&mut buf, BUILD_ID.as_bytes());
         write(&mut buf, profile.as_bytes());
         write(&mut buf, mod_snap.language_profile.as_bytes());
@@ -320,6 +324,7 @@ impl Cache {
         write(&mut buf, sysroot.unwrap_or("").as_bytes());
         buf.extend_from_slice(&[
             u8::from(freestanding || ws.freestanding),
+            opt_level,
             u8::from(ws.stdlib),
             u8::from(ws.unsigned_char),
             u8::from(ws.short_wchar),
@@ -593,7 +598,8 @@ fn walk_include_surface_dir(
                     out,
                 );
             } else {
-                out.push((inc_idx, rel, b'T', Vec::new()));
+                *truncated = true;
+                return;
             }
         } else if ft.is_file() {
             out.push((inc_idx, rel, b'F', Vec::new()));
@@ -601,11 +607,29 @@ fn walk_include_surface_dir(
     }
 }
 
-pub(crate) fn include_surface_paths_digest(
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[doc(hidden)]
+pub fn include_surface_paths_digest(
     ws: &utiny_base::workspace_model::WorkspaceSnapshot,
-) -> [u8; 32] {
+) -> Option<[u8; 32]> {
     let mut buf = Vec::new();
-    push_len_prefixed(&mut buf, b"utiny.inc_surface.v1");
+    push_len_prefixed(&mut buf, b"utiny.inc_surface.v2");
     let mut header_paths: Vec<&str> = ws.headers.iter().map(|h| h.logical_path.as_str()).collect();
     header_paths.sort_unstable();
     for p in header_paths {
@@ -615,15 +639,15 @@ pub(crate) fn include_surface_paths_digest(
     let mut entries = Vec::new();
     let mut entries_seen = 0usize;
     let mut truncated = false;
-    let mut seen_dirs = std::collections::BTreeSet::new();
+    let mut seen_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     let all_include_dirs = ws
         .include_dirs
         .iter()
-        .chain(ws.modules.iter().flat_map(|m| m.include_dirs.iter()))
-        .filter(|inc| seen_dirs.insert(inc.as_str()));
-    for (inc_idx, inc) in all_include_dirs.enumerate() {
+        .chain(ws.modules.iter().flat_map(|m| m.include_dirs.iter()));
+    let mut inc_idx = 0usize;
+    for inc in all_include_dirs {
         let trimmed = inc.trim();
-        let dir_path = if trimmed.is_empty() || trimmed == "." {
+        let raw_path = if trimmed.is_empty() || trimmed == "." {
             match ws.root_dir.as_deref() {
                 Some(root) => PathBuf::from(root),
                 None => continue,
@@ -638,9 +662,14 @@ pub(crate) fn include_surface_paths_digest(
                 continue;
             }
         };
+        let dir_path =
+            fs::canonicalize(&raw_path).unwrap_or_else(|_| normalize_lexical_path(&raw_path));
+        if !seen_dirs.insert(dir_path.clone()) {
+            continue;
+        }
         push_len_prefixed(&mut buf, b"I");
         push_len_prefixed(&mut buf, &(inc_idx as u64).to_be_bytes());
-        push_len_prefixed(&mut buf, inc.as_bytes());
+        push_len_prefixed(&mut buf, dir_path.to_string_lossy().as_bytes());
         walk_include_surface_dir(
             &dir_path,
             inc_idx,
@@ -650,6 +679,10 @@ pub(crate) fn include_surface_paths_digest(
             &mut truncated,
             &mut entries,
         );
+        if truncated {
+            return None;
+        }
+        inc_idx += 1;
     }
     entries.sort_by(|a, b| {
         a.0.cmp(&b.0)
@@ -665,8 +698,5 @@ pub(crate) fn include_surface_paths_digest(
             push_len_prefixed(&mut buf, &target);
         }
     }
-    if truncated {
-        push_len_prefixed(&mut buf, b"TRUNC");
-    }
-    utiny_base::hash::blake3_digest(&buf)
+    Some(utiny_base::hash::blake3_digest(&buf))
 }

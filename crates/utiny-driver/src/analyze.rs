@@ -456,10 +456,10 @@ fn check_bridge_abi_contract(
                 let params: Vec<String> = func
                     .params
                     .iter()
-                    .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
+                    .map(|p| crate::abi_export::ssa_type_key(tt, p.ty))
                     .collect();
                 let ret = normalize_ret(Some(
-                    crate::abi_manifest::ssa_type_key(tt, func.ret_ty).as_str(),
+                    crate::abi_export::ssa_type_key(tt, func.ret_ty).as_str(),
                 ));
                 public_defs.insert(
                     func.name.as_str(),
@@ -525,10 +525,10 @@ fn check_bridge_abi_contract(
                     let params: Vec<String> = target_fn
                         .params
                         .iter()
-                        .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
+                        .map(|p| crate::abi_export::ssa_type_key(tt, p.ty))
                         .collect();
                     let ret = normalize_ret(Some(
-                        crate::abi_manifest::ssa_type_key(tt, target_fn.ret_ty).as_str(),
+                        crate::abi_export::ssa_type_key(tt, target_fn.ret_ty).as_str(),
                     ));
                     ssa_func_defs.insert(
                         alias.name.as_str(),
@@ -659,10 +659,10 @@ fn check_bridge_abi_contract(
             let decl_params: Vec<String> = func
                 .params
                 .iter()
-                .map(|p| crate::abi_manifest::ssa_type_key(tt, p.ty))
+                .map(|p| crate::abi_export::ssa_type_key(tt, p.ty))
                 .collect();
             let decl_ret = normalize_ret(Some(
-                crate::abi_manifest::ssa_type_key(tt, func.ret_ty).as_str(),
+                crate::abi_export::ssa_type_key(tt, func.ret_ty).as_str(),
             ));
             if decl_params != exp.params || decl_ret != exp.ret {
                 let mut diag = Diagnostic::user_source_with_span(

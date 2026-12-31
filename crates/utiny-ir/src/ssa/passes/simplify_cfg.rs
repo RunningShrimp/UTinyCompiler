@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ssa::arena::{BlockId, ValueId};
+use crate::ssa::arena::{BlockId, TypeId, ValueId};
 use crate::ssa::inst::{Inst, Term};
 use crate::ssa::module::{SsaFunction, SsaModuleData};
+use crate::ssa::passes::const_prop::mask_u128;
 use crate::ssa::passes::{SsaPass, compact_function};
+use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::SsaCfg;
 
 /// Folds constant terminators, eliminates unreachable blocks, and merges linear chains.
@@ -18,30 +20,40 @@ impl SsaPass for SimplifyCfgPass {
     }
 
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let types = &data.types;
         let mut changed = false;
         for (_, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= simplify_function(func);
+                changed |= simplify_function(func, types);
             }
         }
         changed
     }
 }
 
-fn simplify_function(func: &mut SsaFunction) -> bool {
+fn simplify_function(func: &mut SsaFunction, types: &SsaTypeTable) -> bool {
     let mut changed = false;
-    changed |= fold_const_terminators(func);
+    changed |= fold_const_terminators(func, types);
     changed |= prune_unreachable_blocks(func);
     changed |= merge_linear_blocks(func);
     changed
 }
 
-fn fold_const_terminators(func: &mut SsaFunction) -> bool {
-    let mut consts: BTreeMap<ValueId, u128> = BTreeMap::new();
+fn int_bits(types: &SsaTypeTable, ty: TypeId) -> Option<u16> {
+    match types.get(ty) {
+        Some(SsaType::Int { bits }) => Some(*bits),
+        _ => None,
+    }
+}
+
+fn fold_const_terminators(func: &mut SsaFunction, types: &SsaTypeTable) -> bool {
+    let mut consts: BTreeMap<ValueId, (u128, Option<u16>)> = BTreeMap::new();
     for (_, block) in func.blocks.iter() {
         for node in &block.insts {
-            if let Inst::ConstInt { value, .. } = node.inst {
-                consts.insert(node.result, value);
+            if let Inst::ConstInt { ty, value } = node.inst {
+                let bits = int_bits(types, ty);
+                let masked = bits.map_or(value, |b| value & mask_u128(b));
+                consts.insert(node.result, (masked, bits));
             }
         }
     }
@@ -59,17 +71,20 @@ fn fold_const_terminators(func: &mut SsaFunction) -> bool {
                 } else {
                     consts
                         .get(cond)
-                        .map(|&v| Term::Br(if v != 0 { *then_bb } else { *else_bb }))
+                        .map(|&(v, _)| Term::Br(if v != 0 { *then_bb } else { *else_bb }))
                 }
             }
             Term::Switch {
                 scrutinee,
                 default_bb,
                 cases,
-            } => consts.get(scrutinee).map(|&v| {
+            } => consts.get(scrutinee).map(|&(v, bits)| {
                 let target = cases
                     .iter()
-                    .find(|(case_val, _)| *case_val == v)
+                    .find(|(case_val, _)| {
+                        let c_masked = bits.map_or(*case_val, |b| *case_val & mask_u128(b));
+                        c_masked == v
+                    })
                     .map(|(_, bb)| *bb)
                     .unwrap_or(*default_bb);
                 Term::Br(target)

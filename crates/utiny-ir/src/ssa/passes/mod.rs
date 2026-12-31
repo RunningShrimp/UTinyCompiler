@@ -317,4 +317,198 @@ mod tests {
         assert_eq!(resolve_replacement(ValueId(1), &map), ValueId(4));
         assert_eq!(resolve_replacement(ValueId(9), &map), ValueId(9));
     }
+
+    // TEST-V2-W11-11A-BUG-04
+    #[test]
+    fn test_v2_w11_11a_bug_04_simplify_cfg_masks_const_int() {
+        use crate::ssa::builder::SsaModuleBuilder;
+        use crate::ssa::inst::{Inst, Linkage, Term};
+        use crate::ssa::passes::SsaPass;
+        use crate::ssa::passes::simplify_cfg::SimplifyCfgPass;
+        use crate::ssa::types::SsaTypeTable;
+
+        // 1) CondBr on I1 ConstInt(2): masked value is 0 -> must branch to else_bb (returns 20).
+        let mut b = SsaModuleBuilder::new("cfg_mask", "x86_64-unknown-linux-gnu");
+        let mut fb = b.begin_function(
+            "cond_mask",
+            Linkage::External,
+            crate::ssa::inst::CallingConv::C,
+            vec![],
+            SsaTypeTable::I32,
+            false,
+        );
+        let entry = fb.new_block("entry");
+        fb.set_entry(entry);
+        let then_bb = fb.new_block("then");
+        let else_bb = fb.new_block("else");
+        let c2_i1 = fb.emit(
+            entry,
+            SsaTypeTable::I1,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I1,
+                value: 2,
+            },
+        );
+        fb.terminate(
+            entry,
+            Term::CondBr {
+                cond: c2_i1,
+                then_bb,
+                else_bb,
+            },
+        );
+        let v10 = fb.emit(
+            then_bb,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 10,
+            },
+        );
+        fb.terminate(then_bb, Term::Ret(Some(v10)));
+        let v20 = fb.emit(
+            else_bb,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 20,
+            },
+        );
+        fb.terminate(else_bb, Term::Ret(Some(v20)));
+        b.finish_function(fb);
+
+        // 2) Switch on I8 ConstInt(0x102) matching case 2 -> returns 30 (not default 40).
+        let mut fb = b.begin_function(
+            "sw_scrut",
+            Linkage::External,
+            crate::ssa::inst::CallingConv::C,
+            vec![],
+            SsaTypeTable::I32,
+            false,
+        );
+        let entry = fb.new_block("entry");
+        fb.set_entry(entry);
+        let case_bb = fb.new_block("case2");
+        let def_bb = fb.new_block("def");
+        let sc = fb.emit(
+            entry,
+            SsaTypeTable::I8,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I8,
+                value: 0x102,
+            },
+        );
+        fb.terminate(
+            entry,
+            Term::Switch {
+                scrutinee: sc,
+                default_bb: def_bb,
+                cases: vec![(2, case_bb)],
+            },
+        );
+        let v30 = fb.emit(
+            case_bb,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 30,
+            },
+        );
+        fb.terminate(case_bb, Term::Ret(Some(v30)));
+        let v40 = fb.emit(
+            def_bb,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 40,
+            },
+        );
+        fb.terminate(def_bb, Term::Ret(Some(v40)));
+        b.finish_function(fb);
+
+        // 3) Switch on I8 ConstInt(2) matching case 0x102 -> returns 50 (not default 60).
+        let mut fb = b.begin_function(
+            "sw_case",
+            Linkage::External,
+            crate::ssa::inst::CallingConv::C,
+            vec![],
+            SsaTypeTable::I32,
+            false,
+        );
+        let entry = fb.new_block("entry");
+        fb.set_entry(entry);
+        let case_bb = fb.new_block("case102");
+        let def_bb = fb.new_block("def");
+        let sc = fb.emit(
+            entry,
+            SsaTypeTable::I8,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I8,
+                value: 2,
+            },
+        );
+        fb.terminate(
+            entry,
+            Term::Switch {
+                scrutinee: sc,
+                default_bb: def_bb,
+                cases: vec![(0x102, case_bb)],
+            },
+        );
+        let v50 = fb.emit(
+            case_bb,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 50,
+            },
+        );
+        fb.terminate(case_bb, Term::Ret(Some(v50)));
+        let v60 = fb.emit(
+            def_bb,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 60,
+            },
+        );
+        fb.terminate(def_bb, Term::Ret(Some(v60)));
+        b.finish_function(fb);
+
+        // Defense-in-depth: even if an upstream pass or builder emits unmasked ConstInt/Switch
+        // labels (before re-verification), SimplifyCfgPass must mask by bit width.
+        let mut data = b.finish().data().clone();
+        assert!(SimplifyCfgPass.run_on_module(&mut data));
+
+        let ret_const = |fname: &str| {
+            let (_, f) = data
+                .functions
+                .iter()
+                .find(|(_, f)| f.name == fname)
+                .expect("func exists");
+            let e = f.entry.expect("entry");
+            let blk = f.blocks.get(e.0).expect("entry block");
+            let Term::Ret(Some(rv)) = blk.term else {
+                panic!("expected merged single Ret in {fname}, got {:?}", blk.term);
+            };
+            blk.insts
+                .iter()
+                .find_map(|n| match (n.result == rv, &n.inst) {
+                    (true, Inst::ConstInt { value, .. }) => Some(*value),
+                    _ => None,
+                })
+                .expect("returned const")
+        };
+        assert_eq!(
+            ret_const("cond_mask"),
+            20,
+            "I1 value 2 must mask to 0 (else)"
+        );
+        assert_eq!(
+            ret_const("sw_scrut"),
+            30,
+            "I8 scrutinee 0x102 must mask to 2"
+        );
+        assert_eq!(ret_const("sw_case"), 50, "I8 case 0x102 must mask to 2");
+    }
 }

@@ -7,7 +7,7 @@
 
 mod const_eval;
 mod expr;
-mod global_init;
+pub(crate) mod global_init;
 mod stmt;
 mod ubsan;
 

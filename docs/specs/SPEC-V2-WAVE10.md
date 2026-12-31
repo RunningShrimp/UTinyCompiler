@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE10 · UTinyCompiler Wave 10 主计划规格（10A → 10B → 10C → 10D → 10E）
 
-- **状态**：已批准（2026-12-30；分支 `feat/v2-wave10`，待逐轨执行与独立只读审计）
+- **状态**：已批准并 fast-forward 合入 `main`（2026-12-30；全分支独立只读终审 `0 P0 / 0 P1 / 3 P2`，3 项文档 P2 已收口；经用户对话框签核合入）
 - **基线提交**：`main @ a01c5f5d06b1b35241896ae41a7aeea52c8f7a4e`（短 SHA：`a01c5f5`）
 - **上游规格**：[SPEC-V2-WAVE9](./SPEC-V2-WAVE9.md)、[SPEC-V2-WAVE8](./SPEC-V2-WAVE8.md)、[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
 - **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5）、严禁修改 `/tmp/utiny-corpus/`。
@@ -377,7 +377,7 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 
 ### 11.1 空闲基准核验与 `walk_include_surface_dir` 热点微修
 
-在隔离临时副本（严禁修改 `/tmp/utiny-corpus/`）上执行 release `utiny` 基准核验，首轮剖析发现 Track 10B-fix 新增的 `crates/utiny-driver/src/cache.rs` `walk_include_surface_dir` 逐条调用 `fs::symlink_metadata(&path)`（Linux `include/` 8,192 条目触发 8,192 次 `lstat` 系统调用，Python 对照 `use_lstat=True 66.58–80.05 ms` vs `d_type 19.71–20.18 ms`，`gcd.c` 从 `w9e` `0.15–0.16s` 升至 `0.20–0.22s`）。施加零 `Cargo.lock` 最小修复：改为复用 `DirEntry::file_type()`（不跟随符号链接，语义与排序 100% 等价，`cache.rs` `674 → 672` LOC，净 `-2` 行）。
+在隔离临时副本（严禁修改 `/tmp/utiny-corpus/`）上执行 release `utiny` 基准核验，首轮剖析发现 Track 10B-fix 新增的 `crates/utiny-driver/src/cache.rs` `walk_include_surface_dir` 逐条调用 `fs::symlink_metadata(&path)`（Linux `include/` 8,192 条目触发 8,192 次 `lstat` 系统调用，内联 Python 微基准对照 `use_lstat=True 66.58–80.05 ms` vs `d_type 19.71–20.18 ms`［临时内联微基准，`/tmp/utiny-w10e-*` 未保留独立日志文件］，`gcd.c` 从 `w9e` `0.15–0.16s` 升至 `/tmp/utiny-w10e-bench-before.log` 记录的 BEFORE `0.20s`）。施加零 `Cargo.lock` 最小修复：改为复用 `DirEntry::file_type()`（不跟随符号链接，语义与排序 100% 等价，`cache.rs` `673 → 672` LOC，+6/-7，净 `-1` 行）。
 
 | 基准项（release `utiny`，隔离副本，`-O2 --full`） | Wave 9E (`a01c5f5`) | 10E BEFORE（`lstat`，`/tmp/utiny-w10e-bench-before.log`） | 10E AFTER（`DirEntry::file_type()`，`/tmp/utiny-w10e-bench.log`） | 对比与 SHA256 等价证明 |
 |---|---:|---:|---:|---|
@@ -387,7 +387,7 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 | `zstd` `lib/compress/zstd_compress.c` | — | `2.498s` / `107,592 B` | **`2.596s`** / **`107,592 B`** | `sha256=e15b28b5330bfdcb21a00f64088c4379959a652bf1b8b2185e90900be6c3f11d`（与 10C 一致） |
 | `lua` `lvm.c` | — | `10.555s` / `233,376 B` | **`11.378s`** / **`233,376 B`** | `sha256=9ad2368560d25ff18f8a2a411f0f50f8a36ade5bfd3d74996291ad74917ce7b2`（与 10C 一致） |
 
-\* 注：BEFORE 复测（仅 Linux 24-TU）为 `w=1 31.870s (sum=31.787s)` / `w=4 9.663s (sum=35.733s)`，第三轮 `w=4 8.901s (sum=34.258s)`；AFTER `lib/math/gcd.c` 由 `0.20–0.22s` 回落至 `0.17–0.18s`。
+\* 注：BEFORE 复测（仅 Linux 24-TU：`w=1 31.870s (sum=31.787s)` / `w=4 9.663s (sum=35.733s)` 及第三轮 `w=4 8.901s (sum=34.258s)`）为临时敏感性复测，未保留独立日志文件；上表全部正式数值均逐字取自 `/tmp/utiny-w10e-bench-before.log` 与 `/tmp/utiny-w10e-bench.log`（其中 `lib/math/gcd.c` 由 BEFORE `0.20s` 回落至 AFTER `0.17–0.18s`）。
 
 ### 11.2 确定性与增量/并行等价回归（`TEST-V2-W10-10E-PERF-01`）
 
@@ -406,7 +406,7 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 | `AC-W10-07` | ✅ 完成（10C/10E） | §9.1/§11.4：`zstd v1.5.7`（26 TUs `1,507 B`）、`lua v5.4.7`（32 TUs `307 B`）、ARM64 `musl 1.2.5`/`busybox 1.36.1` `BYTE_IDENTICAL`；`11/11` `/tmp/utiny-w10e-corpus.log` |
 | `AC-W10-08` | ✅ 完成（10C/10E） | §9.1/§11.4：离线 `object`/`memchr`/`hashbrown`/`indexmap`（`202 B`）+ `rayon`/`clap`（`328 B`）`BYTE_IDENTICAL`；`25/25` `/tmp/utiny-w10e-plugin.log` |
 | `AC-W10-09` | ✅ 完成（10D/10E） | §10.2/§11.4：clean sharded `llvm-cov` **`70,307 / 77,241 = 91.0229%` LH/LF**、**`69,912 / 76,169 = 91.7854%` DA**（`--fail-under-lines 91`, `/tmp/utiny-w10e-lcov.info`） |
-| `AC-W10-10` | ⏳ 待终审与签核 | 全部技术门禁与文档同步已达成（见 §11.4）；**分支 `feat/v2-wave10` 尚未合入 `main`**，待全分支独立只读终审（`0 P0 / 0 P1`）与用户签核 |
+| `AC-W10-10` | ✅ 完成（已合入 main） | 全部技术门禁达成（见 §11.4）；全分支独立只读终审 `PASS WITH NOTES (0 P0 / 0 P1 / 3 P2)`，3 项文档 P2 已收口；经用户对话框签核，已 fast-forward 合入并推送至 `origin/main`，保留 `origin/feat/v2-wave10` |
 
 ### 11.4 最终全量门禁与宪法棘轮（2026-12-30）
 
@@ -421,5 +421,3 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 | `bash scripts/self-check.sh`（于 `INSTANCE.md` 同步后运行） | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10e-selfcheck.log` |
 
 最终棘轮核验：`crates/*/src = 148 <= 150` `.rs`（`104,297` `.rs` + `1,649` `analyzer.go` = **`105,946`** LOC；Top-5：`c_v2/mod.rs = 2,711 <= 2,720`、`parallel.rs = 2,649 <= 2,720`、`c_v2/lower/mod.rs = 2,639`、`global_init.rs = 2,634`、`sema/decls.rs = 2,513`）；`plugins/*/src = 10` `.rs`（**`9,189`** LOC；Top-3：`intrinsics/mod.rs = 1,672 <= 1,800`、`lower/rvalue.rs = 1,308`、`lower/term.rs = 1,305`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff（`Cargo.toml`、`Cargo.lock = 88` `[[package]]` / `71/71` 外部 crates、`plugins/rustc_codegen_utiny/Cargo.toml`、`crates/utiny-ir/src/ssa/inst.rs`）；`docs/project/INSTANCE.md = 78 <= 80` 行且保留全部必需标记；`use super::*; = 0`（非测试 `crates/` 与 `plugins/`）；`*_fn.rs = 0`；零入库第三方源码；`target/llvm-cov-target` 不存在；仓内零遗留 `*.profraw`/`lcov.info`/非目标 `*.o`；`rustup default = stable-x86_64-unknown-linux-gnu`。
-
-

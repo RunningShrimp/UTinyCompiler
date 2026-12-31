@@ -1,11 +1,9 @@
 //! Dead code elimination preserving all side-effecting SSA instructions.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::ssa::arena::{BlockId, ValueId};
 use crate::ssa::inst::{BinOp, Inst};
 use crate::ssa::module::{SsaFunction, SsaModuleData};
-use crate::ssa::passes::{SsaPass, compact_function};
+use crate::ssa::passes::{SsaPass, ValueMap, compact_function};
 use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
 
 /// Removes pure dead instructions and compacts dense `ValueId` arenas.
@@ -15,6 +13,10 @@ pub struct DcePass;
 impl SsaPass for DcePass {
     fn name(&self) -> &'static str {
         "dce"
+    }
+
+    fn preserves_cfg(&self) -> bool {
+        true
     }
 
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
@@ -98,15 +100,16 @@ impl IrVisitor for UseCollector {
 }
 
 fn eliminate_dead_in_function(func: &mut SsaFunction) -> bool {
-    let mut def_site: BTreeMap<ValueId, (BlockId, usize)> = BTreeMap::new();
+    let mut def_site: ValueMap<(BlockId, usize)> = ValueMap::with_capacity(func.values.len());
+    let mut live: Vec<Vec<bool>> = Vec::with_capacity(func.blocks.len());
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
+        live.push(vec![false; block.insts.len()]);
         for (idx, node) in block.insts.iter().enumerate() {
             def_site.insert(node.result, (bb, idx));
         }
     }
 
-    let mut live: BTreeSet<(BlockId, usize)> = BTreeSet::new();
     let mut worklist: Vec<(BlockId, usize)> = Vec::new();
     let mut uses = UseCollector(Vec::new());
 
@@ -115,15 +118,21 @@ fn eliminate_dead_in_function(func: &mut SsaFunction) -> bool {
         uses.0.clear();
         walk_term(&mut uses, &block.term);
         for &val in &uses.0 {
-            if let Some(&loc) = def_site.get(&val) {
-                if live.insert(loc) {
+            if let Some(&loc) = def_site.get(val) {
+                let flag = &mut live[loc.0.0 as usize][loc.1];
+                if !*flag {
+                    *flag = true;
                     worklist.push(loc);
                 }
             }
         }
         for (idx, node) in block.insts.iter().enumerate() {
-            if is_side_effecting(&node.inst) && live.insert((bb, idx)) {
-                worklist.push((bb, idx));
+            if is_side_effecting(&node.inst) {
+                let flag = &mut live[raw_bb as usize][idx];
+                if !*flag {
+                    *flag = true;
+                    worklist.push((bb, idx));
+                }
             }
         }
     }
@@ -133,8 +142,10 @@ fn eliminate_dead_in_function(func: &mut SsaFunction) -> bool {
         let inst = &func.blocks.get(bb.0).expect("def block exists").insts[idx].inst;
         walk_inst(&mut uses, inst);
         for &val in &uses.0 {
-            if let Some(&loc) = def_site.get(&val) {
-                if live.insert(loc) {
+            if let Some(&loc) = def_site.get(val) {
+                let flag = &mut live[loc.0.0 as usize][loc.1];
+                if !*flag {
+                    *flag = true;
                     worklist.push(loc);
                 }
             }
@@ -143,11 +154,11 @@ fn eliminate_dead_in_function(func: &mut SsaFunction) -> bool {
 
     let mut removed_any = false;
     for (raw_bb, block) in func.blocks.iter_mut() {
-        let bb = BlockId(raw_bb);
+        let block_live = &live[raw_bb as usize];
         let mut idx = 0_usize;
         let before = block.insts.len();
         block.insts.retain(|_| {
-            let keep = live.contains(&(bb, idx));
+            let keep = block_live[idx];
             idx += 1;
             keep
         });

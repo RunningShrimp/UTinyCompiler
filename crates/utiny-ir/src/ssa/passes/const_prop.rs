@@ -1,11 +1,9 @@
 //! Constant propagation, folding, and safe algebraic identities for SSA IR v3.
 
-use std::collections::BTreeMap;
-
 use crate::ssa::arena::{BlockId, TypeId, ValueId};
 use crate::ssa::inst::{BinOp, ICmpPred, Inst, Term, UnaryOp};
 use crate::ssa::module::{SsaFunction, SsaModuleData, ValueKind};
-use crate::ssa::passes::{SsaPass, rewrite_uses_in_function};
+use crate::ssa::passes::{SsaPass, ValueMap, ensure_cfg_cache_len, rewrite_uses_dense};
 use crate::ssa::types::SsaTypeTable;
 use crate::ssa::verify::SsaCfg;
 
@@ -29,12 +27,27 @@ impl SsaPass for ConstPropPass {
         "const-prop"
     }
 
+    fn preserves_cfg(&self) -> bool {
+        true
+    }
+
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let types = &data.types;
         let mut changed = false;
-        for (_, func) in data.functions.iter_mut() {
+        for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= optimize_function(types, func);
+                let cfg = cfg_cache[raw_fid as usize].get_or_insert_with(|| SsaCfg::build(func));
+                changed |= optimize_function(types, cfg, func);
             }
         }
         changed
@@ -141,11 +154,11 @@ fn fold_identity(
     bits: u16,
     lhs: ValueId,
     rhs: ValueId,
-    consts: &BTreeMap<ValueId, ConstInt>,
+    consts: &ValueMap<ConstInt>,
 ) -> Option<IdentityFold> {
     let all_ones = mask_u128(bits);
-    let lc = consts.get(&lhs).map(|c| c.value & all_ones);
-    let rc = consts.get(&rhs).map(|c| c.value & all_ones);
+    let lc = consts.get(lhs).map(|c| c.value & all_ones);
+    let rc = consts.get(rhs).map(|c| c.value & all_ones);
     match op {
         BinOp::Add | BinOp::Or | BinOp::Xor => {
             if rc == Some(0) {
@@ -233,14 +246,12 @@ fn value_dominates_block_start(
     }
 }
 
-fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
-    let cfg = SsaCfg::build(func);
-    let mut consts: BTreeMap<ValueId, ConstInt> = BTreeMap::new();
-    let mut replacements: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
+    let mut consts: ValueMap<ConstInt> = ValueMap::with_capacity(func.values.len());
+    let mut replacements: ValueMap<ValueId> = ValueMap::with_capacity(func.values.len());
     let mut changed = false;
 
-    let rpo = cfg.rpo.clone();
-    for bb in rpo {
+    for &bb in &cfg.rpo {
         let inst_count = func.blocks.get(bb.0).map_or(0, |b| b.insts.len());
         for idx in 0..inst_count {
             let (inst, result, result_ty) = {
@@ -256,7 +267,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                 }
                 Inst::BinOp { op, lhs, rhs } => {
                     if let Some(bits) = types.int_bits(result_ty) {
-                        if let (Some(lc), Some(rc)) = (consts.get(&lhs), consts.get(&rhs)) {
+                        if let (Some(lc), Some(rc)) = (consts.get(lhs), consts.get(rhs)) {
                             if let Some(val) = fold_binop(op, bits, lc.value, rc.value) {
                                 folded_const = Some((result_ty, val));
                             }
@@ -269,8 +280,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                 }
                 Inst::UnaryOp { op, operand } => {
-                    if let (Some(bits), Some(oc)) =
-                        (types.int_bits(result_ty), consts.get(&operand))
+                    if let (Some(bits), Some(oc)) = (types.int_bits(result_ty), consts.get(operand))
                     {
                         if let Some(val) = fold_unary(op, bits, oc.value) {
                             folded_const = Some((result_ty, val));
@@ -278,7 +288,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                 }
                 Inst::ICmp { pred, lhs, rhs } => {
-                    if let (Some(lc), Some(rc)) = (consts.get(&lhs), consts.get(&rhs)) {
+                    if let (Some(lc), Some(rc)) = (consts.get(lhs), consts.get(rhs)) {
                         if lc.ty == rc.ty {
                             if let Some(bits) = types.int_bits(lc.ty) {
                                 let b = fold_icmp(pred, bits, lc.value, rc.value);
@@ -288,7 +298,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                 }
                 Inst::Trunc { val, to } if to == result_ty => {
-                    if let (Some(vc), Some(dst_bits)) = (consts.get(&val), types.int_bits(to)) {
+                    if let (Some(vc), Some(dst_bits)) = (consts.get(val), types.int_bits(to)) {
                         if types.int_bits(vc.ty).is_some() {
                             folded_const = Some((to, vc.value & mask_u128(dst_bits)));
                         }
@@ -296,8 +306,8 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                 }
                 Inst::ZExt { val, to } if to == result_ty => {
                     if let (Some(vc), Some(src_bits)) = (
-                        consts.get(&val),
-                        consts.get(&val).and_then(|c| types.int_bits(c.ty)),
+                        consts.get(val),
+                        consts.get(val).and_then(|c| types.int_bits(c.ty)),
                     ) {
                         if types.int_bits(to).is_some() {
                             folded_const = Some((to, vc.value & mask_u128(src_bits)));
@@ -305,7 +315,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                 }
                 Inst::SExt { val, to } if to == result_ty => {
-                    if let (Some(vc), Some(dst_bits)) = (consts.get(&val), types.int_bits(to)) {
+                    if let (Some(vc), Some(dst_bits)) = (consts.get(val), types.int_bits(to)) {
                         if let Some(src_bits) = types.int_bits(vc.ty) {
                             let extended =
                                 (sext_u128(vc.value, src_bits) as u128) & mask_u128(dst_bits);
@@ -318,7 +328,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     then_val,
                     else_val,
                 } => {
-                    if let Some(cc) = consts.get(&cond) {
+                    if let Some(cc) = consts.get(cond) {
                         replace_with = Some(if cc.value != 0 { then_val } else { else_val });
                     } else if then_val == else_val {
                         replace_with = Some(then_val);
@@ -342,7 +352,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                     if ok {
                         if let Some(cand) = unique {
-                            if value_dominates_block_start(func, &cfg, cand, bb) {
+                            if value_dominates_block_start(func, cfg, cand, bb) {
                                 replace_with = Some(cand);
                             }
                         }
@@ -362,7 +372,7 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
             } else if let Some(target) = replace_with {
                 if target != result {
                     replacements.insert(result, target);
-                    if let Some(&c) = consts.get(&target) {
+                    if let Some(&c) = consts.get(target) {
                         consts.insert(result, c);
                     }
                 }
@@ -370,6 +380,6 @@ fn optimize_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
         }
     }
 
-    changed |= rewrite_uses_in_function(func, &replacements);
+    changed |= rewrite_uses_dense(func, &replacements);
     changed
 }

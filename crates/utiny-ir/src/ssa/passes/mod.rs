@@ -11,7 +11,7 @@ pub mod mem_opt;
 pub mod simplify_cfg;
 pub mod sroa;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use utiny_base::diagnostic_bag::DiagnosticBag;
 
@@ -20,7 +20,7 @@ use crate::ssa::inst::Term;
 use crate::ssa::module::{
     SsaBlock, SsaFunction, SsaModule, SsaModuleData, ValueDef, ValueKind, Verified,
 };
-use crate::ssa::verify::verify_ssa;
+use crate::ssa::verify::{SsaCfg, verify_ssa};
 use crate::ssa::visitor::{
     IrRewriter, rewrite_block, rewrite_inline_asm, rewrite_inst, rewrite_term,
 };
@@ -36,11 +36,134 @@ pub use mem2reg::Mem2RegPass;
 pub use simplify_cfg::SimplifyCfgPass;
 pub use sroa::SroaPass;
 
+/// Dense `ValueId`-indexed map preserving deterministic access without tree/hash overhead.
+#[derive(Clone)]
+pub(super) struct ValueMap<T> {
+    slots: Vec<Option<T>>,
+    count: usize,
+}
+
+impl<T: Copy> ValueMap<T> {
+    #[inline]
+    pub(super) fn with_capacity(len: usize) -> Self {
+        Self {
+            slots: vec![None; len],
+            count: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[inline]
+    pub(super) fn get(&self, id: ValueId) -> Option<&T> {
+        self.slots.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    #[inline]
+    pub(super) fn insert(&mut self, id: ValueId, value: T) -> Option<T> {
+        let idx = id.0 as usize;
+        if idx >= self.slots.len() {
+            self.slots.resize(idx + 1, None);
+        }
+        let prev = self.slots[idx].replace(value);
+        if prev.is_none() {
+            self.count += 1;
+        }
+        prev
+    }
+
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[Option<T>] {
+        &self.slots
+    }
+}
+
+/// Dense `ValueId`-indexed boolean set preserving deterministic iteration order.
+#[derive(Clone)]
+pub(super) struct ValueSet {
+    bits: Vec<bool>,
+    count: usize,
+}
+
+impl ValueSet {
+    #[inline]
+    pub(super) fn with_capacity(len: usize) -> Self {
+        Self {
+            bits: vec![false; len],
+            count: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[inline]
+    pub(super) fn contains(&self, id: ValueId) -> bool {
+        self.bits.get(id.0 as usize).copied().unwrap_or(false)
+    }
+
+    #[inline]
+    pub(super) fn insert(&mut self, id: ValueId) -> bool {
+        let idx = id.0 as usize;
+        if idx >= self.bits.len() {
+            self.bits.resize(idx + 1, false);
+        }
+        if self.bits[idx] {
+            false
+        } else {
+            self.bits[idx] = true;
+            self.count += 1;
+            true
+        }
+    }
+
+    #[inline]
+    pub(super) fn remove(&mut self, id: ValueId) -> bool {
+        let idx = id.0 as usize;
+        if let Some(flag) = self.bits.get_mut(idx) {
+            if *flag {
+                *flag = false;
+                self.count -= 1;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[inline]
+pub(super) fn ensure_cfg_cache_len(cache: &mut Vec<Option<SsaCfg>>, func_count: usize) {
+    if cache.len() < func_count {
+        cache.resize(func_count, None);
+    }
+}
+
 /// Single module-level transformation over mutable `SsaModuleData`.
 pub trait SsaPass: Send + Sync {
     fn name(&self) -> &'static str;
     fn reset_state(&self) {}
+    /// Returns `true` only if this pass never modifies block count, block IDs, entry, or terminators.
+    fn preserves_cfg(&self) -> bool {
+        false
+    }
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool;
+    /// Runs the pass while reusing and invalidating per-function cached CFGs.
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        let changed = self.run_on_module(data);
+        if changed && !self.preserves_cfg() {
+            cfg_cache.fill(None);
+        }
+        changed
+    }
 }
 
 /// Summary metrics produced by a [`PassManager::run`] execution.
@@ -125,6 +248,7 @@ impl PassManager {
             pass.reset_state();
         }
         let mut data = module.into_unverified().into_data();
+        let mut cfg_cache: Vec<Option<SsaCfg>> = vec![None; data.functions.len()];
         let mut stats = PassStats::default();
         let mut last_round_inlined = false;
         while stats.rounds < self.max_rounds {
@@ -133,7 +257,8 @@ impl PassManager {
             let mut round_inlined = false;
             for pass in &self.passes {
                 stats.total_runs += 1;
-                if pass.run_on_module(&mut data) {
+                ensure_cfg_cache_len(&mut cfg_cache, data.functions.len());
+                if pass.run_on_module_with_cfg(&mut data, &mut cfg_cache) {
                     stats.changed_passes += 1;
                     round_changed = true;
                     if pass.name() == "inline" {
@@ -149,7 +274,8 @@ impl PassManager {
         if last_round_inlined && !self.post_inline_cleanup.is_empty() {
             for pass in &self.post_inline_cleanup {
                 stats.total_runs += 1;
-                if pass.run_on_module(&mut data) {
+                ensure_cfg_cache_len(&mut cfg_cache, data.functions.len());
+                if pass.run_on_module_with_cfg(&mut data, &mut cfg_cache) {
                     stats.changed_passes += 1;
                 }
             }
@@ -169,38 +295,52 @@ pub fn optimize_ssa(
         .map(|(m, _)| m)
 }
 
-fn resolve_replacement(val: ValueId, replacements: &BTreeMap<ValueId, ValueId>) -> ValueId {
-    let mut cur = val;
-    let mut visited = BTreeSet::new();
-    let max_steps = replacements.len();
-    for _ in 0..max_steps {
-        let Some(&next) = replacements.get(&cur) else {
-            return cur;
-        };
-        if next == cur {
-            return cur;
-        }
-        if visited.contains(&next) {
+#[inline]
+pub(super) fn resolve_replacement_dense(val: ValueId, replacements: &[Option<ValueId>]) -> ValueId {
+    let next_of = |v: ValueId| replacements.get(v.0 as usize).copied().flatten();
+    let Some(first) = next_of(val) else {
+        return val;
+    };
+    if first == val {
+        return val;
+    }
+    let Some(second) = next_of(first) else {
+        return first;
+    };
+    if second == first {
+        return first;
+    }
+    let mut slow = first;
+    let mut fast = second;
+    loop {
+        if slow == fast {
             return val;
         }
-        visited.insert(cur);
-        cur = next;
-    }
-    if replacements.contains_key(&cur) {
-        val
-    } else {
-        cur
+        let Some(f1) = next_of(fast) else {
+            return fast;
+        };
+        if f1 == fast {
+            return f1;
+        }
+        let Some(f2) = next_of(f1) else {
+            return f1;
+        };
+        if f2 == f1 {
+            return f2;
+        }
+        slow = next_of(slow).expect("slow follows validated fast chain");
+        fast = f2;
     }
 }
 
 struct UseOnlyRewriter<'a> {
-    replacements: &'a BTreeMap<ValueId, ValueId>,
+    replacements: &'a [Option<ValueId>],
     changed: bool,
 }
 
 impl IrRewriter for UseOnlyRewriter<'_> {
     fn rewrite_value(&mut self, val: ValueId) -> ValueId {
-        let next = resolve_replacement(val, self.replacements);
+        let next = resolve_replacement_dense(val, self.replacements);
         if next != val {
             self.changed = true;
         }
@@ -208,17 +348,57 @@ impl IrRewriter for UseOnlyRewriter<'_> {
     }
 }
 
-/// Rewrites operand uses across `func` without altering `param.value`, `node.result`,
-/// or `Term::CallBr.result`.
-pub(super) fn rewrite_uses_in_function(
-    func: &mut SsaFunction,
-    replacements: &BTreeMap<ValueId, ValueId>,
-) -> bool {
+/// Rewrites operand uses across `func` using a dense replacement slice without altering
+/// `param.value`, `node.result`, or `Term::CallBr.result`.
+pub(super) fn rewrite_uses_dense(func: &mut SsaFunction, replacements: &ValueMap<ValueId>) -> bool {
     if replacements.is_empty() {
         return false;
     }
     let mut rewriter = UseOnlyRewriter {
-        replacements,
+        replacements: replacements.as_slice(),
+        changed: false,
+    };
+    for (_, block) in func.blocks.iter_mut() {
+        for node in &mut block.insts {
+            rewrite_inst(&mut rewriter, &mut node.inst);
+        }
+        match &mut block.term {
+            Term::CallBr { asm, .. } => rewrite_inline_asm(&mut rewriter, asm),
+            other => rewrite_term(&mut rewriter, other),
+        }
+    }
+    rewriter.changed
+}
+
+struct SingleUseRewriter {
+    from: ValueId,
+    to: ValueId,
+    changed: bool,
+}
+
+impl IrRewriter for SingleUseRewriter {
+    fn rewrite_value(&mut self, val: ValueId) -> ValueId {
+        if val == self.from {
+            self.changed = true;
+            self.to
+        } else {
+            val
+        }
+    }
+}
+
+/// Rewrites all operand occurrences of `from` to `to` without allocating a map.
+pub(super) fn rewrite_single_use_in_function(
+    func: &mut SsaFunction,
+    from: ValueId,
+    to: ValueId,
+) -> bool {
+    if from == to {
+        return false;
+    }
+    let mut rewriter = SingleUseRewriter {
+        from,
+        to,
         changed: false,
     };
     for (_, block) in func.blocks.iter_mut() {
@@ -234,17 +414,25 @@ pub(super) fn rewrite_uses_in_function(
 }
 
 struct CompactionRewriter<'a> {
-    value_map: &'a BTreeMap<ValueId, ValueId>,
-    block_map: &'a BTreeMap<BlockId, BlockId>,
+    value_map: &'a [Option<ValueId>],
+    block_map: &'a [Option<BlockId>],
 }
 
 impl IrRewriter for CompactionRewriter<'_> {
     fn rewrite_value(&mut self, val: ValueId) -> ValueId {
-        self.value_map.get(&val).copied().unwrap_or(val)
+        self.value_map
+            .get(val.0 as usize)
+            .copied()
+            .flatten()
+            .unwrap_or(val)
     }
 
     fn rewrite_block_ref(&mut self, block: BlockId) -> BlockId {
-        self.block_map.get(&block).copied().unwrap_or(block)
+        self.block_map
+            .get(block.0 as usize)
+            .copied()
+            .flatten()
+            .unwrap_or(block)
     }
 }
 
@@ -254,7 +442,7 @@ pub(super) fn compact_function(func: &mut SsaFunction, kept_blocks: Option<&BTre
     if func.is_declaration {
         return;
     }
-    let mut block_map = BTreeMap::new();
+    let mut block_map: Vec<Option<BlockId>> = vec![None; func.blocks.len()];
     let mut new_blocks: Arena<SsaBlock> = Arena::new();
     for (raw_bb, block) in func.blocks.iter() {
         let old_id = BlockId(raw_bb);
@@ -262,18 +450,24 @@ pub(super) fn compact_function(func: &mut SsaFunction, kept_blocks: Option<&BTre
             continue;
         }
         let new_id = BlockId(new_blocks.alloc(block.clone()));
-        block_map.insert(old_id, new_id);
+        block_map[raw_bb as usize] = Some(new_id);
     }
-    func.entry = func.entry.and_then(|e| block_map.get(&e).copied());
+    func.entry = func
+        .entry
+        .and_then(|e| block_map.get(e.0 as usize).copied().flatten());
 
-    let mut value_map = BTreeMap::new();
+    let mut value_map: Vec<Option<ValueId>> = vec![None; func.values.len()];
     let mut new_values: Arena<ValueDef> = Arena::new();
     for (idx, param) in func.params.iter().enumerate() {
         let new_v = ValueId(new_values.alloc(ValueDef {
             ty: param.ty,
             kind: ValueKind::Param { index: idx as u32 },
         }));
-        value_map.insert(param.value, new_v);
+        let old_idx = param.value.0 as usize;
+        if old_idx >= value_map.len() {
+            value_map.resize(old_idx + 1, None);
+        }
+        value_map[old_idx] = Some(new_v);
     }
     for (raw_bb, block) in new_blocks.iter() {
         let new_bb = BlockId(raw_bb);
@@ -285,14 +479,22 @@ pub(super) fn compact_function(func: &mut SsaFunction, kept_blocks: Option<&BTre
                     index: idx as u32,
                 },
             }));
-            value_map.insert(node.result, new_v);
+            let old_idx = node.result.0 as usize;
+            if old_idx >= value_map.len() {
+                value_map.resize(old_idx + 1, None);
+            }
+            value_map[old_idx] = Some(new_v);
         }
         if let Term::CallBr { ret_ty, result, .. } = &block.term {
             let new_v = ValueId(new_values.alloc(ValueDef {
                 ty: *ret_ty,
                 kind: ValueKind::CallBrResult { block: new_bb },
             }));
-            value_map.insert(*result, new_v);
+            let old_idx = result.0 as usize;
+            if old_idx >= value_map.len() {
+                value_map.resize(old_idx + 1, None);
+            }
+            value_map[old_idx] = Some(new_v);
         }
     }
 
@@ -313,40 +515,66 @@ pub(super) fn compact_function(func: &mut SsaFunction, kept_blocks: Option<&BTre
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use crate::ssa::arena::ValueId;
-    use crate::ssa::passes::resolve_replacement;
+    use crate::ssa::passes::{ValueMap, resolve_replacement_dense};
 
     #[test]
     fn resolve_replacement_handles_cycles_and_chains() {
-        let mut map = BTreeMap::new();
-        assert_eq!(resolve_replacement(ValueId(0), &map), ValueId(0));
+        let mut map = ValueMap::with_capacity(8);
+        assert_eq!(
+            resolve_replacement_dense(ValueId(0), map.as_slice()),
+            ValueId(0)
+        );
 
         // Self-loop returns itself immediately.
         map.insert(ValueId(0), ValueId(0));
-        assert_eq!(resolve_replacement(ValueId(0), &map), ValueId(0));
+        assert_eq!(
+            resolve_replacement_dense(ValueId(0), map.as_slice()),
+            ValueId(0)
+        );
 
         // 2-cycle falls back to original value.
-        map.clear();
+        let mut map = ValueMap::with_capacity(8);
         map.insert(ValueId(1), ValueId(2));
         map.insert(ValueId(2), ValueId(1));
-        assert_eq!(resolve_replacement(ValueId(1), &map), ValueId(1));
+        assert_eq!(
+            resolve_replacement_dense(ValueId(1), map.as_slice()),
+            ValueId(1)
+        );
 
-        // Tail entering a cycle falls back to original value (bounded by map.len()).
-        map.clear();
+        // Tail entering a cycle falls back to original value.
+        let mut map = ValueMap::with_capacity(8);
         map.insert(ValueId(1), ValueId(2));
         map.insert(ValueId(2), ValueId(3));
         map.insert(ValueId(3), ValueId(2));
-        assert_eq!(resolve_replacement(ValueId(1), &map), ValueId(1));
+        assert_eq!(
+            resolve_replacement_dense(ValueId(1), map.as_slice()),
+            ValueId(1)
+        );
 
-        // Acyclic chain of length map.len() resolves completely to terminal value.
-        map.clear();
+        // Tail entering a self-loop resolves to the self-loop node.
+        let mut map = ValueMap::with_capacity(8);
+        map.insert(ValueId(1), ValueId(2));
+        map.insert(ValueId(2), ValueId(3));
+        map.insert(ValueId(3), ValueId(3));
+        assert_eq!(
+            resolve_replacement_dense(ValueId(1), map.as_slice()),
+            ValueId(3)
+        );
+
+        // Acyclic chain resolves completely to terminal value.
+        let mut map = ValueMap::with_capacity(8);
         map.insert(ValueId(1), ValueId(2));
         map.insert(ValueId(2), ValueId(3));
         map.insert(ValueId(3), ValueId(4));
-        assert_eq!(resolve_replacement(ValueId(1), &map), ValueId(4));
-        assert_eq!(resolve_replacement(ValueId(9), &map), ValueId(9));
+        assert_eq!(
+            resolve_replacement_dense(ValueId(1), map.as_slice()),
+            ValueId(4)
+        );
+        assert_eq!(
+            resolve_replacement_dense(ValueId(9), map.as_slice()),
+            ValueId(9)
+        );
     }
 
     // TEST-V2-W11-11A-BUG-04
@@ -541,5 +769,91 @@ mod tests {
             "I8 scrutinee 0x102 must mask to 2"
         );
         assert_eq!(ret_const("sw_case"), 50, "I8 case 0x102 must mask to 2");
+    }
+
+    // TEST-V2-W11-11E-CFG-CACHE-01
+    #[test]
+    fn test_v2_w11_11e_cfg_cache_and_standalone_passes() {
+        use crate::ssa::builder::SsaModuleBuilder;
+        use crate::ssa::inst::{CallingConv, Inst, Linkage, Term};
+        use crate::ssa::module::SsaModuleData;
+        use crate::ssa::passes::{
+            ConstPropPass, CsePass, DcePass, InlinePass, InstCombinePass, LicmPass, Mem2RegPass,
+            MemOptPass, SimplifyCfgPass, SroaPass, SsaPass, ValueMap, ValueSet,
+            ensure_cfg_cache_len,
+        };
+        use crate::ssa::types::SsaTypeTable;
+        use crate::ssa::verify::SsaCfg;
+
+        assert!(SroaPass.preserves_cfg());
+        assert!(Mem2RegPass.preserves_cfg());
+        assert!(MemOptPass.preserves_cfg());
+        assert!(InstCombinePass.preserves_cfg());
+        assert!(ConstPropPass.preserves_cfg());
+        assert!(CsePass.preserves_cfg());
+        assert!(DcePass.preserves_cfg());
+        assert!(!SimplifyCfgPass.preserves_cfg());
+        assert!(!LicmPass.preserves_cfg());
+        assert!(!InlinePass::default().preserves_cfg());
+
+        let mut vm = ValueMap::with_capacity(0);
+        assert_eq!(vm.insert(ValueId(3), 10_u32), None);
+        assert_eq!(vm.insert(ValueId(3), 20_u32), Some(10_u32));
+        let mut vs = ValueSet::with_capacity(0);
+        assert!(vs.insert(ValueId(2)));
+        assert!(!vs.insert(ValueId(2)));
+        assert!(vs.remove(ValueId(2)));
+        assert!(!vs.remove(ValueId(2)));
+
+        let mut b = SsaModuleBuilder::new("standalone_cfg", "x86_64-unknown-linux-gnu");
+        let mut fb = b.begin_function(
+            "id_fn",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            SsaTypeTable::I32,
+            false,
+        );
+        let entry = fb.new_block("entry");
+        fb.set_entry(entry);
+        let c7 = fb.emit(
+            entry,
+            SsaTypeTable::I32,
+            Inst::ConstInt {
+                ty: SsaTypeTable::I32,
+                value: 7,
+            },
+        );
+        fb.terminate(entry, Term::Ret(Some(c7)));
+        b.finish_function(fb);
+        let mut data = b.finish().data().clone();
+
+        assert!(!ConstPropPass.run_on_module(&mut data));
+        assert!(!CsePass.run_on_module(&mut data));
+        assert!(!InstCombinePass.run_on_module(&mut data));
+        assert!(!Mem2RegPass.run_on_module(&mut data));
+        assert!(!MemOptPass.run_on_module(&mut data));
+        assert!(!LicmPass.run_on_module(&mut data));
+        assert!(!InlinePass::default().run_on_module(&mut data));
+
+        struct CustomCfgMutPass;
+        impl SsaPass for CustomCfgMutPass {
+            fn name(&self) -> &'static str {
+                "custom-cfg-mut"
+            }
+            fn run_on_module(&self, _data: &mut SsaModuleData) -> bool {
+                true
+            }
+        }
+        let mut cache: Vec<Option<SsaCfg>> = Vec::new();
+        ensure_cfg_cache_len(&mut cache, data.functions.len());
+        let func = data.functions.get(0).expect("func 0");
+        cache[0] = Some(SsaCfg::build(func));
+        assert!(cache[0].is_some());
+        assert!(CustomCfgMutPass.run_on_module_with_cfg(&mut data, &mut cache));
+        assert!(
+            cache[0].is_none(),
+            "non-CFG-preserving pass returning true must invalidate cfg_cache"
+        );
     }
 }

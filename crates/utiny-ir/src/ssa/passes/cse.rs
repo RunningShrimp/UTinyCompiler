@@ -6,7 +6,9 @@ use crate::ssa::arena::{BlockId, SymbolRef, TypeId, ValueId};
 use crate::ssa::inst::{BinOp, FCmpPred, FpCastOp, GepIndex, ICmpPred, Inst, UnaryOp};
 use crate::ssa::module::{SsaFunction, SsaModuleData, ValueKind};
 use crate::ssa::passes::mem2reg::compute_dom_tree;
-use crate::ssa::passes::{SsaPass, resolve_replacement, rewrite_uses_in_function};
+use crate::ssa::passes::{
+    SsaPass, ValueMap, ensure_cfg_cache_len, resolve_replacement_dense, rewrite_uses_dense,
+};
 use crate::ssa::verify::SsaCfg;
 
 /// Eliminates redundant pure, trap-free, memory-independent expressions dominated by
@@ -19,11 +21,26 @@ impl SsaPass for CsePass {
         "cse"
     }
 
+    fn preserves_cfg(&self) -> bool {
+        true
+    }
+
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let mut changed = false;
-        for (_, func) in data.functions.iter_mut() {
+        for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= cse_function(func);
+                let cfg = cfg_cache[raw_fid as usize].get_or_insert_with(|| SsaCfg::build(func));
+                changed |= cse_function(cfg, func);
             }
         }
         changed
@@ -237,9 +254,9 @@ fn expr_key(
     func: &SsaFunction,
     inst: &Inst,
     result_ty: TypeId,
-    replacements: &BTreeMap<ValueId, ValueId>,
+    replacements: &ValueMap<ValueId>,
 ) -> Option<ExprKey> {
-    let r = |v: ValueId| resolve_replacement(v, replacements);
+    let r = |v: ValueId| resolve_replacement_dense(v, replacements.as_slice());
     match inst {
         Inst::ConstInt { ty, value } => (*ty == result_ty).then_some(ExprKey::ConstInt {
             ty: *ty,
@@ -402,12 +419,11 @@ fn expr_key(
     }
 }
 
-fn cse_function(func: &mut SsaFunction) -> bool {
-    let cfg = SsaCfg::build(func);
-    let dom_children = compute_dom_tree(&cfg, func.blocks.len());
+fn cse_function(cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
+    let dom_children = compute_dom_tree(cfg, func.blocks.len());
     let mut table: BTreeMap<ExprKey, ValueId> = BTreeMap::new();
     let mut undo_stack: Vec<Vec<ExprKey>> = Vec::new();
-    let mut replacements: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    let mut replacements: ValueMap<ValueId> = ValueMap::with_capacity(func.values.len());
     let mut dfs_stack: Vec<(BlockId, bool)> = vec![(cfg.entry, false)];
 
     while let Some((bb, exiting)) = dfs_stack.pop() {
@@ -425,8 +441,8 @@ fn cse_function(func: &mut SsaFunction) -> bool {
                     then_val, else_val, ..
                 } = &node.inst
                 {
-                    let tv = resolve_replacement(*then_val, &replacements);
-                    let ev = resolve_replacement(*else_val, &replacements);
+                    let tv = resolve_replacement_dense(*then_val, replacements.as_slice());
+                    let ev = resolve_replacement_dense(*else_val, replacements.as_slice());
                     if tv == ev && tv != node.result && val_ty(func, tv) == Some(node.result_ty) {
                         replacements.insert(node.result, tv);
                         continue;
@@ -437,7 +453,7 @@ fn cse_function(func: &mut SsaFunction) -> bool {
                     let mut is_trivial = true;
                     let mut norm_incoming = Vec::with_capacity(incoming.len());
                     for &(pred, val) in incoming {
-                        let rv = resolve_replacement(val, &replacements);
+                        let rv = resolve_replacement_dense(val, replacements.as_slice());
                         norm_incoming.push((pred, rv));
                         if rv == node.result {
                             continue;
@@ -452,7 +468,7 @@ fn cse_function(func: &mut SsaFunction) -> bool {
                         if let Some(val) = unique {
                             if val != node.result
                                 && val_ty(func, val) == Some(node.result_ty)
-                                && val_dominates_block(&cfg, func, val, bb, inst_idx as u32)
+                                && val_dominates_block(cfg, func, val, bb, inst_idx as u32)
                             {
                                 replacements.insert(node.result, val);
                                 continue;
@@ -494,5 +510,5 @@ fn cse_function(func: &mut SsaFunction) -> bool {
         }
     }
 
-    rewrite_uses_in_function(func, &replacements)
+    rewrite_uses_dense(func, &replacements)
 }

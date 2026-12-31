@@ -30,6 +30,10 @@ impl SsaPass for SroaPass {
         "sroa"
     }
 
+    fn preserves_cfg(&self) -> bool {
+        true
+    }
+
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
         let target = TargetSpec::from_triple(&data.target_triple);
         let types = &data.types;

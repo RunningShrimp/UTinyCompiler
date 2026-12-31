@@ -1,6 +1,5 @@
 //! LLVM 18 function declaration, body, instruction, call-site, terminator, and inline-asm emission.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use utiny_abi::{AbiClass, ArgPassMode, CcId, ScalarAbiKind, classify_aggregate};
@@ -32,6 +31,7 @@ use crate::spi::backend_codegen_error;
 enum ValRepr {
     Reg,
     ConstInt(u128),
+    Static(&'static str),
     Text(String),
 }
 
@@ -40,6 +40,7 @@ fn write_val(out: &mut String, vals: &[Option<ValRepr>], val: ValueId) {
     match vals.get(val.0 as usize).and_then(Option::as_ref) {
         Some(ValRepr::Reg) | None => write_val_id(out, val),
         Some(ValRepr::ConstInt(n)) => push_u128(out, *n),
+        Some(ValRepr::Static(s)) => out.push_str(s),
         Some(ValRepr::Text(s)) => out.push_str(s),
     }
 }
@@ -252,8 +253,16 @@ impl<'a> ModuleEmitter<'a> {
         );
 
         let cfg = SsaCfg::build(func);
+        let has_inline_asm = func.blocks.iter().any(|(_, b)| {
+            matches!(b.term, Term::CallBr { .. })
+                || b.insts.iter().any(|n| matches!(n.inst, Inst::InlineAsm(_)))
+        });
         let mut value_repr: Vec<Option<ValRepr>> = vec![None; func.values.len()];
-        let mut const_ints: BTreeMap<ValueId, (u32, u128)> = BTreeMap::new();
+        let mut const_ints: Vec<Option<(u32, u128)>> = if has_inline_asm {
+            vec![None; func.values.len()]
+        } else {
+            Vec::new()
+        };
         self.cur_const_exprs.clear();
         let mut allocas = String::new();
         let mut entry_prologue = String::new();
@@ -263,13 +272,16 @@ impl<'a> ModuleEmitter<'a> {
             for node in &block.insts {
                 match &node.inst {
                     Inst::ConstInt { ty, value } => {
-                        let repr = value.to_string();
                         if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
                             *slot = Some(ValRepr::ConstInt(*value));
                         }
-                        self.cur_const_exprs.insert(node.result, repr);
-                        if let Some(SsaType::Int { bits }) = self.data.types.get(*ty) {
-                            const_ints.insert(node.result, (u32::from(*bits), *value));
+                        if has_inline_asm {
+                            self.cur_const_exprs.insert(node.result, value.to_string());
+                            if let Some(SsaType::Int { bits }) = self.data.types.get(*ty) {
+                                if let Some(slot) = const_ints.get_mut(node.result.0 as usize) {
+                                    *slot = Some((u32::from(*bits), *value));
+                                }
+                            }
                         }
                     }
                     Inst::ConstFloat { ty, bits } => {
@@ -283,20 +295,24 @@ impl<'a> ModuleEmitter<'a> {
                     }
                     Inst::ConstNull => {
                         if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
-                            *slot = Some(ValRepr::Text("null".to_owned()));
+                            *slot = Some(ValRepr::Static("null"));
                         }
-                        self.cur_const_exprs.insert(node.result, "null".to_owned());
+                        if has_inline_asm {
+                            self.cur_const_exprs.insert(node.result, "null".to_owned());
+                        }
                     }
                     Inst::ConstAddr { sym } => {
                         let repr = self.sym_name(*sym);
-                        if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
-                            *slot = Some(ValRepr::Text(repr.clone()));
+                        if has_inline_asm {
+                            self.cur_const_exprs.insert(node.result, repr.clone());
                         }
-                        self.cur_const_exprs.insert(node.result, repr);
+                        if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
+                            *slot = Some(ValRepr::Text(repr));
+                        }
                     }
                     other if self.call_returns_empty_agg(other, node.result_ty) => {
                         if let Some(slot) = value_repr.get_mut(node.result.0 as usize) {
-                            *slot = Some(ValRepr::Text("zeroinitializer".to_owned()));
+                            *slot = Some(ValRepr::Static("zeroinitializer"));
                         }
                     }
                     _ => {}
@@ -304,97 +320,115 @@ impl<'a> ModuleEmitter<'a> {
             }
         }
         // Fold derived constant expressions (GEPs and scalar casts) for inline asm immediates.
-        for _ in 0..8 {
-            let mut changed = false;
-            for &bb in &cfg.rpo {
-                let Some(block) = func.blocks.get(bb.0) else {
-                    continue;
-                };
-                for node in &block.insts {
-                    if self.cur_const_exprs.contains_key(&node.result) {
+        if has_inline_asm {
+            for _ in 0..8 {
+                let mut changed = false;
+                for &bb in &cfg.rpo {
+                    let Some(block) = func.blocks.get(bb.0) else {
                         continue;
-                    }
-                    let folded = match &node.inst {
-                        Inst::BitCast { val, .. } => self.cur_const_exprs.get(val).cloned(),
-                        Inst::ZExt { val, to } => {
-                            if let (Some(&(from_bits, raw)), Some(SsaType::Int { bits: to_bits })) =
-                                (const_ints.get(val), self.data.types.get(*to))
-                            {
-                                let v = mask_bits(raw, from_bits);
-                                const_ints.insert(node.result, (u32::from(*to_bits), v));
-                                Some(format!("{v}"))
-                            } else {
-                                None
-                            }
+                    };
+                    for node in &block.insts {
+                        if self.cur_const_exprs.contains_key(&node.result) {
+                            continue;
                         }
-                        Inst::SExt { val, to } => {
-                            if let (Some(&(from_bits, raw)), Some(SsaType::Int { bits: to_bits })) =
-                                (const_ints.get(val), self.data.types.get(*to))
-                            {
-                                let v = mask_bits(sext_bits(raw, from_bits), u32::from(*to_bits));
-                                const_ints.insert(node.result, (u32::from(*to_bits), v));
-                                Some(format!("{v}"))
-                            } else {
-                                None
-                            }
-                        }
-                        Inst::Trunc { val, to } => {
-                            if let (Some(&(_, raw)), Some(SsaType::Int { bits: to_bits })) =
-                                (const_ints.get(val), self.data.types.get(*to))
-                            {
-                                let v = mask_bits(raw, u32::from(*to_bits));
-                                const_ints.insert(node.result, (u32::from(*to_bits), v));
-                                Some(format!("{v}"))
-                            } else {
-                                None
-                            }
-                        }
-                        Inst::PtrToInt { val, to } => self
-                            .cur_const_exprs
-                            .get(val)
-                            .map(|s| format!("ptrtoint (ptr {s} to {})", self.ty_str(*to))),
-                        Inst::IntToPtr { val, to } => self.cur_const_exprs.get(val).map(|s| {
-                            format!(
-                                "inttoptr ({} {s} to {})",
-                                self.ty_str(self.val_ty_id(func, *val)),
-                                self.ty_str(*to)
-                            )
-                        }),
-                        Inst::Gep {
-                            base,
-                            base_ty,
-                            indices,
-                        } => self.cur_const_exprs.get(base).and_then(|base_c| {
-                            let bty = self.ty_str(*base_ty);
-                            let mut parts = Vec::with_capacity(indices.len() + 1);
-                            if matches!(indices.first(), Some(GepIndex::Field(_))) {
-                                parts.push("i32 0".to_owned());
-                            }
-                            for idx in indices {
-                                match idx {
-                                    GepIndex::Field(f) => parts.push(format!("i32 {f}")),
-                                    GepIndex::Elem(v) => {
-                                        let vc = self.cur_const_exprs.get(v)?;
-                                        let vty = self.ty_str(self.val_ty_id(func, *v));
-                                        parts.push(format!("{vty} {vc}"));
+                        let folded = match &node.inst {
+                            Inst::BitCast { val, .. } => self.cur_const_exprs.get(val).cloned(),
+                            Inst::ZExt { val, to } => {
+                                if let (
+                                    Some(&(from_bits, raw)),
+                                    Some(SsaType::Int { bits: to_bits }),
+                                ) = (
+                                    const_ints.get(val.0 as usize).and_then(Option::as_ref),
+                                    self.data.types.get(*to),
+                                ) {
+                                    let v = mask_bits(raw, from_bits);
+                                    if let Some(slot) = const_ints.get_mut(node.result.0 as usize) {
+                                        *slot = Some((u32::from(*to_bits), v));
                                     }
+                                    Some(format!("{v}"))
+                                } else {
+                                    None
                                 }
                             }
-                            Some(format!(
-                                "getelementptr ({bty}, ptr {base_c}, {})",
-                                parts.join(", ")
-                            ))
-                        }),
-                        _ => None,
-                    };
-                    if let Some(expr) = folded {
-                        self.cur_const_exprs.insert(node.result, expr);
-                        changed = true;
+                            Inst::SExt { val, to } => {
+                                if let (
+                                    Some(&(from_bits, raw)),
+                                    Some(SsaType::Int { bits: to_bits }),
+                                ) = (
+                                    const_ints.get(val.0 as usize).and_then(Option::as_ref),
+                                    self.data.types.get(*to),
+                                ) {
+                                    let v =
+                                        mask_bits(sext_bits(raw, from_bits), u32::from(*to_bits));
+                                    if let Some(slot) = const_ints.get_mut(node.result.0 as usize) {
+                                        *slot = Some((u32::from(*to_bits), v));
+                                    }
+                                    Some(format!("{v}"))
+                                } else {
+                                    None
+                                }
+                            }
+                            Inst::Trunc { val, to } => {
+                                if let (Some(&(_, raw)), Some(SsaType::Int { bits: to_bits })) = (
+                                    const_ints.get(val.0 as usize).and_then(Option::as_ref),
+                                    self.data.types.get(*to),
+                                ) {
+                                    let v = mask_bits(raw, u32::from(*to_bits));
+                                    if let Some(slot) = const_ints.get_mut(node.result.0 as usize) {
+                                        *slot = Some((u32::from(*to_bits), v));
+                                    }
+                                    Some(format!("{v}"))
+                                } else {
+                                    None
+                                }
+                            }
+                            Inst::PtrToInt { val, to } => self
+                                .cur_const_exprs
+                                .get(val)
+                                .map(|s| format!("ptrtoint (ptr {s} to {})", self.ty_str(*to))),
+                            Inst::IntToPtr { val, to } => self.cur_const_exprs.get(val).map(|s| {
+                                format!(
+                                    "inttoptr ({} {s} to {})",
+                                    self.ty_str(self.val_ty_id(func, *val)),
+                                    self.ty_str(*to)
+                                )
+                            }),
+                            Inst::Gep {
+                                base,
+                                base_ty,
+                                indices,
+                            } => self.cur_const_exprs.get(base).and_then(|base_c| {
+                                let bty = self.ty_str(*base_ty);
+                                let mut parts = Vec::with_capacity(indices.len() + 1);
+                                if matches!(indices.first(), Some(GepIndex::Field(_))) {
+                                    parts.push("i32 0".to_owned());
+                                }
+                                for idx in indices {
+                                    match idx {
+                                        GepIndex::Field(f) => parts.push(format!("i32 {f}")),
+                                        GepIndex::Elem(v) => {
+                                            let vc = self.cur_const_exprs.get(v)?;
+                                            let vty = self.ty_str(self.val_ty_id(func, *v));
+                                            parts.push(format!("{vty} {vc}"));
+                                        }
+                                    }
+                                }
+                                Some(format!(
+                                    "getelementptr ({bty}, ptr {base_c}, {})",
+                                    parts.join(", ")
+                                ))
+                            }),
+                            _ => None,
+                        };
+                        if let Some(expr) = folded {
+                            self.cur_const_exprs.insert(node.result, expr);
+                            changed = true;
+                        }
                     }
                 }
-            }
-            if !changed {
-                break;
+                if !changed {
+                    break;
+                }
             }
         }
 
@@ -410,7 +444,7 @@ impl<'a> ModuleEmitter<'a> {
                 }
                 ParamAbi::Empty => {
                     if let Some(slot) = value_repr.get_mut(param.value.0 as usize) {
-                        *slot = Some(ValRepr::Text("zeroinitializer".to_owned()));
+                        *slot = Some(ValRepr::Static("zeroinitializer"));
                     }
                 }
                 ParamAbi::Indirect { align: p_align, .. } => {
@@ -602,9 +636,12 @@ impl<'a> ModuleEmitter<'a> {
         }
 
         if let Some(pos) = alloca_insert_pos {
-            blocks_out.insert_str(pos, &allocas);
+            out.push_str(&blocks_out[..pos]);
+            out.push_str(&allocas);
+            out.push_str(&blocks_out[pos..]);
+        } else {
+            out.push_str(&blocks_out);
         }
-        out.push_str(&blocks_out);
         out.push_str("}\n\n");
 
         if let (Some(dwarf), Some(scope)) = (self.dwarf.as_mut(), dbg_scope) {
@@ -772,7 +809,6 @@ impl<'a> ModuleEmitter<'a> {
                 self.emit_cast(out, node.result, "inttoptr", func, *val, *to, vals, dbg_id)
             }
             Inst::BitCast { val, to } => {
-                let res = self.val_str(vals, node.result);
                 let from_id = self.val_ty_id(func, *val);
                 if self.data.types.size_of(&self.target, from_id)
                     != self.data.types.size_of(&self.target, *to)
@@ -788,11 +824,25 @@ impl<'a> ModuleEmitter<'a> {
                 }
                 let from_ty = self.ty_str(from_id);
                 let to_ty = self.ty_str(*to);
-                let v = self.val_str(vals, *val);
                 if from_id == SsaTypeTable::PTR && self.data.types.is_int(*to) {
-                    let _ = writeln!(out, "  {res} = ptrtoint ptr {v} to {to_ty}{dbg}");
+                    out.push_str("  ");
+                    write_val(out, vals, node.result);
+                    out.push_str(" = ptrtoint ptr ");
+                    write_val(out, vals, *val);
+                    out.push_str(" to ");
+                    out.push_str(to_ty);
+                    write_dbg(out, dbg_id);
+                    out.push('\n');
                 } else if self.data.types.is_int(from_id) && *to == SsaTypeTable::PTR {
-                    let _ = writeln!(out, "  {res} = inttoptr {from_ty} {v} to ptr{dbg}");
+                    out.push_str("  ");
+                    write_val(out, vals, node.result);
+                    out.push_str(" = inttoptr ");
+                    out.push_str(from_ty);
+                    out.push(' ');
+                    write_val(out, vals, *val);
+                    out.push_str(" to ptr");
+                    write_dbg(out, dbg_id);
+                    out.push('\n');
                 } else if is_aggregate(&self.data.types, from_id)
                     || is_aggregate(&self.data.types, *to)
                 {
@@ -802,15 +852,33 @@ impl<'a> ModuleEmitter<'a> {
                     let from_ty_s = from_ty.to_owned();
                     let to_ty_s = to_ty.to_owned();
                     let slot = self.next_tmp();
-                    let _ = writeln!(allocas, "  {slot} = alloca {from_ty_s}, align {align}");
-                    let _ = writeln!(
-                        out,
-                        "  store {from_ty_s} {v}, ptr {slot}, align {align}{dbg}"
-                    );
-                    let _ = writeln!(
-                        out,
-                        "  {res} = load {to_ty_s}, ptr {slot}, align {align}{dbg}"
-                    );
+                    allocas.push_str("  ");
+                    allocas.push_str(&slot);
+                    allocas.push_str(" = alloca ");
+                    allocas.push_str(&from_ty_s);
+                    allocas.push_str(", align ");
+                    push_u128(allocas, u128::from(align));
+                    allocas.push('\n');
+                    out.push_str("  store ");
+                    out.push_str(&from_ty_s);
+                    out.push(' ');
+                    write_val(out, vals, *val);
+                    out.push_str(", ptr ");
+                    out.push_str(&slot);
+                    out.push_str(", align ");
+                    push_u128(out, u128::from(align));
+                    write_dbg(out, dbg_id);
+                    out.push('\n');
+                    out.push_str("  ");
+                    write_val(out, vals, node.result);
+                    out.push_str(" = load ");
+                    out.push_str(&to_ty_s);
+                    out.push_str(", ptr ");
+                    out.push_str(&slot);
+                    out.push_str(", align ");
+                    push_u128(out, u128::from(align));
+                    write_dbg(out, dbg_id);
+                    out.push('\n');
                 } else {
                     if scalar_bit_width(&self.data.types, &self.target, from_id)
                         != scalar_bit_width(&self.data.types, &self.target, *to)
@@ -824,7 +892,16 @@ impl<'a> ModuleEmitter<'a> {
                             "use Trunc/ZExt/SExt for unequal-width integer casts",
                         ));
                     }
-                    let _ = writeln!(out, "  {res} = bitcast {from_ty} {v} to {to_ty}{dbg}");
+                    out.push_str("  ");
+                    write_val(out, vals, node.result);
+                    out.push_str(" = bitcast ");
+                    out.push_str(from_ty);
+                    out.push(' ');
+                    write_val(out, vals, *val);
+                    out.push_str(" to ");
+                    out.push_str(to_ty);
+                    write_dbg(out, dbg_id);
+                    out.push('\n');
                 }
             }
             Inst::Alloca { ty, align, count } => {
@@ -1125,25 +1202,61 @@ impl<'a> ModuleEmitter<'a> {
             } => {
                 let ptr_bits = u16::from(self.target.pointer_width) * 8;
                 let intrinsic = if *allow_overlap {
-                    let decl = format!(
-                        "declare void @llvm.memmove.p0.p0.i{ptr_bits}(ptr writeonly, ptr readonly, i{ptr_bits}, i1 immarg)"
-                    );
-                    self.insert_intrinsic(&decl);
+                    match ptr_bits {
+                        64 => self.insert_intrinsic(
+                            "declare void @llvm.memmove.p0.p0.i64(ptr writeonly, ptr readonly, i64, i1 immarg)",
+                        ),
+                        32 => self.insert_intrinsic(
+                            "declare void @llvm.memmove.p0.p0.i32(ptr writeonly, ptr readonly, i32, i1 immarg)",
+                        ),
+                        _ => {
+                            let decl = format!(
+                                "declare void @llvm.memmove.p0.p0.i{ptr_bits}(ptr writeonly, ptr readonly, i{ptr_bits}, i1 immarg)"
+                            );
+                            self.insert_intrinsic(&decl);
+                        }
+                    }
                     "memmove"
                 } else {
-                    let decl = format!(
-                        "declare void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr noalias writeonly, ptr noalias readonly, i{ptr_bits}, i1 immarg)"
-                    );
-                    self.insert_intrinsic(&decl);
+                    match ptr_bits {
+                        64 => self.insert_intrinsic(
+                            "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)",
+                        ),
+                        32 => self.insert_intrinsic(
+                            "declare void @llvm.memcpy.p0.p0.i32(ptr noalias writeonly, ptr noalias readonly, i32, i1 immarg)",
+                        ),
+                        _ => {
+                            let decl = format!(
+                                "declare void @llvm.memcpy.p0.p0.i{ptr_bits}(ptr noalias writeonly, ptr noalias readonly, i{ptr_bits}, i1 immarg)"
+                            );
+                            self.insert_intrinsic(&decl);
+                        }
+                    }
                     "memcpy"
                 };
-                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, dbg);
-                let d = self.val_str(vals, *dst);
-                let s = self.val_str(vals, *src);
-                let _ = writeln!(
-                    out,
-                    "  call void @llvm.{intrinsic}.p0.p0.i{ptr_bits}(ptr {d}, ptr {s}, i{ptr_bits} {len_v}, i1 {volatile}){dbg}"
-                );
+                let coerced_len = self.coerce_int_width(out, func, *len, ptr_bits, vals, dbg_id);
+                out.push_str("  call void @llvm.");
+                out.push_str(intrinsic);
+                out.push_str(".p0.p0.i");
+                push_u32(out, u32::from(ptr_bits));
+                out.push_str("(ptr ");
+                write_val(out, vals, *dst);
+                out.push_str(", ptr ");
+                write_val(out, vals, *src);
+                out.push_str(", i");
+                push_u32(out, u32::from(ptr_bits));
+                out.push(' ');
+                match coerced_len.as_deref() {
+                    Some(tmp) => out.push_str(tmp),
+                    None => write_val(out, vals, *len),
+                }
+                out.push_str(if *volatile {
+                    ", i1 true)"
+                } else {
+                    ", i1 false)"
+                });
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::Memset {
                 dst,
@@ -1152,17 +1265,41 @@ impl<'a> ModuleEmitter<'a> {
                 volatile,
             } => {
                 let ptr_bits = u16::from(self.target.pointer_width) * 8;
-                let decl = format!(
-                    "declare void @llvm.memset.p0.i{ptr_bits}(ptr writeonly, i8, i{ptr_bits}, i1 immarg)"
-                );
-                self.insert_intrinsic(&decl);
-                let len_v = self.coerce_int_width(out, func, *len, ptr_bits, vals, dbg);
-                let d = self.val_str(vals, *dst);
-                let v = self.val_str(vals, *val);
-                let _ = writeln!(
-                    out,
-                    "  call void @llvm.memset.p0.i{ptr_bits}(ptr {d}, i8 {v}, i{ptr_bits} {len_v}, i1 {volatile}){dbg}"
-                );
+                match ptr_bits {
+                    64 => self.insert_intrinsic(
+                        "declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)",
+                    ),
+                    32 => self.insert_intrinsic(
+                        "declare void @llvm.memset.p0.i32(ptr writeonly, i8, i32, i1 immarg)",
+                    ),
+                    _ => {
+                        let decl = format!(
+                            "declare void @llvm.memset.p0.i{ptr_bits}(ptr writeonly, i8, i{ptr_bits}, i1 immarg)"
+                        );
+                        self.insert_intrinsic(&decl);
+                    }
+                }
+                let coerced_len = self.coerce_int_width(out, func, *len, ptr_bits, vals, dbg_id);
+                out.push_str("  call void @llvm.memset.p0.i");
+                push_u32(out, u32::from(ptr_bits));
+                out.push_str("(ptr ");
+                write_val(out, vals, *dst);
+                out.push_str(", i8 ");
+                write_val(out, vals, *val);
+                out.push_str(", i");
+                push_u32(out, u32::from(ptr_bits));
+                out.push(' ');
+                match coerced_len.as_deref() {
+                    Some(tmp) => out.push_str(tmp),
+                    None => write_val(out, vals, *len),
+                }
+                out.push_str(if *volatile {
+                    ", i1 true)"
+                } else {
+                    ", i1 false)"
+                });
+                write_dbg(out, dbg_id);
+                out.push('\n');
             }
             Inst::Call { callee, args } => {
                 let Some(target_fn) = self.data.functions.get(callee.0) else {
@@ -1729,18 +1866,29 @@ impl<'a> ModuleEmitter<'a> {
         &mut self,
         out: &mut String,
         allocas: &mut String,
-        call_args: &mut Vec<String>,
+        call_args: &mut String,
+        has_args: &mut bool,
         arg_ty_id: TypeId,
-        arg_repr: &str,
+        arg: ValueId,
+        vals: &[Option<ValRepr>],
         pabi: &ParamAbi,
         dbg: DbgSuffix,
     ) {
         let align = self.effective_type_align(arg_ty_id);
+        let push_sep = |buf: &mut String, seen: &mut bool| {
+            if *seen {
+                buf.push_str(", ");
+            }
+            *seen = true;
+        };
         match pabi {
             ParamAbi::Empty => {}
             ParamAbi::Direct { .. } => {
                 let arg_llvm = self.ty_str(arg_ty_id);
-                call_args.push(format!("{arg_llvm} {arg_repr}"));
+                push_sep(call_args, has_args);
+                call_args.push_str(arg_llvm);
+                call_args.push(' ');
+                write_val(call_args, vals, arg);
             }
             ParamAbi::Indirect {
                 agg_llvm,
@@ -1750,27 +1898,63 @@ impl<'a> ModuleEmitter<'a> {
                 let slot = self.next_tmp();
                 let eff_align = (*p_align).max(align);
                 let _ = writeln!(allocas, "  {slot} = alloca {agg_llvm}, align {eff_align}");
-                let _ = writeln!(
-                    out,
-                    "  store {agg_llvm} {arg_repr}, ptr {slot}, align {eff_align}{dbg}"
-                );
+                out.push_str("  store ");
+                out.push_str(agg_llvm);
+                out.push(' ');
+                write_val(out, vals, arg);
+                out.push_str(", ptr ");
+                out.push_str(&slot);
+                out.push_str(", align ");
+                push_u128(out, u128::from(eff_align));
+                write_dbg(out, dbg.0);
+                out.push('\n');
+                push_sep(call_args, has_args);
                 if *byval {
-                    call_args.push(format!("ptr byval({agg_llvm}) align {p_align} {slot}"));
+                    call_args.push_str("ptr byval(");
+                    call_args.push_str(agg_llvm);
+                    call_args.push_str(") align ");
+                    push_u128(call_args, u128::from(*p_align));
+                    call_args.push(' ');
+                    call_args.push_str(&slot);
                 } else {
-                    call_args.push(format!("ptr {slot}"));
+                    call_args.push_str("ptr ");
+                    call_args.push_str(&slot);
                 }
             }
             ParamAbi::DirectScalar { llvm_ty } | ParamAbi::Hfa { llvm_ty } => {
                 let slot = self.next_tmp();
                 let arg_llvm = self.ty_str(arg_ty_id);
-                let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
-                let _ = writeln!(
-                    out,
-                    "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
-                );
+                allocas.push_str("  ");
+                allocas.push_str(&slot);
+                allocas.push_str(" = alloca ");
+                allocas.push_str(arg_llvm);
+                allocas.push_str(", align ");
+                push_u128(allocas, u128::from(align));
+                allocas.push('\n');
+                out.push_str("  store ");
+                out.push_str(arg_llvm);
+                out.push(' ');
+                write_val(out, vals, arg);
+                out.push_str(", ptr ");
+                out.push_str(&slot);
+                out.push_str(", align ");
+                push_u128(out, u128::from(align));
+                write_dbg(out, dbg.0);
+                out.push('\n');
                 let loaded = self.next_tmp();
-                let _ = writeln!(out, "  {loaded} = load {llvm_ty}, ptr {slot}, align 1{dbg}");
-                call_args.push(format!("{llvm_ty} {loaded}"));
+                out.push_str("  ");
+                out.push_str(&loaded);
+                out.push_str(" = load ");
+                out.push_str(llvm_ty);
+                out.push_str(", ptr ");
+                out.push_str(&slot);
+                out.push_str(", align 1");
+                write_dbg(out, dbg.0);
+                out.push('\n');
+                push_sep(call_args, has_args);
+                call_args.push_str(llvm_ty);
+                call_args.push(' ');
+                call_args.push_str(&loaded);
             }
             ParamAbi::Split {
                 chunks,
@@ -1790,12 +1974,24 @@ impl<'a> ModuleEmitter<'a> {
                         "  store [{buf_bytes} x i8] zeroinitializer, ptr {slot}, align {slot_align}{dbg}"
                     );
                 } else {
-                    let _ = writeln!(allocas, "  {slot} = alloca {arg_llvm}, align {align}");
+                    allocas.push_str("  ");
+                    allocas.push_str(&slot);
+                    allocas.push_str(" = alloca ");
+                    allocas.push_str(arg_llvm);
+                    allocas.push_str(", align ");
+                    push_u128(allocas, u128::from(align));
+                    allocas.push('\n');
                 }
-                let _ = writeln!(
-                    out,
-                    "  store {arg_llvm} {arg_repr}, ptr {slot}, align {align}{dbg}"
-                );
+                out.push_str("  store ");
+                out.push_str(arg_llvm);
+                out.push(' ');
+                write_val(out, vals, arg);
+                out.push_str(", ptr ");
+                out.push_str(&slot);
+                out.push_str(", align ");
+                push_u128(out, u128::from(align));
+                write_dbg(out, dbg.0);
+                out.push('\n');
                 for (off, cty) in chunks {
                     let ptr_tmp = if *off == 0 {
                         slot.clone()
@@ -1809,7 +2005,10 @@ impl<'a> ModuleEmitter<'a> {
                     };
                     let loaded = self.next_tmp();
                     let _ = writeln!(out, "  {loaded} = load {cty}, ptr {ptr_tmp}, align 1{dbg}");
-                    call_args.push(format!("{cty} {loaded}"));
+                    push_sep(call_args, has_args);
+                    call_args.push_str(cty);
+                    call_args.push(' ');
+                    call_args.push_str(&loaded);
                 }
             }
         }
@@ -1830,12 +2029,19 @@ impl<'a> ModuleEmitter<'a> {
         vals: &[Option<ValRepr>],
         dbg: DbgSuffix,
     ) -> DiagnosticResult<()> {
-        let mut call_args = Vec::with_capacity(args.len() + 1);
+        let mut call_args = String::with_capacity(args.len() * 12 + 16);
+        let mut has_args = false;
         let mut sret_slot = None;
         if let RetAbi::Indirect { agg_llvm, align } = &sig.ret {
             let slot = self.next_tmp();
             let _ = writeln!(allocas, "  {slot} = alloca {agg_llvm}, align {align}");
-            call_args.push(format!("ptr sret({agg_llvm}) align {align} {slot}"));
+            call_args.push_str("ptr sret(");
+            call_args.push_str(agg_llvm);
+            call_args.push_str(") align ");
+            push_u128(&mut call_args, u128::from(*align));
+            call_args.push(' ');
+            call_args.push_str(&slot);
+            has_args = true;
             sret_slot = Some((slot, agg_llvm.clone(), *align));
         }
 
@@ -1844,14 +2050,15 @@ impl<'a> ModuleEmitter<'a> {
         let is_sysv64 = Self::uses_c_abi(cc) && self.target.cc_id == CcId::Sysv64;
         for (idx, &arg) in args.iter().enumerate() {
             let arg_ty_id = self.val_ty_id(func, arg);
-            let arg_repr = self.val_str(vals, arg);
             if let Some(pabi) = sig.params.get(idx) {
                 self.emit_call_arg(
                     out,
                     allocas,
                     &mut call_args,
+                    &mut has_args,
                     arg_ty_id,
-                    &arg_repr,
+                    arg,
+                    vals,
                     pabi,
                     dbg,
                 );
@@ -1862,8 +2069,10 @@ impl<'a> ModuleEmitter<'a> {
                     out,
                     allocas,
                     &mut call_args,
+                    &mut has_args,
                     arg_ty_id,
-                    &arg_repr,
+                    arg,
+                    vals,
                     &extra_abi,
                     dbg,
                 );
@@ -1872,7 +2081,13 @@ impl<'a> ModuleEmitter<'a> {
                     consume_sysv64_scalar(&self.data.types, arg_ty_id, &mut rem_gpr, &mut rem_xmm);
                 }
                 let arg_llvm = self.ty_str(arg_ty_id);
-                call_args.push(format!("{arg_llvm} {arg_repr}"));
+                if has_args {
+                    call_args.push_str(", ");
+                }
+                has_args = true;
+                call_args.push_str(arg_llvm);
+                call_args.push(' ');
+                write_val(&mut call_args, vals, arg);
             }
         }
 
@@ -1883,33 +2098,58 @@ impl<'a> ModuleEmitter<'a> {
             String::new()
         };
         let cc_str = cc_prefix(cc);
-        let res_repr = self.val_str(vals, result);
         match &sig.ret {
             RetAbi::Void | RetAbi::Empty => {
-                let _ = writeln!(
-                    out,
-                    "  call {cc_str}void{sig_suffix} {callee_repr}({}){dbg}",
-                    call_args.join(", ")
-                );
+                out.push_str("  call ");
+                out.push_str(cc_str);
+                out.push_str("void");
+                out.push_str(&sig_suffix);
+                out.push(' ');
+                out.push_str(callee_repr);
+                out.push('(');
+                out.push_str(&call_args);
+                out.push(')');
+                write_dbg(out, dbg.0);
+                out.push('\n');
             }
             RetAbi::Indirect { .. } => {
                 let (slot, agg_llvm, align) = sret_slot.expect("sret slot allocated");
-                let _ = writeln!(
-                    out,
-                    "  call {cc_str}void{sig_suffix} {callee_repr}({}){dbg}",
-                    call_args.join(", ")
-                );
-                let _ = writeln!(
-                    out,
-                    "  {res_repr} = load {agg_llvm}, ptr {slot}, align {align}{dbg}"
-                );
+                out.push_str("  call ");
+                out.push_str(cc_str);
+                out.push_str("void");
+                out.push_str(&sig_suffix);
+                out.push(' ');
+                out.push_str(callee_repr);
+                out.push('(');
+                out.push_str(&call_args);
+                out.push(')');
+                write_dbg(out, dbg.0);
+                out.push('\n');
+                out.push_str("  ");
+                write_val(out, vals, result);
+                out.push_str(" = load ");
+                out.push_str(&agg_llvm);
+                out.push_str(", ptr ");
+                out.push_str(&slot);
+                out.push_str(", align ");
+                push_u128(out, u128::from(align));
+                write_dbg(out, dbg.0);
+                out.push('\n');
             }
             RetAbi::Direct { .. } => {
-                let _ = writeln!(
-                    out,
-                    "  {res_repr} = call {cc_str}{ret_llvm}{sig_suffix} {callee_repr}({}){dbg}",
-                    call_args.join(", ")
-                );
+                out.push_str("  ");
+                write_val(out, vals, result);
+                out.push_str(" = call ");
+                out.push_str(cc_str);
+                out.push_str(&ret_llvm);
+                out.push_str(&sig_suffix);
+                out.push(' ');
+                out.push_str(callee_repr);
+                out.push('(');
+                out.push_str(&call_args);
+                out.push(')');
+                write_dbg(out, dbg.0);
+                out.push('\n');
             }
             RetAbi::DirectScalar { llvm_ty } | RetAbi::Hfa { llvm_ty } => {
                 let raw = self.next_tmp();
@@ -1919,14 +2159,19 @@ impl<'a> ModuleEmitter<'a> {
                 let _ = writeln!(allocas, "  {slot} = alloca {res_ssa_ty}, align {align}");
                 let _ = writeln!(
                     out,
-                    "  {raw} = call {cc_str}{llvm_ty}{sig_suffix} {callee_repr}({}){dbg}",
-                    call_args.join(", ")
+                    "  {raw} = call {cc_str}{llvm_ty}{sig_suffix} {callee_repr}({call_args}){dbg}"
                 );
                 let _ = writeln!(out, "  store {llvm_ty} {raw}, ptr {slot}, align 1{dbg}");
-                let _ = writeln!(
-                    out,
-                    "  {res_repr} = load {res_ssa_ty}, ptr {slot}, align {align}{dbg}"
-                );
+                out.push_str("  ");
+                write_val(out, vals, result);
+                out.push_str(" = load ");
+                out.push_str(res_ssa_ty);
+                out.push_str(", ptr ");
+                out.push_str(&slot);
+                out.push_str(", align ");
+                push_u128(out, u128::from(align));
+                write_dbg(out, dbg.0);
+                out.push('\n');
             }
             RetAbi::Split {
                 chunks,
@@ -1949,8 +2194,7 @@ impl<'a> ModuleEmitter<'a> {
                 }
                 let _ = writeln!(
                     out,
-                    "  {raw} = call {cc_str}{ret_llvm}{sig_suffix} {callee_repr}({}){dbg}",
-                    call_args.join(", ")
+                    "  {raw} = call {cc_str}{ret_llvm}{sig_suffix} {callee_repr}({call_args}){dbg}"
                 );
                 for (ci, (off, cty)) in chunks.iter().enumerate() {
                     let piece = if chunks.len() == 1 {
@@ -1973,10 +2217,16 @@ impl<'a> ModuleEmitter<'a> {
                     let _ = writeln!(out, "  store {cty} {piece}, ptr {ptr_tmp}, align 1{dbg}");
                 }
                 let res_ssa_ty = self.ty_str(result_ty);
-                let _ = writeln!(
-                    out,
-                    "  {res_repr} = load {res_ssa_ty}, ptr {slot}, align {align}{dbg}"
-                );
+                out.push_str("  ");
+                write_val(out, vals, result);
+                out.push_str(" = load ");
+                out.push_str(res_ssa_ty);
+                out.push_str(", ptr ");
+                out.push_str(&slot);
+                out.push_str(", align ");
+                push_u128(out, u128::from(align));
+                write_dbg(out, dbg.0);
+                out.push('\n');
             }
         }
         Ok(())
@@ -2227,16 +2477,15 @@ impl<'a> ModuleEmitter<'a> {
         val: ValueId,
         target_bits: u16,
         vals: &[Option<ValRepr>],
-        dbg: DbgSuffix,
-    ) -> String {
-        let repr = self.val_str(vals, val);
+        dbg_id: Option<u32>,
+    ) -> Option<String> {
         let cur_bits = self
             .data
             .types
             .int_bits(self.val_ty_id(func, val))
             .unwrap_or(target_bits);
         if cur_bits == target_bits {
-            return repr;
+            return None;
         }
         let tmp = self.next_tmp();
         let op = if cur_bits < target_bits {
@@ -2244,11 +2493,19 @@ impl<'a> ModuleEmitter<'a> {
         } else {
             "trunc"
         };
-        let _ = writeln!(
-            out,
-            "  {tmp} = {op} i{cur_bits} {repr} to i{target_bits}{dbg}"
-        );
-        tmp
+        out.push_str("  ");
+        out.push_str(&tmp);
+        out.push_str(" = ");
+        out.push_str(op);
+        out.push_str(" i");
+        push_u32(out, u32::from(cur_bits));
+        out.push(' ');
+        write_val(out, vals, val);
+        out.push_str(" to i");
+        push_u32(out, u32::from(target_bits));
+        write_dbg(out, dbg_id);
+        out.push('\n');
+        Some(tmp)
     }
 
     fn format_inline_asm(&self, asm: &InlineAsmPayload, vals: &[Option<ValRepr>]) -> String {

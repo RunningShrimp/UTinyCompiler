@@ -12,7 +12,8 @@ use crate::ssa::module::{SsaFunction, SsaModuleData, SymbolAlias, ValueKind};
 use crate::ssa::passes::const_prop::{mask_u128, sext_u128};
 use crate::ssa::passes::mem2reg::compute_dom_tree;
 use crate::ssa::passes::{
-    SsaPass, compact_function, resolve_replacement, rewrite_uses_in_function,
+    SsaPass, ValueMap, ValueSet, compact_function, ensure_cfg_cache_len, resolve_replacement_dense,
+    rewrite_uses_dense,
 };
 use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use crate::ssa::verify::SsaCfg;
@@ -32,17 +33,32 @@ impl SsaPass for MemOptPass {
         "mem-opt"
     }
 
+    fn preserves_cfg(&self) -> bool {
+        true
+    }
+
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
         let Some(target) = TargetSpec::from_triple(&data.target_triple) else {
             return false;
         };
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let alias_map = build_global_alias_resolution(data);
         let types = &data.types;
         let abi_layouts = &data.abi_layouts;
         let mut changed = false;
-        for (_, func) in data.functions.iter_mut() {
+        for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= mem_opt_function(types, &target, abi_layouts, &alias_map, func);
+                let cfg = cfg_cache[raw_fid as usize].get_or_insert_with(|| SsaCfg::build(func));
+                changed |= mem_opt_function(types, &target, abi_layouts, &alias_map, cfg, func);
             }
         }
         changed
@@ -234,14 +250,14 @@ fn val_ty(func: &SsaFunction, val: ValueId) -> Option<TypeId> {
     func.values.get(val.0).map(|d| d.ty)
 }
 
-fn is_non_escaping_alloca(base: BasePtr, non_escaping: &BTreeSet<ValueId>) -> bool {
-    matches!(base, BasePtr::Alloca(a) if non_escaping.contains(&a))
+fn is_non_escaping_alloca(base: BasePtr, non_escaping: &ValueSet) -> bool {
+    matches!(base, BasePtr::Alloca(a) if non_escaping.contains(a))
 }
 
 fn may_alias(
     a: (BasePtr, Option<i64>, u64),
     b: (BasePtr, Option<i64>, u64),
-    non_escaping: &BTreeSet<ValueId>,
+    non_escaping: &ValueSet,
 ) -> bool {
     match (a.0, b.0) {
         (BasePtr::Alloca(x), BasePtr::Alloca(y)) if x != y => false,
@@ -271,10 +287,10 @@ fn may_alias(
 
 fn signed_const_i128(
     val: ValueId,
-    consts: &BTreeMap<ValueId, (TypeId, u128)>,
+    consts: &ValueMap<(TypeId, u128)>,
     types: &SsaTypeTable,
 ) -> Option<i128> {
-    let &(ty, raw) = consts.get(&val)?;
+    let &(ty, raw) = consts.get(val)?;
     let bits = types.int_bits(ty)?;
     Some(sext_u128(raw, bits))
 }
@@ -285,7 +301,7 @@ fn eval_gep_offset(
     abi_layouts: &BTreeMap<TypeId, TypeLayout>,
     base_ty: TypeId,
     indices: &[GepIndex],
-    consts: &BTreeMap<ValueId, (TypeId, u128)>,
+    consts: &ValueMap<(TypeId, u128)>,
 ) -> Option<i128> {
     let mut cur = base_ty;
     let mut total = 0_i128;
@@ -336,25 +352,25 @@ fn eval_gep_offset(
 
 fn trace_root_alloca(
     start: ValueId,
-    allocas: &BTreeSet<ValueId>,
-    derived_from: &BTreeMap<ValueId, ValueId>,
-    memo: &mut BTreeMap<ValueId, Option<(ValueId, usize)>>,
+    allocas: &ValueSet,
+    derived_from: &ValueMap<ValueId>,
+    memo: &mut ValueMap<Option<(ValueId, usize)>>,
 ) -> Option<(ValueId, usize)> {
     let mut path = Vec::new();
     let mut visiting = BTreeSet::new();
     let mut cur = start;
     let mut base_res = None;
     loop {
-        if let Some(&cached) = memo.get(&cur) {
+        if let Some(&cached) = memo.get(cur) {
             base_res = cached;
             break;
         }
-        if allocas.contains(&cur) {
+        if allocas.contains(cur) {
             base_res = Some((cur, 0));
             memo.insert(cur, base_res);
             break;
         }
-        let Some(&parent) = derived_from.get(&cur) else {
+        let Some(&parent) = derived_from.get(cur) else {
             memo.insert(cur, None);
             break;
         };
@@ -372,22 +388,31 @@ fn trace_root_alloca(
     res
 }
 
-fn compute_non_escaping_allocas(func: &SsaFunction) -> BTreeSet<ValueId> {
-    let mut allocas = BTreeSet::new();
-    let mut derived_from = BTreeMap::new();
+fn compute_non_escaping_allocas(func: &SsaFunction) -> ValueSet {
+    let val_len = func.values.len();
+    let mut allocas = ValueSet::with_capacity(val_len);
+    let mut derived_from = ValueMap::with_capacity(val_len);
+    let mut alloca_ids = Vec::new();
+    let mut derived_ids = Vec::new();
     for (_, block) in func.blocks.iter() {
         for node in &block.insts {
             match node.inst {
                 Inst::Alloca { count: None, .. } => {
-                    allocas.insert(node.result);
+                    if allocas.insert(node.result) {
+                        alloca_ids.push(node.result);
+                    }
                 }
                 Inst::Gep { base, .. } if node.result_ty == SsaTypeTable::PTR => {
-                    derived_from.insert(node.result, base);
+                    if derived_from.insert(node.result, base).is_none() {
+                        derived_ids.push(node.result);
+                    }
                 }
                 Inst::BitCast { val, to }
-                    if to == SsaTypeTable::PTR && node.result_ty == SsaTypeTable::PTR =>
+                    if to == SsaTypeTable::PTR
+                        && node.result_ty == SsaTypeTable::PTR
+                        && derived_from.insert(node.result, val).is_none() =>
                 {
-                    derived_from.insert(node.result, val);
+                    derived_ids.push(node.result);
                 }
                 _ => {}
             }
@@ -397,15 +422,10 @@ fn compute_non_escaping_allocas(func: &SsaFunction) -> BTreeSet<ValueId> {
         return allocas;
     }
 
-    let mut memo = BTreeMap::new();
-    let mut root_map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-    let mut escaping = BTreeSet::new();
-    let candidates: Vec<ValueId> = allocas
-        .iter()
-        .copied()
-        .chain(derived_from.keys().copied())
-        .collect();
-    for v in candidates {
+    let mut memo = ValueMap::with_capacity(val_len);
+    let mut root_map: ValueMap<ValueId> = ValueMap::with_capacity(val_len);
+    let mut escaping = ValueSet::with_capacity(val_len);
+    for v in alloca_ids.iter().copied().chain(derived_ids) {
         if let Some((root, dist)) = trace_root_alloca(v, &allocas, &derived_from, &mut memo) {
             if dist >= MAX_PTR_TRACE_DEPTH {
                 escaping.insert(root);
@@ -415,7 +435,7 @@ fn compute_non_escaping_allocas(func: &SsaFunction) -> BTreeSet<ValueId> {
     }
 
     let mut mark_esc = |v: ValueId| {
-        if let Some(&root) = root_map.get(&v) {
+        if let Some(&root) = root_map.get(v) {
             escaping.insert(root);
         }
     };
@@ -458,10 +478,13 @@ fn compute_non_escaping_allocas(func: &SsaFunction) -> BTreeSet<ValueId> {
         }
     }
 
-    allocas
-        .into_iter()
-        .filter(|a| !escaping.contains(a))
-        .collect()
+    let mut non_escaping = ValueSet::with_capacity(val_len);
+    for a in alloca_ids {
+        if !escaping.contains(a) {
+            non_escaping.insert(a);
+        }
+    }
+    non_escaping
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -472,11 +495,11 @@ fn resolve_ptr_loc(
     target: &TargetSpec,
     abi_layouts: &BTreeMap<TypeId, TypeLayout>,
     alias_map: &BTreeMap<GlobalId, Option<GlobalId>>,
-    consts: &BTreeMap<ValueId, (TypeId, u128)>,
-    memo: &mut BTreeMap<ValueId, PtrLoc>,
+    consts: &ValueMap<(TypeId, u128)>,
+    memo: &mut ValueMap<PtrLoc>,
     depth: usize,
 ) -> (PtrLoc, bool) {
-    if let Some(&cached) = memo.get(&val) {
+    if let Some(&cached) = memo.get(val) {
         return (cached, false);
     }
     let fallback = PtrLoc {
@@ -596,7 +619,7 @@ fn resolve_ptr_loc(
 
 fn const_len_u64(
     val: ValueId,
-    consts: &BTreeMap<ValueId, (TypeId, u128)>,
+    consts: &ValueMap<(TypeId, u128)>,
     types: &SsaTypeTable,
 ) -> Option<u64> {
     let signed = signed_const_i128(val, consts, types)?;
@@ -606,12 +629,8 @@ fn const_len_u64(
     u64::try_from(signed).ok()
 }
 
-fn is_const_zero(
-    val: ValueId,
-    consts: &BTreeMap<ValueId, (TypeId, u128)>,
-    types: &SsaTypeTable,
-) -> bool {
-    let Some(&(ty, raw)) = consts.get(&val) else {
+fn is_const_zero(val: ValueId, consts: &ValueMap<(TypeId, u128)>, types: &SsaTypeTable) -> bool {
+    let Some(&(ty, raw)) = consts.get(val) else {
         return false;
     };
     let Some(bits) = types.int_bits(ty) else {
@@ -671,9 +690,11 @@ fn mem_opt_function(
     target: &TargetSpec,
     abi_layouts: &BTreeMap<TypeId, TypeLayout>,
     alias_map: &BTreeMap<GlobalId, Option<GlobalId>>,
+    cfg: &SsaCfg,
     func: &mut SsaFunction,
 ) -> bool {
-    let mut consts: BTreeMap<ValueId, (TypeId, u128)> = BTreeMap::new();
+    let val_len = func.values.len();
+    let mut consts: ValueMap<(TypeId, u128)> = ValueMap::with_capacity(val_len);
     for (_, block) in func.blocks.iter() {
         for node in &block.insts {
             if let Inst::ConstInt { ty, value } = node.inst {
@@ -682,17 +703,16 @@ fn mem_opt_function(
         }
     }
     let non_escaping = compute_non_escaping_allocas(func);
-    let mut ptr_memo: BTreeMap<ValueId, PtrLoc> = BTreeMap::new();
-    let mut subst: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    let mut ptr_memo: ValueMap<PtrLoc> = ValueMap::with_capacity(val_len);
+    let mut subst: ValueMap<ValueId> = ValueMap::with_capacity(val_len);
     let mut removed_loads: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
     let mut zero_folds: Vec<(u32, usize, Inst)> = Vec::new();
 
     // Forward pass: dominator-tree DFS carrying state ONLY across single-predecessor
     // dominated edges (entry, multi-predecessor joins, and loop headers start fresh).
-    let cfg = SsaCfg::build(func);
     let block_count = func.blocks.len();
-    let dom_children = compute_dom_tree(&cfg, block_count);
-    let single_dom_pred = compute_single_dom_preds(&cfg, block_count);
+    let dom_children = compute_dom_tree(cfg, block_count);
+    let single_dom_pred = compute_single_dom_preds(cfg, block_count);
 
     let mut stack: Vec<(BlockId, Vec<KnownSlot>, Vec<ZeroRange>)> =
         vec![(cfg.entry, Vec::new(), Vec::new())];
@@ -755,7 +775,7 @@ fn mem_opt_function(
                                     off,
                                     size,
                                     ty,
-                                    val: resolve_replacement(*val, &subst),
+                                    val: resolve_replacement_dense(*val, subst.as_slice()),
                                 });
                             }
                         }
@@ -805,7 +825,8 @@ fn mem_opt_function(
                             if let Some(hit) = known.iter().find(|e| {
                                 e.base == loc.base && e.off == off && e.size == size && e.ty == *ty
                             }) {
-                                let replacement = resolve_replacement(hit.val, &subst);
+                                let replacement =
+                                    resolve_replacement_dense(hit.val, subst.as_slice());
                                 if replacement != node.result {
                                     subst.insert(node.result, replacement);
                                     removed_loads.entry(raw_bb).or_default().insert(idx);
@@ -958,7 +979,7 @@ fn mem_opt_function(
         }
     }
     if !subst.is_empty() || !removed_loads.is_empty() {
-        changed |= rewrite_uses_in_function(func, &subst);
+        changed |= rewrite_uses_dense(func, &subst);
         for (raw_bb, dead) in removed_loads {
             if let Some(block) = func.blocks.get_mut(raw_bb) {
                 let old_len = block.insts.len();
@@ -982,7 +1003,7 @@ fn mem_opt_function(
         let mut dead_allocas_at_exit = if matches!(block.term, Term::Ret(_) | Term::Unreachable) {
             non_escaping.clone()
         } else {
-            BTreeSet::new()
+            ValueSet::with_capacity(0)
         };
         for (idx, node) in block.insts.iter().enumerate().rev() {
             match &node.inst {
@@ -1007,7 +1028,7 @@ fn mem_opt_function(
                     let vty = val_ty(func, *val);
                     let size = vty.and_then(|t| types.size_of(target, t)).unwrap_or(0);
                     if !*volatile && atomic.is_none() {
-                        let dead_by_exit = matches!(loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(&a));
+                        let dead_by_exit = matches!(loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(a));
                         let dead_by_overwrite = match loc.offset {
                             Some(off) if size > 0 => killed.iter().any(|k| {
                                 k.base == loc.base
@@ -1049,7 +1070,7 @@ fn mem_opt_function(
                                 )
                         });
                         if let BasePtr::Alloca(a) = loc.base {
-                            dead_allocas_at_exit.remove(&a);
+                            dead_allocas_at_exit.remove(a);
                         }
                     }
                 }
@@ -1088,7 +1109,7 @@ fn mem_opt_function(
                         });
                     }
                     if let BasePtr::Alloca(a) = loc.base {
-                        dead_allocas_at_exit.remove(&a);
+                        dead_allocas_at_exit.remove(a);
                     }
                 }
                 Inst::Memcpy {
@@ -1122,7 +1143,7 @@ fn mem_opt_function(
                     );
                     let const_len = const_len_u64(*len, &consts, types);
                     if !*volatile {
-                        let dead_by_exit = matches!(dst_loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(&a));
+                        let dead_by_exit = matches!(dst_loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(a));
                         let dead_by_overwrite = match (dst_loc.offset, const_len) {
                             (Some(off), Some(sz)) if sz > 0 => killed.iter().any(|k| {
                                 k.base == dst_loc.base
@@ -1156,7 +1177,7 @@ fn mem_opt_function(
                             !may_alias((k.base, Some(k.off), k.size), src_range, &non_escaping)
                         });
                         if let BasePtr::Alloca(a) = src_loc.base {
-                            dead_allocas_at_exit.remove(&a);
+                            dead_allocas_at_exit.remove(a);
                         }
                     } else {
                         let src_range = (src_loc.base, None, 0);
@@ -1175,10 +1196,10 @@ fn mem_opt_function(
                                 )
                         });
                         if let BasePtr::Alloca(a) = src_loc.base {
-                            dead_allocas_at_exit.remove(&a);
+                            dead_allocas_at_exit.remove(a);
                         }
                         if let BasePtr::Alloca(a) = dst_loc.base {
-                            dead_allocas_at_exit.remove(&a);
+                            dead_allocas_at_exit.remove(a);
                         }
                     }
                 }
@@ -1198,7 +1219,7 @@ fn mem_opt_function(
                     );
                     let const_len = const_len_u64(*len, &consts, types);
                     if !*volatile {
-                        let dead_by_exit = matches!(dst_loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(&a));
+                        let dead_by_exit = matches!(dst_loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(a));
                         let dead_by_overwrite = match (dst_loc.offset, const_len) {
                             (Some(off), Some(sz)) if sz > 0 => killed.iter().any(|k| {
                                 k.base == dst_loc.base
@@ -1230,7 +1251,7 @@ fn mem_opt_function(
                                 )
                         });
                         if let BasePtr::Alloca(a) = dst_loc.base {
-                            dead_allocas_at_exit.remove(&a);
+                            dead_allocas_at_exit.remove(a);
                         }
                     }
                 }

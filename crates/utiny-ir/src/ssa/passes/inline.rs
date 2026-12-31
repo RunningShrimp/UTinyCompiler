@@ -3,10 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use crate::ssa::arena::{BlockId, FuncId, ValueId};
-use crate::ssa::inst::{Inst, InstNode, Linkage, Term};
+use crate::ssa::arena::{BlockId, FuncId, TypeId, ValueId};
+use crate::ssa::inst::{CallingConv, Inst, InstNode, Linkage, Term};
 use crate::ssa::module::{InlineHint, SsaBlock, SsaFunction, SsaModuleData, ValueDef, ValueKind};
-use crate::ssa::passes::{SsaPass, compact_function, rewrite_uses_in_function};
+use crate::ssa::passes::{
+    SsaPass, compact_function, ensure_cfg_cache_len, rewrite_single_use_in_function,
+};
 use crate::ssa::types::SsaTypeTable;
 use crate::ssa::verify::SsaCfg;
 use crate::ssa::visitor::{IrRewriter, IrVisitor, rewrite_inst, rewrite_term, walk_term};
@@ -49,20 +51,39 @@ impl SsaPass for InlinePass {
     }
 
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
-        let caller_ids: Vec<FuncId> = data
-            .functions
-            .iter()
-            .filter_map(|(raw, f)| {
-                (!f.is_declaration && !f.blocks.is_empty() && f.entry.is_some())
-                    .then_some(FuncId(raw))
-            })
-            .collect();
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
+        let mut callee_plans: Vec<Option<CalleePlan>> = Vec::with_capacity(data.functions.len());
+        let mut caller_ids = Vec::new();
+        for (raw, f) in data.functions.iter() {
+            callee_plans.push(compute_callee_plan(f, &mut cfg_cache[raw as usize]));
+            if !f.is_declaration && !f.blocks.is_empty() && f.entry.is_some() {
+                caller_ids.push(FuncId(raw));
+            }
+        }
         let mut changed = false;
         for caller_id in caller_ids {
-            changed |= inline_into_caller(caller_id, data, &self.budgets);
+            changed |=
+                inline_into_caller(caller_id, data, &mut callee_plans, cfg_cache, &self.budgets);
         }
         changed
     }
+}
+
+struct CalleePlan {
+    reachable: Vec<BlockId>,
+    inst_count: usize,
+    calling_conv: CallingConv,
+    ret_ty: TypeId,
+    param_tys: Vec<TypeId>,
 }
 
 struct BlockRefCollector(BTreeSet<BlockId>);
@@ -132,41 +153,26 @@ fn insert_hoisted_allocas(caller: &mut SsaFunction, hoisted: Vec<InstNode>) {
     entry_block.insts.splice(insert_at..insert_at, hoisted);
 }
 
-fn eligible_callee_plan(
-    caller_id: FuncId,
-    caller: &SsaFunction,
-    call_node: &InstNode,
-    callee_id: FuncId,
-    args: &[ValueId],
+fn compute_callee_plan(
     callee: &SsaFunction,
-    growth_insts: usize,
-) -> Option<(Vec<BlockId>, usize)> {
-    if callee_id == caller_id
-        || callee.linkage != Linkage::Internal
+    cached_cfg: &mut Option<SsaCfg>,
+) -> Option<CalleePlan> {
+    if callee.linkage != Linkage::Internal
         || callee.is_declaration
         || callee.variadic
         || callee.section.is_some()
         || callee.is_noreturn
         || callee.inline_hint == InlineHint::NoInline
-        || callee.calling_conv != caller.calling_conv
-        || args.len() != callee.params.len()
-        || call_node.result_ty != callee.ret_ty
         || callee.params.iter().any(|p| p.byval_align.is_some())
-        || caller.entry.is_none()
         || callee.entry.is_none()
         || callee.blocks.is_empty()
     {
         return None;
     }
-    for (&arg, param) in args.iter().zip(&callee.params) {
-        if caller.values.get(arg.0).map(|d| d.ty) != Some(param.ty) {
-            return None;
-        }
-    }
 
     let callee_entry = callee.entry?;
-    let cfg = SsaCfg::build(callee);
-    let reachable = cfg.rpo;
+    let cfg = cached_cfg.get_or_insert_with(|| SsaCfg::build(callee));
+    let reachable = &cfg.rpo;
     if reachable.is_empty() || reachable.len() > MAX_CALLEE_BLOCKS {
         return None;
     }
@@ -174,7 +180,7 @@ fn eligible_callee_plan(
     let mut inst_count = 0_usize;
     let mut ret_count = 0_usize;
     let mut hoisted_allocas = 0_usize;
-    for &rb in &reachable {
+    for &rb in reachable {
         let block = callee.blocks.get(rb.0)?;
         if !is_allowed_callee_term(&block.term) {
             return None;
@@ -200,41 +206,98 @@ fn eligible_callee_plan(
             }
         }
     }
-    if ret_count == 0 || growth_insts + inst_count > MAX_CALLER_GROWTH_INSTS {
+    if ret_count == 0 {
         return None;
     }
-    Some((reachable, inst_count))
+    Some(CalleePlan {
+        reachable: reachable.clone(),
+        inst_count,
+        calling_conv: callee.calling_conv,
+        ret_ty: callee.ret_ty,
+        param_tys: callee.params.iter().map(|p| p.ty).collect(),
+    })
+}
+
+fn callee_plan_matches_call(
+    caller_id: FuncId,
+    caller: &SsaFunction,
+    call_node: &InstNode,
+    callee_id: FuncId,
+    args: &[ValueId],
+    plan: &CalleePlan,
+    growth_insts: usize,
+) -> bool {
+    if callee_id == caller_id
+        || plan.calling_conv != caller.calling_conv
+        || args.len() != plan.param_tys.len()
+        || call_node.result_ty != plan.ret_ty
+        || caller.entry.is_none()
+        || growth_insts + plan.inst_count > MAX_CALLER_GROWTH_INSTS
+    {
+        return false;
+    }
+    args.iter()
+        .zip(&plan.param_tys)
+        .all(|(&arg, &param_ty)| caller.values.get(arg.0).map(|d| d.ty) == Some(param_ty))
+}
+
+fn caller_has_eligible_call(
+    caller_id: FuncId,
+    caller: &SsaFunction,
+    callee_plans: &[Option<CalleePlan>],
+    growth_insts: usize,
+) -> bool {
+    for (_, block) in caller.blocks.iter() {
+        for node in &block.insts {
+            if let Inst::Call { callee, args } = &node.inst {
+                if let Some(Some(plan)) = callee_plans.get(callee.0 as usize) {
+                    if callee_plan_matches_call(
+                        caller_id,
+                        caller,
+                        node,
+                        *callee,
+                        args,
+                        plan,
+                        growth_insts,
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn find_next_call_site(
     caller_id: FuncId,
-    data: &SsaModuleData,
+    caller: &SsaFunction,
+    caller_cfg: &SsaCfg,
+    callee_plans: &[Option<CalleePlan>],
     growth_insts: usize,
 ) -> Option<CallSite> {
-    let caller = data.functions.get(caller_id.0)?;
-    let cfg = SsaCfg::build(caller);
-    for &bb in &cfg.rpo {
+    for &bb in &caller_cfg.rpo {
         let block = caller.blocks.get(bb.0)?;
         for (inst_idx, node) in block.insts.iter().enumerate() {
             if let Inst::Call { callee, args } = &node.inst {
-                let Some(callee_fn) = data.functions.get(callee.0) else {
+                let Some(Some(plan)) = callee_plans.get(callee.0 as usize) else {
                     continue;
                 };
-                if let Some((callee_blocks, callee_inst_count)) = eligible_callee_plan(
+                if callee_plan_matches_call(
                     caller_id,
                     caller,
                     node,
                     *callee,
                     args,
-                    callee_fn,
+                    plan,
                     growth_insts,
                 ) {
                     return Some(CallSite {
                         bb,
                         inst_idx,
                         callee_id: *callee,
-                        callee_blocks,
-                        callee_inst_count,
+                        callee_blocks: plan.reachable.clone(),
+                        callee_inst_count: plan.inst_count,
                     });
                 }
             }
@@ -246,6 +309,8 @@ fn find_next_call_site(
 fn inline_into_caller(
     caller_id: FuncId,
     data: &mut SsaModuleData,
+    callee_plans: &mut [Option<CalleePlan>],
+    cfg_cache: &mut [Option<SsaCfg>],
     budgets: &Mutex<BTreeMap<FuncId, (usize, usize)>>,
 ) -> bool {
     let (mut inlined, mut growth_insts) = budgets
@@ -254,10 +319,29 @@ fn inline_into_caller(
         .get(&caller_id)
         .copied()
         .unwrap_or((0, 0));
-    let mut changed_this_round = false;
+    if inlined >= MAX_INLINES_PER_CALLER {
+        return false;
+    }
+    {
+        let Some(caller) = data.functions.get(caller_id.0) else {
+            return false;
+        };
+        if !caller_has_eligible_call(caller_id, caller, callee_plans, growth_insts) {
+            return false;
+        }
+    }
 
+    let mut changed_this_round = false;
     while inlined < MAX_INLINES_PER_CALLER {
-        let Some(site) = find_next_call_site(caller_id, data, growth_insts) else {
+        let site = {
+            let Some(caller) = data.functions.get(caller_id.0) else {
+                break;
+            };
+            let caller_cfg =
+                cfg_cache[caller_id.0 as usize].get_or_insert_with(|| SsaCfg::build(caller));
+            find_next_call_site(caller_id, caller, caller_cfg, callee_plans, growth_insts)
+        };
+        let Some(site) = site else {
             break;
         };
         let callee_snapshot = data
@@ -270,6 +354,7 @@ fn inline_into_caller(
             inline_single_block(caller, &callee_snapshot, &site);
         } else {
             inline_multi_block(caller, &callee_snapshot, &site);
+            cfg_cache[caller_id.0 as usize] = None;
         }
         inlined += 1;
         growth_insts += site.callee_inst_count;
@@ -283,6 +368,9 @@ fn inline_into_caller(
             .insert(caller_id, (inlined, growth_insts));
         let caller = data.functions.get_mut(caller_id.0).expect("caller exists");
         compact_function(caller, None);
+        // Refresh only the mutated caller's summary so later callers never observe stale plans.
+        callee_plans[caller_id.0 as usize] =
+            compute_callee_plan(caller, &mut cfg_cache[caller_id.0 as usize]);
         true
     } else {
         false
@@ -359,9 +447,7 @@ fn inline_single_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Ca
                 .get(&rv)
                 .copied()
                 .expect("callee return value must be mapped");
-            let mut single = BTreeMap::new();
-            single.insert(call_node.result, mapped);
-            rewrite_uses_in_function(caller, &single);
+            rewrite_single_use_in_function(caller, call_node.result, mapped);
         }
     }
 }
@@ -521,9 +607,7 @@ fn inline_multi_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Cal
 
     if call_node.result_ty != SsaTypeTable::VOID {
         if ret_edges.len() == 1 {
-            let mut single = BTreeMap::new();
-            single.insert(call_node.result, ret_edges[0].1);
-            rewrite_uses_in_function(caller, &single);
+            rewrite_single_use_in_function(caller, call_node.result, ret_edges[0].1);
         } else if ret_edges.len() >= 2 {
             caller
                 .blocks

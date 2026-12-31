@@ -6,7 +6,8 @@ use crate::ssa::arena::{BlockId, TypeId, ValueId};
 use crate::ssa::inst::{Inst, InstNode};
 use crate::ssa::module::{SsaFunction, SsaModuleData, ValueDef, ValueKind};
 use crate::ssa::passes::{
-    SsaPass, compact_function, resolve_replacement, rewrite_uses_in_function,
+    SsaPass, ValueMap, compact_function, ensure_cfg_cache_len, resolve_replacement_dense,
+    rewrite_uses_dense,
 };
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::SsaCfg;
@@ -21,12 +22,26 @@ impl SsaPass for Mem2RegPass {
         "mem2reg"
     }
 
+    fn preserves_cfg(&self) -> bool {
+        true
+    }
+
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let types = &data.types;
         let mut changed = false;
-        for (_, func) in data.functions.iter_mut() {
+        for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= promote_function(types, func);
+                changed |= promote_function(types, func, &mut cfg_cache[raw_fid as usize]);
             }
         }
         changed
@@ -123,7 +138,11 @@ pub(crate) fn compute_dom_tree(cfg: &SsaCfg, block_count: usize) -> Vec<Vec<Bloc
     dom_children
 }
 
-fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
+fn promote_function(
+    types: &SsaTypeTable,
+    func: &mut SsaFunction,
+    cached_cfg: &mut Option<SsaCfg>,
+) -> bool {
     let Some(entry_bb) = func.entry else {
         return false;
     };
@@ -155,7 +174,7 @@ fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
         return false;
     }
 
-    let cfg = SsaCfg::build(func);
+    let cfg = cached_cfg.get_or_insert_with(|| SsaCfg::build(func));
     let block_count = func.blocks.len();
     let mut uses = UseCollector(Vec::new());
 
@@ -246,8 +265,8 @@ fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
         return false;
     }
 
-    let df = compute_dominance_frontiers(&cfg, block_count);
-    let dom_children = compute_dom_tree(&cfg, block_count);
+    let df = compute_dominance_frontiers(cfg, block_count);
+    let dom_children = compute_dom_tree(cfg, block_count);
 
     // Insert minimal Phi nodes at iterated dominance frontiers (strictly excluding entry).
     let mut phi_owner: BTreeMap<ValueId, usize> = BTreeMap::new();
@@ -317,7 +336,7 @@ fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
     }
 
     // Deterministic iterative dominator-tree DFS renaming.
-    let mut load_replacements: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    let mut load_replacements: ValueMap<ValueId> = ValueMap::with_capacity(func.values.len());
     let mut dfs_stack: Vec<(BlockId, bool)> = vec![(cfg.entry, false)];
     let mut saved_depths: Vec<Vec<usize>> = Vec::new();
 
@@ -346,7 +365,8 @@ fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                     Inst::Store { ptr, val, .. } => {
                         if let Some(&ai) = active_map.get(ptr) {
-                            let resolved = resolve_replacement(*val, &load_replacements);
+                            let resolved =
+                                resolve_replacement_dense(*val, load_replacements.as_slice());
                             stacks[ai].push(resolved);
                         }
                     }
@@ -380,7 +400,7 @@ fn promote_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
         }
     }
 
-    rewrite_uses_in_function(func, &load_replacements);
+    rewrite_uses_dense(func, &load_replacements);
 
     for (_, block) in func.blocks.iter_mut() {
         block.insts.retain(|node| match &node.inst {

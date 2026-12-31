@@ -6,7 +6,7 @@ use crate::ssa::arena::{BlockId, ValueId};
 use crate::ssa::inst::{BinOp, FpCastOp, Inst, InstNode, Term};
 use crate::ssa::module::{SsaBlock, SsaFunction, SsaModuleData, ValueKind};
 use crate::ssa::passes::dce::is_side_effecting;
-use crate::ssa::passes::{SsaPass, compact_function};
+use crate::ssa::passes::{SsaPass, compact_function, ensure_cfg_cache_len};
 use crate::ssa::verify::SsaCfg;
 use crate::ssa::visitor::{IrRewriter, IrVisitor, rewrite_term, walk_inst};
 
@@ -21,10 +21,20 @@ impl SsaPass for LicmPass {
     }
 
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let mut changed = false;
-        for (_, func) in data.functions.iter_mut() {
+        for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= licm_function(func);
+                changed |= licm_function(func, &mut cfg_cache[raw_fid as usize]);
             }
         }
         changed
@@ -103,13 +113,14 @@ fn collect_natural_loops(cfg: &SsaCfg) -> Vec<(BlockId, BTreeSet<BlockId>)> {
     loops
 }
 
-fn licm_function(func: &mut SsaFunction) -> bool {
+fn licm_function(func: &mut SsaFunction, cached_cfg: &mut Option<SsaCfg>) -> bool {
     let mut any_changed = false;
     let max_iters = func.blocks.len().saturating_mul(2).saturating_add(16);
+    let mut cfg_opt = cached_cfg.take();
 
     for _ in 0..max_iters {
-        let cfg = SsaCfg::build(func);
-        let loops = collect_natural_loops(&cfg);
+        let cfg = cfg_opt.get_or_insert_with(|| SsaCfg::build(func));
+        let loops = collect_natural_loops(cfg);
         if loops.is_empty() {
             break;
         }
@@ -275,6 +286,9 @@ fn licm_function(func: &mut SsaFunction) -> bool {
             }
         }
 
+        if created_preheader {
+            cfg_opt = None;
+        }
         if !iter_changed {
             break;
         }
@@ -283,5 +297,6 @@ fn licm_function(func: &mut SsaFunction) -> bool {
     if any_changed {
         compact_function(func, None);
     }
+    *cached_cfg = cfg_opt;
     any_changed
 }

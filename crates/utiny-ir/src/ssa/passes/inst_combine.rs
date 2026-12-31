@@ -1,12 +1,12 @@
 //! Local instruction combining and peephole canonicalization for SSA IR v3.
 
-use std::collections::BTreeMap;
-
 use crate::ssa::arena::{TypeId, ValueId};
 use crate::ssa::inst::{BinOp, FpCastOp, GepIndex, ICmpPred, Inst};
 use crate::ssa::module::{SsaFunction, SsaModuleData, ValueKind};
 use crate::ssa::passes::const_prop::mask_u128;
-use crate::ssa::passes::{SsaPass, resolve_replacement, rewrite_uses_in_function};
+use crate::ssa::passes::{
+    SsaPass, ValueMap, ensure_cfg_cache_len, resolve_replacement_dense, rewrite_uses_dense,
+};
 use crate::ssa::types::SsaTypeTable;
 use crate::ssa::verify::SsaCfg;
 
@@ -19,12 +19,27 @@ impl SsaPass for InstCombinePass {
         "inst-combine"
     }
 
+    fn preserves_cfg(&self) -> bool {
+        true
+    }
+
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let types = &data.types;
         let mut changed = false;
-        for (_, func) in data.functions.iter_mut() {
+        for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= combine_function(types, func);
+                let cfg = cfg_cache[raw_fid as usize].get_or_insert_with(|| SsaCfg::build(func));
+                changed |= combine_function(types, cfg, func);
             }
         }
         changed
@@ -48,21 +63,20 @@ fn def_inst(func: &SsaFunction, val: ValueId) -> Option<&Inst> {
 
 fn const_masked(
     val: ValueId,
-    consts: &BTreeMap<ValueId, (TypeId, u128)>,
+    consts: &ValueMap<(TypeId, u128)>,
     types: &SsaTypeTable,
 ) -> Option<u128> {
-    let &(ty, raw) = consts.get(&val)?;
+    let &(ty, raw) = consts.get(val)?;
     let bits = types.int_bits(ty)?;
     Some(raw & mask_u128(bits))
 }
 
-fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
-    let cfg = SsaCfg::build(func);
-    let mut consts: BTreeMap<ValueId, (TypeId, u128)> = BTreeMap::new();
-    let mut replacements: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
+    let mut consts: ValueMap<(TypeId, u128)> = ValueMap::with_capacity(func.values.len());
+    let mut replacements: ValueMap<ValueId> = ValueMap::with_capacity(func.values.len());
     let mut changed = false;
 
-    for bb in cfg.rpo {
+    for &bb in &cfg.rpo {
         let inst_count = func.blocks.get(bb.0).map_or(0, |b| b.insts.len());
         for idx in 0..inst_count {
             let (inst, result, result_ty) = {
@@ -77,7 +91,7 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     consts.insert(result, (ty, value));
                 }
                 Inst::Trunc { val, to } if to == result_ty => {
-                    let src = resolve_replacement(val, &replacements);
+                    let src = resolve_replacement_dense(val, replacements.as_slice());
                     if val_ty(func, src) == Some(result_ty) {
                         replace_with = Some(src);
                     } else if let Some(
@@ -91,7 +105,7 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                         },
                     ) = def_inst(func, src)
                     {
-                        let inner_res = resolve_replacement(*inner, &replacements);
+                        let inner_res = resolve_replacement_dense(*inner, replacements.as_slice());
                         if val_ty(func, inner_res) == Some(result_ty)
                             && types.int_bits(*mid) > types.int_bits(result_ty)
                         {
@@ -100,7 +114,7 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                 }
                 Inst::ZExt { val, to } | Inst::SExt { val, to } if to == result_ty => {
-                    let src = resolve_replacement(val, &replacements);
+                    let src = resolve_replacement_dense(val, replacements.as_slice());
                     if val_ty(func, src) == Some(result_ty) {
                         replace_with = Some(src);
                     }
@@ -110,17 +124,17 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     val,
                     to,
                 } if to == result_ty => {
-                    let src = resolve_replacement(val, &replacements);
+                    let src = resolve_replacement_dense(val, replacements.as_slice());
                     if val_ty(func, src) == Some(result_ty) {
                         replace_with = Some(src);
                     }
                 }
                 Inst::BitCast { val, to } if to == result_ty => {
-                    let src = resolve_replacement(val, &replacements);
+                    let src = resolve_replacement_dense(val, replacements.as_slice());
                     if val_ty(func, src) == Some(result_ty) {
                         replace_with = Some(src);
                     } else if let Some(Inst::BitCast { val: inner, .. }) = def_inst(func, src) {
-                        let inner_res = resolve_replacement(*inner, &replacements);
+                        let inner_res = resolve_replacement_dense(*inner, replacements.as_slice());
                         if val_ty(func, inner_res) == Some(result_ty) {
                             replace_with = Some(inner_res);
                         }
@@ -128,8 +142,8 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                 }
                 Inst::Gep { base, indices, .. } => {
                     if let [GepIndex::Elem(idx_v)] = indices.as_slice() {
-                        let base_res = resolve_replacement(base, &replacements);
-                        let idx_res = resolve_replacement(*idx_v, &replacements);
+                        let base_res = resolve_replacement_dense(base, replacements.as_slice());
+                        let idx_res = resolve_replacement_dense(*idx_v, replacements.as_slice());
                         if const_masked(idx_res, &consts, types) == Some(0)
                             && val_ty(func, base_res) == Some(result_ty)
                         {
@@ -142,9 +156,9 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     then_val,
                     else_val,
                 } => {
-                    let c = resolve_replacement(cond, &replacements);
-                    let t = resolve_replacement(then_val, &replacements);
-                    let e = resolve_replacement(else_val, &replacements);
+                    let c = resolve_replacement_dense(cond, replacements.as_slice());
+                    let t = resolve_replacement_dense(then_val, replacements.as_slice());
+                    let e = resolve_replacement_dense(else_val, replacements.as_slice());
                     if t == e {
                         replace_with = Some(t);
                     } else if let Some(cv) = const_masked(c, &consts, types) {
@@ -152,8 +166,8 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                 }
                 Inst::ICmp { pred, lhs, rhs } if result_ty == SsaTypeTable::I1 => {
-                    let l = resolve_replacement(lhs, &replacements);
-                    let r = resolve_replacement(rhs, &replacements);
+                    let l = resolve_replacement_dense(lhs, replacements.as_slice());
+                    let r = resolve_replacement_dense(rhs, replacements.as_slice());
                     if l == r && val_ty(func, l).is_some_and(|t| types.is_int(t)) {
                         let bit = match pred {
                             ICmpPred::Eq
@@ -171,8 +185,8 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
                     }
                 }
                 Inst::BinOp { op, lhs, rhs } if types.is_int(result_ty) => {
-                    let l = resolve_replacement(lhs, &replacements);
-                    let r = resolve_replacement(rhs, &replacements);
+                    let l = resolve_replacement_dense(lhs, replacements.as_slice());
+                    let r = resolve_replacement_dense(rhs, replacements.as_slice());
                     if l == r {
                         match op {
                             BinOp::And | BinOp::Or => replace_with = Some(l),
@@ -195,7 +209,7 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
             } else if let Some(target) = replace_with {
                 if target != result {
                     replacements.insert(result, target);
-                    if let Some(&c) = consts.get(&target) {
+                    if let Some(&c) = consts.get(target) {
                         consts.insert(result, c);
                     }
                 }
@@ -203,6 +217,6 @@ fn combine_function(types: &SsaTypeTable, func: &mut SsaFunction) -> bool {
         }
     }
 
-    changed |= rewrite_uses_in_function(func, &replacements);
+    changed |= rewrite_uses_dense(func, &replacements);
     changed
 }

@@ -6,7 +6,7 @@ use crate::ssa::arena::{BlockId, TypeId, ValueId};
 use crate::ssa::inst::{Inst, Term};
 use crate::ssa::module::{SsaFunction, SsaModuleData};
 use crate::ssa::passes::const_prop::mask_u128;
-use crate::ssa::passes::{SsaPass, compact_function};
+use crate::ssa::passes::{SsaPass, compact_function, ensure_cfg_cache_len};
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::SsaCfg;
 
@@ -20,22 +20,45 @@ impl SsaPass for SimplifyCfgPass {
     }
 
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut cfg_cache = vec![None; data.functions.len()];
+        self.run_on_module_with_cfg(data, &mut cfg_cache)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let types = &data.types;
         let mut changed = false;
-        for (_, func) in data.functions.iter_mut() {
+        for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
-                changed |= simplify_function(func, types);
+                changed |= simplify_function(func, types, &mut cfg_cache[raw_fid as usize]);
             }
         }
         changed
     }
 }
 
-fn simplify_function(func: &mut SsaFunction, types: &SsaTypeTable) -> bool {
+fn simplify_function(
+    func: &mut SsaFunction,
+    types: &SsaTypeTable,
+    cached_cfg: &mut Option<SsaCfg>,
+) -> bool {
     let mut changed = false;
-    changed |= fold_const_terminators(func, types);
-    changed |= prune_unreachable_blocks(func);
-    changed |= merge_linear_blocks(func);
+    if fold_const_terminators(func, types) {
+        *cached_cfg = None;
+        changed = true;
+    }
+    if prune_unreachable_blocks(func, cached_cfg) {
+        *cached_cfg = None;
+        changed = true;
+    }
+    if merge_linear_blocks(func, cached_cfg) {
+        *cached_cfg = None;
+        changed = true;
+    }
     changed
 }
 
@@ -99,8 +122,8 @@ fn fold_const_terminators(func: &mut SsaFunction, types: &SsaTypeTable) -> bool 
     changed
 }
 
-fn prune_unreachable_blocks(func: &mut SsaFunction) -> bool {
-    let cfg = SsaCfg::build(func);
+fn prune_unreachable_blocks(func: &mut SsaFunction, cached_cfg: &mut Option<SsaCfg>) -> bool {
+    let cfg = cached_cfg.get_or_insert_with(|| SsaCfg::build(func));
     let reachable: BTreeSet<BlockId> = cfg
         .reachable
         .iter()
@@ -134,8 +157,8 @@ fn prune_unreachable_blocks(func: &mut SsaFunction) -> bool {
     changed
 }
 
-fn merge_linear_blocks(func: &mut SsaFunction) -> bool {
-    let cfg = SsaCfg::build(func);
+fn merge_linear_blocks(func: &mut SsaFunction, cached_cfg: &mut Option<SsaCfg>) -> bool {
+    let cfg = cached_cfg.get_or_insert_with(|| SsaCfg::build(func));
     let count = func.blocks.len();
     if count == 0 {
         return false;

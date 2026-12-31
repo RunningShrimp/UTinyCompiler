@@ -24,7 +24,7 @@ Options:
   -h, --help  Show this help text
 
 Corpora (default: cjson xxhash lz4 expat):
-  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, sqlite3, zstd, lua, linux
+  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, sqlite3, zstd, lua, pcre2, quickjs, linux
 
 Environment variables:
   UTINY_CORPUS_DIR  External corpus directory (default: ${TMPDIR:-/tmp}/utiny-corpus)
@@ -84,6 +84,32 @@ build_object() {
   mkdir -p "${stage}"
   if [[ "${label}" == "sqlite3" ]]; then
     cp -a "${manifest_dir}/sqlite3.c" "${manifest_dir}/sqlite3.h" "${stage}/"
+  elif [[ "${label}" == "pcre2" ]]; then
+    mkdir -p "${stage}/src"
+    cp -a "${manifest_dir}/src/." "${stage}/src/"
+    cp "${stage}/src/pcre2.h.generic" "${stage}/src/pcre2.h"
+    cp "${stage}/src/pcre2_chartables.c.dist" "${stage}/src/pcre2_chartables.c"
+    cat > "${stage}/src/config.h" <<'PCRE2_CFG'
+#define HAVE_INTTYPES_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_MEMMOVE 1
+#define HAVE_STRERROR 1
+#define HAVE_UNISTD_H 1
+#define LINK_SIZE 2
+#define HEAP_LIMIT 20000000
+#define MATCH_LIMIT 10000000
+#define MATCH_LIMIT_DEPTH MATCH_LIMIT
+#define NEWLINE_DEFAULT 2
+#define PARENS_NEST_LIMIT 250
+#define PCRE2_EXPORT
+#define MAX_NAME_SIZE 128
+#define MAX_NAME_COUNT 10000
+#define MAX_VARLOOKBEHIND 255
+#define SUPPORT_PCRE2_8 1
+#define SUPPORT_UNICODE 1
+PCRE2_CFG
   else
     cp -a "${manifest_dir}/." "${stage}/"
   fi
@@ -143,6 +169,11 @@ for name in "${TARGETS[@]}"; do
     sqlite3) rc=0; build_object "sqlite3" "${dir}" "sqlite3.c"           '[]' true '{"SQLITE_THREADSAFE":"0","SQLITE_OMIT_LOAD_EXTENSION":"1"}' '[]' 'c11-native/0.5' || rc=$? ;;
     zstd)    rc=0; build_object "zstd"    "${dir}" "lib/compress/zstd_compress.c" '["lib","lib/common"]' true '{"ZSTD_DISABLE_ASM":"1","ZSTD_LEGACY_SUPPORT":"0","ZSTD_TRACE":"0"}' '[]' 'c11-native/0.5' || rc=$? ;;
     lua)     rc=0; build_object "lua"     "${dir}" "lvm.c"               '[]' true '{"LUA_USE_LINUX":"1"}' '[]' 'c11-native/0.5' || rc=$? ;;
+    pcre2)   rc=0; build_object "pcre2"   "${dir}" "src/pcre2_compile.c" '["src"]' true '{"HAVE_CONFIG_H":"1","PCRE2_CODE_UNIT_WIDTH":"8"}' '[]' 'c11-native/0.5' || rc=$? ;;
+    quickjs)
+      qjs_ver="$(tr -d '\r\n' < "${dir}/VERSION")"
+      rc=0; build_object "quickjs" "${dir}" "quickjs.c" '[]' true "{\"_GNU_SOURCE\":\"1\",\"CONFIG_VERSION\":\"\\\"${qjs_ver}\\\"\"}" '[]' 'c11-native/0.5' || rc=$?
+      ;;
     linux)
       echo "[v2-native-corpus] [SKIP] linux requires tinyconfig kbuild flags; run dedicated Wave 4B kernel driver"
       continue

@@ -1949,6 +1949,7 @@ impl<'a> ModuleLowerer<'a> {
             next_bb_id: 0,
             next_label_tag: 1,
             entry_allocas: BTreeSet::new(),
+            goto_expr_hub: None,
         };
 
         // Pre-scan labels so forward `goto` and `asm goto` have valid BlockIds immediately.
@@ -2052,6 +2053,7 @@ impl<'a> ModuleLowerer<'a> {
         }
 
         // Connect entry block (all static allocas + param stores) to body entry.
+        fl.finalize_goto_expr_hub();
         fl.fb.terminate(fl.entry_bb, Term::Br(body_bb));
 
         let fid = tmp_mb.finish_function(fl.fb);
@@ -2093,6 +2095,7 @@ struct FuncLower<'a, 'b> {
     next_bb_id: u32,
     next_label_tag: u64,
     entry_allocas: BTreeSet<ValueId>,
+    goto_expr_hub: Option<(ValueId, BlockIdAlias)>,
 }
 
 impl<'a, 'b> FuncLower<'a, 'b> {

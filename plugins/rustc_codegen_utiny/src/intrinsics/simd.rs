@@ -542,11 +542,166 @@ pub(crate) fn lower_llvm_intrinsic<'a, 'tcx>(
             }));
             true
         }
+        // Intel SHA-NI 256-bit message schedule & 2-round compression lowered to exact portable SSA.
+        "llvm.x86.sha256msg1" => {
+            let ap = fx.eval_operand_to_place(&args[0]).ptr;
+            let bp = fx.eval_operand_to_place(&args[1]).ptr;
+            let a = load_i32x4(fx, ap);
+            let b = load_i32x4(fx, bp);
+            let s0 = |fx: &mut FnCtx<'a, 'tcx>, x| {
+                let r7 = emit_ror32(fx, x, 7);
+                let r18 = emit_ror32(fx, x, 18);
+                let sh3 = emit_shr32(fx, x, 3);
+                let t = emit_u32_bin(fx, BinOp::Xor, r7, r18);
+                emit_u32_bin(fx, BinOp::Xor, t, sh3)
+            };
+            let w0 = {
+                let sig = s0(fx, a[1]);
+                emit_u32_bin(fx, BinOp::Add, a[0], sig)
+            };
+            let w1 = {
+                let sig = s0(fx, a[2]);
+                emit_u32_bin(fx, BinOp::Add, a[1], sig)
+            };
+            let w2 = {
+                let sig = s0(fx, a[3]);
+                emit_u32_bin(fx, BinOp::Add, a[2], sig)
+            };
+            let w3 = {
+                let sig = s0(fx, b[0]);
+                emit_u32_bin(fx, BinOp::Add, a[3], sig)
+            };
+            store_i32x4(fx, dest.ptr, [w0, w1, w2, w3]);
+            true
+        }
+        "llvm.x86.sha256msg2" => {
+            let ap = fx.eval_operand_to_place(&args[0]).ptr;
+            let bp = fx.eval_operand_to_place(&args[1]).ptr;
+            let a = load_i32x4(fx, ap);
+            let b = load_i32x4(fx, bp);
+            let s1 = |fx: &mut FnCtx<'a, 'tcx>, x| {
+                let r17 = emit_ror32(fx, x, 17);
+                let r19 = emit_ror32(fx, x, 19);
+                let sh10 = emit_shr32(fx, x, 10);
+                let t = emit_u32_bin(fx, BinOp::Xor, r17, r19);
+                emit_u32_bin(fx, BinOp::Xor, t, sh10)
+            };
+            let w0 = {
+                let sig = s1(fx, b[2]);
+                emit_u32_bin(fx, BinOp::Add, a[0], sig)
+            };
+            let w1 = {
+                let sig = s1(fx, b[3]);
+                emit_u32_bin(fx, BinOp::Add, a[1], sig)
+            };
+            let w2 = {
+                let sig = s1(fx, w0);
+                emit_u32_bin(fx, BinOp::Add, a[2], sig)
+            };
+            let w3 = {
+                let sig = s1(fx, w1);
+                emit_u32_bin(fx, BinOp::Add, a[3], sig)
+            };
+            store_i32x4(fx, dest.ptr, [w0, w1, w2, w3]);
+            true
+        }
+        "llvm.x86.sha256rnds2" => {
+            let ap = fx.eval_operand_to_place(&args[0]).ptr;
+            let bp = fx.eval_operand_to_place(&args[1]).ptr;
+            let kp = fx.eval_operand_to_place(&args[2]).ptr;
+            let av = load_i32x4(fx, ap);
+            let bv = load_i32x4(fx, bp);
+            let kv = load_i32x4(fx, kp);
+            let (mut a, mut b, mut c, mut d) = (bv[3], bv[2], av[3], av[2]);
+            let (mut e, mut f, mut g, mut h) = (bv[1], bv[0], av[1], av[0]);
+            let all_ones = fx.const_int(SsaTypeTable::I32, 0xffff_ffff);
+            for wk in [kv[0], kv[1]] {
+                let ef = emit_u32_bin(fx, BinOp::And, e, f);
+                let ne = emit_u32_bin(fx, BinOp::Xor, e, all_ones);
+                let neg = emit_u32_bin(fx, BinOp::And, ne, g);
+                let ch = emit_u32_bin(fx, BinOp::Xor, ef, neg);
+
+                let ab = emit_u32_bin(fx, BinOp::And, a, b);
+                let ac = emit_u32_bin(fx, BinOp::And, a, c);
+                let bc = emit_u32_bin(fx, BinOp::And, b, c);
+                let ab_ac = emit_u32_bin(fx, BinOp::Xor, ab, ac);
+                let maj = emit_u32_bin(fx, BinOp::Xor, ab_ac, bc);
+
+                let s0_2 = emit_ror32(fx, a, 2);
+                let s0_13 = emit_ror32(fx, a, 13);
+                let s0_22 = emit_ror32(fx, a, 22);
+                let s0_t = emit_u32_bin(fx, BinOp::Xor, s0_2, s0_13);
+                let s0 = emit_u32_bin(fx, BinOp::Xor, s0_t, s0_22);
+
+                let s1_6 = emit_ror32(fx, e, 6);
+                let s1_11 = emit_ror32(fx, e, 11);
+                let s1_25 = emit_ror32(fx, e, 25);
+                let s1_t = emit_u32_bin(fx, BinOp::Xor, s1_6, s1_11);
+                let s1 = emit_u32_bin(fx, BinOp::Xor, s1_t, s1_25);
+
+                let t1_a = emit_u32_bin(fx, BinOp::Add, ch, s1);
+                let t1_b = emit_u32_bin(fx, BinOp::Add, wk, h);
+                let t1 = emit_u32_bin(fx, BinOp::Add, t1_a, t1_b);
+                let maj_s0 = emit_u32_bin(fx, BinOp::Add, maj, s0);
+                let new_a = emit_u32_bin(fx, BinOp::Add, t1, maj_s0);
+                let new_e = emit_u32_bin(fx, BinOp::Add, t1, d);
+                h = g;
+                g = f;
+                f = e;
+                e = new_e;
+                d = c;
+                c = b;
+                b = a;
+                a = new_a;
+            }
+            store_i32x4(fx, dest.ptr, [f, e, b, a]);
+            true
+        }
         other => {
             tcx.dcx().fatal(format!(
                 "rustc_codegen_utiny: unsupported LLVM intrinsic `{other}` in `{instance}`"
             ));
         }
+    }
+}
+
+fn emit_u32_bin(
+    fx: &mut FnCtx<'_, '_>,
+    op: BinOp,
+    lhs: utiny_ir::ssa::ValueId,
+    rhs: utiny_ir::ssa::ValueId,
+) -> utiny_ir::ssa::ValueId {
+    fx.emit(SsaTypeTable::I32, Inst::BinOp { op, lhs, rhs })
+}
+
+fn emit_shr32(fx: &mut FnCtx<'_, '_>, x: utiny_ir::ssa::ValueId, n: u32) -> utiny_ir::ssa::ValueId {
+    let sh = fx.const_int(SsaTypeTable::I32, u128::from(n));
+    emit_u32_bin(fx, BinOp::LShr, x, sh)
+}
+
+fn emit_ror32(fx: &mut FnCtx<'_, '_>, x: utiny_ir::ssa::ValueId, n: u32) -> utiny_ir::ssa::ValueId {
+    let r = fx.const_int(SsaTypeTable::I32, u128::from(n));
+    let l = fx.const_int(SsaTypeTable::I32, u128::from(32 - n));
+    let lo = emit_u32_bin(fx, BinOp::LShr, x, r);
+    let hi = emit_u32_bin(fx, BinOp::Shl, x, l);
+    emit_u32_bin(fx, BinOp::Or, lo, hi)
+}
+
+fn load_i32x4(fx: &mut FnCtx<'_, '_>, ptr: utiny_ir::ssa::ValueId) -> [utiny_ir::ssa::ValueId; 4] {
+    std::array::from_fn(|i| {
+        let p = fx.gep_bytes(ptr, (i * 4) as u64);
+        fx.load_raw(p, SsaTypeTable::I32, 1, false, None)
+    })
+}
+
+fn store_i32x4(
+    fx: &mut FnCtx<'_, '_>,
+    ptr: utiny_ir::ssa::ValueId,
+    vals: [utiny_ir::ssa::ValueId; 4],
+) {
+    for (i, v) in vals.into_iter().enumerate() {
+        let p = fx.gep_bytes(ptr, (i * 4) as u64);
+        fx.store_raw(p, v, SsaTypeTable::I32, 1, false, None);
     }
 }
 

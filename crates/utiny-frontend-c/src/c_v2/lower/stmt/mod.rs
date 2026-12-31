@@ -10,8 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::c_v2::span::CSpan;
 use utiny_ir::ssa::{
-    GlobalData, GlobalInit, ICmpPred, Inst, Linkage, SsaTypeTable, SymbolRef, Term, TrapCode,
-    ValueId,
+    GlobalData, GlobalInit, ICmpPred, Inst, Linkage, SsaTypeTable, SymbolRef, Term, ValueId,
 };
 
 use crate::c_v2::sema::{SymbolId, SymbolKind, SymbolStorage};
@@ -763,23 +762,19 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                 {
                     self.emit_cleanups_down_to(min_depth, Some(span));
                 }
-                let mut seen = BTreeSet::new();
-                let mut cases = Vec::new();
-                for &(tag, bb) in &self.addr_taken_labels {
-                    if seen.insert(tag) {
-                        cases.push((u128::from(tag), bb));
-                    }
-                }
-                if cases.is_empty() {
-                    self.terminate(Term::Trap(TrapCode::Unreachable));
-                } else {
-                    let default_bb = cases[0].1;
-                    self.terminate(Term::Switch {
-                        scrutinee: tag_val,
-                        default_bb,
-                        cases,
-                    });
-                }
+                let (tag_slot, hub_bb) = self.ensure_goto_expr_hub();
+                self.emit(
+                    SsaTypeTable::VOID,
+                    Inst::Store {
+                        ptr: tag_slot,
+                        val: tag_val,
+                        align: 8,
+                        volatile: false,
+                        atomic: None,
+                    },
+                    Some(span),
+                );
+                self.terminate(Term::Br(hub_bb));
             }
             Stmt::Break(span) => {
                 self.emit_cleanups_for_break(Some(span));

@@ -272,3 +272,57 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 | `bash scripts/self-check.sh` | **`4/4 PASS`**（`EXIT=0`） | `/tmp/utiny-w11b-fix-selfcheck.log` |
 
 - **棘轮实测（11B-fix）**：`crates/*/src = 142/150`；Top-5 `global_init.rs = 2,646`、`lower/mod.rs = 2,639`、`sema/decls.rs = 2,513`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（`<= 2,650`）；`plugins/*/src max = 1,672 <= 1,800`；`inst.rs = 33/35`；保护文件相对 `317b0a9` 零 diff；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+## 9. Track 11C 实测记录（2026-12-31，分支 `feat/v2-wave11`）
+
+### 9.1 仓外语料扩张（`fetch-corpus.sh` `12 → 14`、`v2-native-corpus.sh` `11 → 13/13`）
+
+- 新增锁定上游 SHA（零入库第三方源码、零修改既有 `/tmp/utiny-corpus/` 仓库；全部构建均在临时目录完成）：
+  - `pcre2`（`https://github.com/PCRE2Project/pcre2.git`，`pcre2-10.50`）：`0553d50c83f3862d5100518110f83ff7f7fe3e49`（`dirty=0`）；
+  - `quickjs`（`https://github.com/bellard/quickjs.git`，`master`）：`f0fd61a8dcbd85ab6cacd6fb48bef919c0bb6930`（`VERSION = 2026-06-04`，`dirty=0`）。
+- `scripts/acceptance/v2-native-corpus.sh` 新增 `pcre2`（`src/pcre2_compile.c`，在 `${stage}/src/` 生成 `config.h`/`pcre2.h`/`pcre2_chartables.c`）与 `quickjs`（`quickjs.c`，读取 `VERSION` 注入 `CONFIG_VERSION`）目标，实测 **`passed=13 failed=0`**（`/tmp/utiny-w11c-corpus.log`）。
+
+### 9.2 Nightly `rustc_codegen_utiny` 自举与重型 Rust 生态语料（`26 → 29/29 PASS`，`0` warnings，`0 SKIP`）
+
+> 注：§3 主计划初拟 `25 → 28/28`；因 Track 11A 已新增 `TEST-V2-W11-11A-BUG-07`（第 `26` 项），Track 11C 新增 3 项后合计 **`29/29 PASS`**（`514.19s`，`/tmp/utiny-w11c-plugin.log`）。
+
+| 测试 ID | 用例（全部 `TempDir` 离线 `[patch.crates-io]`，零 `Cargo.lock` diff） | `debug_allocas` | `release_allocas` | `iso_no_opt → iso_opt`（`delta`） | `stdout_bytes` | 差分结果 |
+|---|---|---:|---:|---:|---:|---|
+| `TEST-V2-W11-11C-SELFHOST-01` | `utiny-abi` + `utiny-base` + `utiny-ir` 自举（`verify_ssa` + `-O2` `PassManager` + `link_ssa_modules` + JSON + `blake3`/`sha2`） | `298,509` | `90,752` | `297,508 → 90,752`（`206,756`） | `1,484` | **`BYTE_IDENTICAL`** |
+| `TEST-V2-W11-11C-RUST-SYN-01` | `syn-3.0.12` + `quote-1.0.47` + `proc-macro2-1.0.113` + `unicode-ident-1.0.27`（解析 + `VisitMut` + `quote!`） | `93,128` | `38,576` | `98,592 → 38,576`（`60,016`） | `244` | **`BYTE_IDENTICAL`** |
+| `TEST-V2-W11-11C-RUST-CONC-01` | `parking_lot-0.12.5` + `crossbeam-{deque,queue,epoch,utils}` + `smallvec-1.16.7` + `sha2-0.10.9`（多线程 work-stealing + 哈希） | `39,707` | `9,893` | `30,442 → 9,893`（`20,549`） | `110` | **`BYTE_IDENTICAL`** |
+
+### 9.3 重型 C 语料 4 路差分、ARM64 `Linux v6.6.70` 核心 TU 与五语言原生混编（`tests/v2_w11_track11c_corpus.rs`）
+
+| 测试 ID | 规模与配置 | 实测输出 / 耗时 | 结果 |
+|---|---|---|---|
+| `TEST-V2-W11-11C-PCRE2-01` | `pcre2` 10.50 **30** 个核心 C TU（`-O2`，`SUPPORT_PCRE2_8=1`、`SUPPORT_UNICODE=1`），x86_64 `utiny` vs `clang-18`、ARM64 `utiny` vs `aarch64-linux-gnu-gcc`（`qemu-aarch64-static`） | `tus=30 bytes=263 wall=111.77s ref_x86=34.55s utiny_x86=111.77s ref_arm64=52.38s utiny_arm64=110.96s` | **4-way `BYTE_IDENTICAL`** |
+| `TEST-V2-W11-11C-QUICKJS-01` | `quickjs` 2026-06-04 **5** 个核心 C TU（`quickjs.c`/`dtoa.c`/`libregexp.c`/`libunicode.c`/`cutils.c`，`-O2`），4 路差分（闭包、原型、`try/catch/finally`、`Map`/`Set`、`RegExp`、`BigInt`、`JSON`） | `tus=5 bytes=191 wall=145.86s ref_x86=63.90s utiny_x86=120.55s ref_arm64=88.66s utiny_arm64=145.86s` | **4-way `BYTE_IDENTICAL`** |
+| `TEST-V2-W11-11C-ARM64-LINUX-01` | `TempDir` 内生成 `cpucaps.h`/`sysreg-defs.h`/`generic-y` 封装与最小 ARM64 `autoconf.h`，交叉编译 **18** 个真实 `arch/arm64/{lib,mm,kernel}/*.c` TU 为 `ELF64 EM_AARCH64`（`gnu11 -O2`）并核验全局符号 vs `clang-18 -target aarch64-linux-gnu` | `tus=18/18 total_bytes=48176 matched_global_syms=74 wall=162.98s` | **PASS**（`ELF64 EM_AARCH64`） |
+| `TEST-V2-W11-11C-POLYGLOT5-01` | 单一 x86_64 原生二进制经 `utiny.abi.v1` 串联 **C11** + **C++20** + **Rust**（`+nightly-2026-12-28 rustc -Zcodegen-backend=<plugin.so> -Cpanic=abort --crate-type=staticlib`）+ **Go**（`c-archive`）+ **Python**（UTiny Python AOT） | `W11C_POLY5 v1=93 v2=333 v3=350 v4=1063` | **`BYTE_IDENTICAL`** |
+
+### 9.4 实测暴露并修复的 5 项真实编译器/插件缺陷
+
+| # | 文件与根因修复 | 回归测试 ID | TDD 红态 | 绿态 |
+|---|---|---|---|---|
+| 1 | `crates/utiny-frontend-c/src/c_v2/lower/const_eval.rs:591`：`BinaryOp::Div` 浮点常量求值误拒绝 `rf == 0.0`（导致 `quickjs.c:59550` 的 `1.0 / 0.0` 报错），改为 IEEE 754 `Some(ConstVal::Float(lf / rf))`（与 `sema/const_eval.rs:928` 一致；非有限浮点转整型仍报 `E-C-INIT`） | `TEST-V2-W11-11C-FLOAT-DIV-ZERO-01` | 7 条 `E-C-INIT`、`EXIT=101`（`/tmp/utiny-w11c-tdd-red.log`） | PASS、`EXIT=0`（`/tmp/utiny-w11c-tdd-green.log`） |
+| 2 | `plugins/rustc_codegen_utiny/src/intrinsics/simd.rs`（`+155` LOC，`1,169` LOC）：补齐 `sha2-0.10.9` 所需的 `llvm.x86.sha256msg1`、`llvm.x86.sha256msg2`、`llvm.x86.sha256rnds2` 纯 SSA 可移植降级（零新增 `Inst` 变体） | `TEST-V2-W11-11C-RUST-CONC-01`、`TEST-V2-W11-11C-SELFHOST-01` | `unsupported LLVM intrinsic llvm.x86.sha256msg1` | PASS（**`BYTE_IDENTICAL`**，`/tmp/utiny-w11c-plugin.log`） |
+| 3 | `crates/utiny-frontend-c/src/c_v2/sema/decls.rs:974-998`：`pick_default_enum_type` 在 `min_v >= 0` 时未选择无符号底层类型（导致 x86_64 QuickJS `JSClosureVar.closure_type : 3` 被符号扩展为 `-4` 并触发 `SIGABRT`），对齐 `pick_packed_enum_type` 及 `clang-18`/`gcc`/`aarch64-linux-gnu-gcc` | `TEST-V2-W11-11C-ENUM-BF-01` | `u32=1 s32=1 u64=1 s64=1 v1=-4,1 v2=-1,-1 sw=99`、`EXIT=101`（`/tmp/utiny-w11c-enum-tdd-red.log`） | PASS、`EXIT=0`（`/tmp/utiny-w11c-enum-tdd-green.log`） |
+| 4 | `crates/utiny-frontend-c/src/c_v2/lower/stmt/local_init.rs`：修复 4 处聚合体大括号省略未排除同类型整体记录表达式（`(JSValue){ (JSValueUnion){ .ptr = p }, -1 }` 等），以及 `lower_local_init_from_slice` / `lower_local_init_inner` 对 `RecordKind::Union` 未在首成员后 `break` / 将 `cursor` 推至末尾（修复 ARM64 QuickJS `SIGSEGV`） | `TEST-V2-W11-11C-UNION-COMPLIT-01` | `b1=0,0 b2=c000000000000000,0 ...`、`EXIT=101`（`/tmp/utiny-w11c-union-tdd-red.log`） | PASS、`EXIT=0`（`/tmp/utiny-w11c-union-tdd-green.log`） |
+| 5 | `crates/utiny-frontend-c/src/c_v2/lower/stmt/{labels,mod}.rs` + `lower/mod.rs`（`+3` 行，`2,642 <= 2,650`）：为每函数 `Stmt::GotoExpr` 建立单一共享分派块 `goto.dispatch`（`ensure_goto_expr_hub` / `finalize_goto_expr_hub`），消除 QuickJS `JS_CallInternal` 中 `217 × 251 = 54,467` 条重复 `switch` CFG 边与 `120,458` 条 PHI 入边（使 LLVM `opt-18 -O2` 由超时 `>7m` 收敛为 QuickJS 4 路总墙钟 `145.86s`） | `TEST-V2-W11-11C-COMPUTED-GOTO-01` | `expected <= 1 shared dispatch switch in vm_step, got 7`、`EXIT=101`（`/tmp/utiny-w11c-goto-tdd-red.log`） | PASS、`EXIT=0`（`/tmp/utiny-w11c-goto-tdd-green.log`） |
+
+> 附记（留待后续轨道评估）：QuickJS ARM64 剖析中另观测到 `%__utiny_abi_* = type <{ [16 x i8] }>` 令 LLVM `SROAPass` 将 `[2 x i64]` 参数按 16 个 `i8` 字节切片（`JS_CallConstructorInternal` `246 → 2,566` 指令；`JS_CallInternal` 经共享 `goto.dispatch` 修复后已正常收敛），可在 Track 11E 性能优化中评估；未加花括号的含复合字面量 union 元素结构体数组初始化（`Box arr[2] = { (UVal){...}, 1, ... }`）在 `sema/decls.rs` 仍发 `E-C-TYPE`。
+
+### 9.5 全量门禁日志与棘轮核验
+
+| 门禁 | 结果 | 日志路径 |
+|---|---|---|
+| 格式校验（`cargo fmt` + nightly `fmt` + `gofmt` + `bash -n`） | `EXIT=0` | `/tmp/utiny-w11c-fmt.log` |
+| `clippy --locked --workspace --all-targets -- -D warnings` | `EXIT=0` | `/tmp/utiny-w11c-clippy.log` |
+| 分片全量测试（5 不相交分片，`117` 根测试：`40+40+36+1`、`dup=0`、`diff=0`） | **`152` suites / `1,160` passed / `0` failed / `0` ignored / `0` filtered / `0` skips**（`EXIT=0`） | `/tmp/utiny-w11c-tests.log`（及 `-part{1..5}.log`） |
+| Nightly 插件测试（`rustc_codegen_utiny`） | **`29/29 PASS`**（`0` warnings、`0` ignored、`0 SKIP`、`514.19s`、`EXIT=0`） | `/tmp/utiny-w11c-plugin.log` |
+| 仓外 C 语料（release `utiny`，`v2-native-corpus.sh`） | **`13/13 PASS`**（`EXIT=0`） | `/tmp/utiny-w11c-corpus.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`EXIT=0`） | `/tmp/utiny-w11c-selfcheck.log` |
+
+- **棘轮实测（11C）**：`crates/*/src = 142/150` `.rs` 文件（`105,773` `.rs` + `1,649` `analyzer.go` = **`107,422`** 总 LOC）；Top-5 `global_init.rs = 2,646`、`lower/mod.rs = 2,642`、`sema/decls.rs = 2,515`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（全部 **`<= 2,650`**）；`plugins/*/src = 10` `.rs` 文件（`9,350` LOC；最大 `intrinsics/mod.rs = 1,672 <= 1,800`、`intrinsics/simd.rs = 1,169`）；`inst.rs = 33/35`；`Cargo.toml` / `Cargo.lock`（`88` `[[package]]`）/ `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` 相对 `317b0a9` **零 diff**；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`rustup default = stable-x86_64-unknown-linux-gnu`。
+

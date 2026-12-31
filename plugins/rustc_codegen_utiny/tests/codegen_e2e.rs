@@ -5465,3 +5465,1161 @@ fn main() {
         String::from_utf8_lossy(&u_out.stdout)
     );
 }
+
+fn copy_dir_all(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap_or_else(|e| panic!("mkdir {}: {e}", dst.display()));
+    for entry in fs::read_dir(src).unwrap_or_else(|e| panic!("readdir {}: {e}", src.display())) {
+        let entry = entry.expect("dir entry");
+        let p = entry.path();
+        let target = dst.join(entry.file_name());
+        if p.is_dir() {
+            copy_dir_all(&p, &target);
+        } else if p.is_file() {
+            fs::copy(&p, &target)
+                .unwrap_or_else(|e| panic!("copy {} -> {}: {e}", p.display(), target.display()));
+        }
+    }
+}
+
+fn run_w11c_plugin_diff_test(
+    test_id: &str,
+    pkg_name: &str,
+    ws_root: &Path,
+    tmp: &TempDir,
+    expected_crates: &[&str],
+    timeout_secs: u64,
+) {
+    let ir_debug_dir = tmp.path("utiny_ir_debug");
+    let ir_release_dir = tmp.path("utiny_ir_release");
+    let ir_iso_no_opt_dir = tmp.path("utiny_ir_iso_no_opt");
+    let ir_iso_opt_dir = tmp.path("utiny_ir_iso_opt");
+    for d in [
+        &ir_debug_dir,
+        &ir_release_dir,
+        &ir_iso_no_opt_dir,
+        &ir_iso_opt_dir,
+    ] {
+        fs::create_dir_all(d).expect("create ir dir");
+    }
+
+    let so = plugin_so_path();
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+
+    let stock_dbg_dir = tmp.path("target_stock_debug");
+    let utiny_dbg_dir = tmp.path("target_utiny_debug");
+    let stock_rel_dir = tmp.path("target_stock_release");
+    let utiny_rel_dir = tmp.path("target_utiny_release");
+    let iso_no_opt_dir = tmp.path("target_iso_no_opt");
+    let iso_opt_dir = tmp.path("target_iso_opt");
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        &format!("{pkg_name}_stock_debug"),
+        &stock_dbg_dir,
+        false,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        &format!("{pkg_name}_utiny_debug"),
+        &utiny_dbg_dir,
+        false,
+        &utiny_rustflags,
+        Some(&ir_debug_dir),
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        &format!("{pkg_name}_stock_release"),
+        &stock_rel_dir,
+        true,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        &format!("{pkg_name}_utiny_release"),
+        &utiny_rel_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_release_dir),
+        None,
+    );
+
+    let mut debug_allocas = 0usize;
+    let mut release_allocas = 0usize;
+    for (mode, ir_dir) in [("debug", &ir_debug_dir), ("release", &ir_release_dir)] {
+        let dumped_ll: Vec<String> = fs::read_dir(ir_dir)
+            .expect("read ir dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".ll"))
+            .collect();
+        for krate in expected_crates {
+            assert!(
+                dumped_ll.iter().any(|n| n.starts_with(krate)),
+                "expected {mode} rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+            );
+        }
+        let allocas = count_allocas_in_dir(ir_dir);
+        if mode == "debug" {
+            debug_allocas = allocas;
+        } else {
+            release_allocas = allocas;
+        }
+    }
+
+    let run_bin = |label: &str, bin: &Path| -> Vec<u8> {
+        let out = run_with_timeout(bin, timeout_secs).expect("run binary");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{label} failed: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{label} produced empty stdout");
+        out.stdout
+    };
+
+    let s_dbg = run_bin(
+        &format!("{pkg_name}_stock_debug"),
+        &stock_dbg_dir
+            .join(HOST_TRIPLE)
+            .join(format!("debug/{pkg_name}")),
+    );
+    let u_dbg = run_bin(
+        &format!("{pkg_name}_utiny_debug"),
+        &utiny_dbg_dir
+            .join(HOST_TRIPLE)
+            .join(format!("debug/{pkg_name}")),
+    );
+    let s_rel = run_bin(
+        &format!("{pkg_name}_stock_release"),
+        &stock_rel_dir
+            .join(HOST_TRIPLE)
+            .join(format!("release/{pkg_name}")),
+    );
+    let u_rel = run_bin(
+        &format!("{pkg_name}_utiny_release"),
+        &utiny_rel_dir
+            .join(HOST_TRIPLE)
+            .join(format!("release/{pkg_name}")),
+    );
+
+    assert_eq!(
+        u_dbg,
+        s_dbg,
+        "{test_id} debug BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_dbg),
+        String::from_utf8_lossy(&u_dbg)
+    );
+    assert_eq!(
+        u_rel,
+        s_rel,
+        "{test_id} release BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_rel),
+        String::from_utf8_lossy(&u_rel)
+    );
+    assert_eq!(
+        u_dbg,
+        u_rel,
+        "{test_id} debug vs release BYTE_IDENTICAL mismatch!\ndebug:\n{}\nrelease:\n{}",
+        String::from_utf8_lossy(&u_dbg),
+        String::from_utf8_lossy(&u_rel)
+    );
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        &format!("{pkg_name}_iso_no_opt"),
+        &iso_no_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_no_opt_dir),
+        Some("1"),
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        &format!("{pkg_name}_iso_opt"),
+        &iso_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_opt_dir),
+        Some("0"),
+    );
+    let no_opt_allocas = count_allocas_in_dir(&ir_iso_no_opt_dir);
+    let opt_allocas = count_allocas_in_dir(&ir_iso_opt_dir);
+    let delta = no_opt_allocas as isize - opt_allocas as isize;
+    println!(
+        "{test_id}: debug_allocas={debug_allocas} release_allocas={release_allocas} iso_no_opt_allocas={no_opt_allocas} iso_opt_allocas={opt_allocas} delta={delta} stdout_bytes={}",
+        u_rel.len()
+    );
+    assert!(
+        opt_allocas < no_opt_allocas,
+        "expected isolated utiny-ir optimization to reduce allocas on {test_id} --release (opt={opt_allocas}, no_opt={no_opt_allocas})"
+    );
+    let r_no_opt = run_bin(
+        &format!("{pkg_name}_iso_no_opt"),
+        &iso_no_opt_dir
+            .join(HOST_TRIPLE)
+            .join(format!("release/{pkg_name}")),
+    );
+    let r_opt = run_bin(
+        &format!("{pkg_name}_iso_opt"),
+        &iso_opt_dir
+            .join(HOST_TRIPLE)
+            .join(format!("release/{pkg_name}")),
+    );
+    assert_eq!(
+        r_opt,
+        r_no_opt,
+        "{test_id} isolated SSA opt BYTE_IDENTICAL mismatch!\nno_opt:\n{}\nopt:\n{}",
+        String::from_utf8_lossy(&r_no_opt),
+        String::from_utf8_lossy(&r_opt)
+    );
+}
+
+fn setup_selfhost_utiny_ir_app(tag: &str) -> TempDir {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .to_path_buf();
+
+    let tmp = TempDir::new(tag);
+    for krate in ["utiny-abi", "utiny-base", "utiny-ir"] {
+        copy_dir_all(
+            &repo_root.join("crates").join(krate).join("src"),
+            &tmp.path(&format!("crates/{krate}/src")),
+        );
+    }
+
+    let serde_dir = require_registry_crate("serde-1.0.229");
+    let serde_core_dir = require_registry_crate("serde_core-1.0.229");
+    let serde_derive_dir = require_registry_crate("serde_derive-1.0.229");
+    let proc_macro2_dir = require_registry_crate("proc-macro2-1.0.107");
+    let unicode_ident_dir = require_registry_crate("unicode-ident-1.0.27");
+    let quote_dir = require_registry_crate("quote-1.0.47");
+    let syn_dir = require_registry_crate("syn-3.0.10");
+    let blake3_dir = require_registry_crate("blake3-1.8.9");
+    let arrayvec_dir = require_registry_crate("arrayvec-0.7.9");
+    let cc_dir = require_registry_crate("cc-1.16.0");
+    let find_msvc_dir = require_registry_crate("find-msvc-tools-0.1.18");
+    let shlex_dir = require_registry_crate("shlex-2.0.1");
+    let cfg_if_dir = require_registry_crate("cfg-if-1.0.5");
+    let cteq_dir = require_registry_crate("constant_time_eq-0.6.2");
+    let rustversion_dir = require_registry_crate("rustversion-1.0.23");
+    let cpufeatures03_dir = require_registry_crate("cpufeatures-0.3.2");
+    let cpufeatures02_dir = require_registry_crate("cpufeatures-0.2.17");
+    let libc_dir = require_registry_crate("libc-0.2.191");
+    let serde_json_dir = require_registry_crate("serde_json-1.0.154");
+    let itoa_dir = require_registry_crate("itoa-1.0.19");
+    let memchr_dir = require_registry_crate("memchr-2.8.3");
+    let zmij_dir = require_registry_crate("zmij-1.0.23");
+    let sha2_dir = require_registry_crate("sha2-0.10.9");
+    let digest_dir = require_registry_crate("digest-0.10.7");
+    let block_buf_dir = require_registry_crate("block-buffer-0.10.4");
+    let generic_arr_dir = require_registry_crate("generic-array-0.14.7");
+    let typenum_dir = require_registry_crate("typenum-1.20.1");
+    let ver_check_dir = require_registry_crate("version_check-0.9.5");
+    let crypto_common_dir = require_registry_crate("crypto-common-0.1.7");
+
+    tmp.write(
+        "crates/utiny-abi/Cargo.toml",
+        r#"[package]
+name = "utiny-abi"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+"#,
+    );
+    tmp.write(
+        "crates/utiny-base/Cargo.toml",
+        r#"[package]
+name = "utiny-base"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+blake3 = { version = "=1.8.9", default-features = false, features = ["std", "pure"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+"#,
+    );
+    tmp.write(
+        "crates/utiny-ir/Cargo.toml",
+        r#"[package]
+name = "utiny-ir"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+utiny-abi = { path = "../utiny-abi" }
+utiny-base = { path = "../utiny-base" }
+"#,
+    );
+
+    let root_toml = format!(
+        r#"[workspace]
+members = [".", "crates/utiny-abi", "crates/utiny-base", "crates/utiny-ir"]
+
+[package]
+name = "w11c_selfhost_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+utiny-abi = {{ path = "crates/utiny-abi" }}
+utiny-base = {{ path = "crates/utiny-base" }}
+utiny-ir = {{ path = "crates/utiny-ir" }}
+serde_json = "=1.0.154"
+
+[patch.crates-io]
+serde = {{ path = "{}" }}
+serde_core = {{ path = "{}" }}
+serde_derive = {{ path = "{}" }}
+proc-macro2 = {{ path = "{}" }}
+unicode-ident = {{ path = "{}" }}
+quote = {{ path = "{}" }}
+syn = {{ path = "{}" }}
+blake3 = {{ path = "{}" }}
+arrayvec = {{ path = "{}" }}
+cc = {{ path = "{}" }}
+find-msvc-tools = {{ path = "{}" }}
+shlex = {{ path = "{}" }}
+cfg-if = {{ path = "{}" }}
+constant_time_eq = {{ path = "{}" }}
+rustversion = {{ path = "{}" }}
+cpufeatures = {{ path = "{}" }}
+libc = {{ path = "{}" }}
+serde_json = {{ path = "{}" }}
+itoa = {{ path = "{}" }}
+memchr = {{ path = "{}" }}
+zmij = {{ path = "{}" }}
+sha2 = {{ path = "{}" }}
+digest = {{ path = "{}" }}
+block-buffer = {{ path = "{}" }}
+generic-array = {{ path = "{}" }}
+typenum = {{ path = "{}" }}
+version_check = {{ path = "{}" }}
+crypto-common = {{ path = "{}" }}
+"#,
+        serde_dir.display(),
+        serde_core_dir.display(),
+        serde_derive_dir.display(),
+        proc_macro2_dir.display(),
+        unicode_ident_dir.display(),
+        quote_dir.display(),
+        syn_dir.display(),
+        blake3_dir.display(),
+        arrayvec_dir.display(),
+        cc_dir.display(),
+        find_msvc_dir.display(),
+        shlex_dir.display(),
+        cfg_if_dir.display(),
+        cteq_dir.display(),
+        rustversion_dir.display(),
+        cpufeatures03_dir.display(),
+        libc_dir.display(),
+        serde_json_dir.display(),
+        itoa_dir.display(),
+        memchr_dir.display(),
+        zmij_dir.display(),
+        sha2_dir.display(),
+        digest_dir.display(),
+        block_buf_dir.display(),
+        generic_arr_dir.display(),
+        typenum_dir.display(),
+        ver_check_dir.display(),
+        crypto_common_dir.display(),
+    );
+    let _ = cpufeatures02_dir;
+    tmp.write("Cargo.toml", &root_toml);
+    tmp.write(
+        "src/main.rs",
+        r#"use utiny_abi::ABI_ID;
+use utiny_base::hash::{blake3_hex, sha256_hex};
+use utiny_ir::ssa::{
+    BinOp, CallingConv, GepIndex, GlobalData, GlobalInit, ICmpPred, Inst, Linkage, PassManager,
+    SsaModuleBuilder, SsaType, SsaTypeTable, SymbolRef, Term, dump_ssa_module, link_ssa_modules,
+    verify_ssa,
+};
+
+fn build_mod_a() -> utiny_ir::ssa::SsaModule<utiny_ir::ssa::Unverified> {
+    let mut b = SsaModuleBuilder::new("mod_a", "x86_64-unknown-linux-gnu");
+    let pair_ty = b.intern_type(SsaType::Struct {
+        name: Some("Pair".to_owned()),
+        fields: vec![SsaTypeTable::I64, SsaTypeTable::I64],
+        packed: false,
+    });
+    let tls_gid = b.add_global(GlobalData {
+        name: "tls_counter".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::External,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I64,
+            value: 17,
+        },
+        span: None,
+    });
+
+    let ext_fn = b.declare_function(
+        "mod_b_fold",
+        CallingConv::C,
+        vec![SsaTypeTable::I64],
+        SsaTypeTable::I64,
+        false,
+    );
+
+    // Internal callee with entry static alloca (tests Wave 11B InlinePass hoisting).
+    let mut hfb = b.begin_function(
+        "helper_leaf",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![("v", SsaTypeTable::I64)],
+        SsaTypeTable::I64,
+        false,
+    );
+    let h_entry = hfb.new_block("entry");
+    hfb.set_entry(h_entry);
+    let hv = hfb.param_value(0);
+    let hslot = hfb.alloca(h_entry, SsaTypeTable::I64, 8);
+    let h_seven = hfb.emit(
+        h_entry,
+        SsaTypeTable::I64,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 7,
+        },
+    );
+    let h_sum = hfb.emit(
+        h_entry,
+        SsaTypeTable::I64,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: hv,
+            rhs: h_seven,
+        },
+    );
+    hfb.emit(
+        h_entry,
+        SsaTypeTable::VOID,
+        Inst::Store {
+            ptr: hslot,
+            val: h_sum,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let h_res = hfb.emit(
+        h_entry,
+        SsaTypeTable::I64,
+        Inst::Load {
+            ptr: hslot,
+            ty: SsaTypeTable::I64,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    hfb.terminate(h_entry, Term::Ret(Some(h_res)));
+    let helper_id = b.finish_function(hfb);
+
+    // Main kernel with struct Memset/Memcpy, cross-block diamond, loop, TLS load, and calls.
+    let mut fb = b.begin_function(
+        "kernel_a",
+        Linkage::External,
+        CallingConv::C,
+        vec![("n", SsaTypeTable::I64)],
+        SsaTypeTable::I64,
+        false,
+    );
+    let entry = fb.new_block("entry");
+    let then_bb = fb.new_block("then");
+    let else_bb = fb.new_block("else");
+    let loop_hdr = fb.new_block("loop_hdr");
+    let loop_body = fb.new_block("loop_body");
+    let exit_bb = fb.new_block("exit");
+    fb.set_entry(entry);
+
+    let n = fb.param_value(0);
+    let s1 = fb.alloca(entry, pair_ty, 8);
+    let s2 = fb.alloca(entry, pair_ty, 8);
+    let c0_i8 = fb.emit(
+        entry,
+        SsaTypeTable::I8,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I8,
+            value: 0,
+        },
+    );
+    let c16 = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 16,
+        },
+    );
+    let c0 = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 0,
+        },
+    );
+    let c1 = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 1,
+        },
+    );
+    let c3 = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 3,
+        },
+    );
+    fb.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::Memset {
+            dst: s1,
+            val: c0_i8,
+            len: c16,
+            volatile: false,
+        },
+    );
+    let s1_f0 = fb.emit(
+        entry,
+        SsaTypeTable::PTR,
+        Inst::Gep {
+            base: s1,
+            base_ty: pair_ty,
+            indices: vec![GepIndex::Elem(c0), GepIndex::Field(0)],
+        },
+    );
+    fb.emit(
+        entry,
+        SsaTypeTable::VOID,
+        Inst::Store {
+            ptr: s1_f0,
+            val: n,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    fb.memcpy(entry, s2, s1, c16, false);
+    let tls_ptr = fb.emit(
+        entry,
+        SsaTypeTable::PTR,
+        Inst::ConstAddr {
+            sym: SymbolRef::Global(tls_gid),
+        },
+    );
+    let tls_val = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::Load {
+            ptr: tls_ptr,
+            ty: SsaTypeTable::I64,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let cond = fb.emit(
+        entry,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Sgt,
+            lhs: n,
+            rhs: c0,
+        },
+    );
+    fb.terminate(
+        entry,
+        Term::CondBr {
+            cond,
+            then_bb,
+            else_bb,
+        },
+    );
+
+    let s2_f0 = fb.emit(
+        then_bb,
+        SsaTypeTable::PTR,
+        Inst::Gep {
+            base: s2,
+            base_ty: pair_ty,
+            indices: vec![GepIndex::Elem(c0), GepIndex::Field(0)],
+        },
+    );
+    let from_s2 = fb.emit(
+        then_bb,
+        SsaTypeTable::I64,
+        Inst::Load {
+            ptr: s2_f0,
+            ty: SsaTypeTable::I64,
+            align: 8,
+            volatile: false,
+            atomic: None,
+        },
+    );
+    let hcall = fb.emit(
+        then_bb,
+        SsaTypeTable::I64,
+        Inst::Call {
+            callee: helper_id,
+            args: vec![from_s2],
+        },
+    );
+    let then_val = fb.emit(
+        then_bb,
+        SsaTypeTable::I64,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: hcall,
+            rhs: tls_val,
+        },
+    );
+    fb.terminate(then_bb, Term::Br(loop_hdr));
+
+    let else_val = fb.emit(
+        else_bb,
+        SsaTypeTable::I64,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: tls_val,
+            rhs: c3,
+        },
+    );
+    fb.terminate(else_bb, Term::Br(loop_hdr));
+
+    let init_acc = fb.emit(
+        loop_hdr,
+        SsaTypeTable::I64,
+        Inst::Phi {
+            incoming: vec![(then_bb, then_val), (else_bb, else_val)],
+        },
+    );
+    let idx_val = fb.emit(
+        loop_hdr,
+        SsaTypeTable::I64,
+        Inst::Phi {
+            incoming: vec![(then_bb, c0), (else_bb, c0)],
+        },
+    );
+    let cont = fb.emit(
+        loop_hdr,
+        SsaTypeTable::I1,
+        Inst::ICmp {
+            pred: ICmpPred::Slt,
+            lhs: idx_val,
+            rhs: c3,
+        },
+    );
+    fb.terminate(
+        loop_hdr,
+        Term::CondBr {
+            cond: cont,
+            then_bb: loop_body,
+            else_bb: exit_bb,
+        },
+    );
+
+    let next_acc = fb.emit(
+        loop_body,
+        SsaTypeTable::I64,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: init_acc,
+            rhs: idx_val,
+        },
+    );
+    let next_idx = fb.emit(
+        loop_body,
+        SsaTypeTable::I64,
+        Inst::BinOp {
+            op: BinOp::Add,
+            lhs: idx_val,
+            rhs: c1,
+        },
+    );
+    fb.terminate(loop_body, Term::Br(loop_hdr));
+
+    let final_val = fb.emit(
+        exit_bb,
+        SsaTypeTable::I64,
+        Inst::Call {
+            callee: ext_fn,
+            args: vec![init_acc],
+        },
+    );
+    fb.terminate(exit_bb, Term::Ret(Some(final_val)));
+
+    let kernel_id = b.finish_function(fb);
+    let mut mod_a = b.finish();
+    mod_a.data_mut().set_global_thread_local(tls_gid, true);
+    let f = mod_a.data_mut().functions.get_mut(kernel_id.0).expect("kernel_a");
+    let hdr = f.blocks.get_mut(loop_hdr.0).expect("loop_hdr");
+    if let Inst::Phi { incoming } = &mut hdr.insts[0].inst {
+        incoming.push((loop_body, next_acc));
+    }
+    if let Inst::Phi { incoming } = &mut hdr.insts[1].inst {
+        incoming.push((loop_body, next_idx));
+    }
+    mod_a
+}
+
+fn build_mod_b() -> utiny_ir::ssa::SsaModule<utiny_ir::ssa::Unverified> {
+    let mut b = SsaModuleBuilder::new("mod_b", "x86_64-unknown-linux-gnu");
+    let mut fb = b.begin_function(
+        "mod_b_fold",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I64)],
+        SsaTypeTable::I64,
+        false,
+    );
+    let entry = fb.new_block("entry");
+    fb.set_entry(entry);
+    let x = fb.param_value(0);
+    let c5 = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 5,
+        },
+    );
+    let prod = fb.emit(
+        entry,
+        SsaTypeTable::I64,
+        Inst::BinOp {
+            op: BinOp::Mul,
+            lhs: x,
+            rhs: c5,
+        },
+    );
+    fb.terminate(entry, Term::Ret(Some(prod)));
+    b.finish_function(fb);
+    b.finish()
+}
+
+fn main() {
+    let va = verify_ssa(build_mod_a()).expect("verify mod_a");
+    let vb = verify_ssa(build_mod_b()).expect("verify mod_b");
+    let linked = link_ssa_modules("selfhost_linked", &[va, vb]).expect("link modules");
+    let before_txt = dump_ssa_module(linked.data());
+    let pm = PassManager::for_opt_level(2);
+    let (opted, stats) = pm.run(linked).expect("run -O2 pass manager");
+    let after_txt = dump_ssa_module(opted.data());
+    let json = serde_json::to_string(opted.data()).expect("serialize ssa json");
+    let b3 = blake3_hex(after_txt.as_bytes());
+    let s2 = sha256_hex(json.as_bytes());
+    println!("abi={ABI_ID}");
+    println!(
+        "stats rounds={} changed={} total={}",
+        stats.rounds, stats.changed_passes, stats.total_runs
+    );
+    println!(
+        "before_lines={} after_lines={} json_len={} tls_globals={}",
+        before_txt.lines().count(),
+        after_txt.lines().count(),
+        json.len(),
+        opted.data().thread_local_globals().len()
+    );
+    println!("blake3={b3}");
+    println!("sha256={s2}");
+    println!("ir_preview:\n{}", after_txt);
+}
+"#,
+    );
+    tmp
+}
+
+// TEST-V2-W11-11C-SELFHOST-01
+#[test]
+fn test_v2_w11_11c_selfhost_utiny_ir() {
+    let tmp = setup_selfhost_utiny_ir_app("w11c-selfhost");
+    let ws_root = tmp.0.clone();
+    run_w11c_plugin_diff_test(
+        "TEST-V2-W11-11C-SELFHOST-01",
+        "w11c_selfhost_app",
+        &ws_root,
+        &tmp,
+        &[
+            "utiny_abi.",
+            "utiny_base.",
+            "utiny_ir.",
+            "w11c_selfhost_app.",
+        ],
+        20,
+    );
+}
+
+fn setup_syn_quote_app(tag: &str) -> TempDir {
+    let syn_dir = require_registry_crate("syn-3.0.12");
+    let quote_dir = require_registry_crate("quote-1.0.47");
+    let proc_macro2_dir = require_registry_crate("proc-macro2-1.0.113");
+    let unicode_ident_dir = require_registry_crate("unicode-ident-1.0.27");
+
+    let tmp = TempDir::new(tag);
+    let cargo_toml = format!(
+        r#"[workspace]
+
+[package]
+name = "w11c_syn_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+syn = {{ path = "{}", default-features = false, features = ["parsing", "printing", "full", "clone-impls", "visit-mut"] }}
+quote = {{ path = "{}", default-features = false }}
+proc-macro2 = {{ path = "{}", default-features = false, features = ["span-locations"] }}
+unicode-ident = {{ path = "{}" }}
+
+[patch.crates-io]
+quote = {{ path = "{}" }}
+proc-macro2 = {{ path = "{}" }}
+unicode-ident = {{ path = "{}" }}
+"#,
+        syn_dir.display(),
+        quote_dir.display(),
+        proc_macro2_dir.display(),
+        unicode_ident_dir.display(),
+        quote_dir.display(),
+        proc_macro2_dir.display(),
+        unicode_ident_dir.display(),
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r##"use quote::quote;
+use syn::visit_mut::{self, VisitMut};
+use syn::{Expr, File, Ident, Item};
+
+struct RenameVisitor {
+    renamed: usize,
+    closures: usize,
+    matches: usize,
+}
+
+impl VisitMut for RenameVisitor {
+    fn visit_ident_mut(&mut self, i: &mut Ident) {
+        if i == "compute" {
+            *i = Ident::new("utiny_compute", i.span());
+            self.renamed += 1;
+        }
+        visit_mut::visit_ident_mut(self, i);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::Closure(_) => self.closures += 1,
+            Expr::Match(_) => self.matches += 1,
+            _ => {}
+        }
+        visit_mut::visit_expr_mut(self, expr);
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 14695981039346656037;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+fn main() {
+    let sample = r#"
+        pub struct Boxed<T: Clone> {
+            pub value: T,
+            pub tag: u32,
+        }
+
+        pub enum Op<T> {
+            Keep(T),
+            Scale(i64),
+            Zero,
+        }
+
+        impl<T: Clone> Boxed<T> {
+            pub fn compute(&self, op: Op<T>) -> i64 {
+                let mapper = |k: i64| k.wrapping_mul(3) + 1;
+                match op {
+                    Op::Keep(_) => mapper(self.tag as i64),
+                    Op::Scale(s) => mapper(s + self.tag as i64),
+                    Op::Zero => 0,
+                }
+            }
+        }
+    "#;
+    let mut file: File = syn::parse_str(sample).expect("parse rust sample");
+    let mut structs = 0usize;
+    let mut enums = 0usize;
+    let mut impls = 0usize;
+    for item in &file.items {
+        match item {
+            Item::Struct(_) => structs += 1,
+            Item::Enum(_) => enums += 1,
+            Item::Impl(_) => impls += 1,
+            _ => {}
+        }
+    }
+    let mut visitor = RenameVisitor {
+        renamed: 0,
+        closures: 0,
+        matches: 0,
+    };
+    visitor.visit_file_mut(&mut file);
+    let emitted = quote!(#file).to_string();
+    let hash = fnv1a(emitted.as_bytes());
+    println!(
+        "items={} structs={} enums={} impls={} renamed={} closures={} matches={} out_len={} fnv={hash:016x}",
+        file.items.len(),
+        structs,
+        enums,
+        impls,
+        visitor.renamed,
+        visitor.closures,
+        visitor.matches,
+        emitted.len()
+    );
+    println!("has_renamed={}", emitted.contains("utiny_compute"));
+    println!("snippet={}", &emitted[..emitted.len().min(120)]);
+}
+"##,
+    );
+    tmp
+}
+
+// TEST-V2-W11-11C-RUST-SYN-01
+#[test]
+fn test_v2_w11_11c_rust_syn_quote_proc_macro2() {
+    let tmp = setup_syn_quote_app("w11c-syn-quote");
+    let ws_root = tmp.0.clone();
+    run_w11c_plugin_diff_test(
+        "TEST-V2-W11-11C-RUST-SYN-01",
+        "w11c_syn_app",
+        &ws_root,
+        &tmp,
+        &["syn.", "quote.", "proc_macro2.", "w11c_syn_app."],
+        20,
+    );
+}
+
+fn setup_conc_sha2_app(tag: &str) -> TempDir {
+    let parking_lot_dir = require_registry_crate("parking_lot-0.12.5");
+    let parking_lot_core_dir = require_registry_crate("parking_lot_core-0.9.12");
+    let lock_api_dir = require_registry_crate("lock_api-0.4.14");
+    let scopeguard_dir = require_registry_crate("scopeguard-1.2.0");
+    let cfg_if_dir = require_registry_crate("cfg-if-1.0.5");
+    let cb_deque_dir = require_registry_crate("crossbeam-deque-0.8.8");
+    let cb_queue_dir = require_registry_crate("crossbeam-queue-0.3.14");
+    let cb_epoch_dir = require_registry_crate("crossbeam-epoch-0.9.21");
+    let cb_utils_dir = require_registry_crate("crossbeam-utils-0.8.23");
+    let smallvec_dir = require_registry_crate("smallvec-1.16.7");
+    let sha2_dir = require_registry_crate("sha2-0.10.9");
+    let digest_dir = require_registry_crate("digest-0.10.7");
+    let block_buf_dir = require_registry_crate("block-buffer-0.10.4");
+    let crypto_common_dir = require_registry_crate("crypto-common-0.1.7");
+    let generic_arr_dir = require_registry_crate("generic-array-0.14.7");
+    let typenum_dir = require_registry_crate("typenum-1.20.1");
+    let ver_check_dir = require_registry_crate("version_check-0.9.5");
+    let cpufeatures02_dir = require_registry_crate("cpufeatures-0.2.17");
+    let libc_dir = require_registry_crate("libc-0.2.191");
+
+    let tmp = TempDir::new(tag);
+    let cargo_toml = format!(
+        r#"[workspace]
+
+[package]
+name = "w11c_conc_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+parking_lot = {{ path = "{}" }}
+crossbeam-deque = {{ path = "{}" }}
+crossbeam-queue = {{ path = "{}" }}
+crossbeam-epoch = {{ path = "{}" }}
+crossbeam-utils = {{ path = "{}" }}
+smallvec = {{ path = "{}" }}
+sha2 = {{ path = "{}", default-features = false, features = ["std"] }}
+
+[patch.crates-io]
+parking_lot_core = {{ path = "{}" }}
+lock_api = {{ path = "{}" }}
+scopeguard = {{ path = "{}" }}
+cfg-if = {{ path = "{}" }}
+crossbeam-epoch = {{ path = "{}" }}
+crossbeam-utils = {{ path = "{}" }}
+smallvec = {{ path = "{}" }}
+digest = {{ path = "{}" }}
+block-buffer = {{ path = "{}" }}
+crypto-common = {{ path = "{}" }}
+generic-array = {{ path = "{}" }}
+typenum = {{ path = "{}" }}
+version_check = {{ path = "{}" }}
+cpufeatures = {{ path = "{}" }}
+libc = {{ path = "{}" }}
+"#,
+        parking_lot_dir.display(),
+        cb_deque_dir.display(),
+        cb_queue_dir.display(),
+        cb_epoch_dir.display(),
+        cb_utils_dir.display(),
+        smallvec_dir.display(),
+        sha2_dir.display(),
+        parking_lot_core_dir.display(),
+        lock_api_dir.display(),
+        scopeguard_dir.display(),
+        cfg_if_dir.display(),
+        cb_epoch_dir.display(),
+        cb_utils_dir.display(),
+        smallvec_dir.display(),
+        digest_dir.display(),
+        block_buf_dir.display(),
+        crypto_common_dir.display(),
+        generic_arr_dir.display(),
+        typenum_dir.display(),
+        ver_check_dir.display(),
+        cpufeatures02_dir.display(),
+        libc_dir.display(),
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r#"use std::sync::Arc;
+use std::thread;
+
+use crossbeam_deque::{Injector, Steal, Worker};
+use crossbeam_queue::ArrayQueue;
+use parking_lot::{Mutex, RwLock};
+use sha2::{Digest, Sha256};
+use smallvec::{SmallVec, smallvec};
+
+const N_TASKS: usize = 64;
+
+fn work_task(idx: usize) -> [u8; 32] {
+    let mut sv: SmallVec<[u64; 8]> = smallvec![idx as u64, (idx as u64).wrapping_mul(31) + 7];
+    let mut x = (idx as u64).wrapping_add(11);
+    for _ in 0..10 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        sv.push(x >> 32);
+    }
+    let mut hasher = Sha256::new();
+    for v in &sv {
+        hasher.update(v.to_le_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn main() {
+    let injector = Arc::new(Injector::<usize>::new());
+    let done_q = Arc::new(ArrayQueue::<usize>::new(N_TASKS));
+    let results = Arc::new(Mutex::new(vec![[0u8; 32]; N_TASKS]));
+    let weights = Arc::new(RwLock::new(vec![0u64; N_TASKS]));
+
+    for i in 0..N_TASKS {
+        injector.push(i);
+    }
+
+    let workers: Vec<Worker<usize>> = (0..4).map(|_| Worker::new_fifo()).collect();
+    let stealers: Vec<_> = workers.iter().map(|w| w.stealer()).collect();
+
+    thread::scope(|s| {
+        for (tid, local) in workers.into_iter().enumerate() {
+            let inj = Arc::clone(&injector);
+            let st = stealers.clone();
+            let res = Arc::clone(&results);
+            let wt = Arc::clone(&weights);
+            let dq = Arc::clone(&done_q);
+            s.spawn(move || {
+                loop {
+                    let task = local.pop().or_else(|| {
+                        std::iter::repeat_with(|| {
+                            inj.steal_batch_and_pop(&local)
+                                .or_else(|| st.iter().map(|s| s.steal()).collect())
+                        })
+                        .find(|s| !s.is_retry())
+                        .and_then(Steal::success)
+                    });
+                    let Some(idx) = task else {
+                        break;
+                    };
+                    let digest = work_task(idx);
+                    let w = u64::from_le_bytes(digest[0..8].try_into().unwrap()) ^ (idx as u64);
+                    let _ = tid;
+                    res.lock()[idx] = digest;
+                    wt.write()[idx] = w;
+                    let _ = dq.push(idx);
+                }
+            });
+        }
+    });
+
+    let done_count = done_q.len();
+    let res_guard = results.lock();
+    let wt_guard = weights.read();
+    let mut final_hash = Sha256::new();
+    let mut total_xor = 0u64;
+    for i in 0..N_TASKS {
+        final_hash.update(res_guard[i]);
+        total_xor ^= wt_guard[i].rotate_left((i % 17) as u32);
+    }
+    let out = final_hash.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in out {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    println!("tasks={N_TASKS} done={done_count} xor={total_xor:016x} sha256={hex}");
+}
+"#,
+    );
+    tmp
+}
+
+// TEST-V2-W11-11C-RUST-CONC-01
+#[test]
+fn test_v2_w11_11c_rust_parking_lot_crossbeam_sha2() {
+    let tmp = setup_conc_sha2_app("w11c-conc-sha2");
+    let ws_root = tmp.0.clone();
+    run_w11c_plugin_diff_test(
+        "TEST-V2-W11-11C-RUST-CONC-01",
+        "w11c_conc_app",
+        &ws_root,
+        &tmp,
+        &[
+            "parking_lot.",
+            "crossbeam_deque.",
+            "crossbeam_queue.",
+            "sha2.",
+            "w11c_conc_app.",
+        ],
+        20,
+    );
+}

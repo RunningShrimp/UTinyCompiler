@@ -588,7 +588,7 @@ impl<'a> ModuleLowerer<'a> {
                         BinaryOp::Add => Some(ConstVal::Float(lf + rf)),
                         BinaryOp::Sub => Some(ConstVal::Float(lf - rf)),
                         BinaryOp::Mul => Some(ConstVal::Float(lf * rf)),
-                        BinaryOp::Div => (rf != 0.0).then_some(ConstVal::Float(lf / rf)),
+                        BinaryOp::Div => Some(ConstVal::Float(lf / rf)),
                         BinaryOp::Eq => Some(ConstVal::Int(i128::from(lf == rf))),
                         BinaryOp::Ne => Some(ConstVal::Int(i128::from(lf != rf))),
                         BinaryOp::Lt => Some(ConstVal::Int(i128::from(lf < rf))),

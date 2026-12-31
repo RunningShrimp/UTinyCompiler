@@ -3,11 +3,12 @@
 #
 # Constitutional rule (C11 / R6 / SPEC-V2-WAVE4):
 # - Never vendor third-party source trees inside this repository.
-# - Never invent fake commit SHAs. All 12 verified 40-hex SHAs below are
+# - Never invent fake commit SHAs. All 14 verified 40-hex SHAs below are
 #   pinned: 7 from /tmp/utiny-corpus checkouts verified on 2026-12-28,
 #   linux v6.6.70 verified via `git ls-remote` on 2026-12-29,
 #   zlib v1.3.1, sqlite3 version-3.49.2, zstd v1.5.7, and lua v5.4.7
-#   verified via `git ls-remote` on 2026-12-30.
+#   verified via `git ls-remote` on 2026-12-30, and pcre2-10.50 & quickjs
+#   pinned on 2026-12-31.
 set -euo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -18,7 +19,7 @@ usage() {
 Usage: scripts/corpus/fetch-corpus.sh [--list] <target>...
 
 Targets:
-  all      Fetch all 12 verification corpora (12/12 pinned to verified 40-hex SHAs)
+  all      Fetch all 14 verification corpora (14/14 pinned to verified 40-hex SHAs)
   libuv    https://github.com/libuv/libuv.git                           (pinned SHA, v1.49.2)
   musl     https://git.musl-libc.org/git/musl                           (pinned SHA, v1.2.5)
   busybox  https://git.busybox.net/busybox                              (pinned SHA, 1_36_1)
@@ -31,6 +32,8 @@ Targets:
   sqlite3  https://github.com/sqlite/sqlite.git                         (pinned SHA, version-3.49.2; generates amalgamation)
   zstd     https://github.com/facebook/zstd.git                         (pinned SHA, v1.5.7)
   lua      https://github.com/lua/lua.git                               (pinned SHA, v5.4.7)
+  pcre2    https://github.com/PCRE2Project/pcre2.git                    (pinned SHA, pcre2-10.50)
+  quickjs  https://github.com/bellard/quickjs.git                       (pinned SHA, master)
 
 Environment variables:
   UTINY_CORPUS_DIR  Destination directory outside the repository
@@ -47,6 +50,8 @@ Environment variables:
   SQLITE3_REF       Override pinned sqlite3 version-3.49.2 commit SHA
   ZSTD_REF          Override pinned zstd v1.5.7 commit SHA
   LUA_REF           Override pinned lua v5.4.7 commit SHA
+  PCRE2_REF         Override pinned pcre2-10.50 commit SHA
+  QUICKJS_REF       Override pinned quickjs commit SHA
 
 Options:
   --list            Print configured repository URLs and refs without cloning
@@ -56,7 +61,8 @@ EOF
 
 # Verified upstream URLs and commit SHAs (7 verified from /tmp/utiny-corpus on
 # 2026-12-28; linux v6.6.70 verified via `git ls-remote` on 2026-12-29;
-# zlib v1.3.1, sqlite3 version-3.49.2, zstd v1.5.7, and lua v5.4.7 verified via `git ls-remote` on 2026-12-30):
+# zlib v1.3.1, sqlite3 version-3.49.2, zstd v1.5.7, and lua v5.4.7 verified via `git ls-remote` on 2026-12-30;
+# pcre2-10.50 and quickjs pinned on 2026-12-31):
 # - libuv   v1.49.2        : e1095c7a4373ce00cd8874d8e820de5afb25776e
 # - musl    v1.2.5         : 0784374d561435f7c787a555aeab8ede699ed298
 # - busybox 1_36_1         : 1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4
@@ -69,6 +75,8 @@ EOF
 # - sqlite3 version-3.49.2 : 1b571af11a0348773889f45b66d319577026b775
 # - zstd    v1.5.7         : f8745da6ff1ad1e7bab384bd1f9d742439278e99
 # - lua     v5.4.7         : 1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3
+# - pcre2   pcre2-10.50    : 0553d50c83f3862d5100518110f83ff7f7fe3e49
+# - quickjs master         : f0fd61a8dcbd85ab6cacd6fb48bef919c0bb6930
 corpus_url() {
   case "$1" in
     libuv)   printf '%s\n' "https://github.com/libuv/libuv.git" ;;
@@ -83,6 +91,8 @@ corpus_url() {
     sqlite3) printf '%s\n' "https://github.com/sqlite/sqlite.git" ;;
     zstd)    printf '%s\n' "https://github.com/facebook/zstd.git" ;;
     lua)     printf '%s\n' "https://github.com/lua/lua.git" ;;
+    pcre2)   printf '%s\n' "https://github.com/PCRE2Project/pcre2.git" ;;
+    quickjs) printf '%s\n' "https://github.com/bellard/quickjs.git" ;;
     *) return 1 ;;
   esac
 }
@@ -101,6 +111,8 @@ corpus_ref() {
     sqlite3) printf '%s\n' "${SQLITE3_REF:-1b571af11a0348773889f45b66d319577026b775}" ;;
     zstd)    printf '%s\n' "${ZSTD_REF:-f8745da6ff1ad1e7bab384bd1f9d742439278e99}" ;;
     lua)     printf '%s\n' "${LUA_REF:-1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3}" ;;
+    pcre2)   printf '%s\n' "${PCRE2_REF:-0553d50c83f3862d5100518110f83ff7f7fe3e49}" ;;
+    quickjs) printf '%s\n' "${QUICKJS_REF:-f0fd61a8dcbd85ab6cacd6fb48bef919c0bb6930}" ;;
     *) return 1 ;;
   esac
 }
@@ -119,6 +131,8 @@ corpus_ref_env_var() {
     sqlite3) printf '%s\n' "SQLITE3_REF" ;;
     zstd)    printf '%s\n' "ZSTD_REF" ;;
     lua)     printf '%s\n' "LUA_REF" ;;
+    pcre2)   printf '%s\n' "PCRE2_REF" ;;
+    quickjs) printf '%s\n' "QUICKJS_REF" ;;
     *) return 1 ;;
   esac
 }
@@ -226,7 +240,7 @@ check_dst_safe() {
 
 list_targets() {
   local name url ref env_var note
-  for name in libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3 zstd lua; do
+  for name in libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3 zstd lua pcre2 quickjs; do
     url="$(corpus_url "$name")"
     ref="$(corpus_ref "$name")"
     env_var="$(corpus_ref_env_var "$name")"
@@ -346,9 +360,9 @@ main() {
         exit 0
         ;;
       all)
-        requested+=(libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3 zstd lua)
+        requested+=(libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3 zstd lua pcre2 quickjs)
         ;;
-      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux|zlib|sqlite3|zstd|lua)
+      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux|zlib|sqlite3|zstd|lua|pcre2|quickjs)
         requested+=("$arg")
         ;;
       *)

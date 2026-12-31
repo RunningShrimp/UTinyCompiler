@@ -972,24 +972,26 @@ impl<'a> Sema<'a> {
     }
 
     fn pick_default_enum_type(&self, min_v: i128, max_v: i128) -> TypeId {
-        if min_v >= i128::from(i32::MIN) && max_v <= i128::from(i32::MAX) {
+        if min_v >= 0 {
+            if max_v <= i128::from(u32::MAX) {
+                CTypeArena::UINT
+            } else if max_v <= i128::from(u64::MAX) {
+                if self.config.target.pointer_width >= 8 {
+                    CTypeArena::ULONG
+                } else {
+                    CTypeArena::ULLONG
+                }
+            } else {
+                CTypeArena::UINT128
+            }
+        } else if min_v >= i128::from(i32::MIN) && max_v <= i128::from(i32::MAX) {
             CTypeArena::INT
-        } else if min_v >= 0 && max_v <= i128::from(u32::MAX) {
-            CTypeArena::UINT
         } else if min_v >= i128::from(i64::MIN) && max_v <= i128::from(i64::MAX) {
             if self.config.target.pointer_width >= 8 {
                 CTypeArena::LONG
             } else {
                 CTypeArena::LLONG
             }
-        } else if min_v >= 0 && max_v <= i128::from(u64::MAX) {
-            if self.config.target.pointer_width >= 8 {
-                CTypeArena::ULONG
-            } else {
-                CTypeArena::ULLONG
-            }
-        } else if min_v >= 0 {
-            CTypeArena::UINT128
         } else {
             CTypeArena::INT128
         }

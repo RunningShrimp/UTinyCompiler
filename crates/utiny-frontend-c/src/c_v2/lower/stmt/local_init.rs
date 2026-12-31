@@ -4,7 +4,7 @@ use crate::c_v2::span::CSpan;
 use utiny_ir::ssa::{GepIndex, Inst, SsaTypeTable, SymbolRef, ValueId};
 
 use crate::c_v2::types::{CTypeKind, TypeId as CTypeId};
-use crate::c_v2::{Designator, Expr, ExprKind, InitItem, Initializer};
+use crate::c_v2::{Designator, Expr, ExprKind, InitItem, Initializer, RecordKind};
 
 use super::super::{
     BitfieldAccess, FuncLower, concat_string_lits, encode_c_string_bytes, unwrap_paren,
@@ -54,6 +54,24 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             }
             _ => None,
         }
+    }
+
+    fn is_whole_agg_expr_init(&self, target_ty: CTypeId, init: &Initializer) -> bool {
+        let Initializer::Expr(e) = init else {
+            return false;
+        };
+        if let CTypeKind::Record(target_rid) = self.ml.checked.types.get(target_ty).kind {
+            if let CTypeKind::Record(expr_rid) = self
+                .ml
+                .checked
+                .types
+                .get(self.ml.checked.expr_type(e.expr_id))
+                .kind
+            {
+                return expr_rid == target_rid;
+            }
+        }
+        false
     }
 
     fn emit_local_string_init(
@@ -176,7 +194,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             self.ml.checked.types.get(elem).kind,
                             CTypeKind::Array { .. } | CTypeKind::Record(_)
                         );
-                        if elem_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                        if elem_is_agg
+                            && matches!(&item.init, Initializer::Expr(_))
+                            && !self.is_whole_agg_expr_init(elem, &item.init)
+                        {
                             self.lower_local_init_from_slice(
                                 elem_ptr, elem, elem_align, items, &mut i,
                             );
@@ -264,7 +285,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                                 self.ml.checked.types.get(f.ty).kind,
                                 CTypeKind::Array { .. } | CTypeKind::Record(_)
                             );
-                            if f_is_agg && matches!(&item.init, Initializer::Expr(_)) {
+                            if f_is_agg
+                                && matches!(&item.init, Initializer::Expr(_))
+                                && !self.is_whole_agg_expr_init(f.ty, &item.init)
+                            {
                                 self.lower_local_init_from_slice(fptr, f.ty, fa, items, &mut i);
                             } else {
                                 self.lower_local_init_inner(fptr, f.ty, fa, &item.init);
@@ -274,7 +298,11 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                     } else {
                         i += 1;
                     }
-                    cursor += 1;
+                    cursor = if rec.kind == RecordKind::Union {
+                        rec.fields.len()
+                    } else {
+                        cursor + 1
+                    };
                 }
             }
             (_, Initializer::Expr(e)) => {
@@ -473,7 +501,10 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                         (k as u64).saturating_mul(esz),
                         Some(&items[*idx].span),
                     );
-                    if elem_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
+                    if elem_is_agg
+                        && matches!(&items[*idx].init, Initializer::Expr(_))
+                        && !self.is_whole_agg_expr_init(elem, &items[*idx].init)
+                    {
                         self.lower_local_init_from_slice(ep, elem, ea, items, idx);
                     } else {
                         self.lower_local_init_inner(ep, elem, ea, &items[*idx].init);
@@ -506,12 +537,18 @@ impl<'a, 'b> FuncLower<'a, 'b> {
                             self.ml.checked.types.get(f.ty).kind,
                             CTypeKind::Array { .. } | CTypeKind::Record(_)
                         );
-                        if f_is_agg && matches!(&items[*idx].init, Initializer::Expr(_)) {
+                        if f_is_agg
+                            && matches!(&items[*idx].init, Initializer::Expr(_))
+                            && !self.is_whole_agg_expr_init(f.ty, &items[*idx].init)
+                        {
                             self.lower_local_init_from_slice(fp, f.ty, fa, items, idx);
                         } else {
                             self.lower_local_init_inner(fp, f.ty, fa, &items[*idx].init);
                             *idx += 1;
                         }
+                    }
+                    if rec.kind == RecordKind::Union {
+                        break;
                     }
                 }
             }

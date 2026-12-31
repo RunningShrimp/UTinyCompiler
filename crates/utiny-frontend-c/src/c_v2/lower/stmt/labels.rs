@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use utiny_ir::ssa::Term;
+use utiny_ir::ssa::{Inst, SsaTypeTable, Term, TrapCode, ValueId};
 
 use crate::c_v2::{BlockItem, Expr, ExprKind, ForInit, Initializer, Stmt};
 
@@ -281,6 +281,51 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.label_tag_by_bb.insert(bb, tag);
         self.addr_taken_labels.push((tag, bb));
         tag
+    }
+
+    pub(in crate::c_v2::lower) fn ensure_goto_expr_hub(&mut self) -> (ValueId, BlockIdAlias) {
+        if let Some(hub) = self.goto_expr_hub {
+            return hub;
+        }
+        let slot = self.emit_entry_alloca(SsaTypeTable::I64, 8);
+        let hub_bb = self.fb.new_block("goto.dispatch");
+        self.goto_expr_hub = Some((slot, hub_bb));
+        (slot, hub_bb)
+    }
+
+    pub(in crate::c_v2::lower) fn finalize_goto_expr_hub(&mut self) {
+        let Some((slot, hub_bb)) = self.goto_expr_hub.take() else {
+            return;
+        };
+        self.switch_to_block(hub_bb);
+        let tag_val = self.emit(
+            SsaTypeTable::I64,
+            Inst::Load {
+                ty: SsaTypeTable::I64,
+                ptr: slot,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+            None,
+        );
+        let mut seen = BTreeSet::new();
+        let mut cases = Vec::new();
+        for &(tag, bb) in &self.addr_taken_labels {
+            if seen.insert(tag) {
+                cases.push((u128::from(tag), bb));
+            }
+        }
+        if cases.is_empty() {
+            self.terminate(Term::Trap(TrapCode::Unreachable));
+        } else {
+            let default_bb = cases[0].1;
+            self.terminate(Term::Switch {
+                scrutinee: tag_val,
+                default_bb,
+                cases,
+            });
+        }
     }
 
     pub(in crate::c_v2::lower) fn collect_static_init_label_tags(

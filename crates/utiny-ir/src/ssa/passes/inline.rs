@@ -15,9 +15,11 @@ const MAX_CALLEE_BLOCKS: usize = 4;
 const MAX_CALLEE_INSTS: usize = 32;
 const MAX_INLINES_PER_CALLER: usize = 16;
 const MAX_CALLER_GROWTH_INSTS: usize = 256;
+const MAX_HOISTED_ALLOCAS_PER_CALLSITE: usize = 8;
 
-/// Inlines small internal, stack-free, leaf functions while rewriting DWARF locations
-/// to the call site so debug subprograms never leak across function boundaries.
+/// Inlines small internal leaf functions (including entry-block static `Alloca`s hoisted
+/// into the caller's entry block) while rewriting DWARF locations to the call site so debug
+/// subprograms never leak across function boundaries.
 /// Budgets are tracked cumulatively per caller across all `PassManager` rounds and
 /// cleared by [`SsaPass::reset_state`] at the start of each [`PassManager::run`].
 /// Because per-run cumulative budget state is stored via interior mutability (`Mutex`),
@@ -94,7 +96,7 @@ struct CallSite {
     callee_inst_count: usize,
 }
 
-fn is_leaf_and_stack_free_inst(inst: &Inst) -> bool {
+fn is_leaf_inst(inst: &Inst) -> bool {
     !matches!(
         inst,
         Inst::Call { .. }
@@ -111,6 +113,23 @@ fn is_allowed_callee_term(term: &Term) -> bool {
         term,
         Term::Ret(_) | Term::Br(_) | Term::CondBr { .. } | Term::Switch { .. } | Term::Unreachable
     )
+}
+
+fn insert_hoisted_allocas(caller: &mut SsaFunction, hoisted: Vec<InstNode>) {
+    if hoisted.is_empty() {
+        return;
+    }
+    let caller_entry = caller.entry.expect("caller entry exists");
+    let entry_block = caller
+        .blocks
+        .get_mut(caller_entry.0)
+        .expect("caller entry block exists");
+    let insert_at = entry_block
+        .insts
+        .iter()
+        .take_while(|n| matches!(n.inst, Inst::Alloca { count: None, .. }))
+        .count();
+    entry_block.insts.splice(insert_at..insert_at, hoisted);
 }
 
 fn eligible_callee_plan(
@@ -133,6 +152,7 @@ fn eligible_callee_plan(
         || args.len() != callee.params.len()
         || call_node.result_ty != callee.ret_ty
         || callee.params.iter().any(|p| p.byval_align.is_some())
+        || caller.entry.is_none()
         || callee.entry.is_none()
         || callee.blocks.is_empty()
     {
@@ -144,6 +164,7 @@ fn eligible_callee_plan(
         }
     }
 
+    let callee_entry = callee.entry?;
     let cfg = SsaCfg::build(callee);
     let reachable = cfg.rpo;
     if reachable.is_empty() || reachable.len() > MAX_CALLEE_BLOCKS {
@@ -152,6 +173,7 @@ fn eligible_callee_plan(
 
     let mut inst_count = 0_usize;
     let mut ret_count = 0_usize;
+    let mut hoisted_allocas = 0_usize;
     for &rb in &reachable {
         let block = callee.blocks.get(rb.0)?;
         if !is_allowed_callee_term(&block.term) {
@@ -164,12 +186,18 @@ fn eligible_callee_plan(
         if inst_count > MAX_CALLEE_INSTS {
             return None;
         }
-        if !block
-            .insts
-            .iter()
-            .all(|n| is_leaf_and_stack_free_inst(&n.inst))
-        {
-            return None;
+        for n in &block.insts {
+            if let Inst::Alloca { count, .. } = n.inst {
+                if rb != callee_entry || count.is_some() {
+                    return None;
+                }
+                hoisted_allocas += 1;
+                if hoisted_allocas > MAX_HOISTED_ALLOCAS_PER_CALLSITE {
+                    return None;
+                }
+            } else if !is_leaf_inst(&n.inst) {
+                return None;
+            }
         }
     }
     if ret_count == 0 || growth_insts + inst_count > MAX_CALLER_GROWTH_INSTS {
@@ -262,6 +290,7 @@ fn inline_into_caller(
 }
 
 fn inline_single_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &CallSite) {
+    let caller_entry = caller.entry.expect("caller entry exists");
     let call_node = caller
         .blocks
         .get(site.bb.0)
@@ -281,12 +310,15 @@ fn inline_single_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Ca
     }
 
     let empty_blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+    let mut hoisted_allocas = Vec::new();
     let mut cloned_insts = Vec::with_capacity(callee_block.insts.len());
     for node in &callee_block.insts {
+        let is_hoisted = matches!(node.inst, Inst::Alloca { count: None, .. });
+        let owner_bb = if is_hoisted { caller_entry } else { site.bb };
         let fresh_v = ValueId(caller.values.alloc(ValueDef {
             ty: node.result_ty,
             kind: ValueKind::Inst {
-                block: site.bb,
+                block: owner_bb,
                 index: 0,
             },
         }));
@@ -297,21 +329,29 @@ fn inline_single_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Ca
             block_map: &empty_blocks,
         };
         rewrite_inst(&mut rewriter, &mut inst);
-        cloned_insts.push(InstNode {
+        let cloned = InstNode {
             inst,
             result: fresh_v,
             result_ty: node.result_ty,
             span: call_node.span.clone(),
             debug_loc: call_node.debug_loc.clone(),
-        });
+        };
+        if is_hoisted {
+            hoisted_allocas.push(cloned);
+        } else {
+            cloned_insts.push(cloned);
+        }
     }
 
+    // Splice at `site.inst_idx` before hoisting into `caller_entry` so indices stay exact
+    // even when `site.bb == caller_entry`.
     caller
         .blocks
         .get_mut(site.bb.0)
         .expect("call block exists")
         .insts
         .splice(site.inst_idx..=site.inst_idx, cloned_insts);
+    insert_hoisted_allocas(caller, hoisted_allocas);
 
     if call_node.result_ty != SsaTypeTable::VOID {
         if let Term::Ret(Some(rv)) = callee_block.term {
@@ -327,6 +367,8 @@ fn inline_single_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Ca
 }
 
 fn inline_multi_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &CallSite) {
+    let caller_entry = caller.entry.expect("caller entry exists");
+    let callee_entry = callee.entry.expect("callee entry exists");
     let call_bb = site.bb;
     let (call_bb_name, call_node, after_insts, orig_term) = {
         let block = caller.blocks.get_mut(call_bb.0).expect("call block exists");
@@ -403,10 +445,13 @@ fn inline_multi_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Cal
         let new_bb = block_map[&rb];
         let cblk = callee.blocks.get(rb.0).expect("callee block exists");
         for node in &cblk.insts {
+            let is_hoisted =
+                rb == callee_entry && matches!(node.inst, Inst::Alloca { count: None, .. });
+            let owner_bb = if is_hoisted { caller_entry } else { new_bb };
             let fresh_v = ValueId(caller.values.alloc(ValueDef {
                 ty: node.result_ty,
                 kind: ValueKind::Inst {
-                    block: new_bb,
+                    block: owner_bb,
                     index: 0,
                 },
             }));
@@ -414,6 +459,7 @@ fn inline_multi_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Cal
         }
     }
 
+    let mut hoisted_allocas = Vec::new();
     let mut ret_edges: Vec<(BlockId, ValueId)> = Vec::new();
     for &rb in &site.callee_blocks {
         let new_bb = block_map[&rb];
@@ -424,15 +470,22 @@ fn inline_multi_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Cal
         };
         let mut cloned_insts = Vec::with_capacity(cblk.insts.len());
         for node in &cblk.insts {
+            let is_hoisted =
+                rb == callee_entry && matches!(node.inst, Inst::Alloca { count: None, .. });
             let mut inst = node.inst.clone();
             rewrite_inst(&mut rewriter, &mut inst);
-            cloned_insts.push(InstNode {
+            let cloned = InstNode {
                 inst,
                 result: value_map[&node.result],
                 result_ty: node.result_ty,
                 span: call_node.span.clone(),
                 debug_loc: call_node.debug_loc.clone(),
-            });
+            };
+            if is_hoisted {
+                hoisted_allocas.push(cloned);
+            } else {
+                cloned_insts.push(cloned);
+            }
         }
         let new_term = match &cblk.term {
             Term::Ret(ret_opt) => {
@@ -459,12 +512,12 @@ fn inline_multi_block(caller: &mut SsaFunction, callee: &SsaFunction, site: &Cal
         dest.term = new_term;
     }
 
-    let callee_entry = callee.entry.expect("callee entry exists");
     caller
         .blocks
         .get_mut(call_bb.0)
         .expect("call block exists")
         .term = Term::Br(block_map[&callee_entry]);
+    insert_hoisted_allocas(caller, hoisted_allocas);
 
     if call_node.result_ty != SsaTypeTable::VOID {
         if ret_edges.len() == 1 {

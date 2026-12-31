@@ -194,3 +194,58 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 | `bash scripts/self-check.sh` | **`4/4 PASS`**（`EXIT=0`） | `/tmp/utiny-w11a-selfcheck.log` |
 | TDD 红/绿记录 | RED `EXIT=1`（8/8 实测红）→ GREEN `EXIT=0`（8/8 转绿） | `/tmp/utiny-w11a-tdd-red.log`、`/tmp/utiny-w11a-tdd-green.log` |
 
+## 8. Track 11B 实测记录（2026-12-31，分支 `feat/v2-wave11`）
+
+### 8.1 中端优化升级摘要（零新增 `crates/*/src` 文件，零 `inst.rs` 变更）
+
+1. **`SroaPass`（`crates/utiny-ir/src/ssa/passes/sroa.rs`，`852 → 1,493` LOC）**：
+   - 定长 `Inst::Memcpy` 拆解为逐字段标量 `Load`+`Store`（覆盖 candidate→candidate、candidate→non-candidate、non-candidate→candidate；非 candidate 端使用 `align: 1`；非 volatile 自拷贝 `dst == src` 直接消除；严格拒绝 volatile、动态/不匹配长度、布局不一致、部分字节整型涉及非 candidate 端以及派生 GEP 传入 `Memcpy`；一方失格退化为单侧时通过不动点校验保留部分字节整型安全）。
+   - 递归展平嵌套标量 `SsaType::Struct`（`MAX_SROA_DEPTH = 4`、`MAX_SROA_FIELDS = 32`），校验 `FieldOffset` 与字节布局无重叠且与 `abi_layouts` 一致；支持多级与链式 GEP（Pass B1 不动点传播）及 `ExtractValue` 嵌套整结构写入。
+   - 支持小型定长标量数组 `SsaType::Array { elem, len }`（`elem` 为标量且 `1 <= len <= 8`；保留 `[N x i8]` 独立 `ByteArray` 分片路径），严格拒绝动态/越界下标与地址逃逸。
+2. **`MemOptPass`（`crates/utiny-ir/src/ssa/passes/mem_opt.rs`，`974 → 1,252` LOC）**：
+   - 复用 `mem2reg::compute_dom_tree`（提升为 `pub(crate)`，`mem2reg.rs` 仅 `1` 行可见性调整），沿支配树迭代 DFS 仅跨**单唯一可达前驱且 `idom == pred`** 的边传播已知内存状态；入口块、多前驱汇合点、循环头及 `Term::CallBr` 屏障后保守清空可变内存状态。
+   - 支持 `Memset(dst, 0, const_len)` 零值前向转发（全零字节精确对应的字节对齐整型、浮点及 `ptr` `ConstNull`；跳过 `i1` 等部分字节整型与非零字节填充），原地替换 `Load` 并在后续 DSE 自动消除无读者 `Memset`。
+   - 将 `Memcpy`/`Memset` 的杀除改为定长字节区间精确杀除（动态/未知长度回退为整对象杀除），并补齐非 volatile `Memcpy`/`Memset` 的反向 DSE（出口死非逃逸 `alloca` 或被后续全覆盖写完全覆写；严守 `volatile`、部分字节整型覆写及存活读屏障）。
+3. **`InlinePass` 与 `PassManager`（`crates/utiny-ir/src/ssa/passes/inline.rs`，`495 → 547` LOC；`mod.rs`，`515 → 545` LOC）**：
+   - 允许内联仅在被调函数入口块包含静态 `Inst::Alloca { count: None, .. }` 的内部叶函数（上限 `MAX_HOISTED_ALLOCAS_PER_CALLSITE = 8`），将 `Alloca` 原样保留 `ty`/`align` 上提至调用方入口块（严格拒绝 `count: Some(_)` 动态 `Alloca` 与非入口 `Alloca`）。
+   - 末轮实际发生内联时触发轻量后内联清理序列 `SimplifyCfg → Sroa → Mem2Reg → MemOpt → Dce`。
+   - 区分优化档位：`-O1` 使用 `max_rounds = 2` 且跳过 `InlinePass`；`-O2`/`-O3` 使用 `max_rounds = 4` + `InlinePass` + 末轮后内联清理。
+
+### 8.2 TDD 红/绿证据（严格 R2）
+
+- 测试文件：`crates/utiny-ir/tests/ssa_passes.rs`（同步更新既有旧上限断言：`test_v2_w6_sroa_01` 中 `TooBig` `17→33` 与 `Nested` 改为 depth-5；`test_v2_w8_opt_01` 中 `alloca_callee` 改为动态 `Alloca { count: Some(2) }`）。
+- 红态日志 `/tmp/utiny-w11b-tdd-red.log`（`EXIT=101`）：`TEST-V2-W11-11B-SROA-01`、`TEST-V2-W11-11B-MEMOPT-01`、`TEST-V2-W11-11B-INLINE-01` 3 项正向测试实测失败；2 项 soundness 负向测试通过。
+- 绿态日志 `/tmp/utiny-w11b-tdd-green.log`（`EXIT=0`）：`ssa_passes` **`28/28 PASS`**（含新增 5 项 `TEST-V2-W11-11B-{SROA-01,SROA-02,MEMOPT-01,MEMOPT-02,INLINE-01}`，补充了 `diamond_entry_overwrite`、`callbr_barrier`、`rej_derived_gep_memcpy` 等边界验证）。
+
+### 8.3 BEFORE / AFTER `-O2` IR 与 `alloca` 实测（release `utiny`，`9475069` vs 11B）
+
+| 语料 | 指标 | BEFORE (`/tmp/utiny-w11b-before-ir.log`) | AFTER (`/tmp/utiny-w11b-after-ir.log`) | 变化 |
+|---|---|---:|---:|---:|
+| `sqlite3.c` | `bytes` / `insts` | `7,676,130` / `194,949` | `7,591,841` / `192,716` | `-84,289 B` (`-1.10%`) / `-2,233` |
+| `sqlite3.c` | `allocas` / `loads` / `stores` | `966` / `26,243` / `9,518` | `961` / `24,446` / `9,525` | **`-5`** / **`-1,797` (`-6.85%`)** / `+7` |
+| `sqlite3.c` | `memcpy` / `memset` / `calls` | `54` / `9` / `11,944` | `50` / `8` / `11,939` | `-4` / `-1` / `-5` |
+| `zstd_compress.c` | `bytes` / `insts` | `612,352` / `14,217` | `607,447` / `14,093` | `-4,905 B` / `-124` |
+| `zstd_compress.c` | `allocas` / `loads` / `stores` | `274` / `1,666` / `1,025` | `261` / `1,510` / `1,058` | **`-13` (`-4.74%`)** / **`-156` (`-9.36%`)** / `+33` |
+| `zstd_compress.c` | `memcpy` / `memset` / `calls` | `98` / `37` / `723` | `91` / `40` / `712` | `-7` / `+3` / `-11` |
+| `lua lvm.c` | `bytes` / `insts` | `4,511,782` / `10,829` | `4,508,653` / `10,748` | `-3,129 B` / `-81` |
+| `lua lvm.c` | `allocas` / `loads` / `stores` | `32` / `1,043` / `290` | `32` / `994` / `290` | `0` / **`-49` (`-4.70%`)** / `0` |
+| Rust `object+memchr+hashbrown+indexmap` | `iso_no_opt → iso_opt` `allocas` | `60,763 → 16,982` (`delta=43,781`) | `60,763 → 17,868` (`delta=42,895`) | `+886`（见注） |
+| Rust `rayon+clap` | `iso_no_opt → iso_opt` `allocas` | `116,133 → 39,760` (`delta=76,373`) | `116,133 → 41,658` (`delta=74,475`) | `+1,898`（见注） |
+| Rust `w7b` / `serde_json` / `blake3+crc32fast` | `iso_opt` `allocas` | `10,939` / `13,292` / `6,769` | `11,328` / `14,165` / `7,444` | `+389` / `+873` / `+675`（见注） |
+
+> 注：Rust 插件中 `debug_allocas` 与 `iso_no_opt_allocas` 完全未变；`iso_opt_allocas` 上升系 `InlinePass` 新启用的入口静态 `Alloca` 上提将原本被 `call` 封装的局部栈槽复制进调用方入口块（若槽位逃逸或被非内联函数借用则保留在调用方入口，以换取消除函数调用开销），全部 26/26 测试与 stock `rustc` 保持 `BYTE_IDENTICAL`。`zstd_compress.c` 中 `stores` `+33` / `memset` `+3` 分别对应 `Memcpy` 逐字段拆解及内联 11 处调用引入的 `memset` 指令。
+
+### 8.4 全量门禁日志与棘轮核验
+
+| 门禁 | 结果 | 日志路径 |
+|---|---|---|
+| 格式校验（`cargo fmt` + nightly `fmt` + `gofmt` + `bash -n`） | `EXIT=0` | `/tmp/utiny-w11b-fmt.log` |
+| `clippy --locked --workspace --all-targets -- -D warnings` | `EXIT=0` | `/tmp/utiny-w11b-clippy.log` |
+| 分片全量测试（4 不相交分片，`116` 根测试） | **`151` suites / `1,150` passed / `0` failed / `0` ignored / `0` filtered / `0` skips / `0` dup / `0` overlap / `0` missed / `0` extra**（`EXIT=0`） | `/tmp/utiny-w11b-tests.log`（及 `-part{1..4}.log`） |
+| Nightly 插件测试（`rustc_codegen_utiny`） | **`26/26 PASS`**（`0` warnings、`0` ignored、`0 SKIP`、`EXIT=0`） | `/tmp/utiny-w11b-plugin.log` |
+| 仓外 C 语料（release `utiny`，`v2-native-corpus.sh`） | **`11/11 PASS`**（`EXIT=0`） | `/tmp/utiny-w11b-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2 --full`（隔离 `cp -al` 临时副本，`w=1` & `w=4`） | **`24/24 PASS`**、**`w=1 == w=4` `24/24` 相同**（`w=1 34.249s` / `w=4 8.611s`、`combined_sha256=bbb976623a425bf3...`）；总字节 `183,128 → 182,768 B`（**`-360 B`**）；vs `/tmp/utiny-w10e-linux.sha256`：`22/24` 相等、`2/24` 变更（`init/initramfs.o -360 B`、`mm/mprotect.o 0 B`）（`EXIT=0`） | `/tmp/utiny-w11b-linux.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`EXIT=0`） | `/tmp/utiny-w11b-selfcheck.log` |
+| TDD 红/绿记录 | RED `EXIT=101`（3/3 正向实测红）→ GREEN `EXIT=0`（`28/28 PASS`） | `/tmp/utiny-w11b-tdd-red.log`、`/tmp/utiny-w11b-tdd-green.log` |
+
+- **棘轮实测**：`crates/*/src = 142/150`；Top-5 单文件 `global_init.rs = 2,646`、`lower/mod.rs = 2,639`、`sema/decls.rs = 2,513`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（全部 `<= 2,650`）；`plugins/*/src max = 1,672 <= 1,800`；`inst.rs = 33/35`；`Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` 相对 `317b0a9` 零 diff；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`rustup default = stable-x86_64-unknown-linux-gnu`。

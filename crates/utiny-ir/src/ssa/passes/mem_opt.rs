@@ -1,25 +1,29 @@
-//! Conservative intra-block Store-to-Load Forwarding, Redundant Load Elimination,
-//! and Dead Store Elimination (DSE) for SSA IR v3.
+//! Alias-sound dominator-tree Store-to-Load Forwarding, Redundant Load Elimination,
+//! `Memset(0)` zero forwarding, range-precise `Memcpy`/`Memset` kills, and
+//! backward Dead Store Elimination (DSE) for SSA IR v3.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use utiny_abi::{TargetSpec, TypeLayout};
 
-use crate::ssa::arena::{GlobalId, SymbolRef, TypeId, ValueId};
+use crate::ssa::arena::{BlockId, GlobalId, SymbolRef, TypeId, ValueId};
 use crate::ssa::inst::{GepIndex, Inst, Linkage, Term};
 use crate::ssa::module::{SsaFunction, SsaModuleData, SymbolAlias, ValueKind};
-use crate::ssa::passes::const_prop::sext_u128;
+use crate::ssa::passes::const_prop::{mask_u128, sext_u128};
+use crate::ssa::passes::mem2reg::compute_dom_tree;
 use crate::ssa::passes::{
     SsaPass, compact_function, resolve_replacement, rewrite_uses_in_function,
 };
 use crate::ssa::types::{SsaType, SsaTypeTable};
+use crate::ssa::verify::SsaCfg;
 use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
 
 const MAX_PTR_TRACE_DEPTH: usize = 32;
 
-/// Performs alias-sound, intra-block Store-to-Load Forwarding, redundant Load elimination,
-/// and Dead Store Elimination (overwrite DSE plus dead stores to non-escaping allocas
-/// before `Term::Ret` / `Term::Unreachable`).
+/// Performs alias-sound dominator-tree Store-to-Load Forwarding (single-predecessor chains),
+/// redundant Load elimination, `Memset(0)` zero forwarding, range-precise `Memcpy`/`Memset`
+/// kills, and backward Dead Store Elimination (overwrite DSE plus dead stores/`Memcpy`/`Memset`
+/// to non-escaping allocas before `Term::Ret` / `Term::Unreachable`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MemOptPass;
 
@@ -69,11 +73,18 @@ struct KnownSlot {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct ZeroRange {
+    base: BasePtr,
+    off: i64,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct MemRange {
     base: BasePtr,
     off: i64,
     size: u64,
-    ty: TypeId,
+    ty: Option<TypeId>,
 }
 
 fn is_partial_byte_int(types: &SsaTypeTable, ty: TypeId) -> bool {
@@ -575,6 +586,78 @@ fn resolve_ptr_loc(
     (loc, truncated)
 }
 
+fn const_len_u64(
+    val: ValueId,
+    consts: &BTreeMap<ValueId, (TypeId, u128)>,
+    types: &SsaTypeTable,
+) -> Option<u64> {
+    let signed = signed_const_i128(val, consts, types)?;
+    if signed < 0 {
+        return None;
+    }
+    u64::try_from(signed).ok()
+}
+
+fn is_const_zero(
+    val: ValueId,
+    consts: &BTreeMap<ValueId, (TypeId, u128)>,
+    types: &SsaTypeTable,
+) -> bool {
+    let Some(&(ty, raw)) = consts.get(&val) else {
+        return false;
+    };
+    let Some(bits) = types.int_bits(ty) else {
+        return false;
+    };
+    (raw & mask_u128(bits)) == 0
+}
+
+fn zero_const_inst(types: &SsaTypeTable, ty: TypeId) -> Option<Inst> {
+    match types.get(ty)? {
+        SsaType::Int { bits } if *bits % 8 == 0 => Some(Inst::ConstInt { ty, value: 0 }),
+        SsaType::Float(_) => Some(Inst::ConstFloat { ty, bits: 0 }),
+        SsaType::Ptr => Some(Inst::ConstNull),
+        _ => None,
+    }
+}
+
+fn range_covers(k: &MemRange, off: i64, size: u64) -> bool {
+    i128::from(k.off) <= i128::from(off)
+        && i128::from(off) + i128::from(size) <= i128::from(k.off) + i128::from(k.size)
+}
+
+fn compute_single_dom_preds(cfg: &SsaCfg, block_count: usize) -> Vec<Option<BlockId>> {
+    let mut single = vec![None; block_count];
+    for &bb in &cfg.rpo {
+        if bb == cfg.entry {
+            continue;
+        }
+        let mut uniq: Option<BlockId> = None;
+        let mut ok = true;
+        for &p in &cfg.predecessors[bb.0 as usize] {
+            if !cfg.reachable.get(p.0 as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            match uniq {
+                None => uniq = Some(p),
+                Some(prev) if prev == p => {}
+                Some(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            if let Some(p) = uniq {
+                if cfg.idom[bb.0 as usize] == Some(p) {
+                    single[bb.0 as usize] = Some(p);
+                }
+            }
+        }
+    }
+    single
+}
+
 fn mem_opt_function(
     types: &SsaTypeTable,
     target: &TargetSpec,
@@ -594,10 +677,22 @@ fn mem_opt_function(
     let mut ptr_memo: BTreeMap<ValueId, PtrLoc> = BTreeMap::new();
     let mut subst: BTreeMap<ValueId, ValueId> = BTreeMap::new();
     let mut removed_loads: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+    let mut zero_folds: Vec<(u32, usize, Inst)> = Vec::new();
 
-    // Forward pass: Store-to-Load Forwarding & Redundant Load Elimination (intra-block).
-    for (raw_bb, block) in func.blocks.iter() {
-        let mut known: Vec<KnownSlot> = Vec::new();
+    // Forward pass: dominator-tree DFS carrying state ONLY across single-predecessor
+    // dominated edges (entry, multi-predecessor joins, and loop headers start fresh).
+    let cfg = SsaCfg::build(func);
+    let block_count = func.blocks.len();
+    let dom_children = compute_dom_tree(&cfg, block_count);
+    let single_dom_pred = compute_single_dom_preds(&cfg, block_count);
+
+    let mut stack: Vec<(BlockId, Vec<KnownSlot>, Vec<ZeroRange>)> =
+        vec![(cfg.entry, Vec::new(), Vec::new())];
+    while let Some((bb, mut known, mut zeros)) = stack.pop() {
+        let raw_bb = bb.0;
+        let Some(block) = func.blocks.get(raw_bb) else {
+            continue;
+        };
         for (idx, node) in block.insts.iter().enumerate() {
             match &node.inst {
                 Inst::Store {
@@ -630,9 +725,20 @@ fn mem_opt_function(
                                     &non_escaping,
                                 )
                         });
+                        zeros.retain(|z| {
+                            is_non_escaping_alloca(z.base, &non_escaping)
+                                && !may_alias(
+                                    (z.base, Some(z.off), z.size),
+                                    store_loc,
+                                    &non_escaping,
+                                )
+                        });
                     } else {
                         known.retain(|e| {
                             !may_alias((e.base, Some(e.off), e.size), store_loc, &non_escaping)
+                        });
+                        zeros.retain(|z| {
+                            !may_alias((z.base, Some(z.off), z.size), store_loc, &non_escaping)
                         });
                         if let (Some(off), Some(ty)) = (loc.offset, vty) {
                             if size > 0 {
@@ -676,6 +782,14 @@ fn mem_opt_function(
                                     &non_escaping,
                                 )
                         });
+                        zeros.retain(|z| {
+                            is_non_escaping_alloca(z.base, &non_escaping)
+                                && !may_alias(
+                                    (z.base, Some(z.off), z.size),
+                                    load_loc,
+                                    &non_escaping,
+                                )
+                        });
                         continue;
                     }
                     if let Some(off) = loc.offset {
@@ -690,6 +804,25 @@ fn mem_opt_function(
                                 }
                                 continue;
                             }
+                            if let Some(z_inst) = zero_const_inst(types, *ty) {
+                                let covered = zeros.iter().any(|z| {
+                                    z.base == loc.base
+                                        && i128::from(z.off) <= i128::from(off)
+                                        && i128::from(off) + i128::from(size)
+                                            <= i128::from(z.off) + i128::from(z.size)
+                                });
+                                if covered {
+                                    zero_folds.push((raw_bb, idx, z_inst));
+                                    known.push(KnownSlot {
+                                        base: loc.base,
+                                        off,
+                                        size,
+                                        ty: *ty,
+                                        val: node.result,
+                                    });
+                                    continue;
+                                }
+                            }
                             known.push(KnownSlot {
                                 base: loc.base,
                                 off,
@@ -700,7 +833,9 @@ fn mem_opt_function(
                         }
                     }
                 }
-                Inst::Memcpy { dst, volatile, .. } | Inst::Memset { dst, volatile, .. } => {
+                Inst::Memcpy {
+                    dst, len, volatile, ..
+                } => {
                     let (dst_loc, _) = resolve_ptr_loc(
                         *dst,
                         func,
@@ -712,11 +847,67 @@ fn mem_opt_function(
                         &mut ptr_memo,
                         0,
                     );
-                    let dst_range = (dst_loc.base, None, 0);
+                    let const_len = const_len_u64(*len, &consts, types);
+                    if !*volatile && const_len == Some(0) {
+                        continue;
+                    }
+                    let dst_range = match (dst_loc.offset, const_len) {
+                        (Some(off), Some(sz)) if sz > 0 => (dst_loc.base, Some(off), sz),
+                        _ => (dst_loc.base, None, 0),
+                    };
                     known.retain(|e| {
                         (!*volatile || is_non_escaping_alloca(e.base, &non_escaping))
                             && !may_alias((e.base, Some(e.off), e.size), dst_range, &non_escaping)
                     });
+                    zeros.retain(|z| {
+                        (!*volatile || is_non_escaping_alloca(z.base, &non_escaping))
+                            && !may_alias((z.base, Some(z.off), z.size), dst_range, &non_escaping)
+                    });
+                }
+                Inst::Memset {
+                    dst,
+                    val,
+                    len,
+                    volatile,
+                } => {
+                    let (dst_loc, _) = resolve_ptr_loc(
+                        *dst,
+                        func,
+                        types,
+                        target,
+                        abi_layouts,
+                        alias_map,
+                        &consts,
+                        &mut ptr_memo,
+                        0,
+                    );
+                    let const_len = const_len_u64(*len, &consts, types);
+                    if !*volatile && const_len == Some(0) {
+                        continue;
+                    }
+                    let dst_range = match (dst_loc.offset, const_len) {
+                        (Some(off), Some(sz)) if sz > 0 => (dst_loc.base, Some(off), sz),
+                        _ => (dst_loc.base, None, 0),
+                    };
+                    known.retain(|e| {
+                        (!*volatile || is_non_escaping_alloca(e.base, &non_escaping))
+                            && !may_alias((e.base, Some(e.off), e.size), dst_range, &non_escaping)
+                    });
+                    zeros.retain(|z| {
+                        (!*volatile || is_non_escaping_alloca(z.base, &non_escaping))
+                            && !may_alias((z.base, Some(z.off), z.size), dst_range, &non_escaping)
+                    });
+                    if !*volatile && is_const_zero(*val, &consts, types) {
+                        if let (Some(off), Some(sz)) = (dst_loc.offset, const_len) {
+                            if sz > 0 {
+                                zeros.push(ZeroRange {
+                                    base: dst_loc.base,
+                                    off,
+                                    size: sz,
+                                });
+                            }
+                        }
+                    }
                 }
                 Inst::Call { .. }
                 | Inst::CallIndirect { .. }
@@ -727,13 +918,37 @@ fn mem_opt_function(
                 | Inst::VaCtl { .. }
                 | Inst::VaArg { .. } => {
                     known.retain(|e| is_non_escaping_alloca(e.base, &non_escaping));
+                    zeros.retain(|z| is_non_escaping_alloca(z.base, &non_escaping));
                 }
                 _ => {}
+            }
+        }
+        if matches!(block.term, Term::CallBr { .. }) {
+            known.retain(|e| is_non_escaping_alloca(e.base, &non_escaping));
+            zeros.retain(|z| is_non_escaping_alloca(z.base, &non_escaping));
+        }
+        for &child in dom_children[raw_bb as usize].iter().rev() {
+            if single_dom_pred[child.0 as usize] == Some(bb) {
+                stack.push((child, known.clone(), zeros.clone()));
+            } else {
+                stack.push((child, Vec::new(), Vec::new()));
             }
         }
     }
 
     let mut changed = false;
+    if !zero_folds.is_empty() {
+        for (raw_bb, idx, z_inst) in zero_folds {
+            if let Some(node) = func
+                .blocks
+                .get_mut(raw_bb)
+                .and_then(|b| b.insts.get_mut(idx))
+            {
+                node.inst = z_inst;
+                changed = true;
+            }
+        }
+    }
     if !subst.is_empty() || !removed_loads.is_empty() {
         changed |= rewrite_uses_in_function(func, &subst);
         for (raw_bb, dead) in removed_loads {
@@ -788,10 +1003,10 @@ fn mem_opt_function(
                         let dead_by_overwrite = match loc.offset {
                             Some(off) if size > 0 => killed.iter().any(|k| {
                                 k.base == loc.base
-                                    && (!is_partial_byte_int(types, k.ty) || vty == Some(k.ty))
-                                    && i128::from(k.off) <= i128::from(off)
-                                    && i128::from(off) + i128::from(size)
-                                        <= i128::from(k.off) + i128::from(k.size)
+                                    && k.ty.is_none_or(|kt| {
+                                        !is_partial_byte_int(types, kt) || vty == Some(kt)
+                                    })
+                                    && range_covers(k, off, size)
                             }),
                             _ => false,
                         };
@@ -803,7 +1018,7 @@ fn mem_opt_function(
                                     base: loc.base,
                                     off,
                                     size,
-                                    ty,
+                                    ty: Some(ty),
                                 });
                             }
                         }
@@ -861,8 +1076,23 @@ fn mem_opt_function(
                     }
                 }
                 Inst::Memcpy {
-                    dst, src, volatile, ..
+                    dst,
+                    src,
+                    len,
+                    volatile,
+                    ..
                 } => {
+                    let (dst_loc, _) = resolve_ptr_loc(
+                        *dst,
+                        func,
+                        types,
+                        target,
+                        abi_layouts,
+                        alias_map,
+                        &consts,
+                        &mut ptr_memo,
+                        0,
+                    );
                     let (src_loc, _) = resolve_ptr_loc(
                         *src,
                         func,
@@ -874,52 +1104,106 @@ fn mem_opt_function(
                         &mut ptr_memo,
                         0,
                     );
-                    let src_range = (src_loc.base, None, 0);
-                    killed.retain(|k| {
-                        !may_alias((k.base, Some(k.off), k.size), src_range, &non_escaping)
-                    });
-                    if let BasePtr::Alloca(a) = src_loc.base {
-                        dead_allocas_at_exit.remove(&a);
-                    }
-                    if *volatile {
-                        let (dst_loc, _) = resolve_ptr_loc(
-                            *dst,
-                            func,
-                            types,
-                            target,
-                            abi_layouts,
-                            alias_map,
-                            &consts,
-                            &mut ptr_memo,
-                            0,
-                        );
+                    let const_len = const_len_u64(*len, &consts, types);
+                    if !*volatile {
+                        let dead_by_exit = matches!(dst_loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(&a));
+                        let dead_by_overwrite = match (dst_loc.offset, const_len) {
+                            (Some(off), Some(sz)) if sz > 0 => killed.iter().any(|k| {
+                                k.base == dst_loc.base
+                                    && k.ty.is_none_or(|kt| !is_partial_byte_int(types, kt))
+                                    && range_covers(k, off, sz)
+                            }),
+                            _ => false,
+                        };
+                        if dead_by_exit || dead_by_overwrite {
+                            removed_stores.entry(raw_bb).or_default().insert(idx);
+                            continue;
+                        }
+                        if const_len == Some(0) {
+                            continue;
+                        }
+                        if let (Some(off), Some(sz)) = (dst_loc.offset, const_len) {
+                            if sz > 0 {
+                                killed.push(MemRange {
+                                    base: dst_loc.base,
+                                    off,
+                                    size: sz,
+                                    ty: None,
+                                });
+                            }
+                        }
+                        let src_range = match (src_loc.offset, const_len) {
+                            (Some(off), Some(sz)) if sz > 0 => (src_loc.base, Some(off), sz),
+                            _ => (src_loc.base, None, 0),
+                        };
+                        killed.retain(|k| {
+                            !may_alias((k.base, Some(k.off), k.size), src_range, &non_escaping)
+                        });
+                        if let BasePtr::Alloca(a) = src_loc.base {
+                            dead_allocas_at_exit.remove(&a);
+                        }
+                    } else {
+                        let src_range = (src_loc.base, None, 0);
                         let dst_range = (dst_loc.base, None, 0);
                         killed.retain(|k| {
                             is_non_escaping_alloca(k.base, &non_escaping)
+                                && !may_alias(
+                                    (k.base, Some(k.off), k.size),
+                                    src_range,
+                                    &non_escaping,
+                                )
                                 && !may_alias(
                                     (k.base, Some(k.off), k.size),
                                     dst_range,
                                     &non_escaping,
                                 )
                         });
+                        if let BasePtr::Alloca(a) = src_loc.base {
+                            dead_allocas_at_exit.remove(&a);
+                        }
                         if let BasePtr::Alloca(a) = dst_loc.base {
                             dead_allocas_at_exit.remove(&a);
                         }
                     }
                 }
-                Inst::Memset { dst, volatile, .. } => {
-                    if *volatile {
-                        let (dst_loc, _) = resolve_ptr_loc(
-                            *dst,
-                            func,
-                            types,
-                            target,
-                            abi_layouts,
-                            alias_map,
-                            &consts,
-                            &mut ptr_memo,
-                            0,
-                        );
+                Inst::Memset {
+                    dst, len, volatile, ..
+                } => {
+                    let (dst_loc, _) = resolve_ptr_loc(
+                        *dst,
+                        func,
+                        types,
+                        target,
+                        abi_layouts,
+                        alias_map,
+                        &consts,
+                        &mut ptr_memo,
+                        0,
+                    );
+                    let const_len = const_len_u64(*len, &consts, types);
+                    if !*volatile {
+                        let dead_by_exit = matches!(dst_loc.base, BasePtr::Alloca(a) if dead_allocas_at_exit.contains(&a));
+                        let dead_by_overwrite = match (dst_loc.offset, const_len) {
+                            (Some(off), Some(sz)) if sz > 0 => killed.iter().any(|k| {
+                                k.base == dst_loc.base
+                                    && k.ty.is_none_or(|kt| !is_partial_byte_int(types, kt))
+                                    && range_covers(k, off, sz)
+                            }),
+                            _ => false,
+                        };
+                        if dead_by_exit || dead_by_overwrite {
+                            removed_stores.entry(raw_bb).or_default().insert(idx);
+                        } else if let (Some(off), Some(sz)) = (dst_loc.offset, const_len) {
+                            if sz > 0 {
+                                killed.push(MemRange {
+                                    base: dst_loc.base,
+                                    off,
+                                    size: sz,
+                                    ty: None,
+                                });
+                            }
+                        }
+                    } else {
                         let dst_range = (dst_loc.base, None, 0);
                         killed.retain(|k| {
                             is_non_escaping_alloca(k.base, &non_escaping)

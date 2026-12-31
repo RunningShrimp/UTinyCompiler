@@ -105,7 +105,7 @@ fn compute_dominance_frontiers(cfg: &SsaCfg, block_count: usize) -> Vec<BTreeSet
 }
 
 /// Builds sorted immediate-dominator children lists from Cooper-Harvey-Kennedy `SsaCfg::idom`.
-pub(super) fn compute_dom_tree(cfg: &SsaCfg, block_count: usize) -> Vec<Vec<BlockId>> {
+pub(crate) fn compute_dom_tree(cfg: &SsaCfg, block_count: usize) -> Vec<Vec<BlockId>> {
     let mut dom_children: Vec<Vec<BlockId>> = vec![Vec::new(); block_count];
     for &bb in &cfg.rpo {
         if bb == cfg.entry {

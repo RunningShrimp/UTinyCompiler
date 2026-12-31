@@ -54,6 +54,7 @@ pub struct PassStats {
 /// Fixed-point SSA pass manager gated by `SsaModule<Verified>` input and output.
 pub struct PassManager {
     passes: Vec<Box<dyn SsaPass>>,
+    post_inline_cleanup: Vec<Box<dyn SsaPass>>,
     max_rounds: usize,
 }
 
@@ -67,6 +68,7 @@ impl PassManager {
     pub fn new() -> Self {
         Self {
             passes: Vec::new(),
+            post_inline_cleanup: Vec::new(),
             max_rounds: 4,
         }
     }
@@ -92,7 +94,19 @@ impl PassManager {
             pm.add_pass(CsePass);
             pm.add_pass(LicmPass);
             pm.add_pass(DcePass);
-            pm.add_pass(InlinePass::default());
+            if opt_level == 1 {
+                pm.max_rounds = 2;
+            } else {
+                pm.max_rounds = 4;
+                pm.add_pass(InlinePass::default());
+                pm.post_inline_cleanup = vec![
+                    Box::new(SimplifyCfgPass),
+                    Box::new(SroaPass),
+                    Box::new(Mem2RegPass),
+                    Box::new(MemOptPass),
+                    Box::new(DcePass),
+                ];
+            }
         }
         pm
     }
@@ -107,20 +121,37 @@ impl PassManager {
         for pass in &self.passes {
             pass.reset_state();
         }
+        for pass in &self.post_inline_cleanup {
+            pass.reset_state();
+        }
         let mut data = module.into_unverified().into_data();
         let mut stats = PassStats::default();
+        let mut last_round_inlined = false;
         while stats.rounds < self.max_rounds {
             stats.rounds += 1;
             let mut round_changed = false;
+            let mut round_inlined = false;
             for pass in &self.passes {
                 stats.total_runs += 1;
                 if pass.run_on_module(&mut data) {
                     stats.changed_passes += 1;
                     round_changed = true;
+                    if pass.name() == "inline" {
+                        round_inlined = true;
+                    }
                 }
             }
+            last_round_inlined = round_inlined;
             if !round_changed {
                 break;
+            }
+        }
+        if last_round_inlined && !self.post_inline_cleanup.is_empty() {
+            for pass in &self.post_inline_cleanup {
+                stats.total_runs += 1;
+                if pass.run_on_module(&mut data) {
+                    stats.changed_passes += 1;
+                }
             }
         }
         let verified = verify_ssa(SsaModule::from_data(data))?;

@@ -1673,6 +1673,21 @@ NO_NEON
 }
 
 #[test]
+fn test_v2_w10_10c_no_false_x86_sse_predefined_macros() {
+    let c = cfg("x86_64-unknown-linux-gnu", CStandard::Gnu11);
+    let src = r#"
+#if defined(__SSE__) || defined(__SSE2__) || defined(__MMX__)
+HAS_X86_SIMD
+#else
+NO_X86_SIMD
+#endif
+"#;
+    let out = pp_mem(src, &[], &c);
+    assert!(!out.diagnostics.has_errors());
+    assert_eq!(texts(&out.tokens), vec!["NO_X86_SIMD"]);
+}
+
+#[test]
 fn test_v2_w8_perf_01_preproc_fast_path_and_include_cache_parity() {
     use std::mem::size_of;
     use utiny_frontend_c::preproc::{PpLocation, PpToken};

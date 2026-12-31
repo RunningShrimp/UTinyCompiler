@@ -491,16 +491,21 @@ impl<'a> ModuleEmitter<'a> {
                 self.data.symbol_visibility(SymbolRef::Global(global_id)),
             )
         };
+        let tls = if self.data.is_global_thread_local(global_id) {
+            "thread_local "
+        } else {
+            ""
+        };
         if is_extern {
             let _ = writeln!(
                 out,
-                "{name} = {link}{dso}{vis}{kind} {ty}{sec}, align {align_val}"
+                "{name} = {link}{dso}{vis}{tls}{kind} {ty}{sec}, align {align_val}"
             );
         } else {
             let init = self.format_global_init(g.ty, &g.init)?;
             let _ = writeln!(
                 out,
-                "{name} = {link}{dso}{vis}{kind} {ty} {init}{sec}, align {align_val}"
+                "{name} = {link}{dso}{vis}{tls}{kind} {ty} {init}{sec}, align {align_val}"
             );
         }
         Ok(())

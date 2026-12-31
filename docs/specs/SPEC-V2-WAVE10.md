@@ -280,4 +280,48 @@ Wave 9（`9A → 9B/9B-fix → 9C → 9D → 9E` 及终审收口）已合入 `ma
 
 收口棘轮：`crates/*/src = 148 <= 150` `.rs`（`104,094` `.rs` + `1,649` `analyzer.go` = **`105,743`** LOC；Top-3：`c_v2/mod.rs = 2,711 <= 2,720`、`parallel.rs = 2,649 <= 2,720`（较 `w10b` **`-8`** 行）、`c_v2/lower/mod.rs = 2,636`；`cache.rs = 667`、`mem_opt.rs = 973`、`queries.rs = 330`）；`plugins/*/src = 10` `.rs`（`9,056` LOC；max `intrinsics/mod.rs = 1,647 <= 1,800`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff（`Cargo.lock = 88` `[[package]]` / `71/71` 外部 crates）；`use super::*; = 0`（`crates/`、`plugins/`）；`*_fn.rs = 0`；零遗留 `*.profraw`/`lcov.info`/`*.o`；`rustup default = stable-x86_64-unknown-linux-gnu`；`/tmp/utiny-corpus/` 未修改。
 
+## 9. Track 10C 实测记录（2026-12-30）
 
+### 9.1 外部语料锁定与多架构差分实测（零入库第三方源码）
+
+- **脚本扩展**：
+  - `scripts/corpus/fetch-corpus.sh`：`10/10 → 12/12` 锁定语料，新增 **`zstd v1.5.7`**（`https://github.com/facebook/zstd.git`，`ZSTD_REF=f8745da6ff1ad1e7bab384bd1f9d742439278e99`）与 **`lua v5.4.7`**（`https://github.com/lua/lua.git`，`LUA_REF=1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3`）；均经 `git -C /tmp/utiny-corpus/{zstd,lua} rev-parse HEAD` 核验一致且工作树洁净。
+  - `scripts/acceptance/v2-native-corpus.sh`：`9/9 → 11/11` 单 TU 门禁，新增 `zstd`（`lib/compress/zstd_compress.c`，`include_dirs: ["lib","lib/common"]`，`ZSTD_DISABLE_ASM=1`/`ZSTD_LEGACY_SUPPORT=0`/`ZSTD_TRACE=0`）与 `lua`（`lvm.c`，`include_dirs: []` 修复 `E-PROJECT-INVALID-PATH`，`LUA_USE_LINUX=1`）。
+- **C 与跨架构差分套件 `tests/v2_w10_track10c_corpus.rs`（全部在 `TempDir` 副本执行，绝不修改 `/tmp/utiny-corpus/`，全量 `BYTE_IDENTICAL` / `0 SKIP`，`97.22s`）**：
+  - **`TEST-V2-W10-10C-ZSTD-01`**（`zstd v1.5.7`，26 个核心 C TU，`c11-native/0.5 -O2`，4 路 `BYTE_IDENTICAL`：`clang-18` / `utiny` x86_64 / `aarch64-linux-gnu-gcc` / `utiny` ARM64 `ELF64 EM_AARCH64` + `qemu-aarch64-static`）：`tus=26`、`stdout_bytes=1507`、`wall=69.50s`（`ref_x86=43.02s utiny_x86=69.48s ref_arm64=65.20s utiny_arm64=67.14s`）。
+  - **`TEST-V2-W10-10C-LUA-01`**（`lua v5.4.7`，32 个核心/辅助/库 C TU，`c11-native/0.5 -O2 -DLUA_USE_LINUX`，4 路 `BYTE_IDENTICAL`）：`tus=32`、`stdout_bytes=307`、`wall=96.82s`（`ref_x86=23.33s utiny_x86=96.78s ref_arm64=29.38s utiny_arm64=95.41s`）。
+  - **`TEST-V2-W10-10C-ARM64-MUSL-BB-01`**（零下载复用 `musl 1.2.5` `0784374d561435f7c787a555aeab8ede699ed298` + `busybox 1.36.1` `1a64f6a20aaf6ea4dbba68bbfa8cc1ab7e5c57c4`，`ELF64 EM_AARCH64` + `qemu-aarch64-static`，`BYTE_IDENTICAL`）：`musl_tus=25 musl_stdout_bytes=323`、`bb_tus=12 bb_stdout_bytes=245`、`wall=25.91s`（`musl_utiny=5.82s musl_ref=4.25s bb_utiny=25.91s bb_ref=5.18s`）。
+- **离线 Rust 插件语料 `plugins/rustc_codegen_utiny/tests/codegen_e2e.rs`（`23/23 → 25/25 PASS`，`0 SKIP`，`0` warnings，`/tmp/utiny-w10c-plugin.log`）**：
+  - **`TEST-V2-W10-10C-RUST-OBJ-01`**（离线 `object-0.41.1` + `memchr-2.8.4` + `hashbrown-0.17.2` + `indexmap-2.15.0`）：`debug_allocas=74975`、`release_allocas=16982`、`iso_no_opt_allocas=60763 → iso_opt_allocas=16982`（`delta=43781`）、`stdout_bytes=202`，`debug`/`--release`/隔离 SSA 全路 `BYTE_IDENTICAL`。
+  - **`TEST-V2-W10-10C-RUST-RAYON-CLAP-01`**（离线 `rayon-1.12.0` + `clap-4.6.10`）：`debug_allocas=114964`、`release_allocas=39760`、`iso_no_opt_allocas=116133 → iso_opt_allocas=39760`（`delta=76373`）、`stdout_bytes=328`，`debug`/`--release`/隔离 SSA 全路 `BYTE_IDENTICAL`。
+  - 既有插件套件隔离 `alloca` 对照（受 `dyn drop_in_place` 空指针守卫影响略增）：`serde_json` `debug=53155 release=13292 iso_no_opt=47701 → iso_opt=13292 delta=34409 stdout_bytes=697`（较 `w10b` `+5`）；`blake3+crc32fast` `debug=31590 release=6769 iso_no_opt=17765 → iso_opt=6769 delta=10996 stdout_bytes=820`（较 `w10b` `+28`）；`serde_derive+anyhow`（`w7b`）`debug=27439 release=10939 iso_no_opt=28375 → iso_opt=10939 delta=17436 stdout_bytes=773`（与 `w10b` 持平）。
+
+### 9.2 R2 缺陷修复清单（零新增 `Inst` 变体、零 `Cargo.lock` 改动、零伪桩）
+
+- **C 前端与 LLVM 后端（3 项）**：
+  1. `crates/utiny-frontend-c/src/preproc/predefined.rs`：移除虚假 x86_64 预定义宏 `__SSE__` / `__SSE2__` / `__MMX__`（对齐 Wave 6 移除虚假 `__ARM_NEON`），消除 `zstd/lib/common/xxhash.h` 误引入 `<emmintrin.h>` 触发 266 个 `E-C-UNDEF`（回归 `preproc_v3::test_v2_w10_10c_no_false_x86_sse_predefined_macros`）。
+  2. `crates/utiny-frontend-c/src/c_v2/lower/{mod.rs,global_init.rs,stmt/labels.rs,stmt/mod.rs}`：新增 `active_label_tags` 与 `collect_static_init_label_tags`，支持函数内静态常量数组引用局部标签地址（`ExprKind::LabelAddr`，解阻塞 Lua `ljumptab.h` `&&L_OP_*` 跳转表）。
+  3. `crates/utiny-backend-llvm/src/emit/inst.rs`：为 `emit_inst` 传入 `cur_bb` 并新增 `term_emitted_edge_count`，省略指向 `default_bb` 的冗余 `Term::Switch` case，并按实际终结符边重数重复 `Inst::Phi` 入边，修复 `luaV_execute` `-O2` `opt-18 -passes=verify` 失败与运行时 SIGSEGV（回归 `backend_llvm_v3::test_v2_w10_10c_phi_switch_multiedge_llvm_verify`）。
+- **IR 与 Rust 插件（8 项，含 TLS 侧表与 `dyn` drop 空指针守卫）**：
+  4. `plugins/rustc_codegen_utiny/src/intrinsics/atomic_float.rs`：修正 `atomic_xchg`/`max`/`min`/`umax`/`umin` 的 `ord_idx=1`（其余 `2`），并对 `SsaTypeTable::PTR` 类型的 `Inst::AtomicRmw` 包裹 `PtrToInt`/`IntToPtr`。
+  5. `crates/utiny-ir/src/ssa/verify/inst_checks.rs`：按 LLVM 18 / Rust 1.66+ / C++20 / C23 放宽 `CmpXchg` 序校验为 `!matches!(failure, AtomicOrdering::Release | AtomicOrdering::AcqRel)`。
+  6. `plugins/rustc_codegen_utiny/src/intrinsics/simd.rs`：新增 x86/x86_64 `llvm.x86.sse2.pause`（`Inst::InlineAsm "pause"`）。
+  7. `plugins/rustc_codegen_utiny/src/intrinsics/mod.rs`：在 `!panic_strategy().unwinds()` 下新增 `catch_unwind`（调用 `try_fn(data)` 并返回 `0`）。
+  8. `plugins/rustc_codegen_utiny/src/lower/place.rs` 与 `rvalue.rs`：`find_unsize_tails` 扫描全部 ADT 字段并解包 `RawPtr`/`Ref`/`Pat`（修复 `Arc<Id> -> Arc<dyn Any + Send + Sync>`）；补充 `unsupported Unsize` 诊断上下文。
+  9. `plugins/rustc_codegen_utiny/src/lower/term.rs`：拦截 `core`/`std` `Simd::splat` 转交 `simd_splat` intrinsic；**并对 `TerminatorKind::Drop` 的 `TyKind::Dynamic(..)` 增加 `vtable[0] != null` 判空分支**（修复 Rust nightly 对 `!needs_drop` 具体类型写入 NULL `drop_in_place` 引发的 `clap_builder` SIGSEGV）。
+  10. `crates/utiny-ir/src/ssa/{module.rs,text.rs,linker.rs,visitor.rs,verify/module_checks.rs}` + `crates/utiny-backend-llvm/src/emit/mod.rs` + `plugins/rustc_codegen_utiny/src/constant.rs`：在 `SsaModuleData` 新增 `#[serde(default, skip_serializing_if = "BTreeSet::is_empty")] thread_local_globals: BTreeSet<GlobalId>` 侧表（`0` 新增 `Inst` 变体），贯通文本转储、JSON 往返、跨模块链接重映射、遍历重写、越界 `E-SSA-GLOBAL` 校验、`thread_local` LLVM IR 输出；插件侧传播 `CodegenFnAttrFlags::THREAD_LOCAL` 并在 `get_or_declare_static` 中同步校验 `.is_freeze(...)`（修复 `std::hash::random::RandomState` TLS 偏移被当作绝对地址导致的 `object` SIGSEGV；回归 `backend_llvm_v3::test_v2_w10_10c_thread_local_globals_roundtrip_link_and_emit` 与 `ssa_ir_v3::test_v2_w10_10c_thread_local_globals_serde_roundtrip`）。
+
+### 9.3 R2 RED/GREEN 与全量门禁证据（2026-12-30）
+
+| 门禁 / 证据 | 结果 | 日志路径 |
+|---|---|---|
+| R2 RED logs（C/IR/Plugin/TLS/Drop） | SSE/zstd (`EXIT=101`)、Lua `ljumptab.h` (`EXIT=101`)、`Phi`/`Switch` (`EXIT=101`)、plugin 3 轮 (`EXIT=101`)、`obj`/`rayon_clap` SIGSEGV `RC=139` (`EXIT=1`) | `/tmp/utiny-w10c-red{,-lua,-phi,-plugin,-plugin2,-plugin3,-tls-drop}.log` |
+| R2 GREEN（C/IR + 3 C/ARM64 语料 + 2 Rust 语料） | `backend_llvm_v3`+`preproc_v3`+`v2_w10_track10c_corpus` `EXIT=0`；`test_v2_w10_10c_rust_` `2/2` (`148.04s`, `EXIT=0`) | `/tmp/utiny-w10c-green.log`、`/tmp/utiny-w10c-green-plugin-tls.log` |
+| `cargo fmt --all -- --check` + nightly `rustfmt` + `gofmt` + `bash -n` | `PASS`（`rc_fmt=0 rc_plugin_fmt=0 rc_gofmt=0 rc_bash=0`，`EXIT=0`） | `/tmp/utiny-w10c-fmt.log` |
+| `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings` | `PASS`（`0` warnings，`14.96s`，`EXIT=0`） | `/tmp/utiny-w10c-clippy.log` |
+| `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`（5 个严格零重叠分片：`part1` `33/433`、`part2` `1/3`、`part3` `103/643`、`part4` `9/40`、`part5` `1/5`） | **`147` suites / `1,124` passed / `0` failed / `0` ignored / `0` overlap / `0` filtered / `0` SKIP**（较 `w10b-fix` `+1` suite / `+7` tests，`EXIT=0`） | `/tmp/utiny-w10c-tests.log`（及 `-part{1..5}.log`） |
+| Nightly `rustc_codegen_utiny`（`+nightly-2026-12-28`，`-- --nocapture`） | **`25/25 PASS`**（`0 SKIP`、`0` warnings，`225.01s`，`EXIT=0`） | `/tmp/utiny-w10c-plugin.log` |
+| 仓外 C 语料 **`11/11`**（release `utiny` `-O2`） | **`passed=11 failed=0`**（`zstd.o` `sha256:e15b28b5330bfdcb21a00f64088c4379959a652bf1b8b2185e90900be6c3f11d`、`lua.o` `sha256:9ad2368560d25ff18f8a2a411f0f50f8a36ade5bfd3d74996291ad74917ce7b2`、`sqlite3.o` `sha256:bdee1093234679b6916eb370e2820091bcd0b4db15e285d6eac67bda29409286` 与 `w10b-fix` 逐字节一致，`EXIT=0`） | `/tmp/utiny-w10c-corpus.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`PASS: self-check`，`EXIT=0`） | `/tmp/utiny-w10c-selfcheck.log` |
+
+收口棘轮：`crates/*/src = 148 <= 150` `.rs`（`+0` 新增文件；`104,292` `.rs` + `1,649` `analyzer.go` = **`105,941`** LOC；Top-5：`c_v2/mod.rs = 2,711 <= 2,720`、`parallel.rs = 2,649 <= 2,720`、`c_v2/lower/mod.rs = 2,639`、`global_init.rs = 2,634`、`sema/decls.rs = 2,513`）；`plugins/*/src = 10` `.rs`（**`9,182`** LOC；max `intrinsics/mod.rs = 1,672 <= 1,800`）；`inst.rs = 33/35`；保护文件 vs `main` 零 diff（`Cargo.lock = 88` `[[package]]` / `71/71` 外部 crates）；`use super::*; = 0`（`crates/`、`plugins/`）；`*_fn.rs = 0`；零入库第三方源码；零遗留 `*.profraw`/`lcov.info`/`*.o`；`rustup default = stable-x86_64-unknown-linux-gnu`；`/tmp/utiny-corpus/{zstd,lua,musl,busybox}` 未被本轮修改。

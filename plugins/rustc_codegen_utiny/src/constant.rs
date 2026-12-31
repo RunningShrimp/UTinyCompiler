@@ -333,6 +333,14 @@ impl<'tcx> ModuleCtx<'tcx> {
             },
             span: None,
         }));
+        let is_tls = self
+            .tcx
+            .codegen_fn_attrs(def_id)
+            .flags
+            .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL);
+        if is_tls {
+            self.module.set_global_thread_local(gid, true);
+        }
         if visibility != SymbolVisibility::Default {
             self.module
                 .set_symbol_visibility(SymbolRef::Global(gid), visibility);
@@ -356,7 +364,14 @@ impl<'tcx> ModuleCtx<'tcx> {
             Some(RustcLinkage::ExternalWeak) => Linkage::ExternWeak,
             _ => Linkage::ExternDecl,
         };
-        let is_const = !self.tcx.is_mutable_static(def_id);
+        let is_const = !self.tcx.is_mutable_static(def_id)
+            && self
+                .tcx
+                .normalize_erasing_regions(
+                    TypingEnv::fully_monomorphized(),
+                    self.tcx.type_of(def_id).instantiate_identity(),
+                )
+                .is_freeze(self.tcx, TypingEnv::fully_monomorphized());
         let gid = GlobalId(self.module.globals_mut().alloc(GlobalData {
             name: name.clone(),
             ty: SsaTypeTable::I8,
@@ -367,6 +382,12 @@ impl<'tcx> ModuleCtx<'tcx> {
             init: GlobalInit::Extern,
             span: None,
         }));
+        if attrs
+            .flags
+            .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::THREAD_LOCAL)
+        {
+            self.module.set_global_thread_local(gid, true);
+        }
         self.global_ids.insert(name, gid);
         gid
     }

@@ -165,7 +165,11 @@ pub(super) fn lower_atomic<'a, 'tcx>(
         _ => {
             let ptr = fx.eval_operand_scalar(&args[0]);
             let val_place = fx.eval_operand_to_place(&args[1]);
-            let ord = ord_of(2);
+            let ord_idx = match name {
+                "atomic_xchg" | "atomic_max" | "atomic_min" | "atomic_umax" | "atomic_umin" => 1,
+                _ => 2,
+            };
+            let ord = ord_of(ord_idx);
             let ty = fx.try_scalar_ssa_ty(val_place.layout).unwrap_or_else(|| {
                 tcx.dcx().fatal(format!(
                     "rustc_codegen_utiny: non-scalar atomic rmw in {instance}"
@@ -185,15 +189,36 @@ pub(super) fn lower_atomic<'a, 'tcx>(
                 "atomic_umin" => AtomicRmwOp::UMin,
                 _ => unreachable!(),
             };
-            let old = fx.emit(
-                ty,
-                Inst::AtomicRmw {
-                    op,
-                    ptr,
-                    val,
-                    ordering: ord,
-                },
-            );
+            let old = if ty == SsaTypeTable::PTR {
+                let int_ty = fx.usize_ty();
+                let val_i = fx.emit(int_ty, Inst::PtrToInt { val, to: int_ty });
+                let old_i = fx.emit(
+                    int_ty,
+                    Inst::AtomicRmw {
+                        op,
+                        ptr,
+                        val: val_i,
+                        ordering: ord,
+                    },
+                );
+                fx.emit(
+                    SsaTypeTable::PTR,
+                    Inst::IntToPtr {
+                        val: old_i,
+                        to: SsaTypeTable::PTR,
+                    },
+                )
+            } else {
+                fx.emit(
+                    ty,
+                    Inst::AtomicRmw {
+                        op,
+                        ptr,
+                        val,
+                        ordering: ord,
+                    },
+                )
+            };
             fx.store_scalar(dest, old);
         }
     }

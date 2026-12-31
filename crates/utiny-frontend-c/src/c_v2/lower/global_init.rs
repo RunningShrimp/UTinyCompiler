@@ -2477,6 +2477,18 @@ impl<'a> ModuleLowerer<'a> {
                     Err(()) => GlobalInit::ZeroInit,
                 }
             }
+            ExprKind::LabelAddr(name) => {
+                if let Some(tag) = self
+                    .active_label_tags
+                    .as_ref()
+                    .and_then(|tags| tags.get(name))
+                    .copied()
+                {
+                    return self.const_ptr_global_init(u128::from(tag));
+                }
+                self.emit_global_init_error("non-constant global pointer initializer", &e.span);
+                GlobalInit::ZeroInit
+            }
             ExprKind::Binary(BinaryOp::Add | BinaryOp::Sub, _, _) => {
                 if let Some(raw) = self.try_eval_const_addr_int(e) {
                     return self.const_ptr_global_init(raw);

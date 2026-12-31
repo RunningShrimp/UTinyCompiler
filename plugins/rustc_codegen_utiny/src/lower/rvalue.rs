@@ -816,7 +816,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                                     self.load_fat_ptr(src_place).1
                                 }
                                 _ => tcx.dcx().fatal(format!(
-                                    "rustc_codegen_utiny: unsupported Unsize `{src_ptr_ty}` -> `{dst_ptr_ty}`"
+                                    "rustc_codegen_utiny: unsupported Unsize `{src_ptr_ty}` -> `{dst_ptr_ty}` (tail `{s_tail}` -> `{d_tail}`)"
                                 )),
                             }
                         } else if matches!(src_layout.backend_repr, BackendRepr::ScalarPair { .. })
@@ -824,7 +824,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                             self.load_fat_ptr(src_place).1
                         } else {
                             tcx.dcx().fatal(format!(
-                                "rustc_codegen_utiny: unsupported Unsize `{src_ptr_ty}` -> `{dst_ptr_ty}`"
+                                "rustc_codegen_utiny: unsupported Unsize `{src_ptr_ty}` -> `{dst_ptr_ty}` (no tail)"
                             ))
                         }
                     }

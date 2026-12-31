@@ -3134,3 +3134,33 @@ fn test_v2_w8_8d_link_incomplete_array_extern_global() {
         err_len.diagnostics
     );
 }
+
+#[test]
+fn test_v2_w10_10c_thread_local_globals_serde_roundtrip() {
+    let mut b = SsaModuleBuilder::new("tls_serde", "x86_64-unknown-linux-gnu");
+    let g_tls = b.add_global(GlobalData {
+        name: "tls_slot".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let mut m = b.finish();
+    m.set_global_thread_local(g_tls, true);
+    let json = serde_json::to_vec(m.data()).expect("serialize tls module");
+    let decoded: utiny_ir::ssa::SsaModuleData =
+        serde_json::from_slice(&json).expect("deserialize tls module");
+    let m_rt = utiny_ir::ssa::SsaModule::from_data(decoded);
+    assert!(m_rt.is_global_thread_local(g_tls));
+
+    let mut val = serde_json::to_value(m.data()).expect("to_value");
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("thread_local_globals");
+    }
+    let legacy: utiny_ir::ssa::SsaModuleData =
+        serde_json::from_value(val).expect("deserialize legacy without thread_local_globals");
+    assert!(legacy.thread_local_globals.is_empty());
+}

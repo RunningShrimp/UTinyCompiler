@@ -37,9 +37,14 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             SymbolVisibility::Hidden => " hidden",
             SymbolVisibility::Protected => " protected",
         };
+        let tls = if module.thread_local_globals.contains(&GlobalId(id)) {
+            " thread_local"
+        } else {
+            ""
+        };
         let _ = writeln!(
             out,
-            "global @{} (g{id}) {link}{vis} {}",
+            "global @{} (g{id}) {link}{vis}{tls} {}",
             g.name,
             fmt_ty(&module.types, g.ty, &name_counts)
         );

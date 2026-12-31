@@ -24,7 +24,7 @@ Options:
   -h, --help  Show this help text
 
 Corpora (default: cjson xxhash lz4 expat):
-  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, sqlite3, linux
+  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, sqlite3, zstd, lua, linux
 
 Environment variables:
   UTINY_CORPUS_DIR  External corpus directory (default: ${TMPDIR:-/tmp}/utiny-corpus)
@@ -141,6 +141,8 @@ for name in "${TARGETS[@]}"; do
     busybox) rc=0; build_object "busybox" "${dir}" "libbb/xfuncs.c"      '["include","libbb"]' true '{"_GNU_SOURCE":"1","BB_VER":"\"1.36.1\"","BB_BT":"AUTOCONF_TIMESTAMP"}' '["include/autoconf.h"]' 'c11-native/0.5' || rc=$? ;;
     zlib)    rc=0; build_object "zlib"    "${dir}" "deflate.c"           '[]' true '{}' || rc=$? ;;
     sqlite3) rc=0; build_object "sqlite3" "${dir}" "sqlite3.c"           '[]' true '{"SQLITE_THREADSAFE":"0","SQLITE_OMIT_LOAD_EXTENSION":"1"}' '[]' 'c11-native/0.5' || rc=$? ;;
+    zstd)    rc=0; build_object "zstd"    "${dir}" "lib/compress/zstd_compress.c" '["lib","lib/common"]' true '{"ZSTD_DISABLE_ASM":"1","ZSTD_LEGACY_SUPPORT":"0","ZSTD_TRACE":"0"}' '[]' 'c11-native/0.5' || rc=$? ;;
+    lua)     rc=0; build_object "lua"     "${dir}" "lvm.c"               '[]' true '{"LUA_USE_LINUX":"1"}' '[]' 'c11-native/0.5' || rc=$? ;;
     linux)
       echo "[v2-native-corpus] [SKIP] linux requires tinyconfig kbuild flags; run dedicated Wave 4B kernel driver"
       continue

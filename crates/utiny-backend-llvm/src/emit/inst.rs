@@ -567,6 +567,7 @@ impl<'a> ModuleEmitter<'a> {
                         &mut phis_out,
                         &mut allocas,
                         func,
+                        bb,
                         node,
                         &value_repr,
                         &mut dbg_scope,
@@ -576,6 +577,7 @@ impl<'a> ModuleEmitter<'a> {
                         &mut body_out,
                         &mut allocas,
                         func,
+                        bb,
                         node,
                         &value_repr,
                         &mut dbg_scope,
@@ -637,11 +639,13 @@ impl<'a> ModuleEmitter<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_inst(
         &mut self,
         out: &mut String,
         allocas: &mut String,
         func: &SsaFunction,
+        cur_bb: BlockId,
         node: &InstNode,
         vals: &[Option<ValRepr>],
         dbg_scope: &mut Option<DebugFnScope>,
@@ -1229,15 +1233,25 @@ impl<'a> ModuleEmitter<'a> {
                 out.push_str(" = phi ");
                 out.push_str(res_ty);
                 out.push(' ');
-                for (i, &(pred, v)) in incoming.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
+                let mut first = true;
+                for &(pred, v) in incoming {
+                    let count = func
+                        .blocks
+                        .get(pred.0)
+                        .map(|b| term_emitted_edge_count(&b.term, cur_bb))
+                        .filter(|&c| c > 0)
+                        .unwrap_or(1);
+                    for _ in 0..count {
+                        if !first {
+                            out.push_str(", ");
+                        }
+                        first = false;
+                        out.push_str("[ ");
+                        write_val(out, vals, v);
+                        out.push_str(", %b");
+                        push_u32(out, pred.0);
+                        out.push_str(" ]");
                     }
-                    out.push_str("[ ");
-                    write_val(out, vals, v);
-                    out.push_str(", %b");
-                    push_u32(out, pred.0);
-                    out.push_str(" ]");
                 }
                 write_dbg(out, dbg_id);
                 out.push('\n');
@@ -2016,6 +2030,9 @@ impl<'a> ModuleEmitter<'a> {
                 push_u32(out, default_bb.0);
                 out.push_str(" [");
                 for &(val, bb) in cases {
+                    if bb == *default_bb {
+                        continue;
+                    }
                     out.push(' ');
                     out.push_str(st);
                     out.push(' ');
@@ -2289,6 +2306,28 @@ impl<'a> ModuleEmitter<'a> {
             escape_llvm_str(asm.constraints.as_bytes()),
             args.join(", ")
         )
+    }
+}
+
+fn term_emitted_edge_count(term: &Term, target: BlockId) -> usize {
+    match term {
+        Term::Br(b) => usize::from(*b == target),
+        Term::CondBr {
+            then_bb, else_bb, ..
+        } => usize::from(*then_bb == target) + usize::from(*else_bb == target),
+        Term::Switch {
+            default_bb, cases, ..
+        } => {
+            usize::from(*default_bb == target)
+                + cases
+                    .iter()
+                    .filter(|&&(_, bb)| bb != *default_bb && bb == target)
+                    .count()
+        }
+        Term::CallBr {
+            normal, indirect, ..
+        } => usize::from(*normal == target) + indirect.iter().filter(|&&b| b == target).count(),
+        Term::Ret(_) | Term::Trap(_) | Term::Unreachable => 0,
     }
 }
 

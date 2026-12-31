@@ -4668,3 +4668,703 @@ fn test_v2_w9_9c_rust_01_blake3_crc32fast_debug_release_differential() {
         String::from_utf8_lossy(&r_opt)
     );
 }
+
+fn setup_object_memchr_maps_app(tag: &str) -> TempDir {
+    let object_dir = require_registry_crate("object-0.41.1");
+    let memchr_dir = require_registry_crate("memchr-2.8.4");
+    let hashbrown_dir = require_registry_crate("hashbrown-0.17.2");
+    let indexmap_dir = require_registry_crate("indexmap-2.15.0");
+    let crc32fast_dir = require_registry_crate("crc32fast-1.5.6");
+    let cfg_if_dir = require_registry_crate("cfg-if-1.0.5");
+    let foldhash_dir = require_registry_crate("foldhash-0.2.0");
+    let allocator_api2_dir = require_registry_crate("allocator-api2-0.2.22");
+    let equivalent_dir = require_registry_crate("equivalent-1.0.3");
+
+    let tmp = TempDir::new(tag);
+    let cargo_toml = format!(
+        r#"[workspace]
+
+[package]
+name = "w10c_obj_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+object = {{ path = "{}", default-features = false, features = ["read_core", "write_std", "archive", "elf", "macho"] }}
+memchr = "2.8.4"
+hashbrown = "0.17.2"
+indexmap = "2.15.0"
+
+[patch.crates-io]
+memchr = {{ path = "{}" }}
+hashbrown = {{ path = "{}" }}
+indexmap = {{ path = "{}" }}
+crc32fast = {{ path = "{}" }}
+cfg-if = {{ path = "{}" }}
+foldhash = {{ path = "{}" }}
+allocator-api2 = {{ path = "{}" }}
+equivalent = {{ path = "{}" }}
+"#,
+        object_dir.display(),
+        memchr_dir.display(),
+        hashbrown_dir.display(),
+        indexmap_dir.display(),
+        crc32fast_dir.display(),
+        cfg_if_dir.display(),
+        foldhash_dir.display(),
+        allocator_api2_dir.display(),
+        equivalent_dir.display(),
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r#"use hashbrown::HashMap as HbMap;
+use indexmap::IndexMap;
+use object::write::{Object as WriteObject, Relocation, Symbol, SymbolSection};
+use object::{
+    Architecture, BinaryFormat, Endianness, Object, ObjectSection, ObjectSymbol,
+    RelocationEncoding, RelocationFlags, RelocationKind, SectionKind, SymbolFlags, SymbolKind,
+    SymbolScope,
+};
+
+fn main() {
+    let mut obj = WriteObject::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+    let text = obj.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+    let rodata = obj.add_section(Vec::new(), b".rodata".to_vec(), SectionKind::ReadOnlyData);
+
+    // mov eax, [rip + disp32]; ret
+    let code = [0x8b, 0x05, 0x00, 0x00, 0x00, 0x00, 0xc3];
+    let text_off = obj.append_section_data(text, &code, 16);
+    let msg = b"utiny-obj-marker:alpha;utiny-obj-marker:beta;end\0";
+    let ro_off = obj.append_section_data(rodata, msg, 8);
+
+    let sym_fn = obj.add_symbol(Symbol {
+        name: b"get_marker".to_vec(),
+        value: text_off,
+        size: code.len() as u64,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Linkage,
+        weak: false,
+        section: SymbolSection::Section(text),
+        flags: SymbolFlags::None,
+    });
+    let sym_msg = obj.add_symbol(Symbol {
+        name: b"marker_data".to_vec(),
+        value: ro_off,
+        size: msg.len() as u64,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Compilation,
+        weak: false,
+        section: SymbolSection::Section(rodata),
+        flags: SymbolFlags::None,
+    });
+    let _ = sym_fn;
+    obj.add_relocation(
+        text,
+        Relocation {
+            offset: text_off + 2,
+            symbol: sym_msg,
+            addend: -4,
+            flags: RelocationFlags::Generic {
+                kind: RelocationKind::Relative,
+                encoding: RelocationEncoding::Generic,
+                size: 32,
+            },
+        },
+    )
+    .expect("add relocation");
+
+    let bytes = obj.write().expect("write elf object");
+    println!("elf_len={}", bytes.len());
+
+    let parsed = object::File::parse(bytes.as_slice()).expect("parse elf object");
+    println!("fmt={:?} arch={:?}", parsed.format(), parsed.architecture());
+
+    let mut sec_sizes: IndexMap<String, u64> = IndexMap::new();
+    let mut ro_bytes: Vec<u8> = Vec::new();
+    for sec in parsed.sections() {
+        let name = sec.name().unwrap_or("<non-utf8>").to_owned();
+        if !name.is_empty() {
+            sec_sizes.insert(name.clone(), sec.size());
+        }
+        if name == ".rodata" {
+            ro_bytes = sec.data().expect("rodata bytes").to_vec();
+        }
+    }
+    for (name, sz) in &sec_sizes {
+        println!("sec={name}:{sz}");
+    }
+
+    let mut sym_map: HbMap<String, (u64, u64)> = HbMap::new();
+    for sym in parsed.symbols() {
+        if let Ok(name) = sym.name()
+            && !name.is_empty()
+        {
+            sym_map.insert(name.to_owned(), (sym.address(), sym.size()));
+        }
+    }
+    let mut sym_keys: Vec<&String> = sym_map.keys().collect();
+    sym_keys.sort();
+    for k in sym_keys {
+        let (addr, sz) = sym_map[k];
+        println!("sym={k}:{addr}:{sz}");
+    }
+
+    let hits: Vec<usize> = memchr::memmem::find_iter(&ro_bytes, b"utiny-obj-marker").collect();
+    let semi = memchr::memchr(b';', &ro_bytes).unwrap_or(usize::MAX);
+    println!("memmem={hits:?} first_semi={semi}");
+
+    let reloc_count: usize = parsed
+        .sections()
+        .map(|s| s.relocations().count())
+        .sum();
+    println!("relocs={reloc_count}");
+}
+"#,
+    );
+    tmp
+}
+
+// TEST-V2-W10-10C-RUST-OBJ-01
+#[test]
+fn test_v2_w10_10c_rust_01_object_memchr_hashbrown_indexmap_differential() {
+    let tmp = setup_object_memchr_maps_app("w10c-obj-maps");
+    let ws_root = &tmp.0;
+    let ir_debug_dir = tmp.path("utiny_ir_debug");
+    let ir_release_dir = tmp.path("utiny_ir_release");
+    let ir_iso_no_opt_dir = tmp.path("utiny_ir_iso_no_opt");
+    let ir_iso_opt_dir = tmp.path("utiny_ir_iso_opt");
+    for d in [
+        &ir_debug_dir,
+        &ir_release_dir,
+        &ir_iso_no_opt_dir,
+        &ir_iso_opt_dir,
+    ] {
+        fs::create_dir_all(d).expect("create ir dir");
+    }
+
+    let so = plugin_so_path();
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+
+    let stock_dbg_dir = tmp.path("target_stock_debug");
+    let utiny_dbg_dir = tmp.path("target_utiny_debug");
+    let stock_rel_dir = tmp.path("target_stock_release");
+    let utiny_rel_dir = tmp.path("target_utiny_release");
+    let iso_no_opt_dir = tmp.path("target_iso_no_opt");
+    let iso_opt_dir = tmp.path("target_iso_opt");
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        "obj_stock_debug",
+        &stock_dbg_dir,
+        false,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "obj_utiny_debug",
+        &utiny_dbg_dir,
+        false,
+        &utiny_rustflags,
+        Some(&ir_debug_dir),
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "obj_stock_release",
+        &stock_rel_dir,
+        true,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "obj_utiny_release",
+        &utiny_rel_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_release_dir),
+        None,
+    );
+
+    let mut debug_allocas = 0usize;
+    let mut release_allocas = 0usize;
+    for (mode, ir_dir) in [("debug", &ir_debug_dir), ("release", &ir_release_dir)] {
+        let dumped_ll: Vec<String> = fs::read_dir(ir_dir)
+            .expect("read ir dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".ll"))
+            .collect();
+        for krate in [
+            "object.",
+            "memchr.",
+            "hashbrown.",
+            "indexmap.",
+            "w10c_obj_app.",
+        ] {
+            assert!(
+                dumped_ll.iter().any(|n| n.starts_with(krate)),
+                "expected {mode} rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+            );
+        }
+        let allocas = count_allocas_in_dir(ir_dir);
+        if mode == "debug" {
+            debug_allocas = allocas;
+        } else {
+            release_allocas = allocas;
+        }
+    }
+
+    let run_bin = |label: &str, bin: &Path| -> Vec<u8> {
+        let out = run_with_timeout(bin, 15).expect("run binary");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{label} failed: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{label} produced empty stdout");
+        out.stdout
+    };
+
+    let s_dbg = run_bin(
+        "obj_stock_debug",
+        &stock_dbg_dir.join(HOST_TRIPLE).join("debug/w10c_obj_app"),
+    );
+    let u_dbg = run_bin(
+        "obj_utiny_debug",
+        &utiny_dbg_dir.join(HOST_TRIPLE).join("debug/w10c_obj_app"),
+    );
+    let s_rel = run_bin(
+        "obj_stock_release",
+        &stock_rel_dir.join(HOST_TRIPLE).join("release/w10c_obj_app"),
+    );
+    let u_rel = run_bin(
+        "obj_utiny_release",
+        &utiny_rel_dir.join(HOST_TRIPLE).join("release/w10c_obj_app"),
+    );
+
+    assert_eq!(
+        u_dbg,
+        s_dbg,
+        "object/memchr/maps debug BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_dbg),
+        String::from_utf8_lossy(&u_dbg)
+    );
+    assert_eq!(
+        u_rel,
+        s_rel,
+        "object/memchr/maps release BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_rel),
+        String::from_utf8_lossy(&u_rel)
+    );
+    assert_eq!(
+        u_dbg,
+        u_rel,
+        "object/memchr/maps debug vs release BYTE_IDENTICAL mismatch!\ndebug:\n{}\nrelease:\n{}",
+        String::from_utf8_lossy(&u_dbg),
+        String::from_utf8_lossy(&u_rel)
+    );
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        "obj_iso_no_opt",
+        &iso_no_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_no_opt_dir),
+        Some("1"),
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "obj_iso_opt",
+        &iso_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_opt_dir),
+        Some("0"),
+    );
+    let no_opt_allocas = count_allocas_in_dir(&ir_iso_no_opt_dir);
+    let opt_allocas = count_allocas_in_dir(&ir_iso_opt_dir);
+    let delta = no_opt_allocas as isize - opt_allocas as isize;
+    println!(
+        "TEST-V2-W10-10C-RUST-OBJ-01: debug_allocas={debug_allocas} release_allocas={release_allocas} iso_no_opt_allocas={no_opt_allocas} iso_opt_allocas={opt_allocas} delta={delta} stdout_bytes={}",
+        u_rel.len()
+    );
+    assert!(
+        opt_allocas < no_opt_allocas,
+        "expected isolated utiny-ir optimization to reduce allocas on object/memchr/maps --release (opt={opt_allocas}, no_opt={no_opt_allocas})"
+    );
+    let r_no_opt = run_bin(
+        "obj_iso_no_opt",
+        &iso_no_opt_dir
+            .join(HOST_TRIPLE)
+            .join("release/w10c_obj_app"),
+    );
+    let r_opt = run_bin(
+        "obj_iso_opt",
+        &iso_opt_dir.join(HOST_TRIPLE).join("release/w10c_obj_app"),
+    );
+    assert_eq!(
+        r_opt,
+        r_no_opt,
+        "object/memchr/maps isolated SSA opt BYTE_IDENTICAL mismatch!\nno_opt:\n{}\nopt:\n{}",
+        String::from_utf8_lossy(&r_no_opt),
+        String::from_utf8_lossy(&r_opt)
+    );
+}
+
+fn setup_rayon_clap_app(tag: &str) -> TempDir {
+    let rayon_dir = require_registry_crate("rayon-1.12.0");
+    let rayon_core_dir = require_registry_crate("rayon-core-1.13.0");
+    let cb_deque_dir = require_registry_crate("crossbeam-deque-0.8.8");
+    let cb_epoch_dir = require_registry_crate("crossbeam-epoch-0.9.21");
+    let cb_utils_dir = require_registry_crate("crossbeam-utils-0.8.23");
+    let either_dir = require_registry_crate("either-1.19.0");
+    let clap_dir = require_registry_crate("clap-4.6.10");
+    let clap_builder_dir = require_registry_crate("clap_builder-4.6.10");
+    let clap_derive_dir = require_registry_crate("clap_derive-4.6.9");
+    let clap_lex_dir = require_registry_crate("clap_lex-1.1.2");
+    let anstyle_dir = require_registry_crate("anstyle-1.0.15");
+    let heck_dir = require_registry_crate("heck-0.5.0");
+    let proc_macro2_dir = require_registry_crate("proc-macro2-1.0.107");
+    let quote_dir = require_registry_crate("quote-1.0.47");
+    let syn_dir = require_registry_crate("syn-3.0.10");
+    let unicode_ident_dir = require_registry_crate("unicode-ident-1.0.27");
+
+    let tmp = TempDir::new(tag);
+    let cargo_toml = format!(
+        r#"[workspace]
+
+[package]
+name = "w10c_rayon_clap_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rayon = {{ path = "{}" }}
+clap = {{ path = "{}", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }}
+
+[patch.crates-io]
+rayon-core = {{ path = "{}" }}
+crossbeam-deque = {{ path = "{}" }}
+crossbeam-epoch = {{ path = "{}" }}
+crossbeam-utils = {{ path = "{}" }}
+either = {{ path = "{}" }}
+clap_builder = {{ path = "{}" }}
+clap_derive = {{ path = "{}" }}
+clap_lex = {{ path = "{}" }}
+anstyle = {{ path = "{}" }}
+heck = {{ path = "{}" }}
+proc-macro2 = {{ path = "{}" }}
+quote = {{ path = "{}" }}
+syn = {{ path = "{}" }}
+unicode-ident = {{ path = "{}" }}
+"#,
+        rayon_dir.display(),
+        clap_dir.display(),
+        rayon_core_dir.display(),
+        cb_deque_dir.display(),
+        cb_epoch_dir.display(),
+        cb_utils_dir.display(),
+        either_dir.display(),
+        clap_builder_dir.display(),
+        clap_derive_dir.display(),
+        clap_lex_dir.display(),
+        anstyle_dir.display(),
+        heck_dir.display(),
+        proc_macro2_dir.display(),
+        quote_dir.display(),
+        syn_dir.display(),
+        unicode_ident_dir.display(),
+    );
+    tmp.write("Cargo.toml", &cargo_toml);
+    tmp.write(
+        "src/main.rs",
+        r#"use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use rayon::prelude::*;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum Mode {
+    Fast,
+    Full,
+}
+
+#[derive(Subcommand, Debug)]
+enum Action {
+    Compute {
+        #[arg(long, default_value_t = 64)]
+        count: usize,
+        #[arg(long, value_enum, default_value_t = Mode::Fast)]
+        mode: Mode,
+    },
+    Info {
+        #[arg(short, long)]
+        verbose: bool,
+    },
+}
+
+#[derive(Parser, Debug)]
+#[command(name = "utiny-rc", version = "1.0", about = "Wave 10C rayon+clap driver")]
+struct Cli {
+    #[arg(long, default_value_t = 7)]
+    seed: u64,
+    #[command(subcommand)]
+    action: Action,
+}
+
+fn main() {
+    let cases: [&[&str]; 4] = [
+        &["utiny-rc", "compute"],
+        &["utiny-rc", "--seed", "19", "compute", "--count", "48", "--mode", "full"],
+        &["utiny-rc", "info", "-v"],
+        &["utiny-rc", "bogus"],
+    ];
+    for (idx, argv) in cases.iter().enumerate() {
+        match Cli::try_parse_from(*argv) {
+            Ok(cli) => println!("case{idx}=ok:{cli:?}"),
+            Err(err) => println!("case{idx}=err:{:?}", err.kind()),
+        }
+    }
+
+    let mut help_cmd = Cli::command();
+    let help = help_cmd.render_help().to_string();
+    println!("help_len={} has_compute={}", help.len(), help.contains("compute"));
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("build rayon pool");
+    pool.install(|| {
+        let mut vals: Vec<u64> = (1u64..=256)
+            .into_par_iter()
+            .map(|x| x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 40)
+            .collect();
+        vals.par_sort_unstable();
+        let sum: u64 = vals.par_iter().copied().sum();
+        let xor_acc: u64 = vals
+            .par_iter()
+            .copied()
+            .enumerate()
+            .fold(|| 0u64, |acc, (i, v)| acc ^ v.rotate_left((i % 13) as u32))
+            .reduce(|| 0u64, |a, b| a ^ b);
+        println!(
+            "rayon_len={} first={} last={} sum={sum} xor={xor_acc:016x}",
+            vals.len(),
+            vals[0],
+            vals[vals.len() - 1]
+        );
+    });
+}
+"#,
+    );
+    tmp
+}
+
+// TEST-V2-W10-10C-RUST-RAYON-CLAP-01
+#[test]
+fn test_v2_w10_10c_rust_02_rayon_clap_differential() {
+    let tmp = setup_rayon_clap_app("w10c-rayon-clap");
+    let ws_root = &tmp.0;
+    let ir_debug_dir = tmp.path("utiny_ir_debug");
+    let ir_release_dir = tmp.path("utiny_ir_release");
+    let ir_iso_no_opt_dir = tmp.path("utiny_ir_iso_no_opt");
+    let ir_iso_opt_dir = tmp.path("utiny_ir_iso_opt");
+    for d in [
+        &ir_debug_dir,
+        &ir_release_dir,
+        &ir_iso_no_opt_dir,
+        &ir_iso_opt_dir,
+    ] {
+        fs::create_dir_all(d).expect("create ir dir");
+    }
+
+    let so = plugin_so_path();
+    let utiny_rustflags = format!("-Zcodegen-backend={} -Cpanic=abort", so.display());
+
+    let stock_dbg_dir = tmp.path("target_stock_debug");
+    let utiny_dbg_dir = tmp.path("target_utiny_debug");
+    let stock_rel_dir = tmp.path("target_stock_release");
+    let utiny_rel_dir = tmp.path("target_utiny_release");
+    let iso_no_opt_dir = tmp.path("target_iso_no_opt");
+    let iso_opt_dir = tmp.path("target_iso_opt");
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        "rc_stock_debug",
+        &stock_dbg_dir,
+        false,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "rc_utiny_debug",
+        &utiny_dbg_dir,
+        false,
+        &utiny_rustflags,
+        Some(&ir_debug_dir),
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "rc_stock_release",
+        &stock_rel_dir,
+        true,
+        "-Cpanic=abort",
+        None,
+        None,
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "rc_utiny_release",
+        &utiny_rel_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_release_dir),
+        None,
+    );
+
+    let mut debug_allocas = 0usize;
+    let mut release_allocas = 0usize;
+    for (mode, ir_dir) in [("debug", &ir_debug_dir), ("release", &ir_release_dir)] {
+        let dumped_ll: Vec<String> = fs::read_dir(ir_dir)
+            .expect("read ir dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".ll"))
+            .collect();
+        for krate in [
+            "rayon.",
+            "rayon_core.",
+            "clap_builder.",
+            "w10c_rayon_clap_app.",
+        ] {
+            assert!(
+                dumped_ll.iter().any(|n| n.starts_with(krate)),
+                "expected {mode} rustc_codegen_utiny IR dump for `{krate}`, got {dumped_ll:?}"
+            );
+        }
+        let allocas = count_allocas_in_dir(ir_dir);
+        if mode == "debug" {
+            debug_allocas = allocas;
+        } else {
+            release_allocas = allocas;
+        }
+    }
+
+    let run_bin = |label: &str, bin: &Path| -> Vec<u8> {
+        let out = run_with_timeout(bin, 20).expect("run binary");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{label} failed: status={:?} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stdout.is_empty(), "{label} produced empty stdout");
+        out.stdout
+    };
+
+    let s_dbg = run_bin(
+        "rc_stock_debug",
+        &stock_dbg_dir
+            .join(HOST_TRIPLE)
+            .join("debug/w10c_rayon_clap_app"),
+    );
+    let u_dbg = run_bin(
+        "rc_utiny_debug",
+        &utiny_dbg_dir
+            .join(HOST_TRIPLE)
+            .join("debug/w10c_rayon_clap_app"),
+    );
+    let s_rel = run_bin(
+        "rc_stock_release",
+        &stock_rel_dir
+            .join(HOST_TRIPLE)
+            .join("release/w10c_rayon_clap_app"),
+    );
+    let u_rel = run_bin(
+        "rc_utiny_release",
+        &utiny_rel_dir
+            .join(HOST_TRIPLE)
+            .join("release/w10c_rayon_clap_app"),
+    );
+
+    assert_eq!(
+        u_dbg,
+        s_dbg,
+        "rayon/clap debug BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_dbg),
+        String::from_utf8_lossy(&u_dbg)
+    );
+    assert_eq!(
+        u_rel,
+        s_rel,
+        "rayon/clap release BYTE_IDENTICAL mismatch!\nstock:\n{}\nutiny:\n{}",
+        String::from_utf8_lossy(&s_rel),
+        String::from_utf8_lossy(&u_rel)
+    );
+    assert_eq!(
+        u_dbg,
+        u_rel,
+        "rayon/clap debug vs release BYTE_IDENTICAL mismatch!\ndebug:\n{}\nrelease:\n{}",
+        String::from_utf8_lossy(&u_dbg),
+        String::from_utf8_lossy(&u_rel)
+    );
+
+    run_serde_anyhow_cargo(
+        ws_root,
+        "rc_iso_no_opt",
+        &iso_no_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_no_opt_dir),
+        Some("1"),
+    );
+    run_serde_anyhow_cargo(
+        ws_root,
+        "rc_iso_opt",
+        &iso_opt_dir,
+        true,
+        &utiny_rustflags,
+        Some(&ir_iso_opt_dir),
+        Some("0"),
+    );
+    let no_opt_allocas = count_allocas_in_dir(&ir_iso_no_opt_dir);
+    let opt_allocas = count_allocas_in_dir(&ir_iso_opt_dir);
+    let delta = no_opt_allocas as isize - opt_allocas as isize;
+    println!(
+        "TEST-V2-W10-10C-RUST-RAYON-CLAP-01: debug_allocas={debug_allocas} release_allocas={release_allocas} iso_no_opt_allocas={no_opt_allocas} iso_opt_allocas={opt_allocas} delta={delta} stdout_bytes={}",
+        u_rel.len()
+    );
+    assert!(
+        opt_allocas < no_opt_allocas,
+        "expected isolated utiny-ir optimization to reduce allocas on rayon/clap --release (opt={opt_allocas}, no_opt={no_opt_allocas})"
+    );
+    let r_no_opt = run_bin(
+        "rc_iso_no_opt",
+        &iso_no_opt_dir
+            .join(HOST_TRIPLE)
+            .join("release/w10c_rayon_clap_app"),
+    );
+    let r_opt = run_bin(
+        "rc_iso_opt",
+        &iso_opt_dir
+            .join(HOST_TRIPLE)
+            .join("release/w10c_rayon_clap_app"),
+    );
+    assert_eq!(
+        r_opt,
+        r_no_opt,
+        "rayon/clap isolated SSA opt BYTE_IDENTICAL mismatch!\nno_opt:\n{}\nopt:\n{}",
+        String::from_utf8_lossy(&r_no_opt),
+        String::from_utf8_lossy(&r_opt)
+    );
+}

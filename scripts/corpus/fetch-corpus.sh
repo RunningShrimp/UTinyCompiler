@@ -3,11 +3,11 @@
 #
 # Constitutional rule (C11 / R6 / SPEC-V2-WAVE4):
 # - Never vendor third-party source trees inside this repository.
-# - Never invent fake commit SHAs. All 10 verified 40-hex SHAs below are
+# - Never invent fake commit SHAs. All 12 verified 40-hex SHAs below are
 #   pinned: 7 from /tmp/utiny-corpus checkouts verified on 2026-12-28,
 #   linux v6.6.70 verified via `git ls-remote` on 2026-12-29,
-#   zlib v1.3.1 verified via `git ls-remote` on 2026-12-30, and
-#   sqlite3 version-3.49.2 verified via `git ls-remote` on 2026-12-30.
+#   zlib v1.3.1, sqlite3 version-3.49.2, zstd v1.5.7, and lua v5.4.7
+#   verified via `git ls-remote` on 2026-12-30.
 set -euo pipefail
 
 REPO_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -18,7 +18,7 @@ usage() {
 Usage: scripts/corpus/fetch-corpus.sh [--list] <target>...
 
 Targets:
-  all      Fetch all 10 verification corpora (10/10 pinned to verified 40-hex SHAs)
+  all      Fetch all 12 verification corpora (12/12 pinned to verified 40-hex SHAs)
   libuv    https://github.com/libuv/libuv.git                           (pinned SHA, v1.49.2)
   musl     https://git.musl-libc.org/git/musl                           (pinned SHA, v1.2.5)
   busybox  https://git.busybox.net/busybox                              (pinned SHA, 1_36_1)
@@ -29,6 +29,8 @@ Targets:
   linux    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git (pinned SHA, v6.6.70)
   zlib     https://github.com/madler/zlib.git                           (pinned SHA, v1.3.1)
   sqlite3  https://github.com/sqlite/sqlite.git                         (pinned SHA, version-3.49.2; generates amalgamation)
+  zstd     https://github.com/facebook/zstd.git                         (pinned SHA, v1.5.7)
+  lua      https://github.com/lua/lua.git                               (pinned SHA, v5.4.7)
 
 Environment variables:
   UTINY_CORPUS_DIR  Destination directory outside the repository
@@ -43,6 +45,8 @@ Environment variables:
   LINUX_REF         Override pinned linux v6.6.70 commit SHA
   ZLIB_REF          Override pinned zlib v1.3.1 commit SHA
   SQLITE3_REF       Override pinned sqlite3 version-3.49.2 commit SHA
+  ZSTD_REF          Override pinned zstd v1.5.7 commit SHA
+  LUA_REF           Override pinned lua v5.4.7 commit SHA
 
 Options:
   --list            Print configured repository URLs and refs without cloning
@@ -63,6 +67,8 @@ EOF
 # - linux   v6.6.70        : 1acb10106df3062d221af9b3124de4d968ee34d2
 # - zlib    v1.3.1         : 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
 # - sqlite3 version-3.49.2 : 1b571af11a0348773889f45b66d319577026b775
+# - zstd    v1.5.7         : f8745da6ff1ad1e7bab384bd1f9d742439278e99
+# - lua     v5.4.7         : 1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3
 corpus_url() {
   case "$1" in
     libuv)   printf '%s\n' "https://github.com/libuv/libuv.git" ;;
@@ -75,6 +81,8 @@ corpus_url() {
     linux)   printf '%s\n' "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git" ;;
     zlib)    printf '%s\n' "https://github.com/madler/zlib.git" ;;
     sqlite3) printf '%s\n' "https://github.com/sqlite/sqlite.git" ;;
+    zstd)    printf '%s\n' "https://github.com/facebook/zstd.git" ;;
+    lua)     printf '%s\n' "https://github.com/lua/lua.git" ;;
     *) return 1 ;;
   esac
 }
@@ -91,6 +99,8 @@ corpus_ref() {
     linux)   printf '%s\n' "${LINUX_REF:-1acb10106df3062d221af9b3124de4d968ee34d2}" ;;
     zlib)    printf '%s\n' "${ZLIB_REF:-51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf}" ;;
     sqlite3) printf '%s\n' "${SQLITE3_REF:-1b571af11a0348773889f45b66d319577026b775}" ;;
+    zstd)    printf '%s\n' "${ZSTD_REF:-f8745da6ff1ad1e7bab384bd1f9d742439278e99}" ;;
+    lua)     printf '%s\n' "${LUA_REF:-1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3}" ;;
     *) return 1 ;;
   esac
 }
@@ -107,6 +117,8 @@ corpus_ref_env_var() {
     linux)   printf '%s\n' "LINUX_REF" ;;
     zlib)    printf '%s\n' "ZLIB_REF" ;;
     sqlite3) printf '%s\n' "SQLITE3_REF" ;;
+    zstd)    printf '%s\n' "ZSTD_REF" ;;
+    lua)     printf '%s\n' "LUA_REF" ;;
     *) return 1 ;;
   esac
 }
@@ -214,7 +226,7 @@ check_dst_safe() {
 
 list_targets() {
   local name url ref env_var note
-  for name in libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3; do
+  for name in libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3 zstd lua; do
     url="$(corpus_url "$name")"
     ref="$(corpus_ref "$name")"
     env_var="$(corpus_ref_env_var "$name")"
@@ -334,9 +346,9 @@ main() {
         exit 0
         ;;
       all)
-        requested+=(libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3)
+        requested+=(libuv musl busybox cjson xxhash lz4 expat linux zlib sqlite3 zstd lua)
         ;;
-      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux|zlib|sqlite3)
+      libuv|musl|busybox|cjson|xxhash|lz4|expat|linux|zlib|sqlite3|zstd|lua)
         requested+=("$arg")
         ;;
       *)

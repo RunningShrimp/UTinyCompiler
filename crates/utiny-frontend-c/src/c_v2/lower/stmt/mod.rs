@@ -219,7 +219,14 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             self.ml.mb.mark_used(SymbolRef::Global(gid));
         }
         if let Some(init) = &init_decl.init {
+            let label_tags = self.collect_static_init_label_tags(init);
+            self.ml.active_label_tags = if label_tags.is_empty() {
+                None
+            } else {
+                Some(label_tags)
+            };
             let (eff_ty, ginit) = self.ml.lower_global_init(sym.ty, ssa_ty, init);
+            self.ml.active_label_tags = None;
             self.ml.mb.set_global_init(gid, eff_ty, ginit);
             self.ml.global_types.insert(gid, eff_ty);
         }

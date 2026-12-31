@@ -519,6 +519,29 @@ pub(crate) fn lower_llvm_intrinsic<'a, 'tcx>(
             fx.store_scalar(dest, val);
             true
         }
+        "llvm.x86.sse2.pause" => {
+            let arch = &fx.cx.tcx.sess.target.arch;
+            if !matches!(
+                arch,
+                rustc_target::spec::Arch::X86 | rustc_target::spec::Arch::X86_64
+            ) {
+                fx.cx.tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: intrinsic `llvm.x86.sse2.pause` is only supported on x86/x86_64 targets (got `{}`)",
+                    arch.desc()
+                ));
+            }
+            fx.emit_void(Inst::InlineAsm(InlineAsmPayload {
+                template: "pause".to_owned(),
+                constraints: String::new(),
+                args: Vec::new(),
+                arg_types: Vec::new(),
+                arg_elem_types: Vec::new(),
+                side_effects: true,
+                align_stack: false,
+                dialect: AsmDialect::Att,
+            }));
+            true
+        }
         other => {
             tcx.dcx().fatal(format!(
                 "rustc_codegen_utiny: unsupported LLVM intrinsic `{other}` in `{instance}`"

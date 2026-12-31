@@ -541,17 +541,24 @@ pub(super) fn find_unsize_tails<'tcx>(
     match (src.kind(), dst.kind()) {
         (TyKind::Adt(s_def, s_args), TyKind::Adt(d_def, d_args)) if s_def == d_def => {
             let var = s_def.non_enum_variant();
-            let last = var.fields.iter().last()?;
-            let s_f = tcx
-                .normalize_erasing_regions(TypingEnv::fully_monomorphized(), last.ty(tcx, s_args));
-            let d_f = tcx
-                .normalize_erasing_regions(TypingEnv::fully_monomorphized(), last.ty(tcx, d_args));
-            if s_f == d_f {
-                None
-            } else {
-                find_unsize_tails(tcx, s_f, d_f).or(Some((s_f, d_f)))
+            for field in var.fields.iter() {
+                let s_f = tcx.normalize_erasing_regions(
+                    TypingEnv::fully_monomorphized(),
+                    field.ty(tcx, s_args),
+                );
+                let d_f = tcx.normalize_erasing_regions(
+                    TypingEnv::fully_monomorphized(),
+                    field.ty(tcx, d_args),
+                );
+                if s_f != d_f {
+                    return find_unsize_tails(tcx, s_f, d_f).or(Some((s_f, d_f)));
+                }
             }
+            None
         }
+        (TyKind::RawPtr(s_t, _), TyKind::RawPtr(d_t, _))
+        | (TyKind::Ref(_, s_t, _), TyKind::Ref(_, d_t, _))
+        | (TyKind::Pat(s_t, _), TyKind::Pat(d_t, _)) => find_unsize_tails(tcx, s_t, d_t),
         (TyKind::Tuple(s_elems), TyKind::Tuple(d_elems)) if s_elems.len() == d_elems.len() => {
             let s_f = *s_elems.last()?;
             let d_f = *d_elems.last()?;

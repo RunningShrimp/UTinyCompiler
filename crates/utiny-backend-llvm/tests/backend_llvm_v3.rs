@@ -6012,3 +6012,229 @@ fn test_v2_w7_perf_01_emit_type_cache_deterministic() {
         "debug LLVM IR emission must be 100% deterministic"
     );
 }
+
+// TEST-V2-W10-10C-PHI-SWITCH-01
+#[test]
+fn test_v2_w10_10c_phi_switch_multiedge_llvm_verify() {
+    let mut b = SsaModuleBuilder::new("phi_multiedge", X86_64);
+    let mut f = b.begin_function(
+        "f",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", SsaTypeTable::I64)],
+        SsaTypeTable::I32,
+        false,
+    );
+    let entry = f.new_block("entry");
+    let b_def = f.new_block("def");
+    let b_dup = f.new_block("dup");
+    let b_cond = f.new_block("cond");
+    let b_join = f.new_block("join");
+    f.set_entry(entry);
+
+    let x = f.param_value(0);
+    let c10 = f.emit(
+        entry,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 10,
+        },
+    );
+    let c20 = f.emit(
+        b_cond,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I32,
+            value: 20,
+        },
+    );
+    // 1) default == case 1 (b_def), 2) duplicate non-default case 2 & 3 -> b_dup
+    f.terminate(
+        entry,
+        Term::Switch {
+            scrutinee: x,
+            default_bb: b_def,
+            cases: vec![(1, b_def), (2, b_dup), (3, b_dup), (4, b_cond)],
+        },
+    );
+    let zero64 = f.emit(
+        b_cond,
+        SsaTypeTable::I64,
+        utiny_ir::ssa::Inst::ConstInt {
+            ty: SsaTypeTable::I64,
+            value: 0,
+        },
+    );
+    let is_zero = f.emit(
+        b_cond,
+        SsaTypeTable::I1,
+        utiny_ir::ssa::Inst::ICmp {
+            pred: ICmpPred::Eq,
+            lhs: x,
+            rhs: zero64,
+        },
+    );
+    // 3) CondBr with then_bb == else_bb == b_join
+    f.terminate(
+        b_cond,
+        Term::CondBr {
+            cond: is_zero,
+            then_bb: b_join,
+            else_bb: b_join,
+        },
+    );
+    f.terminate(b_def, Term::Br(b_join));
+    let p_dup = f.emit(
+        b_dup,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Phi {
+            incoming: vec![(entry, c10)],
+        },
+    );
+    f.terminate(b_dup, Term::Br(b_join));
+    let p_def_v = f.emit(
+        b_def,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Phi {
+            incoming: vec![(entry, c10)],
+        },
+    );
+    let p_join = f.emit(
+        b_join,
+        SsaTypeTable::I32,
+        utiny_ir::ssa::Inst::Phi {
+            incoming: vec![(b_def, p_def_v), (b_dup, p_dup), (b_cond, c20)],
+        },
+    );
+    f.terminate(b_join, Term::Ret(Some(p_join)));
+    b.finish_function(f);
+
+    let verified = verify_ssa(b.finish()).expect("phi_multiedge SSA verifies");
+    let emitted = LlvmSsaEmitter
+        .emit(&verified, &EmitOpts::default())
+        .expect("emit LLVM IR");
+    let tmp = TempDir::new("phi_multiedge");
+    let ll_path = tmp.path("phi_multiedge.ll");
+    fs::write(&ll_path, &emitted.llvm_ir).expect("write ll");
+    let out = Command::new("opt-18")
+        .args(["-passes=verify", "-disable-output"])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt-18 verify");
+    assert!(
+        out.status.success(),
+        "opt-18 verify failed:\n{}\nIR:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        emitted.llvm_ir
+    );
+}
+
+#[test]
+fn test_v2_w10_10c_thread_local_globals_roundtrip_link_and_emit() {
+    let mut b0 = SsaModuleBuilder::new("tls_m0", "x86_64-unknown-linux-gnu");
+    let g_ext = b0.add_global(GlobalData {
+        name: "ext_tls_sym".to_owned(),
+        ty: SsaTypeTable::I8,
+        linkage: Linkage::ExternDecl,
+        is_const: false,
+        align: 1,
+        section: None,
+        init: GlobalInit::Extern,
+        span: None,
+    });
+    let g_pad = b0.add_global(GlobalData {
+        name: "pad_plain".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::Internal,
+        is_const: true,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 7,
+        },
+        span: None,
+    });
+    let mut m0 = b0.finish();
+    m0.set_global_thread_local(g_ext, true);
+    assert!(m0.is_global_thread_local(g_ext));
+    assert!(!m0.is_global_thread_local(g_pad));
+    assert!(m0.to_string().contains("thread_local"));
+
+    // Verify out-of-bounds GlobalId in thread_local_globals triggers E-SSA-GLOBAL.
+    let mut bad = m0.clone();
+    bad.set_global_thread_local(utiny_ir::ssa::GlobalId(999), true);
+    let bad_err = verify_ssa(bad).expect_err("out-of-bounds TLS gid must fail");
+    assert!(
+        bad_err.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+        "expected E-SSA-GLOBAL, got {:?}",
+        bad_err.items()
+    );
+
+    // Verify link_ssa_modules merges and remaps internal TLS globals.
+    let mut b1 = SsaModuleBuilder::new("tls_m1", "x86_64-unknown-linux-gnu");
+    let g_int = b1.add_global(GlobalData {
+        name: "int_tls_sym".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::Internal,
+        is_const: false,
+        align: 8,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I64,
+            value: 42,
+        },
+        span: None,
+    });
+    let mut m1 = b1.finish();
+    m1.set_global_thread_local(g_int, true);
+
+    let v0 = verify_ssa(m0).expect("verify m0");
+    let v1 = verify_ssa(m1).expect("verify m1");
+    let linked = utiny_ir::ssa::link_ssa_modules("tls_linked", &[v0, v1]).expect("link TLS");
+    let ext_id = linked
+        .globals()
+        .iter()
+        .find_map(|(id, g)| (g.name == "ext_tls_sym").then_some(utiny_ir::ssa::GlobalId(id)))
+        .expect("ext_tls_sym");
+    let int_id = linked
+        .globals()
+        .iter()
+        .find_map(|(id, g)| (g.name.contains("int_tls_sym")).then_some(utiny_ir::ssa::GlobalId(id)))
+        .expect("int_tls_sym");
+    assert!(linked.is_global_thread_local(ext_id));
+    assert!(linked.is_global_thread_local(int_id));
+
+    let emitted = LlvmSsaEmitter
+        .emit(&linked, &EmitOpts::default())
+        .expect("emit TLS LLVM IR");
+    assert!(
+        emitted
+            .llvm_ir
+            .contains("@ext_tls_sym = external thread_local global i8, align 1"),
+        "{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted
+            .llvm_ir
+            .contains("internal thread_local global i64 42, align 8"),
+        "{}",
+        emitted.llvm_ir
+    );
+    let tmp = TempDir::new("tls_emit");
+    let ll_path = tmp.path("tls_emit.ll");
+    fs::write(&ll_path, &emitted.llvm_ir).expect("write tls ll");
+    let out = Command::new("opt-18")
+        .args(["-passes=verify", "-disable-output"])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt-18 verify");
+    assert!(
+        out.status.success(),
+        "opt-18 verify failed:\n{}\nIR:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        emitted.llvm_ir
+    );
+}

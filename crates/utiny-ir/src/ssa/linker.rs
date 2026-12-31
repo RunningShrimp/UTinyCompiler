@@ -485,6 +485,16 @@ pub fn link_ssa_modules(
     }
     out.alias_visibilities = merged_alias_vis;
 
+    let mut merged_tls_globals: BTreeSet<GlobalId> = BTreeSet::new();
+    for (mod_idx, m) in modules.iter().enumerate() {
+        for &src_gid in m.thread_local_globals() {
+            if let Some(&dst_gid) = global_maps[mod_idx].get(src_gid.0 as usize) {
+                merged_tls_globals.insert(dst_gid);
+            }
+        }
+    }
+    out.thread_local_globals = merged_tls_globals;
+
     verify_ssa(SsaModule::from_data(out))
 }
 

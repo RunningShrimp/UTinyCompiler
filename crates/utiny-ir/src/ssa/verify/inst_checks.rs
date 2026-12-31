@@ -377,22 +377,12 @@ pub(super) fn verify_inst_types(
             ptr,
             expected,
             new_val,
-            success,
+            success: _,
             failure,
         } => {
             let exp_ty = val_ty(func, *expected);
             let pair_ok = matches!(tt.get(res), Some(SsaType::Struct { fields, .. }) if fields.len() == 2 && Some(fields[0]) == exp_ty && fields[1] == SsaTypeTable::I1);
-            let ord_ok = !matches!(failure, AtomicOrdering::Release | AtomicOrdering::AcqRel)
-                && !matches!(
-                    (*success, *failure),
-                    (
-                        AtomicOrdering::Relaxed | AtomicOrdering::Release,
-                        AtomicOrdering::Acquire | AtomicOrdering::SeqCst
-                    ) | (
-                        AtomicOrdering::Acquire | AtomicOrdering::AcqRel,
-                        AtomicOrdering::SeqCst
-                    )
-                );
+            let ord_ok = !matches!(failure, AtomicOrdering::Release | AtomicOrdering::AcqRel);
             if val_ty(func, *ptr) != Some(SsaTypeTable::PTR)
                 || exp_ty != val_ty(func, *new_val)
                 || !exp_ty.is_some_and(|t| tt.is_int(t) || tt.is_ptr(t))

@@ -1,6 +1,6 @@
 //! SSA module, global, function, block, and sealed Typestate markers (`Unverified` / `Verified`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -179,6 +179,8 @@ pub struct SsaModuleData {
     pub module_asm: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub abi_layouts: BTreeMap<TypeId, utiny_abi::TypeLayout>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub thread_local_globals: BTreeSet<GlobalId>,
 }
 
 impl SsaModuleData {
@@ -196,6 +198,7 @@ impl SsaModuleData {
             alias_visibilities: BTreeMap::new(),
             module_asm: Vec::new(),
             abi_layouts: BTreeMap::new(),
+            thread_local_globals: BTreeSet::new(),
         }
     }
 
@@ -205,6 +208,22 @@ impl SsaModuleData {
 
     pub fn function(&self, id: FuncId) -> Option<&SsaFunction> {
         self.functions.get(id.0)
+    }
+
+    pub fn is_global_thread_local(&self, gid: GlobalId) -> bool {
+        self.thread_local_globals.contains(&gid)
+    }
+
+    pub fn thread_local_globals(&self) -> &BTreeSet<GlobalId> {
+        &self.thread_local_globals
+    }
+
+    pub fn set_global_thread_local(&mut self, gid: GlobalId, is_tls: bool) {
+        if is_tls {
+            self.thread_local_globals.insert(gid);
+        } else {
+            self.thread_local_globals.remove(&gid);
+        }
     }
 
     pub fn symbol_visibility(&self, sym: SymbolRef) -> SymbolVisibility {
@@ -346,6 +365,18 @@ impl SsaModule<Unverified> {
     pub fn set_alias_visibility(&mut self, name: impl Into<String>, vis: SymbolVisibility) {
         self.data.set_alias_visibility(name, vis);
     }
+
+    pub fn is_global_thread_local(&self, gid: GlobalId) -> bool {
+        self.data.is_global_thread_local(gid)
+    }
+
+    pub fn thread_local_globals(&self) -> &BTreeSet<GlobalId> {
+        self.data.thread_local_globals()
+    }
+
+    pub fn set_global_thread_local(&mut self, gid: GlobalId, is_tls: bool) {
+        self.data.set_global_thread_local(gid, is_tls);
+    }
 }
 
 impl SsaModule<Verified> {
@@ -394,6 +425,14 @@ impl SsaModule<Verified> {
 
     pub fn alias_visibilities(&self) -> &BTreeMap<String, SymbolVisibility> {
         self.data.alias_visibilities()
+    }
+
+    pub fn is_global_thread_local(&self, gid: GlobalId) -> bool {
+        self.data.is_global_thread_local(gid)
+    }
+
+    pub fn thread_local_globals(&self) -> &BTreeSet<GlobalId> {
+        self.data.thread_local_globals()
     }
 
     pub fn module_id(&self) -> &str {

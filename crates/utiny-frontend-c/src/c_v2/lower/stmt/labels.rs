@@ -282,6 +282,74 @@ impl<'a, 'b> FuncLower<'a, 'b> {
         self.addr_taken_labels.push((tag, bb));
         tag
     }
+
+    pub(in crate::c_v2::lower) fn collect_static_init_label_tags(
+        &mut self,
+        init: &Initializer,
+    ) -> BTreeMap<String, u64> {
+        let mut tags = BTreeMap::new();
+        self.collect_label_tags_in_init(init, &mut tags, 0);
+        tags
+    }
+
+    fn collect_label_tags_in_init(
+        &mut self,
+        init: &Initializer,
+        tags: &mut BTreeMap<String, u64>,
+        depth: usize,
+    ) {
+        if depth > MAX_LABEL_SCAN_DEPTH {
+            return;
+        }
+        match init {
+            Initializer::Expr(e) => self.collect_label_tags_in_expr(e, tags, depth + 1),
+            Initializer::List(items, _) => {
+                for item in items {
+                    self.collect_label_tags_in_init(&item.init, tags, depth + 1);
+                }
+            }
+        }
+    }
+
+    fn collect_label_tags_in_expr(
+        &mut self,
+        expr: &Expr,
+        tags: &mut BTreeMap<String, u64>,
+        depth: usize,
+    ) {
+        if depth > MAX_LABEL_SCAN_DEPTH {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::LabelAddr(name) => {
+                let tag = self.get_or_create_label_tag(name);
+                tags.insert(name.clone(), tag);
+            }
+            ExprKind::Paren(e)
+            | ExprKind::Cast(_, e)
+            | ExprKind::BitCast(_, e)
+            | ExprKind::Unary(_, e) => self.collect_label_tags_in_expr(e, tags, depth + 1),
+            ExprKind::CompoundLiteral(_, init) => {
+                self.collect_label_tags_in_init(init, tags, depth + 1);
+            }
+            ExprKind::Conditional {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.collect_label_tags_in_expr(cond, tags, depth + 1);
+                if let Some(t) = then_expr {
+                    self.collect_label_tags_in_expr(t, tags, depth + 1);
+                }
+                self.collect_label_tags_in_expr(else_expr, tags, depth + 1);
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::Comma(a, b) => {
+                self.collect_label_tags_in_expr(a, tags, depth + 1);
+                self.collect_label_tags_in_expr(b, tags, depth + 1);
+            }
+            _ => {}
+        }
+    }
 }
 
 const MAX_LABEL_SCAN_DEPTH: usize = 256;

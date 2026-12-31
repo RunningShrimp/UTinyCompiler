@@ -248,6 +248,8 @@ struct ModuleLowerer<'a> {
     diagnostics: DiagnosticBag,
     /// Per-module UBSan metadata deduplication state.
     ubsan: ubsan::UbsanState,
+    /// Label-address tags active while lowering a function-local `static` initializer.
+    active_label_tags: Option<BTreeMap<String, u64>>,
 }
 
 impl<'a> ModuleLowerer<'a> {
@@ -290,6 +292,7 @@ impl<'a> ModuleLowerer<'a> {
             pending_global_inits: Vec::new(),
             diagnostics: DiagnosticBag::new(DiagnosticLimits::default()),
             ubsan: ubsan::UbsanState::new(),
+            active_label_tags: None,
         }
     }
 

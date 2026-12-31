@@ -197,6 +197,19 @@ pub(super) fn verify_used_symbols(data: &SsaModuleData, bag: &mut DiagnosticBag)
             }
         }
     }
+    for &gid in &data.thread_local_globals {
+        if data.globals.get(gid.0).is_none() {
+            err(
+                bag,
+                "E-SSA-GLOBAL",
+                format!(
+                    "thread_local_globals references out-of-bounds global g{}",
+                    gid.0
+                ),
+                "only mark valid GlobalId entries as thread_local",
+            );
+        }
+    }
 }
 
 pub(super) fn verify_aliases(data: &SsaModuleData, bag: &mut DiagnosticBag) {

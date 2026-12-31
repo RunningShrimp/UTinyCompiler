@@ -34,6 +34,31 @@ pub fn lower_intrinsic<'a, 'tcx>(
             fx.terminate(Term::Unreachable);
             return false;
         }
+        "catch_unwind" => {
+            if !tcx.sess.panic_strategy().unwinds() {
+                let try_fn = fx.eval_operand_scalar(&args[0]);
+                let data = fx.eval_operand_scalar(&args[1]);
+                let sig_ty = crate::types::fn_type(
+                    &mut fx.cx.module,
+                    vec![SsaTypeTable::PTR],
+                    SsaTypeTable::VOID,
+                    false,
+                );
+                fx.emit_void(Inst::CallIndirect {
+                    callee: try_fn,
+                    sig: sig_ty,
+                    args: vec![data],
+                });
+                let ret_ty = fx
+                    .try_scalar_ssa_ty(dest.layout)
+                    .unwrap_or(SsaTypeTable::I32);
+                let zero = fx.const_int(ret_ty, 0);
+                fx.store_scalar(dest, zero);
+                return true;
+            }
+            tcx.dcx()
+                .fatal("rustc_codegen_utiny: catch_unwind requires -C panic=abort");
+        }
         "cold_path"
         | "assume"
         | "assert_inhabited"

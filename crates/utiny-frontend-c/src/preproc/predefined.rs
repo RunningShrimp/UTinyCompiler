@@ -20,9 +20,6 @@ fn def_target_arch(table: &mut MacroTable, target: TargetSpec) {
             def_obj(table, "__x86_64", "1");
             def_obj(table, "__amd64__", "1");
             def_obj(table, "__amd64", "1");
-            def_obj(table, "__SSE__", "1");
-            def_obj(table, "__SSE2__", "1");
-            def_obj(table, "__MMX__", "1");
             def_obj(table, "__ATOMIC_BOOL_LOCK_FREE", "2");
             def_obj(table, "__ATOMIC_CHAR_LOCK_FREE", "2");
             def_obj(table, "__ATOMIC_SHORT_LOCK_FREE", "2");

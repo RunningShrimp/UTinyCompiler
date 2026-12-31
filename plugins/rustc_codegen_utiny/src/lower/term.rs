@@ -132,6 +132,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
             }
             TerminatorKind::Drop { place, target, .. } => {
                 let p = self.lower_place(place);
+                let cont_bb = self.bb_map[target];
                 if matches!(p.layout.ty.kind(), TyKind::Dynamic(..)) {
                     let vtable_ptr = p.meta.unwrap_or_else(|| {
                         self.cx.tcx.dcx().fatal(format!(
@@ -146,6 +147,22 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                         false,
                         None,
                     );
+                    let null_fn = self.emit(SsaTypeTable::PTR, Inst::ConstNull);
+                    let non_null = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Ne,
+                            lhs: drop_fn,
+                            rhs: null_fn,
+                        },
+                    );
+                    let call_bb = self.new_block("dyn_drop_call");
+                    self.terminate(Term::CondBr {
+                        cond: non_null,
+                        then_bb: call_bb,
+                        else_bb: cont_bb,
+                    });
+                    self.cur_bb = call_bb;
                     let sig_ty = fn_type(
                         &mut self.cx.module,
                         vec![SsaTypeTable::PTR],
@@ -177,8 +194,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                         self.emit_void(Inst::Call { callee: fid, args });
                     }
                 }
-                let bid = self.bb_map[target];
-                self.terminate(Term::Br(bid));
+                self.terminate(Term::Br(cont_bb));
             }
             TerminatorKind::FalseEdge { real_target, .. }
             | TerminatorKind::FalseUnwind { real_target, .. } => {
@@ -519,6 +535,15 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     return true;
                 }
                 _ => {
+                    if args.len() == 1
+                        && dest.layout.ty.is_simd()
+                        && tcx.item_name(inst.def_id()).as_str() == "splat"
+                        && matches!(tcx.crate_name(inst.def_id().krate).as_str(), "core" | "std")
+                        && self.operand_layout(&args[0]).ty
+                            == dest.layout.ty.simd_size_and_type(tcx).1
+                    {
+                        return lower_intrinsic(self, inst, "simd_splat", inst.args, args, dest);
+                    }
                     if tcx.is_foreign_item(inst.def_id()) {
                         let sig = tcx
                             .fn_sig(inst.def_id())

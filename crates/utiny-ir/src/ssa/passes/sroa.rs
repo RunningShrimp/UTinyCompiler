@@ -11,7 +11,7 @@ use crate::ssa::inst::{GepIndex, Inst, InstNode};
 use crate::ssa::module::{SsaFunction, SsaModuleData, ValueDef, ValueKind};
 use crate::ssa::passes::const_prop::{mask_u128, sext_u128};
 use crate::ssa::passes::{SsaPass, compact_function};
-use crate::ssa::types::{SsaType, SsaTypeTable};
+use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
 
 const MAX_SROA_DEPTH: usize = 4;
@@ -90,6 +90,7 @@ struct AggLayout {
     agg_size: Option<u64>,
     offset_to_field: Option<BTreeMap<u64, usize>>,
     has_partial_byte_int: bool,
+    has_unpreserved_bytes: bool,
 }
 
 enum CandKind {
@@ -214,6 +215,7 @@ fn flatten_agg_node(
     leaf_nodes: &mut Vec<usize>,
     flat_fields: &mut Vec<FlatField>,
     layout_ok: &mut bool,
+    has_unpreserved_bytes: &mut bool,
 ) -> Option<usize> {
     if is_scalar(types, ty) {
         if flat_fields.len() >= MAX_SROA_FIELDS {
@@ -223,6 +225,13 @@ fn flatten_agg_node(
             if types.size_of(t, ty).is_none_or(|sz| sz == 0) {
                 *layout_ok = false;
             }
+        }
+        if matches!(types.get(ty), Some(SsaType::Float(FloatKind::F80)))
+            || types
+                .int_bits(ty)
+                .is_some_and(|b| !matches!(b, 8 | 16 | 32 | 64 | 128))
+        {
+            *has_unpreserved_bytes = true;
         }
         let leaf_idx = flat_fields.len();
         flat_fields.push(FlatField {
@@ -271,6 +280,9 @@ fn flatten_agg_node(
                     if fsz == 0 || off < prev_end || end > sz {
                         return None;
                     }
+                    if off > prev_end {
+                        *has_unpreserved_bytes = true;
+                    }
                     if let Some(l) = abi {
                         if l.fields.len() != fields.len()
                             || l.fields[fi].offset != off
@@ -300,9 +312,15 @@ fn flatten_agg_node(
                     leaf_nodes,
                     flat_fields,
                     layout_ok,
+                    has_unpreserved_bytes,
                 )?;
                 path.pop();
                 children.push(child);
+            }
+            if let Some(sz) = struct_size {
+                if prev_end < sz {
+                    *has_unpreserved_bytes = true;
+                }
             }
             let node_idx = nodes.len();
             nodes.push(AggNode::Struct {
@@ -349,6 +367,7 @@ fn flatten_agg_node(
                     leaf_nodes,
                     flat_fields,
                     layout_ok,
+                    has_unpreserved_bytes,
                 )?;
                 path.pop();
                 children.push(child);
@@ -390,6 +409,7 @@ fn build_agg_layout(
     let mut flat_fields = Vec::new();
     let mut path = Vec::new();
     let mut layout_ok = target.is_some();
+    let mut has_unpreserved_bytes = target.is_none();
     let root_node = flatten_agg_node(
         types,
         target,
@@ -402,6 +422,7 @@ fn build_agg_layout(
         &mut leaf_nodes,
         &mut flat_fields,
         &mut layout_ok,
+        &mut has_unpreserved_bytes,
     )?;
     if flat_fields.is_empty() {
         return None;
@@ -416,6 +437,27 @@ fn build_agg_layout(
     } else {
         None
     };
+    if let (Some(t), Some(total)) = (target, agg_size) {
+        let mut cov = 0_u64;
+        for ff in &flat_fields {
+            match (ff.offset, types.size_of(t, ff.ty)) {
+                (Some(off), Some(fsz)) if off == cov => match off.checked_add(fsz) {
+                    Some(end) => cov = end,
+                    None => {
+                        has_unpreserved_bytes = true;
+                        break;
+                    }
+                },
+                _ => {
+                    has_unpreserved_bytes = true;
+                    break;
+                }
+            }
+        }
+        if cov != total {
+            has_unpreserved_bytes = true;
+        }
+    }
     let has_partial_byte_int = flat_fields
         .iter()
         .any(|ff| types.int_bits(ff.ty).is_some_and(|b| b % 8 != 0));
@@ -428,6 +470,7 @@ fn build_agg_layout(
         agg_size,
         offset_to_field,
         has_partial_byte_int,
+        has_unpreserved_bytes,
     })
 }
 
@@ -951,7 +994,9 @@ fn sroa_function(
                 } if cand_map.contains_key(dst) => {
                     let ci = cand_map[dst];
                     let expected_size = match &cands[ci].kind {
-                        CandKind::Agg(layout) => layout.agg_size,
+                        CandKind::Agg(layout) => {
+                            layout.offset_to_field.as_ref().and(layout.agg_size)
+                        }
                         CandKind::ByteArray { len, .. } => Some(*len),
                     };
                     let exact_zero_len = expected_size.is_some_and(|sz| {
@@ -1021,11 +1066,21 @@ fn sroa_function(
                                 }
                                 (Some(dci), None) => {
                                     agg_supports_memcpy(&cands[dci], *len, &consts, types)
-                                        && matches!(&cands[dci].kind, CandKind::Agg(l) if !l.has_partial_byte_int)
+                                        && matches!(
+                                            &cands[dci].kind,
+                                            CandKind::Agg(l)
+                                                if !l.has_unpreserved_bytes
+                                                    && !l.has_partial_byte_int
+                                        )
                                 }
                                 (None, Some(sci)) => {
                                     agg_supports_memcpy(&cands[sci], *len, &consts, types)
-                                        && matches!(&cands[sci].kind, CandKind::Agg(l) if !l.has_partial_byte_int)
+                                        && matches!(
+                                            &cands[sci].kind,
+                                            CandKind::Agg(l)
+                                                if !l.has_unpreserved_bytes
+                                                    && !l.has_partial_byte_int
+                                        )
                                 }
                                 (None, None) => false,
                             };
@@ -1259,8 +1314,9 @@ fn sroa_function(
         }
     }
 
-    // If a cand<->cand Memcpy becomes one-sided (only one side survives) and holds partial-byte
-    // integers, deactivate the surviving side conservatively so raw byte bits stay exact.
+    // If a cand<->cand Memcpy becomes one-sided (only one side survives) and holds unpreserved
+    // padding/F80/unwritten-padding bytes or partial-byte integers, deactivate the surviving side
+    // conservatively so raw byte bits stay exact.
     loop {
         let mut dropped = false;
         for plan in memcpy_ops.values() {
@@ -1274,8 +1330,10 @@ fn sroa_function(
                 let s_ok = cands[sci].eligible;
                 if d_ok != s_ok {
                     let active_ci = if d_ok { dci } else { sci };
-                    if matches!(&cands[active_ci].kind, CandKind::Agg(l) if l.has_partial_byte_int)
-                    {
+                    if matches!(
+                        &cands[active_ci].kind,
+                        CandKind::Agg(l) if l.has_unpreserved_bytes || l.has_partial_byte_int
+                    ) {
                         cands[active_ci].eligible = false;
                         dropped = true;
                     }
@@ -1443,6 +1501,11 @@ fn sroa_function(
                             let CandKind::Agg(layout) = &cands[layout_ci].kind else {
                                 unreachable!("memcpy decomp belongs to Agg");
                             };
+                            debug_assert!(
+                                (dst_act.is_some() && src_act.is_some())
+                                    || (!layout.has_unpreserved_bytes
+                                        && !layout.has_partial_byte_int)
+                            );
                             let dst_slots = dst_act.map(|c| slot_defs[c].as_slice());
                             let src_slots = src_act.map(|c| slot_defs[c].as_slice());
                             emit_memcpy_decomp(

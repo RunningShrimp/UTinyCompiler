@@ -198,15 +198,15 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 
 ### 8.1 中端优化升级摘要（零新增 `crates/*/src` 文件，零 `inst.rs` 变更）
 
-1. **`SroaPass`（`crates/utiny-ir/src/ssa/passes/sroa.rs`，`852 → 1,493` LOC）**：
+1. **`SroaPass`（`crates/utiny-ir/src/ssa/passes/sroa.rs`，`851 → 1,496` LOC；11B-fix 后 `1,559` LOC）**：
    - 定长 `Inst::Memcpy` 拆解为逐字段标量 `Load`+`Store`（覆盖 candidate→candidate、candidate→non-candidate、non-candidate→candidate；非 candidate 端使用 `align: 1`；非 volatile 自拷贝 `dst == src` 直接消除；严格拒绝 volatile、动态/不匹配长度、布局不一致、部分字节整型涉及非 candidate 端以及派生 GEP 传入 `Memcpy`；一方失格退化为单侧时通过不动点校验保留部分字节整型安全）。
    - 递归展平嵌套标量 `SsaType::Struct`（`MAX_SROA_DEPTH = 4`、`MAX_SROA_FIELDS = 32`），校验 `FieldOffset` 与字节布局无重叠且与 `abi_layouts` 一致；支持多级与链式 GEP（Pass B1 不动点传播）及 `ExtractValue` 嵌套整结构写入。
    - 支持小型定长标量数组 `SsaType::Array { elem, len }`（`elem` 为标量且 `1 <= len <= 8`；保留 `[N x i8]` 独立 `ByteArray` 分片路径），严格拒绝动态/越界下标与地址逃逸。
-2. **`MemOptPass`（`crates/utiny-ir/src/ssa/passes/mem_opt.rs`，`974 → 1,252` LOC）**：
+2. **`MemOptPass`（`crates/utiny-ir/src/ssa/passes/mem_opt.rs`，`973 → 1,257` LOC；11B-fix 后 `1,273` LOC）**：
    - 复用 `mem2reg::compute_dom_tree`（提升为 `pub(crate)`，`mem2reg.rs` 仅 `1` 行可见性调整），沿支配树迭代 DFS 仅跨**单唯一可达前驱且 `idom == pred`** 的边传播已知内存状态；入口块、多前驱汇合点、循环头及 `Term::CallBr` 屏障后保守清空可变内存状态。
    - 支持 `Memset(dst, 0, const_len)` 零值前向转发（全零字节精确对应的字节对齐整型、浮点及 `ptr` `ConstNull`；跳过 `i1` 等部分字节整型与非零字节填充），原地替换 `Load` 并在后续 DSE 自动消除无读者 `Memset`。
    - 将 `Memcpy`/`Memset` 的杀除改为定长字节区间精确杀除（动态/未知长度回退为整对象杀除），并补齐非 volatile `Memcpy`/`Memset` 的反向 DSE（出口死非逃逸 `alloca` 或被后续全覆盖写完全覆写；严守 `volatile`、部分字节整型覆写及存活读屏障）。
-3. **`InlinePass` 与 `PassManager`（`crates/utiny-ir/src/ssa/passes/inline.rs`，`495 → 547` LOC；`mod.rs`，`515 → 545` LOC）**：
+3. **`InlinePass` 与 `PassManager`（`crates/utiny-ir/src/ssa/passes/inline.rs`，`494 → 547` LOC；`mod.rs`，`514 → 545` LOC）**：
    - 允许内联仅在被调函数入口块包含静态 `Inst::Alloca { count: None, .. }` 的内部叶函数（上限 `MAX_HOISTED_ALLOCAS_PER_CALLSITE = 8`），将 `Alloca` 原样保留 `ty`/`align` 上提至调用方入口块（严格拒绝 `count: Some(_)` 动态 `Alloca` 与非入口 `Alloca`）。
    - 末轮实际发生内联时触发轻量后内联清理序列 `SimplifyCfg → Sroa → Mem2Reg → MemOpt → Dce`。
    - 区分优化档位：`-O1` 使用 `max_rounds = 2` 且跳过 `InlinePass`；`-O2`/`-O3` 使用 `max_rounds = 4` + `InlinePass` + 末轮后内联清理。
@@ -249,3 +249,26 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 | TDD 红/绿记录 | RED `EXIT=101`（3/3 正向实测红）→ GREEN `EXIT=0`（`28/28 PASS`） | `/tmp/utiny-w11b-tdd-red.log`、`/tmp/utiny-w11b-tdd-green.log` |
 
 - **棘轮实测**：`crates/*/src = 142/150`；Top-5 单文件 `global_init.rs = 2,646`、`lower/mod.rs = 2,639`、`sema/decls.rs = 2,513`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（全部 `<= 2,650`）；`plugins/*/src max = 1,672 <= 1,800`；`inst.rs = 33/35`；`Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` 相对 `317b0a9` 零 diff；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+### 8.5 Track 11B-fix 审计 P1/P2 修复记录（2026-12-31，分支 `feat/v2-wave11`）
+
+- **P1-1（`crates/utiny-ir/src/ssa/passes/sroa.rs`）**：在 `AggLayout` 中新增 `has_unpreserved_bytes: bool`，覆盖任意结构体/嵌套结构体的内部填充（`off > prev_end`）、尾部填充（`prev_end < sz`）、`SsaType::Float(FloatKind::F80)`（10B 实写 vs 12B/16B ABI 尺寸）、非满字节宽整型（`!matches!(b, 8 | 16 | 32 | 64 | 128)`，含 `i24`/`i40` 等）、`target.is_none()` 以及展平字段 `0..agg_size` 精确连续字节覆盖核验。在单侧 `cand <-> non-cand` `Memcpy` 与 `cand <-> cand` 退化单侧不动点失活循环均要求 `!l.has_unpreserved_bytes && !l.has_partial_byte_int`（并在重写阶段加 `debug_assert!` 守卫），同时保留双侧均存活的内部 `cand <-> cand` `Memcpy` 拆解。
+- **P2（`crates/utiny-ir/src/ssa/passes/sroa.rs`）**：`zero_memsets` 校验 `layout.offset_to_field.is_some()`（与 `agg_supports_memcpy` 对齐），并确认在 P1-1 收口后存活 SROA 的带填充结构体上 `Memset(0)` 拆解为逐字段零写完全安全（填充字节不可观测）。
+- **P1-2（`crates/utiny-ir/src/ssa/passes/mem_opt.rs`）**：将 `is_partial_byte_int` 重命名并扩展为 `has_unwritten_padding_bits(types, ty)`，对 `!matches!(bits, 8 | 16 | 32 | 64 | 128)`、`FloatKind::F80` 以及 `Struct`/`Array`/`Void`/`Func`/`None` 返回 `true`（`Store` 反向 DSE 中 `Struct`/`Array` 亦不放行 `vty == Some(kt)`），阻止 `Store x86_fp80` / `i24` / 聚合体覆写错误消除先前的 `Memset`/`Memcpy`/`Store`；前向 `Store F80 → Load F80` 与 `Memset(0) → Load F80`（`0.0`）保持启用。
+- **文档 P2**：修正 §8.1 中 `sroa.rs`/`mem_opt.rs`/`inline.rs`/`mod.rs` 的精确 `wc -l` 计数。
+- **TDD 红/绿证据（`crates/utiny-ir/tests/ssa_passes.rs`）**：
+  - `TEST-V2-W11-11B-FIX-01`（内部/尾部填充结构体、`F80`、嵌套填充、`i24`、退化单侧 `cand <-> cand`、`zero_memsets` 布局失配拒绝；非填充 `cand <-> out` 与双侧存活填充 `cand <-> cand` 正向对照）
+  - `TEST-V2-W11-11B-FIX-02`（`Memset`/`Memcpy`/`Store i128` 后接 `Store F80`、`Memset` 后接 `Store i24`/带填充结构体；`Memset`+`Store f64`、`Memset(0)`+`Load F80`、`Store F80`+`Load F80` 正向对照）
+  - 红态 `/tmp/utiny-w11b-fix-tdd-red.log`（`EXIT=101`，2/2 实测失败）→ 绿态 `/tmp/utiny-w11b-fix-tdd-green.log`（`EXIT=0`，`ssa_passes` **`30/30 PASS`**）。
+
+| 门禁（11B-fix） | 结果 | 日志路径 |
+|---|---|---|
+| 格式校验（`cargo fmt` + nightly `fmt` + `gofmt` + `bash -n`） | `EXIT=0` | `/tmp/utiny-w11b-fix-fmt.log` |
+| `clippy --locked --workspace --all-targets -- -D warnings` | `EXIT=0` | `/tmp/utiny-w11b-fix-clippy.log` |
+| 分片全量测试（4 不相交分片，`116` 根测试） | **`151` suites / `1,152` passed / `0` failed / `0` ignored / `0` filtered / `0` skips / `0` dup / `0` overlap / `0` missed / `0` extra**（`EXIT=0`） | `/tmp/utiny-w11b-fix-tests.log`（及 `-part{1..4}.log`） |
+| Nightly 插件测试（`rustc_codegen_utiny`） | **`26/26 PASS`**（`0` warnings、`0` ignored、`0 SKIP`、`EXIT=0`） | `/tmp/utiny-w11b-fix-plugin.log` |
+| 仓外 C 语料（release `utiny`，`v2-native-corpus.sh`） | **`11/11 PASS`**（`EXIT=0`） | `/tmp/utiny-w11b-fix-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2 --full`（隔离临时副本，`w=1` & `w=4`） | **`24/24 PASS`**、**`w=1 == w=4` `24/24` 相同**（`w=1 33.743s` / `w=4 13.113s`、`bytes=182,768`、`combined_sha256=bbb976623a425bf3...`；vs `w10e`：`22/24` 相等、`2/24` 变更）（`EXIT=0`） | `/tmp/utiny-w11b-fix-linux.log` |
+| `bash scripts/self-check.sh` | **`4/4 PASS`**（`EXIT=0`） | `/tmp/utiny-w11b-fix-selfcheck.log` |
+
+- **棘轮实测（11B-fix）**：`crates/*/src = 142/150`；Top-5 `global_init.rs = 2,646`、`lower/mod.rs = 2,639`、`sema/decls.rs = 2,513`、`parallel.rs = 2,389`、`emit/inst.rs = 2,343`（`<= 2,650`）；`plugins/*/src max = 1,672 <= 1,800`；`inst.rs = 33/35`；保护文件相对 `317b0a9` 零 diff；非测试 `use super::*; = 0`；`*_fn.rs = 0`；`rustup default = stable-x86_64-unknown-linux-gnu`。

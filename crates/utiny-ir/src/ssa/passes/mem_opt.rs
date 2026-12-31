@@ -14,7 +14,7 @@ use crate::ssa::passes::mem2reg::compute_dom_tree;
 use crate::ssa::passes::{
     SsaPass, compact_function, resolve_replacement, rewrite_uses_in_function,
 };
-use crate::ssa::types::{SsaType, SsaTypeTable};
+use crate::ssa::types::{FloatKind, SsaType, SsaTypeTable};
 use crate::ssa::verify::SsaCfg;
 use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
 
@@ -87,8 +87,16 @@ struct MemRange {
     ty: Option<TypeId>,
 }
 
-fn is_partial_byte_int(types: &SsaTypeTable, ty: TypeId) -> bool {
-    types.int_bits(ty).is_some_and(|bits| bits % 8 != 0)
+fn has_unwritten_padding_bits(types: &SsaTypeTable, ty: TypeId) -> bool {
+    match types.get(ty) {
+        Some(SsaType::Int { bits }) => !matches!(bits, 8 | 16 | 32 | 64 | 128),
+        Some(SsaType::Float(FloatKind::F80)) => true,
+        Some(SsaType::Float(FloatKind::F32 | FloatKind::F64) | SsaType::Ptr) => false,
+        Some(
+            SsaType::Struct { .. } | SsaType::Array { .. } | SsaType::Void | SsaType::Func { .. },
+        )
+        | None => true,
+    }
 }
 
 fn build_global_alias_resolution(data: &SsaModuleData) -> BTreeMap<GlobalId, Option<GlobalId>> {
@@ -1004,7 +1012,15 @@ fn mem_opt_function(
                             Some(off) if size > 0 => killed.iter().any(|k| {
                                 k.base == loc.base
                                     && k.ty.is_none_or(|kt| {
-                                        !is_partial_byte_int(types, kt) || vty == Some(kt)
+                                        !has_unwritten_padding_bits(types, kt)
+                                            || (vty == Some(kt)
+                                                && !matches!(
+                                                    types.get(kt),
+                                                    Some(
+                                                        SsaType::Struct { .. }
+                                                            | SsaType::Array { .. }
+                                                    )
+                                                ))
                                     })
                                     && range_covers(k, off, size)
                             }),
@@ -1110,7 +1126,7 @@ fn mem_opt_function(
                         let dead_by_overwrite = match (dst_loc.offset, const_len) {
                             (Some(off), Some(sz)) if sz > 0 => killed.iter().any(|k| {
                                 k.base == dst_loc.base
-                                    && k.ty.is_none_or(|kt| !is_partial_byte_int(types, kt))
+                                    && k.ty.is_none_or(|kt| !has_unwritten_padding_bits(types, kt))
                                     && range_covers(k, off, sz)
                             }),
                             _ => false,
@@ -1186,7 +1202,7 @@ fn mem_opt_function(
                         let dead_by_overwrite = match (dst_loc.offset, const_len) {
                             (Some(off), Some(sz)) if sz > 0 => killed.iter().any(|k| {
                                 k.base == dst_loc.base
-                                    && k.ty.is_none_or(|kt| !is_partial_byte_int(types, kt))
+                                    && k.ty.is_none_or(|kt| !has_unwritten_padding_bits(types, kt))
                                     && range_covers(k, off, sz)
                             }),
                             _ => false,

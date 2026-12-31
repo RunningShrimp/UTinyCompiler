@@ -15025,3 +15025,1471 @@ fn test_v2_w11_11b_inline_alloca_hoisting_and_opt_levels() {
         0
     );
 }
+
+// TEST-V2-W11-11B-FIX-01
+#[test]
+fn test_v2_w11_11b_fix_01_sroa_padding_f80_and_zero_memset_soundness() {
+    use utiny_abi::{FieldLayout, ScalarAbiKind, TypeLayout};
+    use utiny_ir::ssa::{FloatKind, GepIndex, Mem2RegPass, SroaPass};
+
+    let i8_ty = SsaTypeTable::I8;
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+
+    let mut b = SsaModuleBuilder::new("w11b-fix-01-sroa", X86_64);
+    let f80_ty = b.intern_type(SsaType::Float(FloatKind::F80));
+    let i24_ty = b.intern_type(SsaType::Int { bits: 24 });
+    let pair_ty = b.intern_type(SsaType::Struct {
+        name: Some("PairFix01".to_owned()),
+        fields: vec![i32_ty, i32_ty],
+        packed: false,
+    });
+    let padded_internal_ty = b.intern_type(SsaType::Struct {
+        name: Some("PadInternal01".to_owned()),
+        fields: vec![i8_ty, i32_ty],
+        packed: false,
+    });
+    let padded_trailing_ty = b.intern_type(SsaType::Struct {
+        name: Some("PadTrailing01".to_owned()),
+        fields: vec![i32_ty, i8_ty],
+        packed: false,
+    });
+    let f80_struct_ty = b.intern_type(SsaType::Struct {
+        name: Some("F80Box01".to_owned()),
+        fields: vec![f80_ty],
+        packed: false,
+    });
+    let nested_padded_ty = b.intern_type(SsaType::Struct {
+        name: Some("NestedPad01".to_owned()),
+        fields: vec![padded_internal_ty, i64_ty],
+        packed: false,
+    });
+    let i24_struct_ty = b.intern_type(SsaType::Struct {
+        name: Some("I24Box01".to_owned()),
+        fields: vec![i24_ty],
+        packed: false,
+    });
+    let sink = b.declare_function(
+        "escape_sink_ptr",
+        CallingConv::C,
+        vec![ptr_ty],
+        void_ty,
+        false,
+    );
+
+    // 1. Padded internal struct { i8, /*3B pad*/ i32 } (size=8): cand -> non-cand Memcpy must stay.
+    {
+        let mut f = b.begin_function(
+            "padded_internal_cand_to_out",
+            Linkage::External,
+            CallingConv::C,
+            vec![("out", ptr_ty)],
+            void_ty,
+            false,
+        );
+        let out = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, padded_internal_ty, 4);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let c1 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 1,
+            },
+        );
+        let c2 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 2,
+            },
+        );
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: z8,
+                len: sz8,
+                volatile: false,
+            },
+        );
+        let pa = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: padded_internal_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let pb = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: padded_internal_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: pa,
+                val: c1,
+                align: 1,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: pb,
+                val: c2,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: out,
+                src: s,
+                len: sz8,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 2. Trailing-padding struct { i32, i8 } (size=8): roundtrip via Memcpy must stay.
+    {
+        let mut f = b.begin_function(
+            "padded_trailing_param_roundtrip",
+            Linkage::External,
+            CallingConv::C,
+            vec![("dst", ptr_ty), ("src", ptr_ty)],
+            void_ty,
+            false,
+        );
+        let dst = f.param_value(0);
+        let src = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, padded_trailing_ty, 4);
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: s,
+                src,
+                len: sz8,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst,
+                src: s,
+                len: sz8,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 3. Struct containing FloatKind::F80 (size=16): cand -> non-cand Memcpy must stay.
+    {
+        let mut f = b.begin_function(
+            "f80_struct_cand_to_out",
+            Linkage::External,
+            CallingConv::C,
+            vec![("out", ptr_ty), ("v", f80_ty)],
+            void_ty,
+            false,
+        );
+        let out = f.param_value(0);
+        let v = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, f80_struct_ty, 16);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz16 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 16,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: z8,
+                len: sz16,
+                volatile: false,
+            },
+        );
+        let p0 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: f80_struct_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p0,
+                val: v,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: out,
+                src: s,
+                len: sz16,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 4. Nested struct with internal padding: cand -> non-cand Memcpy must stay.
+    {
+        let mut f = b.begin_function(
+            "nested_padded_cand_to_out",
+            Linkage::External,
+            CallingConv::C,
+            vec![("out", ptr_ty), ("x", i64_ty)],
+            void_ty,
+            false,
+        );
+        let out = f.param_value(0);
+        let x = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, nested_padded_ty, 8);
+        let sz16 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 16,
+            },
+        );
+        let p1 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: nested_padded_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p1,
+                val: x,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: out,
+                src: s,
+                len: sz16,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 5. Struct containing byte-multiple i24 (size=4, 1 unwritten byte): cand -> non-cand Memcpy must stay.
+    {
+        let mut f = b.begin_function(
+            "i24_struct_cand_to_out",
+            Linkage::External,
+            CallingConv::C,
+            vec![("out", ptr_ty), ("v", i24_ty)],
+            void_ty,
+            false,
+        );
+        let out = f.param_value(0);
+        let v = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, i24_struct_ty, 4);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz4 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 4,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: z8,
+                len: sz4,
+                volatile: false,
+            },
+        );
+        let p0 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: i24_struct_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p0,
+                val: v,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: out,
+                src: s,
+                len: sz4,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 6. Degraded one-sided cand<->cand Memcpy on padded struct: surviving side must deactivate.
+    {
+        let mut f = b.begin_function(
+            "degraded_padded_cand_to_cand",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i8_ty), ("b", i32_ty)],
+            void_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s1 = f.alloca(e, padded_internal_ty, 4);
+        let s2 = f.alloca(e, padded_internal_ty, 4);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s1,
+                val: z8,
+                len: sz8,
+                volatile: false,
+            },
+        );
+        let pa = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s1,
+                base_ty: padded_internal_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let pb = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s1,
+                base_ty: padded_internal_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: pa,
+                val: a,
+                align: 1,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: pb,
+                val: bv,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: s2,
+                src: s1,
+                len: sz8,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Call {
+                callee: sink,
+                args: vec![s2],
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 7. Positive control: non-padded { i32, i32 } cand -> non-cand Memcpy still decomposes.
+    {
+        let mut f = b.begin_function(
+            "pos_nonpadded_cand_to_out",
+            Linkage::External,
+            CallingConv::C,
+            vec![("out", ptr_ty), ("a", i32_ty), ("b", i32_ty)],
+            void_ty,
+            false,
+        );
+        let out = f.param_value(0);
+        let a = f.param_value(1);
+        let bv = f.param_value(2);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, pair_ty, 4);
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        let p0 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: pair_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let p1 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: pair_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p0,
+                val: a,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p1,
+                val: bv,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: out,
+                src: s,
+                len: sz8,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 8. Positive control: padded internal cand <-> cand Memcpy (both survive) still decomposes.
+    {
+        let mut f = b.begin_function(
+            "pos_padded_internal_cand_to_cand",
+            Linkage::External,
+            CallingConv::C,
+            vec![("a", i8_ty), ("b", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let a = f.param_value(0);
+        let bv = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s1 = f.alloca(e, padded_internal_ty, 4);
+        let s2 = f.alloca(e, padded_internal_ty, 4);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s1,
+                val: z8,
+                len: sz8,
+                volatile: false,
+            },
+        );
+        let pa = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s1,
+                base_ty: padded_internal_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let pb = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s1,
+                base_ty: padded_internal_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: pa,
+                val: a,
+                align: 1,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: pb,
+                val: bv,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: s2,
+                src: s1,
+                len: sz8,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        let q1 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s2,
+                base_ty: padded_internal_ty,
+                indices: vec![GepIndex::Field(1)],
+            },
+        );
+        let r = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: q1,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("w11b-fix-01 module must verify");
+    let (sroa_out, _) = run_single_pass(SroaPass, verified);
+    let (m2r_out, _) = run_single_pass(Mem2RegPass, sroa_out);
+    let (opt, _) = run_single_pass(DcePass, m2r_out);
+
+    let f1 = find_fn(&opt, "padded_internal_cand_to_out");
+    assert_eq!(
+        count_insts_matching(f1, |i| matches!(i, Inst::Memcpy { .. })),
+        1,
+        "padded internal struct cand->non-cand Memcpy must NOT be decomposed"
+    );
+    assert_eq!(
+        count_insts_matching(f1, |i| matches!(i, Inst::Memset { .. })),
+        1,
+        "padded internal struct Memset must stay intact when candidate is disqualified"
+    );
+    assert_eq!(
+        count_insts_matching(
+            f1,
+            |i| matches!(i, Inst::Alloca { ty, .. } if *ty == padded_internal_ty)
+        ),
+        1
+    );
+
+    let f2 = find_fn(&opt, "padded_trailing_param_roundtrip");
+    assert_eq!(
+        count_insts_matching(f2, |i| matches!(i, Inst::Memcpy { .. })),
+        2,
+        "trailing-padding struct Memcpy roundtrip must stay intact"
+    );
+    assert_eq!(
+        count_insts_matching(
+            f2,
+            |i| matches!(i, Inst::Alloca { ty, .. } if *ty == padded_trailing_ty)
+        ),
+        1
+    );
+
+    let f3 = find_fn(&opt, "f80_struct_cand_to_out");
+    assert_eq!(
+        count_insts_matching(f3, |i| matches!(i, Inst::Memcpy { .. })),
+        1,
+        "F80 struct cand->non-cand Memcpy must NOT be decomposed"
+    );
+    assert_eq!(
+        count_insts_matching(f3, |i| matches!(i, Inst::Memset { .. })),
+        1
+    );
+    assert_eq!(
+        count_insts_matching(
+            f3,
+            |i| matches!(i, Inst::Alloca { ty, .. } if *ty == f80_struct_ty)
+        ),
+        1
+    );
+
+    let f4 = find_fn(&opt, "nested_padded_cand_to_out");
+    assert_eq!(
+        count_insts_matching(f4, |i| matches!(i, Inst::Memcpy { .. })),
+        1,
+        "nested padded struct cand->non-cand Memcpy must NOT be decomposed"
+    );
+    assert_eq!(
+        count_insts_matching(
+            f4,
+            |i| matches!(i, Inst::Alloca { ty, .. } if *ty == nested_padded_ty)
+        ),
+        1
+    );
+
+    let f5 = find_fn(&opt, "i24_struct_cand_to_out");
+    assert_eq!(
+        count_insts_matching(f5, |i| matches!(i, Inst::Memcpy { .. })),
+        1,
+        "i24 struct cand->non-cand Memcpy must NOT be decomposed"
+    );
+    assert_eq!(
+        count_insts_matching(f5, |i| matches!(i, Inst::Memset { .. })),
+        1
+    );
+    assert_eq!(
+        count_insts_matching(
+            f5,
+            |i| matches!(i, Inst::Alloca { ty, .. } if *ty == i24_struct_ty)
+        ),
+        1
+    );
+
+    let f6 = find_fn(&opt, "degraded_padded_cand_to_cand");
+    assert_eq!(
+        count_insts_matching(f6, |i| matches!(i, Inst::Memcpy { .. })),
+        1,
+        "degraded one-sided padded cand<->cand Memcpy must deactivate surviving candidate"
+    );
+    assert_eq!(
+        count_insts_matching(f6, |i| matches!(i, Inst::Memset { .. })),
+        1
+    );
+    assert_eq!(
+        count_insts_matching(
+            f6,
+            |i| matches!(i, Inst::Alloca { ty, .. } if *ty == padded_internal_ty)
+        ),
+        2
+    );
+
+    let f7 = find_fn(&opt, "pos_nonpadded_cand_to_out");
+    assert_eq!(
+        count_insts_matching(f7, |i| matches!(
+            i,
+            Inst::Memcpy { .. } | Inst::Alloca { .. }
+        )),
+        0,
+        "positive control: non-padded {{i32, i32}} cand->out Memcpy must still decompose"
+    );
+
+    let f8 = find_fn(&opt, "pos_padded_internal_cand_to_cand");
+    assert_eq!(
+        count_insts_matching(f8, |i| matches!(
+            i,
+            Inst::Memcpy { .. } | Inst::Memset { .. } | Inst::Alloca { .. }
+        )),
+        0,
+        "positive control: padded internal cand<->cand Memcpy (both survive) must still decompose"
+    );
+
+    // 9. P2 zero_memsets guard: abi_layouts mismatch (offset_to_field == None) must reject Memset decomposition.
+    let mut mb = SsaModuleBuilder::new("w11b-fix-01-zero-memset", X86_64);
+    let mm_ty = mb.intern_type(SsaType::Struct {
+        name: Some("MismatchZero01".to_owned()),
+        fields: vec![i32_ty, i32_ty],
+        packed: false,
+    });
+    {
+        let mut f = mb.begin_function(
+            "rej_zero_memset_layout_mismatch",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, mm_ty, 4);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: s,
+                val: z8,
+                len: sz8,
+                volatile: false,
+            },
+        );
+        let p0 = f.emit(
+            e,
+            ptr_ty,
+            Inst::Gep {
+                base: s,
+                base_ty: mm_ty,
+                indices: vec![GepIndex::Field(0)],
+            },
+        );
+        let v = f.emit(
+            e,
+            i32_ty,
+            Inst::Load {
+                ptr: p0,
+                ty: i32_ty,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(v)));
+        mb.finish_function(f);
+    }
+    let mut mm_unverified = mb.finish();
+    mm_unverified.data_mut().abi_layouts.insert(
+        mm_ty,
+        TypeLayout {
+            size: 8,
+            align: 4,
+            fields: vec![
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Int(32),
+                },
+                FieldLayout {
+                    offset: 0,
+                    size: 4,
+                    kind: ScalarAbiKind::Int(32),
+                },
+            ],
+        },
+    );
+    let mm_verified = verify_ssa(mm_unverified).expect("mismatch zero-memset module verifies");
+    let (mm_opt, mm_stats) = run_single_pass(SroaPass, mm_verified);
+    assert_eq!(
+        mm_stats.changed_passes, 0,
+        "SroaPass zero_memsets must require offset_to_field.is_some()"
+    );
+    assert_eq!(
+        count_insts_matching(
+            find_fn(&mm_opt, "rej_zero_memset_layout_mismatch"),
+            |i| matches!(i, Inst::Memset { .. })
+        ),
+        1
+    );
+}
+
+// TEST-V2-W11-11B-FIX-02
+#[test]
+fn test_v2_w11_11b_fix_02_memopt_f80_and_padding_dse_soundness() {
+    use utiny_ir::ssa::FloatKind;
+
+    let i8_ty = SsaTypeTable::I8;
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let f64_ty = SsaTypeTable::F64;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+
+    let mut b = SsaModuleBuilder::new("w11b-fix-02-memopt", X86_64);
+    let f80_ty = b.intern_type(SsaType::Float(FloatKind::F80));
+    let i128_ty = b.intern_type(SsaType::Int { bits: 128 });
+    let i24_ty = b.intern_type(SsaType::Int { bits: 24 });
+    let padded_ty = b.intern_type(SsaType::Struct {
+        name: Some("PadDse02".to_owned()),
+        fields: vec![i8_ty, i32_ty],
+        packed: false,
+    });
+
+    // 1. memset(p, 0, 16); store x86_fp80 val, p; ret -> must NOT eliminate memset.
+    {
+        let mut f = b.begin_function(
+            "memset_then_store_f80",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("val", f80_ty)],
+            void_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let val = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz16 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 16,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: p,
+                val: z8,
+                len: sz16,
+                volatile: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 2. memcpy(p, q, 16); store x86_fp80 val, p; ret -> must NOT eliminate memcpy.
+    {
+        let mut f = b.begin_function(
+            "memcpy_then_store_f80",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("q", ptr_ty), ("val", f80_ty)],
+            void_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let q = f.param_value(1);
+        let val = f.param_value(2);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let sz16 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 16,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memcpy {
+                dst: p,
+                src: q,
+                len: sz16,
+                volatile: false,
+                allow_overlap: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 3. store i128 x, p; store x86_fp80 val, p; ret -> must NOT eliminate store i128.
+    {
+        let mut f = b.begin_function(
+            "store_i128_then_store_f80",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("x", i128_ty), ("val", f80_ty)],
+            void_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let x = f.param_value(1);
+        let val = f.param_value(2);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val: x,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 4. memset(p, 0, 4); store i24 val, p; ret -> must NOT eliminate memset.
+    {
+        let mut f = b.begin_function(
+            "memset_then_store_i24",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("val", i24_ty)],
+            void_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let val = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz4 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 4,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: p,
+                val: z8,
+                len: sz4,
+                volatile: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 5. memset(p, 0, 8); store { i8, /*3B pad*/ i32 } s, p; ret -> must NOT eliminate memset.
+    {
+        let mut f = b.begin_function(
+            "memset_then_store_padded_struct",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("s", padded_ty)],
+            void_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let s = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: p,
+                val: z8,
+                len: sz8,
+                volatile: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val: s,
+                align: 4,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 6. Positive control: memset(p, 0, 8); store f64 val, p -> still eliminates memset.
+    {
+        let mut f = b.begin_function(
+            "pos_memset_then_store_f64",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("val", f64_ty)],
+            void_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let val = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz8 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 8,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: p,
+                val: z8,
+                len: sz8,
+                volatile: false,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val,
+                align: 8,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // 7. Positive control: memset(p, 0, 16); load x86_fp80, p -> still forwards 0.0.
+    {
+        let mut f = b.begin_function(
+            "pos_memset_zero_load_f80",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty)],
+            f80_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let z8 = f.emit(
+            e,
+            i8_ty,
+            Inst::ConstInt {
+                ty: i8_ty,
+                value: 0,
+            },
+        );
+        let sz16 = f.emit(
+            e,
+            i64_ty,
+            Inst::ConstInt {
+                ty: i64_ty,
+                value: 16,
+            },
+        );
+        emit_void(
+            &mut f,
+            e,
+            Inst::Memset {
+                dst: p,
+                val: z8,
+                len: sz16,
+                volatile: false,
+            },
+        );
+        let lv = f.emit(
+            e,
+            f80_ty,
+            Inst::Load {
+                ptr: p,
+                ty: f80_ty,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(lv)));
+        b.finish_function(f);
+    }
+
+    // 8. Positive control: store x86_fp80 val, p; load x86_fp80, p -> still forwards val.
+    {
+        let mut f = b.begin_function(
+            "pos_store_f80_load_f80",
+            Linkage::External,
+            CallingConv::C,
+            vec![("p", ptr_ty), ("val", f80_ty)],
+            f80_ty,
+            false,
+        );
+        let p = f.param_value(0);
+        let val = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        emit_void(
+            &mut f,
+            e,
+            Inst::Store {
+                ptr: p,
+                val,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        let lv = f.emit(
+            e,
+            f80_ty,
+            Inst::Load {
+                ptr: p,
+                ty: f80_ty,
+                align: 16,
+                volatile: false,
+                atomic: None,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(lv)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("w11b-fix-02 module must verify");
+    let (opt, _) = run_single_pass(MemOptPass, verified);
+
+    let f1 = find_fn(&opt, "memset_then_store_f80");
+    assert_eq!(
+        count_insts_matching(f1, |i| matches!(i, Inst::Memset { .. })),
+        1,
+        "store x86_fp80 writes only 10/16 bytes and must NOT eliminate preceding memset"
+    );
+    assert_eq!(
+        count_insts_matching(f1, |i| matches!(i, Inst::Store { .. })),
+        1
+    );
+
+    let f2 = find_fn(&opt, "memcpy_then_store_f80");
+    assert_eq!(
+        count_insts_matching(f2, |i| matches!(i, Inst::Memcpy { .. })),
+        1,
+        "store x86_fp80 writes only 10/16 bytes and must NOT eliminate preceding memcpy"
+    );
+    assert_eq!(
+        count_insts_matching(f2, |i| matches!(i, Inst::Store { .. })),
+        1
+    );
+
+    let f3 = find_fn(&opt, "store_i128_then_store_f80");
+    assert_eq!(
+        count_insts_matching(f3, |i| matches!(i, Inst::Store { .. })),
+        2,
+        "store x86_fp80 writes only 10/16 bytes and must NOT eliminate preceding store i128"
+    );
+
+    let f4 = find_fn(&opt, "memset_then_store_i24");
+    assert_eq!(
+        count_insts_matching(f4, |i| matches!(i, Inst::Memset { .. })),
+        1,
+        "store i24 writes only 3/4 bytes and must NOT eliminate preceding memset"
+    );
+    assert_eq!(
+        count_insts_matching(f4, |i| matches!(i, Inst::Store { .. })),
+        1
+    );
+
+    let f5 = find_fn(&opt, "memset_then_store_padded_struct");
+    assert_eq!(
+        count_insts_matching(f5, |i| matches!(i, Inst::Memset { .. })),
+        1,
+        "store of padded struct must NOT eliminate preceding memset"
+    );
+    assert_eq!(
+        count_insts_matching(f5, |i| matches!(i, Inst::Store { .. })),
+        1
+    );
+
+    let f6 = find_fn(&opt, "pos_memset_then_store_f64");
+    assert_eq!(
+        count_insts_matching(f6, |i| matches!(i, Inst::Memset { .. })),
+        0,
+        "positive control: store f64 fully overwrites 8 bytes and must still eliminate memset"
+    );
+    assert_eq!(
+        count_insts_matching(f6, |i| matches!(i, Inst::Store { .. })),
+        1
+    );
+
+    let f7 = find_fn(&opt, "pos_memset_zero_load_f80");
+    assert_eq!(
+        count_insts_matching(f7, |i| matches!(i, Inst::Load { .. })),
+        0,
+        "positive control: memset(0, 16) followed by load x86_fp80 must still forward 0.0"
+    );
+    assert_eq!(
+        *ret_inst(f7),
+        Inst::ConstFloat {
+            ty: f80_ty,
+            bits: 0,
+        }
+    );
+
+    let f8 = find_fn(&opt, "pos_store_f80_load_f80");
+    assert_eq!(
+        count_insts_matching(f8, |i| matches!(i, Inst::Load { .. })),
+        0,
+        "positive control: store x86_fp80 followed by load x86_fp80 must still forward val"
+    );
+    let f8_entry = f8.blocks.get(f8.entry.unwrap().0).unwrap();
+    assert_eq!(f8_entry.term, Term::Ret(Some(f8.params[1].value)));
+}

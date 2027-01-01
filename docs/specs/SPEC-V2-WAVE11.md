@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE11 · UTinyCompiler Wave 11 主计划规格（11A → 11B → 11C → 11D → 11E）
 
-- **状态**：已完成五轨执行与全量门禁，待全分支独立只读终审与用户签核合入 `main`（2026-12-31；分支 `feat/v2-wave11`，基线 `main @ 317b0a9`）
+- **状态**：已批准并 fast-forward 合入 `main`（2026-12-31；全分支独立只读终审 `0 P0 / 0 P1 / 4 P2`，4 项文档/卫生 P2 已收口；经用户对话框签核合入，基线 `main @ 317b0a9`）
 - **基线提交**：`main @ 317b0a91630ae00902b141dac85e469bc600e5be`（短 SHA：`317b0a9`）
 - **上游规格**：[SPEC-V2-WAVE10](./SPEC-V2-WAVE10.md)、[SPEC-V2-WAVE9](./SPEC-V2-WAVE9.md)、[SPEC-V2-WAVE8](./SPEC-V2-WAVE8.md)、[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
 - **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5）、严禁修改 `/tmp/utiny-corpus/`。
@@ -403,14 +403,14 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 ### 11.1 剖析门控零行为变更优化与代码变动（相对 `936855d`）
 
 - **`git diff --stat 936855d`**（`+0` 新增 `src/` 文件，`12 files changed, 1278 insertions(+), 489 deletions(-)`；另新增根集成测试 `tests/v2_w11_track11e_perf.rs`，`463` 行）：
-  - `crates/utiny-backend-llvm/src/emit/inst.rs`（`2,343 → 2,600` LOC，`+462 / -205`）：将 `blocks_out.insert_str(pos, &allocas)` 改为分段直写消除 `O(func_IR_bytes)` `memmove`；引入 `ValRepr::Static`、将 `cur_const_exprs`/`const_ints` 与 8 轮 GEP/cast 折叠限定在 `has_inline_asm` 路径下并改用稠密 `Vec`；消除 `BitCast`/`Memcpy`/`Memset`/`emit_call_arg`/`emit_call_site`/`coerce_int_width` 热路径临时 `String` 与 `Vec<String>::join` 分配。
+  - `crates/utiny-backend-llvm/src/emit/inst.rs`（`2,343 → 2,600` LOC，`+462 / -205`）：将 `blocks_out.insert_str(pos, &allocas)` 改为分段直写消除 `O(func_IR_bytes)` `memmove`；引入 `ValRepr::Static`、将 `cur_const_exprs`（保留 `BTreeMap<ValueId, String>`）、`const_ints`（改用稠密 `Vec<Option<(u32, u128)>>`）与 8 轮 GEP/cast 折叠限定在 `has_inline_asm` 路径下；消除 `BitCast`/`Memcpy`/`Memset`/`emit_call_arg`/`emit_call_site`/`coerce_int_width` 热路径临时 `String` 与 `Vec<String>::join` 分配。
   - `crates/utiny-ir/src/ssa/passes/`：在 `mod.rs` 引入稠密 `ValueMap<T>`、`ValueSet`、`ensure_cfg_cache_len`、`resolve_replacement_dense`（Floyd 判环零堆分配）、`rewrite_uses_dense`、`rewrite_single_use_in_function`；将 `compact_function` 映射改为稠密 `Vec`；为 `SsaPass` 增加 `preserves_cfg()` 与 `run_on_module_with_cfg`，在 `PassManager::run` 主循环与 `post_inline_cleanup` 中按函数缓存/复用 `SsaCfg`（非保 CFG pass 自动失效）；`dce.rs`、`const_prop.rs`、`inst_combine.rs`、`cse.rs`、`mem_opt.rs`、`mem2reg.rs`、`sroa.rs` 标记 `preserves_cfg() = true` 并切换至稠密表与缓存 `SsaCfg`；`simplify_cfg.rs` 与 `licm.rs` 仅在真实改写 CFG / 创建 preheader 时失效对应函数缓存；`inline.rs` 每模块一次预计算 `callee_plans`（仅在 `compact_function` 改写调用方后刷新调用方条目），无合法调用方直接跳过 `SsaCfg` 构建，单块内联复用调用方缓存。
   - 注：无任何 `Inst` 变体改动（`inst.rs = 33/35`），无任何 `Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml` 改动，零探针残留。
 
 ### 11.2 空闲 Release 基准与 SHA256 逐字节等价证明
 
 - **BEFORE**（`936855d`，`/tmp/utiny-w11e-bench-before.log`，`EXIT=0`，`loadavg_before=2.10` / `loadavg_after=1.51`，SHA256 保存于 `/tmp/utiny-w11e-before-linux.sha256` 与 `/tmp/utiny-w11e-before-single.sha256`）。
-- **AFTER**（Track 11E 工作树 release 构建，`/tmp/utiny-w11e-bench.log`，`EXIT=0`，`loadavg_before=0.85` / `loadavg_after=1.22`，SHA256 保存于 `/tmp/utiny-w11e-linux.sha256` 与 `/tmp/utiny-w11e-single.sha256`；注：日志中 `git_head` 打印 `936855d` 系提交前构建，其后仅在 `#[cfg(test)]` 增加 `TEST-V2-W11-11E-CFG-CACHE-01` 且对 `mem2reg.rs`/`mem_opt.rs` 修复 `clippy` 提示）。另存高负载初跑 `/tmp/utiny-w11e-bench-after-run1.log`（`loadavg_before=2.45` / `loadavg_after=1.51`，`EXIT=0`：`w=1 35.855s`、`w=4 9.313s`、`sqlite3 38.980s`、`zstd 2.499s`、`lua 1.379s`，SHA256 亦完全 `IDENTICAL`）。
+- **AFTER**（Track 11E 工作树 release 构建，`/tmp/utiny-w11e-bench.log`，`EXIT=0`，`loadavg_before=0.85` / `loadavg_after=1.22`，SHA256 保存于 `/tmp/utiny-w11e-linux.sha256` 与 `/tmp/utiny-w11e-single.sha256`；注：日志中 `git_head` 打印 `936855d` 系提交前构建，其后仅在 `#[cfg(test)]` 增加 `TEST-V2-W11-11E-CFG-CACHE-01`、对 `mem2reg.rs`/`mem_opt.rs` 修复 `clippy` 提示，并对 `emit/inst.rs`/`const_prop.rs`/`inline.rs` 执行了 `rustfmt`/clippy 无行为变更整理）。另存高负载初跑 `/tmp/utiny-w11e-bench-after-run1.log`（`loadavg_before=2.45` / `loadavg_after=1.51`，`EXIT=0`：`w=1 35.855s`、`w=4 9.313s`、`sqlite3 38.980s`、`zstd 2.499s`、`lua 1.379s`，SHA256 亦完全 `IDENTICAL`）。
 
 | 基准项（`-O2 --full`） | BEFORE (`936855d`) | AFTER (11E 空闲) | vs BEFORE | vs Wave 10E | vs Wave 5B | 产物字节 / SHA256 |
 |---|---:|---:|---:|---:|---:|---|
@@ -429,7 +429,7 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 ### 11.3 新增确定性与回归测试
 
 - **`TEST-V2-W11-11E-PERF-01`**（`tests/v2_w11_track11e_perf.rs`，`463` LOC，`test_v2_w11_11e_perf_01_determinism_and_o2_scoped_header_reuse`，`0 SKIP`，见 `/tmp/utiny-w11e-tests-part3.log`）：3-TU C 工程（`a.c -> a.h`、`b.c -> b.h`、`c.c -> c.h`，含嵌套宏转发/粘贴/字符串化、`W-UNUSED-PARAM` 与 `W-C11-IMPLICIT-NARROWING` 警告、块内/跨块转发与 DSE 候选），在 **`-O0`** 与 **`-O2`** 分别比对 5 模式（`--full --jobs 1` 两次、增量 `--jobs 1`、`--full --jobs 4`、增量 `--jobs 4`）的 `.o` 逐字节相等及排序后完整 JSON stderr 诊断相等（零丢警告、宏溯源完好），断言 `bytes_o0 != bytes_o2`；复用 `Session` 验证 `-O2` 单 TU 作用域头文件精度（冷 `hits=0/misses=3` → 热 `hits=3/misses=0` → 修改 `b.h` 后 **`hits=2/misses=1`**，仅 `b.c` 重编，`a.c`/`c.c` 命中，退出码 `rc1=2`/`rc2=2`/`rc3=0`）。
-- **`TEST-V2-W11-11E-CFG-CACHE-01`**（`crates/utiny-ir/src/ssa/passes/mod.rs:776`，`test_v2_w11_11e_cfg_cache_and_standalone_passes`，见 `/tmp/utiny-w11e-tests-part1.log` 与 `/tmp/utiny-w11e-cov.log`）：覆盖全部 pass 的 `preserves_cfg()` 声明、独立 `run_on_module()` 包装入口、`ValueMap`/`ValueSet` 动态扩容/删除以及非保 CFG pass 对 `cfg_cache` 的失效路径。
+- **`TEST-V2-W11-11E-CFG-CACHE-01`**（`crates/utiny-ir/src/ssa/passes/mod.rs:774-776`，`test_v2_w11_11e_cfg_cache_and_standalone_passes`，见 `/tmp/utiny-w11e-tests-part1.log` 与 `/tmp/utiny-w11e-cov.log`）：覆盖全部 pass 的 `preserves_cfg()` 声明、独立 `run_on_module()` 包装入口、`ValueMap`/`ValueSet` 动态扩容/删除以及非保 CFG pass 对 `cfg_cache` 的失效路径。
 
 ### 11.4 `AC-W11-01..10` 达成状态
 
@@ -444,7 +444,7 @@ Wave 10（`10A → 10B → 10C → 10D → 10E` 及终审文档 P2 收口）已 
 | `AC-W11-07` | ✅ PASS | Track 11C（`5d59070`）：ARM64 `Linux v6.6.70` 核心 TU + 5 语言原生混编通过 |
 | `AC-W11-08` | ✅ PASS | Track 11D（`936855d`）及 11E 复跑：`llvm-cov` **`92.0278%` LH/LF**（`72,898/79,213`） |
 | `AC-W11-09` | ✅ PASS | Track 11E：单 TU 提速 `2.92%–4.05%`、Linux 24-TU 实测如实记录（`+3.15%`/`+7.18%`）、BEFORE==AFTER SHA256 全量相等、`TEST-V2-W11-11E-PERF-01` 通过 |
-| `AC-W11-10` | **⏳ 待终审与签核** | 工程门禁与文档已齐备，**待全分支独立只读终审（`0 P0 / 0 P1`）与用户签核后合入 `main`** |
+| `AC-W11-10` | ✅ PASS（已合入 `main`） | 全分支独立只读终审 `PASS WITH NOTES (0 P0 / 0 P1 / 4 P2)`，4 项文档/卫生 P2 已收口（已清理 `crates/utiny-cli/*.profraw` 16 个），经用户对话框签核并 fast-forward 合入、推送 `origin/main`（保留 `origin/feat/v2-wave11`） |
 
 ### 11.5 全量终门禁、覆盖率与棘轮核验
 

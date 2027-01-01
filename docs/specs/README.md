@@ -7,6 +7,7 @@
 
 | Spec | 需求 | 定位与状态 | 范围 |
 |---|---|---|---|
+| [SPEC-V2-WAVE12](./SPEC-V2-WAVE12.md) | V2-WAVE12 | **已批准（2027-01-01；分支 `feat/v2-wave12`）** | Wave 12 主计划（`12A → 12B → 12C → 12D → 12E`）：零净增 Top-4 拆分（`142/150`）与 `<=2,400` 棘轮 + 7 项 TDD 修复、GlobalDCE/Jump Threading/边敏感传播/`InstCombine`/`Inline` 守卫、Stage-2 自举 7 核心 crate + `utiny-db`/`salsa`（`31/31`）+ `tinycc`/`libpng`（`15/15`）+ ARM64 Linux `40+` + Cross-LTO、覆盖率 `>= 92.5%` 与惰性热路径优化 |
 | [SPEC-V2-WAVE11](./SPEC-V2-WAVE11.md) | V2-WAVE11 | **已批准并合入 main（2026-12-31）** | Wave 11 主计划（`11A → 11B → 11C → 11D → 11E`）：C11 槽位回收（`148 → 142/150`）与 `<=2,650` 棘轮 + 8 项真实缺陷修复、`Sroa`/`MemOpt`/`Inline` 升级、自举 `utiny-{abi,base,ir}` + `syn`/`parking_lot`（`29/29`）+ `pcre2`/`quickjs`（`13/13`）+ ARM64 Linux + 五语言混编、覆盖率 `>= 92.0%` 与剖析门控提速 |
 | [SPEC-V2-WAVE10](./SPEC-V2-WAVE10.md) | V2-WAVE10 | **已批准并合入 main（2026-12-30）** | Wave 10 主计划（`10A → 10B → 10C → 10D → 10E`）：`builtins` 拆分（`147/150`）+ 4 项缺陷修复与微抛光、`mem_opt`（`148/150`）+ `utiny-db` 单 TU 头文件闭包、`zstd`/`lua`/ARM64 `musl`+`busybox`/离线 Rust（`25/25`）、覆盖率 `>= 91.0%` 与剖析门控性能核验 |
 | [SPEC-V2-WAVE9](./SPEC-V2-WAVE9.md) | V2-WAVE9 | **已批准并合入 main（2026-12-30）** | Wave 9 主计划（`9A → 9B → 9C → 9D → 9E`）：`intrinsics`/`analyzer.go`/`const_eval`/`ast_bridge`/`sema/stmts` 拆分与棘轮收紧、`global_init` 非常量发 `E-C-INIT` 与 `InlineHint`/`P2-2`、`sqlite3`+`cpp/fmt`+`nlohmann/json`+`blake3`+`crc32fast`、干净覆盖率 `>= 90.0%`、剖析门控精准性能微冲刺 |

@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE12 · UTinyCompiler Wave 12 主计划规格（12A → 12B → 12C → 12D → 12E）
 
-- **状态**：已完成五轨执行与全量门禁，待全分支独立只读终审与用户签核合入 `main`（2027-01-02；分支 `feat/v2-wave12`）
+- **状态**：已批准并 fast-forward 合入 `main`（2027-01-02；全分支独立只读终审 `0 P0 / 0 P1 / 3 P2`，文档 P2 已收口；经用户对话框签核合入）
 - **基线提交**：`main @ 2f3d8ad95dfa42591a4b70bc57ccb2f39f1a6722`（短 SHA：`2f3d8ad`）
 - **上游规格**：[SPEC-V2-WAVE11](./SPEC-V2-WAVE11.md)、[SPEC-V2-WAVE10](./SPEC-V2-WAVE10.md)、[SPEC-V2-WAVE9](./SPEC-V2-WAVE9.md)、[SPEC-V2-WAVE8](./SPEC-V2-WAVE8.md)、[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
 - **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5，零 `Cargo.lock` diff）、严禁修改 `/tmp/utiny-corpus/` 下既有仓库。
@@ -98,12 +98,12 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | `AC-W12-02` | 12A | WHEN 触发 7 项 12A 问题场景（ARM64 `%__utiny_abi_*` 字分块、未加花括号含复合字面量 union 结构体数组初始化、零 include `included_closure_known` 缓存、Pass 3 alias/weak TLS 冲突、`@llvm.used` vs `@llvm.compiler.used` `linker_used_symbols` 旁表、`global_init.rs:1163-1172` 冗余回退/`unwrap_or(0)`、`c_lower_v3.rs:5503-5511, 5560-5572` 宽松断言）, THEN 7 项 SHALL 全部按 R2 TDD 红转绿闭环（TLS 冲突发 `E-SSA-GLOBAL`）。 | `TEST-V2-W12-12A-BUG-*` |
 | `AC-W12-03` | 12B | WHEN 在 `SsaModule<Verified>` 上运行升级后的中端 Pass, THEN SHALL 实现内部函数级 GlobalDCE（含 `FuncId` 重映射与根可达性）、`simplify_cfg.rs` Jump Threading 与 `const_prop.rs` 边敏感分支值传播，`inst.rs = 33/35`、`crates/*/src = 142/150`。 | `TEST-V2-W12-12B-GDCE-*` / `TEST-V2-W12-12B-CFG-*` |
 | `AC-W12-04` | 12B | WHEN 运行增强型 `InstCombinePass` 与 `InlinePass`, THEN `InstCombinePass` SHALL 支持掩码/移位/`zext`-`trunc`/`select`/交换律规范化；`InlinePass` SHALL 执行入口上提 `Alloca` `128 B` 字节上限与可提升性/逃逸守卫。 | `TEST-V2-W12-12B-IC-*` / `TEST-V2-W12-12B-INLINE-*` |
-| `AC-W12-05` | 12C | WHEN 使用 `rustc_codegen_utiny` Stage-2 自举全部 7 个 UTiny C 编译器核心 crate（`70.2k` LOC）及 `utiny-db`+`salsa-0.28.2`（`@llvm.used` + `inventory`）, THEN LLVM IR + ELF `.o` + 编译后 C 可执行输出对比 stock `rustc` SHALL 达到 **`BYTE_IDENTICAL`**（`31/31 PASS`、`0 SKIP`、`0` warnings）。 | `TEST-V2-W12-12C-SELFHOST-*` / `TEST-V2-W12-12C-SALSA-*` |
+| `AC-W12-05` | 12C | WHEN 使用 `rustc_codegen_utiny` Stage-2 自举全部 7 个 UTiny C 编译器核心 crate（`70.2k` LOC）及 `utiny-db`+`salsa-0.28.2`（`@llvm.used` + `inventory`）, THEN LLVM IR + ELF `.o` + 编译后 C 可执行输出对比 stock `rustc` SHALL 达到 **`BYTE_IDENTICAL`**（`32/32 PASS`、`0 SKIP`、`0` warnings）。 | `TEST-V2-W12-12C-SELFHOST-*` / `TEST-V2-W12-12C-SALSA-*` |
 | `AC-W12-06` | 12C | WHEN 通过 `v2-native-corpus.sh` 验证锁定版 `tinycc`（compiler-compiles-compiler）与 `libpng`（链接 `zlib v1.3.1`）, THEN **`15/15`** 仓外 C 语料及 4 路（x86_64/ARM64 `qemu-aarch64-static`）差分 SHALL 全部达到 **`BYTE_IDENTICAL`**（零入库第三方源码、零修改既有 `/tmp/utiny-corpus/` 仓库）。 | `TEST-V2-W12-12C-TINYCC-*` / `TEST-V2-W12-12C-LIBPNG-*` |
 | `AC-W12-07` | 12C | WHEN 交叉编译 ARM64 `Linux v6.6.70` 核心 TU 并将 `UTINY_RUST_CODEGEN_BACKEND` 用于 `utiny build` LLVM-18 C↔Rust Cross-LTO, THEN ARM64 有效 `ELF64 EM_AARCH64` 核心 TU SHALL 达 **`40+`** 且 opt-in Cross-LTO 端到端实跑通过（`0 SKIP`）。 | `TEST-V2-W12-12C-ARM64-LINUX-*` / `TEST-V2-W12-12C-CROSSLTO-*` |
 | `AC-W12-08` | 12D | WHEN 补强真实行为与错误路径边界测试并合入安全的 12A–12C 审计 P2 项, THEN 干净分片 `llvm-cov` LH/LF SHALL **`>= 92.5%`**（零空壳测试/零假 OS mock，输出至 `/tmp/utiny-w12*-lcov.info` 并删 `target/llvm-cov-target`）。 | `TEST-V2-W12-12D-COV-*` + `llvm-cov` 报告 |
 | `AC-W12-09` | 12E | WHEN 实施惰性 `callee_plans`（`inline.rs`）与惰性/复用 `ValueMap`/`ValueSet`（`passes/`）并运行 `TEST-V2-W12-12E-PERF-01`, THEN 空闲 release 基准（含 `Linux` 24-TU、`sqlite3.c`、`zstd_compress.c`、`lua lvm.c`）`BEFORE == AFTER` SHA256 SHALL 精确相等且 `quickjs.c` x86_64/ARM64 `%__utiny_abi_*` 增量如实记录，5 模式 `-O0`/`-O2` 等价与复用 `Session` 下 `-O2` 零 include/作用域 include `Reuse` 命中 SHALL 全部通过。 | `TEST-V2-W12-12E-PERF-01` + 基准日志 |
-| `AC-W12-10` | 12E / 全局 | WHEN Wave 12 收口申请合入 `main`, THEN `Cargo.toml`/`Cargo.lock`（`71/71`）/`plugins/rustc_codegen_utiny/Cargo.toml` 零 diff、`inst.rs = 33/35`、`crates/*/src = 142/150`（`<= 145`）、max `<= 2,400` / `<= 1,800`、`15/15` C 语料、`31/31` 插件、`llvm-cov --fail-under-lines 92.5`、`self-check.sh` `4/4 PASS`、`INSTANCE.md <= 80` 行、每轨与全分支独立只读终审 `0 P0 / 0 P1` 以及用户合入签核 SHALL 全部达成。 | 出口门禁与终审证据 |
+| `AC-W12-10` | 12E / 全局 | WHEN Wave 12 收口申请合入 `main`, THEN `Cargo.toml`/`Cargo.lock`（`71/71`）/`plugins/rustc_codegen_utiny/Cargo.toml` 零 diff、`inst.rs = 33/35`、`crates/*/src = 142/150`（`<= 145`）、max `<= 2,400` / `<= 1,800`、`15/15` C 语料、`32/32` 插件、`llvm-cov --fail-under-lines 92.5`、`self-check.sh` `4/4 PASS`、`INSTANCE.md <= 80` 行、每轨与全分支独立只读终审 `0 P0 / 0 P1` 以及用户合入签核 SHALL 全部达成。 | 出口门禁与终审证据 |
 
 ## 5. 稳定测试 ID 登记（`TEST-V2-W12-*`）
 
@@ -132,7 +132,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
    - `cargo fmt --all -- --check`（含插件 `rustfmt`、`gofmt`、`bash -n`）
    - `CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`
    - `CARGO_INCREMENTAL=0 cargo test --locked --workspace --all-targets`
-   - `plugins/rustc_codegen_utiny` nightly 测试全量通过（12C 起 `31/31`，`0 SKIP`、`0` warnings）
+   - `plugins/rustc_codegen_utiny` nightly 测试全量通过（12C 起 `32/32`，`0 SKIP`、`0` warnings）
    - 仓外 C 语料全量通过（12C 起 `15/15`）
    - `cargo llvm-cov --locked --all-features --workspace --lcov --output-path /tmp/utiny-w12*-lcov.info --fail-under-lines 92`（12D/12E 收紧至 `--fail-under-lines 92.5`；结束后立即删除 `target/llvm-cov-target` 与 `*.profraw`）
    - `bash scripts/self-check.sh`（`4/4 PASS`）
@@ -350,7 +350,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 3. **12C P2-3**（`plugins/rustc_codegen_utiny/src/lower/rvalue.rs:852-880`）：将 `BackendRepr::ScalarPair` 比较守卫收紧为双方均为 `Primitive::Pointer(_) | Primitive::Int(_, Signedness::Unsigned)`，否则 `dcx().fatal(...)` fail-closed；Stage-2 自举 `TEST-V2-W12-12C-SELFHOST-STAGE2-01`（`516.06s`）回归通过。
 4. **12C P2-4**（`crates/utiny-bridge-rust/src/compiler.rs:621-627`）：Cargo 传递 backend 参数统一使用 `\x1f` 分隔的 `CARGO_ENCODED_RUSTFLAGS`（替代空格分隔的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`），实测不破坏目标构建亦不泄漏至 host `build.rs`，并在 `TEST-V2-W12-12D-COV-BRIDGES-CPP-GO-RUST-01` 以含空格路径端到端验证通过。
 5. **12C P2-5**（`tests/v2_w12_track12c_corpus.rs:1424-1429`）：收紧 `RUST-LTO-01` step 4（`skew_build`）断言 `skew_stderr.contains("E-NATIVE-TOOLCHAIN-FAILED")`。
-6. **12C P2-6**（`docs/specs/SPEC-V2-WAVE12.md`）：补充 `### 7.5` 说明注记，修正第 324 行源码行号引用为 `1229-1267`。
+6. **12C P2-6**（`docs/specs/SPEC-V2-WAVE12.md`）：补充 `### 7.5` 说明注记，修正第 324 行源码行号引用为 `1229-1269`。
 
 ### 10.2 Clean Sharded `llvm-cov` 对比与分 Crate 增量
 
@@ -450,7 +450,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | `AC-W12-07` | ✅ PASS | Track 12C（`e97ae5c`）及 12E 复跑：ARM64 `Linux v6.6.70` `54/54` TUs（`part6b`）与 `UTINY_RUST_CODEGEN_BACKEND` LLVM-18 Cross-LTO（`part6a`）全绿 |
 | `AC-W12-08` | ✅ PASS | Track 12D（`8ae7fa7`）及 12E 复跑：6 项 P2 打磨 + 34 项覆盖测试，12E clean `llvm-cov` **`LH=75,124/81,132 (92.5948%)`**、`REPORT_RC=0` |
 | `AC-W12-09` | ✅ PASS | Track 12E：惰性 `callee_plans` + 惰性/复用 `ValueMap`/`ValueSet`、`BEFORE==AFTER` 全量 SHA256 一致、`TEST-V2-W12-12E-PERF-01` 通过 |
-| `AC-W12-10` | ⏳ 待终审与签核 | 保护文件零 diff、全量终门禁与 `self-check.sh` 均已绿；待全分支独立只读终审（`0 P0 / 0 P1`）与用户签核后合入 `main` |
+| `AC-W12-10` | ✅ PASS（已合入 `main`） | 保护文件零 diff、全量终门禁与 `self-check.sh` 均已绿；全分支独立只读终审 `PASS WITH NOTES (0 P0 / 0 P1 / 3 P2)`、文档 P2 已收口、经用户对话框签核并 fast-forward 合入及推送 `origin/main`（保留 `origin/feat/v2-wave12`） |
 
 ### 11.5 全量终门禁与干净分片 `llvm-cov` 汇总
 

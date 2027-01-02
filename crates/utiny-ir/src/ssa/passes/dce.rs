@@ -1,10 +1,14 @@
 //! Dead code elimination preserving all side-effecting SSA instructions.
 
-use crate::ssa::arena::{BlockId, ValueId};
-use crate::ssa::inst::{BinOp, Inst};
+use crate::ssa::arena::{Arena, BlockId, FuncId, SymbolRef, ValueId};
+use crate::ssa::inst::{BinOp, Inst, Linkage};
 use crate::ssa::module::{SsaFunction, SsaModuleData};
 use crate::ssa::passes::{SsaPass, ValueMap, compact_function};
-use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
+use crate::ssa::verify::SsaCfg;
+use crate::ssa::visitor::{
+    IrRewriter, IrVisitor, rewrite_module, rewrite_symbol_ref, walk_function, walk_global_init,
+    walk_inst, walk_term,
+};
 
 /// Removes pure dead instructions and compacts dense `ValueId` arenas.
 #[derive(Debug, Clone, Copy, Default)]
@@ -28,6 +32,180 @@ impl SsaPass for DcePass {
         }
         changed
     }
+}
+
+/// Removes unreachable `Linkage::Internal` functions and remaps all surviving `FuncId`s.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GlobalDcePass;
+
+impl SsaPass for GlobalDcePass {
+    fn name(&self) -> &'static str {
+        "global-dce"
+    }
+
+    fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        eliminate_dead_functions(data)
+    }
+
+    fn run_on_module_with_cfg(
+        &self,
+        data: &mut SsaModuleData,
+        cfg_cache: &mut Vec<Option<SsaCfg>>,
+    ) -> bool {
+        let changed = eliminate_dead_functions(data);
+        if changed {
+            cfg_cache.clear();
+            cfg_cache.resize(data.functions.len(), None);
+        }
+        changed
+    }
+}
+
+struct FuncRefWorklist<'a> {
+    live: &'a mut [bool],
+    worklist: &'a mut Vec<FuncId>,
+}
+
+impl FuncRefWorklist<'_> {
+    #[inline]
+    fn mark(&mut self, fid: FuncId) {
+        let idx = fid.0 as usize;
+        if let Some(flag) = self.live.get_mut(idx) {
+            if !*flag {
+                *flag = true;
+                self.worklist.push(fid);
+            }
+        }
+    }
+}
+
+impl IrVisitor for FuncRefWorklist<'_> {
+    fn visit_func_ref(&mut self, func: FuncId) {
+        self.mark(func);
+    }
+}
+
+struct FuncIdRemapper<'a> {
+    func_map: &'a [Option<FuncId>],
+}
+
+impl IrRewriter for FuncIdRemapper<'_> {
+    fn rewrite_func_ref(&mut self, func: FuncId) -> FuncId {
+        self.func_map
+            .get(func.0 as usize)
+            .copied()
+            .flatten()
+            .expect("reachable FuncId must survive GlobalDCE")
+    }
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$')
+}
+
+fn module_asm_mentions(asms: &[String], name: &str) -> bool {
+    if asms.is_empty() || name.is_empty() {
+        return false;
+    }
+    let needle = name.as_bytes();
+    for asm in asms {
+        let hay = asm.as_bytes();
+        let mut start = 0_usize;
+        while start + needle.len() <= hay.len() {
+            let Some(rel) = hay[start..].windows(needle.len()).position(|w| w == needle) else {
+                break;
+            };
+            let pos = start + rel;
+            let end = pos + needle.len();
+            let left_ok = pos == 0 || !is_ident_byte(hay[pos - 1]);
+            let right_ok = end == hay.len() || !is_ident_byte(hay[end]);
+            if left_ok && right_ok {
+                return true;
+            }
+            start = pos + 1;
+        }
+    }
+    false
+}
+
+/// Computes module-level reachability over functions and compacts out dead `Linkage::Internal`
+/// definitions while remapping every `FuncId` across functions, globals, aliases, and side tables.
+pub fn eliminate_dead_functions(data: &mut SsaModuleData) -> bool {
+    let func_count = data.functions.len();
+    if func_count == 0 {
+        return false;
+    }
+
+    let mut live = vec![false; func_count];
+    let mut worklist = Vec::new();
+    {
+        let mut marker = FuncRefWorklist {
+            live: &mut live,
+            worklist: &mut worklist,
+        };
+        for (raw_fid, func) in data.functions.iter() {
+            if func.linkage != Linkage::Internal
+                || func.is_declaration
+                || data.linker_used_symbols.contains(&func.name)
+                || module_asm_mentions(&data.module_asm, &func.name)
+            {
+                marker.mark(FuncId(raw_fid));
+            }
+        }
+        for &sym in &data.used_symbols {
+            if let SymbolRef::Func(fid) = sym {
+                marker.mark(fid);
+            }
+        }
+        for alias in &data.aliases {
+            if let SymbolRef::Func(fid) = alias.target {
+                marker.mark(fid);
+            }
+        }
+        for (_, global) in data.globals.iter() {
+            walk_global_init(&mut marker, &global.init);
+        }
+    }
+
+    while let Some(fid) = worklist.pop() {
+        let Some(func) = data.functions.get(fid.0) else {
+            continue;
+        };
+        let mut marker = FuncRefWorklist {
+            live: &mut live,
+            worklist: &mut worklist,
+        };
+        walk_function(&mut marker, func);
+    }
+
+    if live.iter().all(|&is_live| is_live) {
+        return false;
+    }
+
+    let old_funcs = std::mem::take(&mut data.functions).into_vec();
+    let mut func_map = vec![None; old_funcs.len()];
+    let mut new_funcs = Arena::new();
+    for (raw_fid, func) in old_funcs.into_iter().enumerate() {
+        if live[raw_fid] {
+            let new_id = FuncId(new_funcs.alloc(func));
+            func_map[raw_fid] = Some(new_id);
+        }
+    }
+    data.functions = new_funcs;
+
+    data.symbol_visibilities.retain(|(sym, _)| match sym {
+        SymbolRef::Func(fid) => func_map.get(fid.0 as usize).copied().flatten().is_some(),
+        SymbolRef::Global(_) => true,
+    });
+
+    let mut remapper = FuncIdRemapper {
+        func_map: &func_map,
+    };
+    rewrite_module(&mut remapper, data);
+    for alias in &mut data.aliases {
+        alias.target = rewrite_symbol_ref(&mut remapper, alias.target);
+    }
+    true
 }
 
 /// Exhaustive side-effect classification over all 33 `Inst` variants (no wildcard).

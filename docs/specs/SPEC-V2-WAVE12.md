@@ -218,3 +218,47 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
   - 自检（`bash scripts/self-check.sh`）：**`4/4` PASS**（`EXIT=0`，`/tmp/utiny-w12a-fix-selfcheck.log`）。
   - Nightly 插件回归（`test_v2_w12_12a_used_linker_emits_llvm_used_and_survives_gc`）：**`1/1` ok**（`0.29s`，`EXIT=0`，`/tmp/utiny-w12a-fix-plugin.log`；`plugins/` 本次零改动）。
   - 棘轮与保护文件：`crates/*/src = 142/150`（`107,427` LOC，max `parallel.rs = 2,389 <= 2,400`）、`plugins/*/src = 10`（`9,354` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零探针残留、`rustup default = stable-x86_64-unknown-linux-gnu`。
+
+## 8. Track 12B 实测记录（2027-01-02，分支 `feat/v2-wave12`）
+
+### 8.1 中端优化升级摘要（`+0` 新文件，`142/150`，`inst.rs = 33/35`）
+
+1. **内部函数级 `GlobalDcePass`（`crates/utiny-ir/src/ssa/passes/dce.rs`、`passes/mod.rs`、`ssa/mod.rs`）**：基于根集合（非 `Linkage::Internal`、`is_declaration`、`used_symbols`、`linker_used_symbols`、`module_asm` 标识符引用、`aliases` 目标、`GlobalInit` 递归 `Aggregate`/`SymbolAddr`/`SymbolOffset`）执行 BFS 可达性分析；清理不可达 `Internal` 函数（含死循环互调链与内联后孤立函数），借助 `Arena::into_vec` 零拷贝压缩并重映射全部 `FuncId`（函数体 `Call`/`ConstAddr`、`globals`、`aliases`、`used_symbols`、`symbol_visibilities`），且 `preserves_cfg() = false` 并在发生删减时清空并裁剪 `cfg_cache`；接入 `PassManager::for_opt_level(opt_level >= 1)` 的 `pre_passes`（首轮前）与 `post_passes`（固定点与 `post_inline_cleanup` 后）。
+2. **Jump Threading（`crates/utiny-ir/src/ssa/passes/simplify_cfg.rs`）**：对仅含 `Phi` 且终结于 `CondBr`/`Switch`（经 `mask_u128` 掩码匹配）的非入口 `mid` 块，沿前驱常量边穿线 `pred -> mid -> succ` 并向 `succ` `Phi` 转发值（兼容 `Switch` 重复边去重与 `mid` 保留其他动态前驱；严守非 `Phi` 指令、`CallBr` 前驱、已有冲突直边与逃逸 `mid` `Phi` 拒绝守卫）；变更后立即失效 `cfg_cache` 并复跑 `prune_unreachable_blocks`。
+3. **边敏感分支值传播（`crates/utiny-ir/src/ssa/passes/const_prop.rs`）**：迭代式支配树 DFS 沿唯一前驱支配边（`preds(child) == [parent]` 且 `then_bb != else_bb`）传播 `cond = 1/0` 与 `ICmp::Eq/Ne(x, C)` 常量事实（`undo_log` 严格作用域隔离，遇多前驱汇合块或循环头立即保存清空），保持 `preserves_cfg() = true`。
+4. **增强型 `InstCombinePass`（`crates/utiny-ir/src/ssa/passes/inst_combine.rs`）**：补齐嵌套 `(x & M1) & M2` 与 `(x | M1) | M2` 折叠（复用外层掩码 `ValueId`，全 0/全 1 直接化简，`mask_u128` 严防 `I128` 溢出）、`and(zext(x), mask) -> zext(x)`（仅当 `(mask & src_mask) == src_mask`）、`Select(cond: I1, 1, 0) -> ZExt(cond)`（目标 `I1` 时化简为 `cond`）、以及整型 `Add`/`Mul`/`And`/`Or`/`Xor` 与 `ICmp::Eq`/`Ne` 交换律良基规范化（助力 `CsePass` 命中，单遍达固定点）。
+5. **`InlinePass` 上提 `Alloca` 字节上限与可提升性/逃逸守卫（`crates/utiny-ir/src/ssa/passes/inline.rs`）**：向 `compute_callee_plan` 传入 `&SsaTypeTable` 与 `Option<&TargetSpec>`；除非 `InlineHint::AlwaysInline`，强制执行单调用点上提静态 `Alloca` 总字节 `<= 128 B`（未知大小即拒）、以及严格 `mem2reg` 可提升标量检查（逃逸/非标量 `Alloca` 上限 `<= 1` 个且 `<= 32 B`）。
+
+### 8.2 BEFORE vs AFTER `-O2` IR 与 Rust `iso_opt_allocas` 对比
+
+- **日志证据**：BEFORE `/tmp/utiny-w12b-before-ir.log`（`EXIT=0`）→ AFTER `/tmp/utiny-w12b-after-ir.log`（`EXIT=0`）& `/tmp/utiny-w12b-plugin-part1.log`（`EXIT=0`）。
+
+| 语料 / 指标 | `funcs` (B→A) | `insts` (B→A) | `allocas` (B→A) | `loads` (B→A) | `stores` (B→A) | `ir_bytes` (B→A) | `obj_bytes` (B→A) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `sqlite3.c` | `2,487 → 2,335` (`-6.1%`) | `192,544 → 191,242` (`-0.7%`) | `964 → 964` (`0`) | `24,443 → 24,220` (`-223`) | `9,512 → 9,373` (`-139`) | `7,591,251 → 7,539,336` (`-51,915`) | `1,572,112 → 1,572,288` (`+176`) |
+| `zstd_compress.c` | `360 → 264` (`-26.7%`) | `14,093 → 13,186` (`-6.4%`) | `263 → 258` (`-5`) | `1,512 → 1,416` (`-96`) | `1,059 → 994` (`-65`) | `607,913 → 572,567` (`-35,346`) | `107,512 → 107,512` (`0`) |
+| `lua lvm.c` | `32 → 32` (`0`) | `7,888 → 7,888` (`0`) | `32 → 32` (`0`) | `994 → 994` (`0`) | `290 → 290` (`0`) | `395,213 → 395,213` (`0`) | `47,952 → 47,952` (`0`) |
+| `Linux v6.6.70` 24-TU | `1,002 → 582` (`-41.9%`) | `15,710 → 12,732` (`-19.0%`) | `366 → 264` (`-27.9%`) | `1,535 → 1,306` (`-14.9%`) | `954 → 735` (`-23.0%`) | `4,474,787 → 4,350,791` (`-123,996`) | `182,752 → 182,760` (`+8`) |
+
+| Rust 插件基准 | `iso_no_opt_allocas` | `iso_opt_allocas` (B→A) | `delta` (B→A) |
+|---|---:|---:|---:|
+| `object+memchr+hashbrown+indexmap` (`TEST-V2-W10-10C-RUST-OBJ-01`) | `60,763` | `17,868 → 16,886` (`-982`, **`-5.50%`**) | `42,895 → 43,877` |
+| `rayon+clap` (`TEST-V2-W10-10C-RUST-RAYON-CLAP-01`) | `116,133` | `41,658 → 38,974` (`-2,684`, **`-6.44%`**) | `74,475 → 77,159` |
+
+### 8.3 R2 TDD 红/绿证据与全量验证门禁
+
+- **红态证据**：`/tmp/utiny-w12b-tdd-red.log`（`EXIT=101`，`0 passed; 5 failed`，全部 5 个 `test_v2_w12_12b_*` 均通过 `verify_ssa` 并因缺失优化行为断言失败）。
+- **绿态证据**：`/tmp/utiny-w12b-tdd-green.log`（`EXIT=0`，`5 passed; 0 failed`：`GDCE-01` 含 `GlobalDcePass` `cfg_cache` 校验、`CFG-01` 含 `Switch` 重复边与负例、`CFG-02`、`IC-01` 含 `trunc(zext/sext)` 与 `select->I1` 及固定点、`INLINE-01`）。
+
+| 门禁 | 结果 | 日志 |
+|---|---|---|
+| 格式（`cargo fmt` + nightly `rustfmt` + `gofmt -l` + `bash -n`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12b-fmt.log` |
+| Lint（`clippy --locked --workspace --all-targets -- -D warnings`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12b-clippy.log` |
+| Workspace 分片全量测试（5 parts，`119/119` root tests） | `154` suites / **`1,203` passed** / `0` failed / `0` ignored / `0` filtered / `0` skips（`dup=0`, `missed=0`, `extra=0`, `EXIT=0`） | `/tmp/utiny-w12b-tests.log` (`-part1..5.log`) |
+| Nightly 插件测试（2 disjoint parts） | **`30/30` passed** / `0` failed / `0` ignored / `0` skips / `0` warnings（`EXIT=0`） | `/tmp/utiny-w12b-plugin.log` (`-part1..2.log`) |
+| 仓外 C 语料（release `utiny`） | **`13/13` passed** / `0` failed（`EXIT=0`） | `/tmp/utiny-w12b-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2 --full` | **`24/24` PASS**（`w=1 29.905s` vs 12A `30.457s` `-1.81%`、`w=4 7.965s` vs 12A `8.344s` `-4.54%`、`bytes=182,760`、`w=1==w=4` `24/24` 相同、`combined_sha256=353edadf354bb74809dd022da5803176de001c4c45c17d27d90be4985aa7a27d`、相对 12A `eq=18/24 changed=6/24`、`EXIT=0`） | `/tmp/utiny-w12b-linux.log` |
+| 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12b-selfcheck.log` |
+
+- **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,668` LOC，max `parallel.rs = 2,389 <= 2,400`）、`plugins/*/src = 10`（`9,354` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零探针残留、仓内零 `*.profraw`/`lcov.info`、`rustup default = stable-x86_64-unknown-linux-gnu`、`/tmp/utiny-corpus/` 未修改。
+

@@ -27,7 +27,7 @@ use crate::ssa::visitor::{
 
 pub use const_prop::ConstPropPass;
 pub use cse::CsePass;
-pub use dce::DcePass;
+pub use dce::{DcePass, GlobalDcePass};
 pub use inline::InlinePass;
 pub use inst_combine::InstCombinePass;
 pub use licm::LicmPass;
@@ -73,6 +73,17 @@ impl<T: Copy> ValueMap<T> {
             self.count += 1;
         }
         prev
+    }
+
+    #[inline]
+    pub(super) fn remove(&mut self, id: ValueId) -> Option<T> {
+        let idx = id.0 as usize;
+        if let Some(prev) = self.slots.get_mut(idx).and_then(Option::take) {
+            self.count -= 1;
+            Some(prev)
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -176,8 +187,10 @@ pub struct PassStats {
 
 /// Fixed-point SSA pass manager gated by `SsaModule<Verified>` input and output.
 pub struct PassManager {
+    pre_passes: Vec<Box<dyn SsaPass>>,
     passes: Vec<Box<dyn SsaPass>>,
     post_inline_cleanup: Vec<Box<dyn SsaPass>>,
+    post_passes: Vec<Box<dyn SsaPass>>,
     max_rounds: usize,
 }
 
@@ -190,8 +203,10 @@ impl Default for PassManager {
 impl PassManager {
     pub fn new() -> Self {
         Self {
+            pre_passes: Vec::new(),
             passes: Vec::new(),
             post_inline_cleanup: Vec::new(),
+            post_passes: Vec::new(),
             max_rounds: 4,
         }
     }
@@ -208,6 +223,7 @@ impl PassManager {
     pub fn for_opt_level(opt_level: u8) -> Self {
         let mut pm = Self::new();
         if opt_level >= 1 {
+            pm.pre_passes = vec![Box::new(GlobalDcePass)];
             pm.add_pass(SimplifyCfgPass);
             pm.add_pass(SroaPass);
             pm.add_pass(Mem2RegPass);
@@ -217,6 +233,7 @@ impl PassManager {
             pm.add_pass(CsePass);
             pm.add_pass(LicmPass);
             pm.add_pass(DcePass);
+            pm.post_passes = vec![Box::new(GlobalDcePass)];
             if opt_level == 1 {
                 pm.max_rounds = 2;
             } else {
@@ -241,15 +258,28 @@ impl PassManager {
         if self.passes.is_empty() || self.max_rounds == 0 {
             return Ok((module, PassStats::default()));
         }
+        for pass in &self.pre_passes {
+            pass.reset_state();
+        }
         for pass in &self.passes {
             pass.reset_state();
         }
         for pass in &self.post_inline_cleanup {
             pass.reset_state();
         }
+        for pass in &self.post_passes {
+            pass.reset_state();
+        }
         let mut data = module.into_unverified().into_data();
         let mut cfg_cache: Vec<Option<SsaCfg>> = vec![None; data.functions.len()];
         let mut stats = PassStats::default();
+        for pass in &self.pre_passes {
+            stats.total_runs += 1;
+            ensure_cfg_cache_len(&mut cfg_cache, data.functions.len());
+            if pass.run_on_module_with_cfg(&mut data, &mut cfg_cache) {
+                stats.changed_passes += 1;
+            }
+        }
         let mut last_round_inlined = false;
         while stats.rounds < self.max_rounds {
             stats.rounds += 1;
@@ -273,6 +303,15 @@ impl PassManager {
         }
         if last_round_inlined && !self.post_inline_cleanup.is_empty() {
             for pass in &self.post_inline_cleanup {
+                stats.total_runs += 1;
+                ensure_cfg_cache_len(&mut cfg_cache, data.functions.len());
+                if pass.run_on_module_with_cfg(&mut data, &mut cfg_cache) {
+                    stats.changed_passes += 1;
+                }
+            }
+        }
+        if stats.changed_passes > 0 && !self.post_passes.is_empty() {
+            for pass in &self.post_passes {
                 stats.total_runs += 1;
                 ensure_cfg_cache_len(&mut cfg_cache, data.functions.len());
                 if pass.run_on_module_with_cfg(&mut data, &mut cfg_cache) {

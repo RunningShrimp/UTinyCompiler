@@ -9,8 +9,9 @@ use crate::ssa::passes::const_prop::mask_u128;
 use crate::ssa::passes::{SsaPass, compact_function, ensure_cfg_cache_len};
 use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::SsaCfg;
+use crate::ssa::visitor::{IrVisitor, walk_inst, walk_term};
 
-/// Folds constant terminators, eliminates unreachable blocks, and merges linear chains.
+/// Folds constant terminators, eliminates unreachable blocks, threads jumps, and merges linear chains.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SimplifyCfgPass;
 
@@ -54,6 +55,13 @@ fn simplify_function(
     if prune_unreachable_blocks(func, cached_cfg) {
         *cached_cfg = None;
         changed = true;
+    }
+    if thread_jumps(func, types, cached_cfg) {
+        *cached_cfg = None;
+        changed = true;
+        if prune_unreachable_blocks(func, cached_cfg) {
+            *cached_cfg = None;
+        }
     }
     if merge_linear_blocks(func, cached_cfg) {
         *cached_cfg = None;
@@ -155,6 +163,298 @@ fn prune_unreachable_blocks(func: &mut SsaFunction, cached_cfg: &mut Option<SsaC
         changed = true;
     }
     changed
+}
+
+struct UseFinder<'a> {
+    targets: &'a BTreeMap<ValueId, ValueId>,
+    found: bool,
+}
+
+impl IrVisitor for UseFinder<'_> {
+    fn visit_value(&mut self, val: ValueId) {
+        if self.targets.contains_key(&val) {
+            self.found = true;
+        }
+    }
+}
+
+fn mid_phis_escape(
+    func: &SsaFunction,
+    mid: BlockId,
+    mid_phis: &BTreeMap<ValueId, ValueId>,
+) -> bool {
+    for (raw_bb, block) in func.blocks.iter() {
+        let bb = BlockId(raw_bb);
+        if bb == mid {
+            continue;
+        }
+        for node in &block.insts {
+            if let Inst::Phi { incoming } = &node.inst {
+                for &(in_bb, in_val) in incoming {
+                    if mid_phis.contains_key(&in_val) && in_bb != mid {
+                        return true;
+                    }
+                }
+            } else {
+                let mut finder = UseFinder {
+                    targets: mid_phis,
+                    found: false,
+                };
+                walk_inst(&mut finder, &node.inst);
+                if finder.found {
+                    return true;
+                }
+            }
+        }
+        let mut finder = UseFinder {
+            targets: mid_phis,
+            found: false,
+        };
+        walk_term(&mut finder, &block.term);
+        if finder.found {
+            return true;
+        }
+    }
+    false
+}
+
+fn redirect_term_target(term: &mut Term, from: BlockId, to: BlockId) -> bool {
+    match term {
+        Term::Br(bb) => {
+            if *bb == from {
+                *bb = to;
+                true
+            } else {
+                false
+            }
+        }
+        Term::CondBr {
+            then_bb, else_bb, ..
+        } => {
+            let mut hit = false;
+            if *then_bb == from {
+                *then_bb = to;
+                hit = true;
+            }
+            if *else_bb == from {
+                *else_bb = to;
+                hit = true;
+            }
+            hit
+        }
+        Term::Switch {
+            default_bb, cases, ..
+        } => {
+            let mut hit = false;
+            if *default_bb == from {
+                *default_bb = to;
+                hit = true;
+            }
+            for (_, bb) in cases.iter_mut() {
+                if *bb == from {
+                    *bb = to;
+                    hit = true;
+                }
+            }
+            hit
+        }
+        Term::CallBr { .. } | Term::Ret(_) | Term::Unreachable | Term::Trap(_) => false,
+    }
+}
+
+fn thread_jumps(
+    func: &mut SsaFunction,
+    types: &SsaTypeTable,
+    cached_cfg: &mut Option<SsaCfg>,
+) -> bool {
+    let max_sweeps = func.blocks.len().saturating_mul(2).max(1);
+    let mut any_changed = false;
+
+    for _ in 0..max_sweeps {
+        let mut consts: BTreeMap<ValueId, (u128, Option<u16>)> = BTreeMap::new();
+        for (_, block) in func.blocks.iter() {
+            for node in &block.insts {
+                if let Inst::ConstInt { ty, value } = node.inst {
+                    let bits = int_bits(types, ty);
+                    let masked = bits.map_or(value, |b| value & mask_u128(b));
+                    consts.insert(node.result, (masked, bits));
+                }
+            }
+        }
+        let cfg = cached_cfg.get_or_insert_with(|| SsaCfg::build(func));
+        let entry = func.entry;
+        let block_count = func.blocks.len();
+        let mut touched: BTreeSet<BlockId> = BTreeSet::new();
+        let mut sweep_changed = false;
+
+        for raw_mid in 0..block_count {
+            let mid = BlockId(raw_mid as u32);
+            if entry == Some(mid)
+                || touched.contains(&mid)
+                || !cfg.reachable.get(raw_mid).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(mid_blk) = func.blocks.get(raw_mid as u32) else {
+                continue;
+            };
+            if mid_blk.insts.is_empty()
+                || !mid_blk
+                    .insts
+                    .iter()
+                    .all(|n| matches!(n.inst, Inst::Phi { .. }))
+            {
+                continue;
+            }
+            let cond_val = match &mid_blk.term {
+                Term::CondBr { cond, .. } => *cond,
+                Term::Switch { scrutinee, .. } => *scrutinee,
+                _ => continue,
+            };
+            if !mid_blk.insts.iter().any(|n| n.result == cond_val) {
+                continue;
+            }
+
+            // Deduplicate reachable predecessors in deterministic order.
+            let mut preds: Vec<BlockId> = Vec::new();
+            for &p in &cfg.predecessors[raw_mid] {
+                if cfg.reachable.get(p.0 as usize).copied().unwrap_or(false) && !preds.contains(&p)
+                {
+                    preds.push(p);
+                }
+            }
+
+            for pred in preds {
+                if pred == mid || touched.contains(&pred) || touched.contains(&mid) {
+                    continue;
+                }
+                let Some(pred_blk) = func.blocks.get(pred.0) else {
+                    continue;
+                };
+                if !matches!(
+                    pred_blk.term,
+                    Term::Br(_) | Term::CondBr { .. } | Term::Switch { .. }
+                ) {
+                    continue;
+                }
+                let mid_blk = func.blocks.get(mid.0).expect("mid exists");
+                let mut mid_phis: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+                let mut phi_ok = true;
+                for node in &mid_blk.insts {
+                    let Inst::Phi { incoming } = &node.inst else {
+                        phi_ok = false;
+                        break;
+                    };
+                    let Some(&(_, in_val)) = incoming.iter().find(|(p, _)| *p == pred) else {
+                        phi_ok = false;
+                        break;
+                    };
+                    mid_phis.insert(node.result, in_val);
+                }
+                if !phi_ok {
+                    continue;
+                }
+                // Refuse if any forwarded incoming from pred is itself a Phi in mid.
+                if mid_phis.values().any(|v| mid_phis.contains_key(v)) {
+                    continue;
+                }
+                let Some(&cond_in) = mid_phis.get(&cond_val) else {
+                    continue;
+                };
+                let Some(&(c_val, c_bits)) = consts.get(&cond_in) else {
+                    continue;
+                };
+                let succ = match &mid_blk.term {
+                    Term::CondBr {
+                        then_bb, else_bb, ..
+                    } => {
+                        if c_val != 0 {
+                            *then_bb
+                        } else {
+                            *else_bb
+                        }
+                    }
+                    Term::Switch {
+                        default_bb, cases, ..
+                    } => cases
+                        .iter()
+                        .find(|(case_val, _)| {
+                            let c_masked = c_bits.map_or(*case_val, |b| *case_val & mask_u128(b));
+                            c_masked == c_val
+                        })
+                        .map(|(_, bb)| *bb)
+                        .unwrap_or(*default_bb),
+                    _ => continue,
+                };
+                if succ == mid || touched.contains(&succ) {
+                    continue;
+                }
+                if mid_phis_escape(func, mid, &mid_phis) {
+                    continue;
+                }
+
+                let pred_has_succ = cfg.successors[pred.0 as usize].contains(&succ);
+                let succ_blk = func.blocks.get(succ.0).expect("succ exists");
+                let mut forwarded_vals: Vec<ValueId> = Vec::new();
+                let mut succ_ok = true;
+                for node in &succ_blk.insts {
+                    let Inst::Phi { incoming } = &node.inst else {
+                        break;
+                    };
+                    let Some(&(_, from_mid)) = incoming.iter().find(|(p, _)| *p == mid) else {
+                        succ_ok = false;
+                        break;
+                    };
+                    let forwarded = mid_phis.get(&from_mid).copied().unwrap_or(from_mid);
+                    if pred_has_succ {
+                        let existing = incoming.iter().find(|(p, _)| *p == pred).map(|(_, v)| *v);
+                        if existing != Some(forwarded) {
+                            succ_ok = false;
+                            break;
+                        }
+                    }
+                    forwarded_vals.push(forwarded);
+                }
+                if !succ_ok {
+                    continue;
+                }
+
+                // Commit jump threading for pred -> mid -> succ.
+                let pred_mut = func.blocks.get_mut(pred.0).expect("pred exists");
+                if !redirect_term_target(&mut pred_mut.term, mid, succ) {
+                    continue;
+                }
+                if !pred_has_succ {
+                    let succ_mut = func.blocks.get_mut(succ.0).expect("succ exists");
+                    for (fi, node) in succ_mut.insts.iter_mut().enumerate() {
+                        let Inst::Phi { incoming } = &mut node.inst else {
+                            break;
+                        };
+                        incoming.push((pred, forwarded_vals[fi]));
+                    }
+                }
+                let mid_mut = func.blocks.get_mut(mid.0).expect("mid exists");
+                for node in &mut mid_mut.insts {
+                    if let Inst::Phi { incoming } = &mut node.inst {
+                        incoming.retain(|(p, _)| *p != pred);
+                    }
+                }
+                touched.insert(pred);
+                touched.insert(mid);
+                touched.insert(succ);
+                sweep_changed = true;
+                any_changed = true;
+                break;
+            }
+        }
+
+        if sweep_changed {
+            *cached_cfg = None;
+        } else {
+            break;
+        }
+    }
+    any_changed
 }
 
 fn merge_linear_blocks(func: &mut SsaFunction, cached_cfg: &mut Option<SsaCfg>) -> bool {

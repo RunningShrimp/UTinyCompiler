@@ -3,21 +3,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
+use utiny_abi::TargetSpec;
+
 use crate::ssa::arena::{BlockId, FuncId, TypeId, ValueId};
 use crate::ssa::inst::{CallingConv, Inst, InstNode, Linkage, Term};
 use crate::ssa::module::{InlineHint, SsaBlock, SsaFunction, SsaModuleData, ValueDef, ValueKind};
 use crate::ssa::passes::{
     SsaPass, compact_function, ensure_cfg_cache_len, rewrite_single_use_in_function,
 };
-use crate::ssa::types::SsaTypeTable;
+use crate::ssa::types::{SsaType, SsaTypeTable};
 use crate::ssa::verify::SsaCfg;
-use crate::ssa::visitor::{IrRewriter, IrVisitor, rewrite_inst, rewrite_term, walk_term};
+use crate::ssa::visitor::{
+    IrRewriter, IrVisitor, rewrite_inst, rewrite_term, walk_inst, walk_term,
+};
 
 const MAX_CALLEE_BLOCKS: usize = 4;
 const MAX_CALLEE_INSTS: usize = 32;
 const MAX_INLINES_PER_CALLER: usize = 16;
 const MAX_CALLER_GROWTH_INSTS: usize = 256;
 const MAX_HOISTED_ALLOCAS_PER_CALLSITE: usize = 8;
+const MAX_HOISTED_ALLOCA_BYTES: u64 = 128;
+const MAX_ESCAPING_ALLOCAS: usize = 1;
+const MAX_ESCAPING_ALLOCA_BYTES: u64 = 32;
 
 /// Inlines small internal leaf functions (including entry-block static `Alloca`s hoisted
 /// into the caller's entry block) while rewriting DWARF locations to the call site so debug
@@ -61,18 +68,30 @@ impl SsaPass for InlinePass {
         cfg_cache: &mut Vec<Option<SsaCfg>>,
     ) -> bool {
         ensure_cfg_cache_len(cfg_cache, data.functions.len());
+        let target = TargetSpec::from_triple(&data.target_triple);
         let mut callee_plans: Vec<Option<CalleePlan>> = Vec::with_capacity(data.functions.len());
         let mut caller_ids = Vec::new();
         for (raw, f) in data.functions.iter() {
-            callee_plans.push(compute_callee_plan(f, &mut cfg_cache[raw as usize]));
+            callee_plans.push(compute_callee_plan(
+                f,
+                &data.types,
+                target.as_ref(),
+                &mut cfg_cache[raw as usize],
+            ));
             if !f.is_declaration && !f.blocks.is_empty() && f.entry.is_some() {
                 caller_ids.push(FuncId(raw));
             }
         }
         let mut changed = false;
         for caller_id in caller_ids {
-            changed |=
-                inline_into_caller(caller_id, data, &mut callee_plans, cfg_cache, &self.budgets);
+            changed |= inline_into_caller(
+                caller_id,
+                data,
+                target.as_ref(),
+                &mut callee_plans,
+                cfg_cache,
+                &self.budgets,
+            );
         }
         changed
     }
@@ -153,8 +172,88 @@ fn insert_hoisted_allocas(caller: &mut SsaFunction, hoisted: Vec<InstNode>) {
     entry_block.insts.splice(insert_at..insert_at, hoisted);
 }
 
+struct UseCollector(Vec<ValueId>);
+
+impl IrVisitor for UseCollector {
+    fn visit_value(&mut self, val: ValueId) {
+        self.0.push(val);
+    }
+}
+
+fn is_scalar_type(types: &SsaTypeTable, ty: TypeId) -> bool {
+    matches!(
+        types.get(ty),
+        Some(SsaType::Int { .. } | SsaType::Float(_) | SsaType::Ptr)
+    )
+}
+
+/// Checks whether a static entry-block alloca is strictly `mem2reg`-promotable (scalar type,
+/// accessed solely via non-volatile non-atomic loads/stores of matching type, never escaping).
+fn is_promotable_scalar_alloca(
+    callee: &SsaFunction,
+    types: &SsaTypeTable,
+    alloca_val: ValueId,
+    alloca_ty: TypeId,
+) -> bool {
+    if !is_scalar_type(types, alloca_ty) {
+        return false;
+    }
+    let mut uses = UseCollector(Vec::new());
+    for (_, block) in callee.blocks.iter() {
+        for node in &block.insts {
+            match &node.inst {
+                Inst::Load {
+                    ptr,
+                    ty: load_ty,
+                    volatile,
+                    atomic,
+                    ..
+                } if *ptr == alloca_val => {
+                    if *volatile
+                        || atomic.is_some()
+                        || *load_ty != alloca_ty
+                        || node.result_ty != alloca_ty
+                    {
+                        return false;
+                    }
+                }
+                Inst::Store {
+                    ptr,
+                    val,
+                    volatile,
+                    atomic,
+                    ..
+                } if *ptr == alloca_val => {
+                    if *volatile
+                        || atomic.is_some()
+                        || *val == alloca_val
+                        || callee.values.get(val.0).map(|d| d.ty) != Some(alloca_ty)
+                    {
+                        return false;
+                    }
+                }
+                other => {
+                    uses.0.clear();
+                    walk_inst(&mut uses, other);
+                    if uses.0.contains(&alloca_val) {
+                        return false;
+                    }
+                }
+            }
+        }
+        uses.0.clear();
+        walk_term(&mut uses, &block.term);
+        if uses.0.contains(&alloca_val) {
+            return false;
+        }
+    }
+    true
+}
+
 fn compute_callee_plan(
     callee: &SsaFunction,
+    types: &SsaTypeTable,
+    target: Option<&TargetSpec>,
     cached_cfg: &mut Option<SsaCfg>,
 ) -> Option<CalleePlan> {
     if callee.linkage != Linkage::Internal
@@ -177,9 +276,13 @@ fn compute_callee_plan(
         return None;
     }
 
+    let enforce_alloca_caps = callee.inline_hint != InlineHint::AlwaysInline;
     let mut inst_count = 0_usize;
     let mut ret_count = 0_usize;
     let mut hoisted_allocas = 0_usize;
+    let mut total_alloca_bytes = 0_u64;
+    let mut escaping_allocas = 0_usize;
+    let mut escaping_bytes = 0_u64;
     for &rb in reachable {
         let block = callee.blocks.get(rb.0)?;
         if !is_allowed_callee_term(&block.term) {
@@ -193,13 +296,29 @@ fn compute_callee_plan(
             return None;
         }
         for n in &block.insts {
-            if let Inst::Alloca { count, .. } = n.inst {
+            if let Inst::Alloca { ty, count, .. } = n.inst {
                 if rb != callee_entry || count.is_some() {
                     return None;
                 }
                 hoisted_allocas += 1;
                 if hoisted_allocas > MAX_HOISTED_ALLOCAS_PER_CALLSITE {
                     return None;
+                }
+                if enforce_alloca_caps {
+                    let sz = target.and_then(|t| types.size_of(t, ty))?;
+                    total_alloca_bytes = total_alloca_bytes.checked_add(sz)?;
+                    if total_alloca_bytes > MAX_HOISTED_ALLOCA_BYTES {
+                        return None;
+                    }
+                    if !is_promotable_scalar_alloca(callee, types, n.result, ty) {
+                        escaping_allocas += 1;
+                        escaping_bytes = escaping_bytes.checked_add(sz)?;
+                        if escaping_allocas > MAX_ESCAPING_ALLOCAS
+                            || escaping_bytes > MAX_ESCAPING_ALLOCA_BYTES
+                        {
+                            return None;
+                        }
+                    }
                 }
             } else if !is_leaf_inst(&n.inst) {
                 return None;
@@ -309,6 +428,7 @@ fn find_next_call_site(
 fn inline_into_caller(
     caller_id: FuncId,
     data: &mut SsaModuleData,
+    target: Option<&TargetSpec>,
     callee_plans: &mut [Option<CalleePlan>],
     cfg_cache: &mut [Option<SsaCfg>],
     budgets: &Mutex<BTreeMap<FuncId, (usize, usize)>>,
@@ -369,8 +489,12 @@ fn inline_into_caller(
         let caller = data.functions.get_mut(caller_id.0).expect("caller exists");
         compact_function(caller, None);
         // Refresh only the mutated caller's summary so later callers never observe stale plans.
-        callee_plans[caller_id.0 as usize] =
-            compute_callee_plan(caller, &mut cfg_cache[caller_id.0 as usize]);
+        callee_plans[caller_id.0 as usize] = compute_callee_plan(
+            caller,
+            &data.types,
+            target,
+            &mut cfg_cache[caller_id.0 as usize],
+        );
         true
     } else {
         false

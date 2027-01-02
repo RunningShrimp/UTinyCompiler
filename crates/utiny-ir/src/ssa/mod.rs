@@ -60,6 +60,10 @@ pub mod arena {
         pub fn as_slice(&self) -> &[T] {
             &self.items
         }
+
+        pub fn into_vec(self) -> Vec<T> {
+            self.items
+        }
     }
 
     macro_rules! define_id {
@@ -113,8 +117,9 @@ pub use module::{
     Verified,
 };
 pub use passes::{
-    ConstPropPass, CsePass, DcePass, InlinePass, InstCombinePass, LicmPass, Mem2RegPass,
-    MemOptPass, PassManager, PassStats, SimplifyCfgPass, SroaPass, SsaPass, optimize_ssa,
+    ConstPropPass, CsePass, DcePass, GlobalDcePass, InlinePass, InstCombinePass, LicmPass,
+    Mem2RegPass, MemOptPass, PassManager, PassStats, SimplifyCfgPass, SroaPass, SsaPass,
+    optimize_ssa,
 };
 pub use text::dump_ssa_module;
 pub use types::{FloatKind, MAX_SSA_TYPE_DEPTH, SsaType, SsaTypeTable};

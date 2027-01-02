@@ -16493,3 +16493,2141 @@ fn test_v2_w11_11b_fix_02_memopt_f80_and_padding_dse_soundness() {
     let f8_entry = f8.blocks.get(f8.entry.unwrap().0).unwrap();
     assert_eq!(f8_entry.term, Term::Ret(Some(f8.params[1].value)));
 }
+
+// TEST-V2-W12-12B-GDCE-01
+#[test]
+fn test_v2_w12_12b_gdce_prunes_dead_internal_and_remaps_ids() {
+    use utiny_ir::ssa::{GlobalData, GlobalInit, SymbolAlias, SymbolRef};
+
+    let i32_ty = SsaTypeTable::I32;
+    let ptr_ty = SsaTypeTable::PTR;
+    let void_ty = SsaTypeTable::VOID;
+    let make_ret_const = |b: &mut SsaModuleBuilder, name: &str, linkage: Linkage, val: u128| {
+        let mut f = b.begin_function(name, linkage, CallingConv::C, vec![], i32_ty, false);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let c = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: val,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(c)));
+        b.finish_function(f)
+    };
+    let mut b2 = SsaModuleBuilder::new("w12b-gdce", X86_64);
+    let _ = make_ret_const(&mut b2, "dead_solo", Linkage::Internal, 1);
+    let mut da = b2.begin_function(
+        "dead_a",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![],
+        i32_ty,
+        false,
+    );
+    let da_e = da.new_block("entry");
+    da.set_entry(da_e);
+    // Dead internal call IDs assigned via known next slots (dead_solo=0, dead_a=1, dead_b=2, dead_helper=3).
+    let da_r = da.emit(
+        da_e,
+        i32_ty,
+        Inst::Call {
+            callee: utiny_ir::ssa::FuncId(2),
+            args: vec![],
+        },
+    );
+    da.terminate(da_e, Term::Ret(Some(da_r)));
+    let da_id = b2.finish_function(da);
+    assert_eq!(da_id, utiny_ir::ssa::FuncId(1));
+
+    let mut db = b2.begin_function(
+        "dead_b",
+        Linkage::Internal,
+        CallingConv::C,
+        vec![],
+        i32_ty,
+        false,
+    );
+    let db_e = db.new_block("entry");
+    db.set_entry(db_e);
+    let _dh = db.emit(
+        db_e,
+        i32_ty,
+        Inst::Call {
+            callee: utiny_ir::ssa::FuncId(3),
+            args: vec![],
+        },
+    );
+    let db_r = db.emit(
+        db_e,
+        i32_ty,
+        Inst::Call {
+            callee: da_id,
+            args: vec![],
+        },
+    );
+    db.terminate(db_e, Term::Ret(Some(db_r)));
+    let db_id = b2.finish_function(db);
+    assert_eq!(db_id, utiny_ir::ssa::FuncId(2));
+
+    let dh_id = make_ret_const(&mut b2, "dead_helper", Linkage::Internal, 2);
+    assert_eq!(dh_id, utiny_ir::ssa::FuncId(3));
+
+    let live_noinline = {
+        let mut f = b2.begin_function(
+            "live_noinline",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        f.set_inline_hint(InlineHint::NoInline);
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        f.terminate(e, Term::Ret(Some(x)));
+        b2.finish_function(f)
+    };
+    let live_inlined_away = {
+        let mut f = b2.begin_function(
+            "live_inlined_away",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let c1 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let s = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c1,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(s)));
+        b2.finish_function(f)
+    };
+    let keep_used = make_ret_const(&mut b2, "keep_used", Linkage::Internal, 10);
+    let keep_linker_used = make_ret_const(&mut b2, "keep_linker_used", Linkage::Internal, 11);
+    let keep_alias_target = make_ret_const(&mut b2, "keep_alias_target", Linkage::Internal, 12);
+    let keep_global_agg = make_ret_const(&mut b2, "keep_global_agg", Linkage::Internal, 13);
+    let keep_global_offset = make_ret_const(&mut b2, "keep_global_offset", Linkage::Internal, 14);
+    let keep_inline_asm = make_ret_const(&mut b2, "keep_inline_asm", Linkage::Internal, 15);
+    let keep_callbr = make_ret_const(&mut b2, "keep_callbr", Linkage::Internal, 16);
+
+    let arr_ty = b2.intern_type(SsaType::Array {
+        elem: ptr_ty,
+        len: 2,
+    });
+    b2.add_global(GlobalData {
+        name: "fn_table".to_owned(),
+        ty: arr_ty,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 8,
+        section: None,
+        init: GlobalInit::Aggregate(vec![
+            GlobalInit::SymbolAddr(SymbolRef::Func(keep_global_agg)),
+            GlobalInit::SymbolOffset {
+                sym: SymbolRef::Func(keep_global_offset),
+                offset: 0,
+            },
+        ]),
+        span: None,
+    });
+    b2.mark_used(SymbolRef::Func(keep_used));
+    b2.add_alias(SymbolAlias {
+        name: "exported_alias".to_owned(),
+        target: SymbolRef::Func(keep_alias_target),
+        linkage: Linkage::External,
+        span: None,
+    });
+
+    let mut root = b2.begin_function(
+        "root_ext",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", i32_ty)],
+        i32_ty,
+        false,
+    );
+    let x = root.param_value(0);
+    let e = root.new_block("entry");
+    let after_br = root.new_block("after_br");
+    let ind_br = root.new_block("ind_br");
+    root.set_entry(e);
+    let v1 = root.emit(
+        e,
+        i32_ty,
+        Inst::Call {
+            callee: live_inlined_away,
+            args: vec![x],
+        },
+    );
+    let v2 = root.emit(
+        e,
+        i32_ty,
+        Inst::Call {
+            callee: live_noinline,
+            args: vec![v1],
+        },
+    );
+    let p_asm = root.emit(
+        e,
+        ptr_ty,
+        Inst::ConstAddr {
+            sym: SymbolRef::Func(keep_inline_asm),
+        },
+    );
+    let _ = root.emit(
+        e,
+        void_ty,
+        Inst::InlineAsm(InlineAsmPayload {
+            template: "# $0".to_owned(),
+            constraints: "r".to_owned(),
+            args: vec![p_asm],
+            arg_types: vec![ptr_ty],
+            arg_elem_types: vec![None],
+            side_effects: true,
+            align_stack: false,
+            dialect: AsmDialect::Att,
+        }),
+    );
+    let p_cb = root.emit(
+        e,
+        ptr_ty,
+        Inst::ConstAddr {
+            sym: SymbolRef::Func(keep_callbr),
+        },
+    );
+    let cb_res = root.alloc_value(void_ty, utiny_ir::ssa::ValueKind::CallBrResult { block: e });
+    root.terminate(
+        e,
+        Term::CallBr {
+            asm: InlineAsmPayload {
+                template: "# $0".to_owned(),
+                constraints: "r".to_owned(),
+                args: vec![p_cb],
+                arg_types: vec![ptr_ty],
+                arg_elem_types: vec![None],
+                side_effects: true,
+                align_stack: false,
+                dialect: AsmDialect::Att,
+            },
+            ret_ty: void_ty,
+            result: cb_res,
+            normal: after_br,
+            indirect: vec![ind_br],
+        },
+    );
+    root.terminate(after_br, Term::Ret(Some(v2)));
+    root.terminate(ind_br, Term::Ret(Some(v2)));
+    b2.finish_function(root);
+
+    let mut mod_unv = b2.finish();
+    mod_unv.set_linker_used_symbol("keep_linker_used", true);
+    let _ = keep_linker_used;
+    let verified = verify_ssa(mod_unv).expect("gdce fixture must verify");
+    let opt = optimize_ssa(verified, 2).expect("O2 with GlobalDCE must verify");
+
+    let names: Vec<&str> = opt
+        .functions()
+        .iter()
+        .map(|(_, f)| f.name.as_str())
+        .collect();
+    for dead in [
+        "dead_solo",
+        "dead_a",
+        "dead_b",
+        "dead_helper",
+        "live_inlined_away",
+    ] {
+        assert!(
+            !names.contains(&dead),
+            "unreachable internal function `{dead}` must be removed by GlobalDCE; surviving={names:?}"
+        );
+    }
+    for alive in [
+        "live_noinline",
+        "keep_used",
+        "keep_linker_used",
+        "keep_alias_target",
+        "keep_global_agg",
+        "keep_global_offset",
+        "keep_inline_asm",
+        "keep_callbr",
+        "root_ext",
+    ] {
+        assert!(
+            names.contains(&alive),
+            "rooted internal/external function `{alive}` must survive GlobalDCE; surviving={names:?}"
+        );
+    }
+
+    // Verify FuncId remapping stayed consistent across calls, globals, aliases, and used_symbols.
+    let root_f = find_fn(&opt, "root_ext");
+    let call_targets: Vec<&str> = root_f
+        .blocks
+        .iter()
+        .flat_map(|(_, bl)| bl.insts.iter())
+        .filter_map(|n| match n.inst {
+            Inst::Call { callee, .. } => Some(opt.functions().get(callee.0).unwrap().name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(call_targets, vec!["live_noinline"]);
+    let alias = &opt.aliases()[0];
+    let SymbolRef::Func(afid) = alias.target else {
+        panic!("expected func alias");
+    };
+    assert_eq!(
+        opt.functions().get(afid.0).unwrap().name,
+        "keep_alias_target"
+    );
+    let g = opt.globals().get(0).unwrap();
+    let GlobalInit::Aggregate(items) = &g.init else {
+        panic!("expected aggregate init");
+    };
+    let GlobalInit::SymbolAddr(SymbolRef::Func(g0)) = items[0] else {
+        panic!("expected SymbolAddr func");
+    };
+    let GlobalInit::SymbolOffset {
+        sym: SymbolRef::Func(g1),
+        ..
+    } = items[1]
+    else {
+        panic!("expected SymbolOffset func");
+    };
+    assert_eq!(opt.functions().get(g0.0).unwrap().name, "keep_global_agg");
+    assert_eq!(
+        opt.functions().get(g1.0).unwrap().name,
+        "keep_global_offset"
+    );
+    let SymbolRef::Func(ufid) = opt.used_symbols()[0] else {
+        panic!("expected used func");
+    };
+    assert_eq!(opt.functions().get(ufid.0).unwrap().name, "keep_used");
+
+    use utiny_ir::ssa::{GlobalDcePass, SsaCfg, SsaPass};
+    assert!(!GlobalDcePass.preserves_cfg());
+    let mut g_b = SsaModuleBuilder::new("gdce-cfg-cache", X86_64);
+    let _dead = make_ret_const(&mut g_b, "dead_cached", Linkage::Internal, 1);
+    let _live = make_ret_const(&mut g_b, "live_cached", Linkage::External, 2);
+    let mut g_data = verify_ssa(g_b.finish())
+        .unwrap()
+        .into_unverified()
+        .into_data();
+    let mut cache = vec![
+        Some(SsaCfg::build(g_data.functions.get(0).unwrap())),
+        Some(SsaCfg::build(g_data.functions.get(1).unwrap())),
+    ];
+    assert!(GlobalDcePass.run_on_module_with_cfg(&mut g_data, &mut cache));
+    assert_eq!(g_data.functions.len(), 1);
+    assert_eq!(cache.len(), 1);
+    assert!(
+        cache[0].is_none(),
+        "GlobalDcePass must clear cfg_cache on removal"
+    );
+    assert!(verify_ssa(utiny_ir::ssa::SsaModule::from_data(g_data)).is_ok());
+}
+
+// TEST-V2-W12-12B-CFG-01
+#[test]
+fn test_v2_w12_12b_cfg_jump_threading_positive_and_negative() {
+    let i1 = SsaTypeTable::I1;
+    let i8 = SsaTypeTable::I8;
+    let i32_ty = SsaTypeTable::I32;
+
+    let mut b = SsaModuleBuilder::new("w12b-jt", X86_64);
+
+    // 1. Positive CondBr threading with mid staying partially live (dynamic third pred) + Phi forwarding.
+    {
+        let mut f = b.begin_function(
+            "jt_cond_partial",
+            Linkage::External,
+            CallingConv::C,
+            vec![("sel", i32_ty), ("dyn_c", i1), ("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let sel = f.param_value(0);
+        let dyn_c = f.param_value(1);
+        let x = f.param_value(2);
+        let entry = f.new_block("entry");
+        let pt = f.new_block("pt");
+        let pf = f.new_block("pf");
+        let pd = f.new_block("pd");
+        let mid = f.new_block("mid");
+        let st = f.new_block("st");
+        let sf = f.new_block("sf");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::Switch {
+                scrutinee: sel,
+                default_bb: pd,
+                cases: vec![(1, pt), (2, pf)],
+            },
+        );
+        let c1 = f.emit(pt, i1, Inst::ConstInt { ty: i1, value: 1 });
+        let v10 = f.emit(
+            pt,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 10,
+            },
+        );
+        f.terminate(pt, Term::Br(mid));
+        let c0 = f.emit(pf, i1, Inst::ConstInt { ty: i1, value: 0 });
+        let v20 = f.emit(
+            pf,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 20,
+            },
+        );
+        f.terminate(pf, Term::Br(mid));
+        f.terminate(pd, Term::Br(mid));
+
+        let p_cond = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pt, c1), (pf, c0), (pd, dyn_c)],
+            },
+        );
+        let p_val = f.emit(
+            mid,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(pt, v10), (pf, v20), (pd, x)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p_cond,
+                then_bb: st,
+                else_bb: sf,
+            },
+        );
+        let rt = f.emit(
+            st,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(mid, p_val)],
+            },
+        );
+        f.terminate(st, Term::Ret(Some(rt)));
+        let rf = f.emit(
+            sf,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(mid, p_val)],
+            },
+        );
+        f.terminate(sf, Term::Ret(Some(rf)));
+        b.finish_function(f);
+    }
+
+    // 2. Positive Switch threading with masked I8 constant (0x102 == 2).
+    {
+        let mut f = b.begin_function(
+            "jt_switch_masked",
+            Linkage::External,
+            CallingConv::C,
+            vec![("flag", i1)],
+            i32_ty,
+            false,
+        );
+        let flag = f.param_value(0);
+        let entry = f.new_block("entry");
+        let p2 = f.new_block("p2");
+        let p0 = f.new_block("p0");
+        let mid = f.new_block("mid");
+        let s2 = f.new_block("s2");
+        let sd = f.new_block("sd");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: flag,
+                then_bb: p2,
+                else_bb: p0,
+            },
+        );
+        let c2 = f.emit(p2, i8, Inst::ConstInt { ty: i8, value: 2 });
+        f.terminate(p2, Term::Br(mid));
+        let c0 = f.emit(p0, i8, Inst::ConstInt { ty: i8, value: 0 });
+        f.terminate(p0, Term::Br(mid));
+        let p_sw = f.emit(
+            mid,
+            i8,
+            Inst::Phi {
+                incoming: vec![(p2, c2), (p0, c0)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::Switch {
+                scrutinee: p_sw,
+                default_bb: sd,
+                cases: vec![(2, s2)],
+            },
+        );
+        let r2 = f.emit(
+            s2,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 2,
+            },
+        );
+        f.terminate(s2, Term::Ret(Some(r2)));
+        let rd = f.emit(
+            sd,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 9,
+            },
+        );
+        f.terminate(sd, Term::Ret(Some(rd)));
+        b.finish_function(f);
+    }
+
+    // 3. Negative: non-Phi instruction in mid -> must NOT thread.
+    {
+        let mut f = b.begin_function(
+            "jt_neg_non_phi",
+            Linkage::External,
+            CallingConv::C,
+            vec![("flag", i1), ("out", SsaTypeTable::PTR)],
+            i32_ty,
+            false,
+        );
+        let flag = f.param_value(0);
+        let out = f.param_value(1);
+        let entry = f.new_block("entry");
+        let pt = f.new_block("pt");
+        let pf = f.new_block("pf");
+        let mid = f.new_block("mid");
+        let st = f.new_block("st");
+        let sf = f.new_block("sf");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: flag,
+                then_bb: pt,
+                else_bb: pf,
+            },
+        );
+        let c1 = f.emit(pt, i1, Inst::ConstInt { ty: i1, value: 1 });
+        f.terminate(pt, Term::Br(mid));
+        let c0 = f.emit(pf, i1, Inst::ConstInt { ty: i1, value: 0 });
+        f.terminate(pf, Term::Br(mid));
+        let p_c = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pt, c1), (pf, c0)],
+            },
+        );
+        let marker = f.emit(
+            mid,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 77,
+            },
+        );
+        emit_void(
+            &mut f,
+            mid,
+            Inst::Store {
+                ptr: out,
+                val: marker,
+                align: 4,
+                volatile: true,
+                atomic: None,
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p_c,
+                then_bb: st,
+                else_bb: sf,
+            },
+        );
+        let r1 = f.emit(
+            st,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        f.terminate(st, Term::Ret(Some(r1)));
+        let r0 = f.emit(
+            sf,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        f.terminate(sf, Term::Ret(Some(r0)));
+        b.finish_function(f);
+    }
+
+    // 4. Negative: conflicting existing direct edge pred -> succ with different Phi incoming.
+    {
+        let mut f = b.begin_function(
+            "jt_neg_conflict_edge",
+            Linkage::External,
+            CallingConv::C,
+            vec![("flag", i1), ("dyn_c", i1), ("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let flag = f.param_value(0);
+        let dyn_c = f.param_value(1);
+        let x = f.param_value(2);
+        let entry = f.new_block("entry");
+        let pt = f.new_block("pt");
+        let pd = f.new_block("pd");
+        let mid = f.new_block("mid");
+        let st = f.new_block("st");
+        let sf = f.new_block("sf");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: flag,
+                then_bb: pt,
+                else_bb: pd,
+            },
+        );
+        let c1 = f.emit(pt, i1, Inst::ConstInt { ty: i1, value: 1 });
+        let v10 = f.emit(
+            pt,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 10,
+            },
+        );
+        f.terminate(
+            pt,
+            Term::CondBr {
+                cond: dyn_c,
+                then_bb: mid,
+                else_bb: st,
+            },
+        );
+        f.terminate(pd, Term::Br(mid));
+        let p_c = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pt, c1), (pd, dyn_c)],
+            },
+        );
+        let p_v = f.emit(
+            mid,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(pt, v10), (pd, x)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p_c,
+                then_bb: st,
+                else_bb: sf,
+            },
+        );
+        // pt directly sends x, while pt -> mid -> st would forward v10 (conflict!).
+        let rs = f.emit(
+            st,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(pt, x), (mid, p_v)],
+            },
+        );
+        f.terminate(st, Term::Ret(Some(rs)));
+        let rf = f.emit(
+            sf,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        f.terminate(sf, Term::Ret(Some(rf)));
+        b.finish_function(f);
+    }
+
+    // 5. Negative: mid Phi used in a non-Phi instruction in succ.
+    {
+        let mut f = b.begin_function(
+            "jt_neg_phi_escape",
+            Linkage::External,
+            CallingConv::C,
+            vec![("flag", i1), ("dyn_c", i1), ("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let flag = f.param_value(0);
+        let dyn_c = f.param_value(1);
+        let x = f.param_value(2);
+        let entry = f.new_block("entry");
+        let pt = f.new_block("pt");
+        let pd = f.new_block("pd");
+        let mid = f.new_block("mid");
+        let st = f.new_block("st");
+        let sf = f.new_block("sf");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: flag,
+                then_bb: pt,
+                else_bb: pd,
+            },
+        );
+        let c1 = f.emit(pt, i1, Inst::ConstInt { ty: i1, value: 1 });
+        let v10 = f.emit(
+            pt,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 10,
+            },
+        );
+        f.terminate(pt, Term::Br(mid));
+        f.terminate(pd, Term::Br(mid));
+        let p_c = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pt, c1), (pd, dyn_c)],
+            },
+        );
+        let p_v = f.emit(
+            mid,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(pt, v10), (pd, x)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p_c,
+                then_bb: st,
+                else_bb: sf,
+            },
+        );
+        // Non-Phi use of p_v in sf (mid must keep dominating sf!).
+        let _r1 = f.emit(
+            st,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        f.terminate(st, Term::Ret(Some(_r1)));
+        let one = f.emit(
+            sf,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let add = f.emit(
+            sf,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: p_v,
+                rhs: one,
+            },
+        );
+        f.terminate(sf, Term::Ret(Some(add)));
+        b.finish_function(f);
+    }
+
+    // 6. Positive: Switch in pred with duplicate edges targeting mid must not duplicate succ Phi entries.
+    {
+        let mut f = b.begin_function(
+            "jt_switch_dup_edges",
+            Linkage::External,
+            CallingConv::C,
+            vec![("sel", i32_ty), ("dyn_c", i1)],
+            i32_ty,
+            false,
+        );
+        let sel = f.param_value(0);
+        let dyn_c = f.param_value(1);
+        let entry = f.new_block("entry");
+        let pd = f.new_block("pd");
+        let mid = f.new_block("mid");
+        let st = f.new_block("st");
+        let sf = f.new_block("sf");
+        f.set_entry(entry);
+        let c1 = f.emit(entry, i1, Inst::ConstInt { ty: i1, value: 1 });
+        let one = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        f.terminate(
+            entry,
+            Term::Switch {
+                scrutinee: sel,
+                default_bb: pd,
+                cases: vec![(1, mid), (2, mid)],
+            },
+        );
+        f.terminate(pd, Term::Br(mid));
+        let p_c = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(entry, c1), (pd, dyn_c)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p_c,
+                then_bb: st,
+                else_bb: sf,
+            },
+        );
+        let rt = f.emit(
+            st,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(mid, one)],
+            },
+        );
+        f.terminate(st, Term::Ret(Some(rt)));
+        let r0 = f.emit(
+            sf,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        f.terminate(sf, Term::Ret(Some(r0)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("jt fixture must verify");
+    let (opt, _) = run_single_pass(SimplifyCfgPass, verified);
+
+    let f_dup = find_fn(&opt, "jt_switch_dup_edges");
+    let dup_entry = f_dup
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "entry")
+        .unwrap()
+        .1;
+    let dup_st = utiny_ir::ssa::BlockId(
+        f_dup
+            .blocks
+            .iter()
+            .find(|(_, bl)| bl.name == "st")
+            .unwrap()
+            .0,
+    );
+    assert!(
+        matches!(&dup_entry.term, Term::Switch { cases, .. } if cases.iter().all(|(_, bb)| *bb == dup_st)),
+        "duplicate Switch edges to mid must both redirect to st"
+    );
+
+    let f_cond = find_fn(&opt, "jt_cond_partial");
+    let pt_blk = f_cond
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "pt")
+        .unwrap()
+        .1;
+    let st_id = utiny_ir::ssa::BlockId(
+        f_cond
+            .blocks
+            .iter()
+            .find(|(_, bl)| bl.name == "st")
+            .unwrap()
+            .0,
+    );
+    let pf_blk = f_cond
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "pf")
+        .unwrap()
+        .1;
+    let sf_id = utiny_ir::ssa::BlockId(
+        f_cond
+            .blocks
+            .iter()
+            .find(|(_, bl)| bl.name == "sf")
+            .unwrap()
+            .0,
+    );
+    assert_eq!(
+        pt_blk.term,
+        Term::Br(st_id),
+        "pt must thread directly through mid to st"
+    );
+    assert_eq!(
+        pf_blk.term,
+        Term::Br(sf_id),
+        "pf must thread directly through mid to sf"
+    );
+
+    let f_sw = find_fn(&opt, "jt_switch_masked");
+    assert!(
+        f_sw.blocks.iter().all(|(_, bl)| bl.name != "mid"),
+        "switch jump threading with masked I8 0x102 must eliminate mid"
+    );
+
+    let f_neg_np = find_fn(&opt, "jt_neg_non_phi");
+    assert!(f_neg_np.blocks.iter().any(|(_, bl)| bl.name == "mid"));
+    let f_neg_cf = find_fn(&opt, "jt_neg_conflict_edge");
+    let cf_pt = f_neg_cf
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "pt")
+        .unwrap()
+        .1;
+    assert!(matches!(cf_pt.term, Term::CondBr { .. }));
+    let f_neg_es = find_fn(&opt, "jt_neg_phi_escape");
+    let es_pt = f_neg_es
+        .blocks
+        .iter()
+        .find(|(_, bl)| bl.name == "pt")
+        .unwrap()
+        .1;
+    let es_mid = utiny_ir::ssa::BlockId(
+        f_neg_es
+            .blocks
+            .iter()
+            .find(|(_, bl)| bl.name == "mid")
+            .unwrap()
+            .0,
+    );
+    assert_eq!(es_pt.term, Term::Br(es_mid));
+}
+
+// TEST-V2-W12-12B-CFG-02
+#[test]
+fn test_v2_w12_12b_cfg_edge_sensitive_const_prop() {
+    let i1 = SsaTypeTable::I1;
+    let i32_ty = SsaTypeTable::I32;
+
+    let mut b = SsaModuleBuilder::new("w12b-edge-cp", X86_64);
+
+    // Positive: ICmp::Eq(x, 42) into then_bb (and chain then_bb -> then_sub), NOT else_bb, NOT join_bb, NOT loop_hdr.
+    {
+        let mut f = b.begin_function(
+            "edge_eq_and_guards",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty), ("lc", i1)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let lc = f.param_value(1);
+        let entry = f.new_block("entry");
+        let then_bb = f.new_block("then_bb");
+        let then_sub = f.new_block("then_sub");
+        let loop_hdr = f.new_block("loop_hdr");
+        let else_bb = f.new_block("else_bb");
+        let join_bb = f.new_block("join_bb");
+        f.set_entry(entry);
+        let c42 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 42,
+            },
+        );
+        let eq = f.emit(
+            entry,
+            i1,
+            Inst::ICmp {
+                pred: ICmpPred::Eq,
+                lhs: x,
+                rhs: c42,
+            },
+        );
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: eq,
+                then_bb,
+                else_bb,
+            },
+        );
+        let c1_t = f.emit(
+            then_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let _in_then = f.emit(
+            then_bb,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c1_t,
+            },
+        );
+        let _eq_in_then = f.emit(
+            then_bb,
+            i32_ty,
+            Inst::ZExt {
+                val: eq,
+                to: i32_ty,
+            },
+        );
+        f.terminate(then_bb, Term::Br(then_sub));
+        let c2_s = f.emit(
+            then_sub,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 2,
+            },
+        );
+        let _in_sub = f.emit(
+            then_sub,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c2_s,
+            },
+        );
+        f.terminate(then_sub, Term::Br(loop_hdr));
+        // Multi-predecessor loop header dominated by then_sub: MUST clear edge facts!
+        let c3_l = f.emit(
+            loop_hdr,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 3,
+            },
+        );
+        let in_loop = f.emit(
+            loop_hdr,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c3_l,
+            },
+        );
+        f.terminate(
+            loop_hdr,
+            Term::CondBr {
+                cond: lc,
+                then_bb: loop_hdr,
+                else_bb: join_bb,
+            },
+        );
+        let c4_e = f.emit(
+            else_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 4,
+            },
+        );
+        let in_else = f.emit(
+            else_bb,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c4_e,
+            },
+        );
+        let _eq_in_else = f.emit(
+            else_bb,
+            i32_ty,
+            Inst::ZExt {
+                val: eq,
+                to: i32_ty,
+            },
+        );
+        f.terminate(else_bb, Term::Br(join_bb));
+        let pv = f.emit(
+            join_bb,
+            i32_ty,
+            Inst::Phi {
+                incoming: vec![(loop_hdr, in_loop), (else_bb, in_else)],
+            },
+        );
+        let c5_j = f.emit(
+            join_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 5,
+            },
+        );
+        let in_join = f.emit(
+            join_bb,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c5_j,
+            },
+        );
+        let sum = f.emit(
+            join_bb,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: pv,
+                rhs: in_join,
+            },
+        );
+        f.terminate(join_bb, Term::Ret(Some(sum)));
+        b.finish_function(f);
+    }
+
+    // Positive: ICmp::Ne(7, x) propagates x = 7 into else_bb only.
+    {
+        let mut f = b.begin_function(
+            "edge_ne_lhs_const",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let entry = f.new_block("entry");
+        let then_bb = f.new_block("then_bb");
+        let else_bb = f.new_block("else_bb");
+        f.set_entry(entry);
+        let c7 = f.emit(
+            entry,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 7,
+            },
+        );
+        let ne = f.emit(
+            entry,
+            i1,
+            Inst::ICmp {
+                pred: ICmpPred::Ne,
+                lhs: c7,
+                rhs: x,
+            },
+        );
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: ne,
+                then_bb,
+                else_bb,
+            },
+        );
+        let c1_t = f.emit(
+            then_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let rt = f.emit(
+            then_bb,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c1_t,
+            },
+        );
+        f.terminate(then_bb, Term::Ret(Some(rt)));
+        let c1_e = f.emit(
+            else_bb,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let re = f.emit(
+            else_bb,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: c1_e,
+            },
+        );
+        f.terminate(else_bb, Term::Ret(Some(re)));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("edge cp fixture must verify");
+    let (opt, _) = run_single_pass(ConstPropPass, verified);
+
+    let f1 = find_fn(&opt, "edge_eq_and_guards");
+    let blk = |name: &str| f1.blocks.iter().find(|(_, b)| b.name == name).unwrap().1;
+    assert!(
+        matches!(
+            blk("then_bb").insts[1].inst,
+            Inst::ConstInt { value: 43, .. }
+        ),
+        "then_bb add(x, 1) must fold to 43 via x==42, got {:?}",
+        blk("then_bb").insts[1].inst
+    );
+    assert!(
+        matches!(
+            blk("then_bb").insts[2].inst,
+            Inst::ConstInt { value: 1, .. }
+        ),
+        "then_bb zext(cond) must fold to 1 via cond==1, got {:?}",
+        blk("then_bb").insts[2].inst
+    );
+    assert!(
+        matches!(
+            blk("then_sub").insts[1].inst,
+            Inst::ConstInt { value: 44, .. }
+        ),
+        "single-pred child then_sub add(x, 2) must fold to 44, got {:?}",
+        blk("then_sub").insts[1].inst
+    );
+    assert!(
+        matches!(blk("loop_hdr").insts[1].inst, Inst::BinOp { .. }),
+        "multi-pred loop_hdr must NOT inherit x==42"
+    );
+    assert!(
+        matches!(blk("else_bb").insts[1].inst, Inst::BinOp { .. }),
+        "else_bb must NOT inherit x==42"
+    );
+    assert!(
+        matches!(
+            blk("else_bb").insts[2].inst,
+            Inst::ConstInt { value: 0, .. }
+        ),
+        "else_bb zext(cond) must fold to 0 via cond==0"
+    );
+    assert!(
+        matches!(blk("join_bb").insts[2].inst, Inst::BinOp { .. }),
+        "multi-pred join_bb must NOT inherit x==42"
+    );
+
+    let f2 = find_fn(&opt, "edge_ne_lhs_const");
+    let f2_then = f2
+        .blocks
+        .iter()
+        .find(|(_, b)| b.name == "then_bb")
+        .unwrap()
+        .1;
+    let f2_else = f2
+        .blocks
+        .iter()
+        .find(|(_, b)| b.name == "else_bb")
+        .unwrap()
+        .1;
+    assert!(matches!(f2_then.insts[1].inst, Inst::BinOp { .. }));
+    assert!(
+        matches!(f2_else.insts[1].inst, Inst::ConstInt { value: 8, .. }),
+        "else_bb of ICmp::Ne(7, x) must fold add(x, 1) to 8"
+    );
+}
+
+// TEST-V2-W12-12B-IC-01
+#[test]
+fn test_v2_w12_12b_ic_masks_casts_select_and_commutativity() {
+    use utiny_ir::ssa::{CsePass, InstCombinePass};
+
+    let i1 = SsaTypeTable::I1;
+    let i8 = SsaTypeTable::I8;
+    let i32_ty = SsaTypeTable::I32;
+
+    let mut b = SsaModuleBuilder::new("w12b-ic", X86_64);
+    let i128_ty = b.intern_type(SsaType::Int { bits: 128 });
+
+    let mk1 = |b: &mut SsaModuleBuilder,
+               name: &str,
+               pty: utiny_ir::ssa::TypeId,
+               rty: utiny_ir::ssa::TypeId| {
+        let mut f = b.begin_function(
+            name,
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", pty)],
+            rty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        (f, e)
+    };
+
+    // (x & 0xff) & 0x0f -> x & 0x0f ; (x & 0x0f) & 0xf0 -> 0
+    {
+        let (mut f, e) = mk1(&mut b, "nested_and", i32_ty, i32_ty);
+        let x = f.param_value(0);
+        let m1 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0xff,
+            },
+        );
+        let m2 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0x0f,
+            },
+        );
+        let a1 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: x,
+                rhs: m1,
+            },
+        );
+        let a2 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: a1,
+                rhs: m2,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(a2)));
+        b.finish_function(f);
+    }
+    {
+        let (mut f, e) = mk1(&mut b, "nested_and_zero", i32_ty, i32_ty);
+        let x = f.param_value(0);
+        let m1 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0x0f,
+            },
+        );
+        let m2 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0xf0,
+            },
+        );
+        let a1 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: x,
+                rhs: m1,
+            },
+        );
+        let a2 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: a1,
+                rhs: m2,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(a2)));
+        b.finish_function(f);
+    }
+    // (x | 0x01) | 0x02 -> x | 0x03 ; (x | 0xf0) | 0x0f -> 0xff (I8)
+    {
+        let (mut f, e) = mk1(&mut b, "nested_or", i8, i8);
+        let x = f.param_value(0);
+        let m1 = f.emit(
+            e,
+            i8,
+            Inst::ConstInt {
+                ty: i8,
+                value: 0x01,
+            },
+        );
+        let m2 = f.emit(
+            e,
+            i8,
+            Inst::ConstInt {
+                ty: i8,
+                value: 0x02,
+            },
+        );
+        let o1 = f.emit(
+            e,
+            i8,
+            Inst::BinOp {
+                op: BinOp::Or,
+                lhs: x,
+                rhs: m1,
+            },
+        );
+        let o2 = f.emit(
+            e,
+            i8,
+            Inst::BinOp {
+                op: BinOp::Or,
+                lhs: o1,
+                rhs: m2,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(o2)));
+        b.finish_function(f);
+    }
+    {
+        let (mut f, e) = mk1(&mut b, "nested_or_all_ones", i8, i8);
+        let x = f.param_value(0);
+        let m1 = f.emit(
+            e,
+            i8,
+            Inst::ConstInt {
+                ty: i8,
+                value: 0xf0,
+            },
+        );
+        let m2 = f.emit(
+            e,
+            i8,
+            Inst::ConstInt {
+                ty: i8,
+                value: 0x0f,
+            },
+        );
+        let o1 = f.emit(
+            e,
+            i8,
+            Inst::BinOp {
+                op: BinOp::Or,
+                lhs: x,
+                rhs: m1,
+            },
+        );
+        let o2 = f.emit(
+            e,
+            i8,
+            Inst::BinOp {
+                op: BinOp::Or,
+                lhs: o1,
+                rhs: m2,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(o2)));
+        b.finish_function(f);
+    }
+    // and(zext(i8), 0x1ff) -> zext(i8) ; negative and(zext(i8), 0x0f) keeps And!
+    {
+        let (mut f, e) = mk1(&mut b, "and_zext_full", i8, i32_ty);
+        let x = f.param_value(0);
+        let z = f.emit(e, i32_ty, Inst::ZExt { val: x, to: i32_ty });
+        let m = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0x1ff,
+            },
+        );
+        let a = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: z,
+                rhs: m,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(a)));
+        b.finish_function(f);
+    }
+    {
+        let (mut f, e) = mk1(&mut b, "and_zext_partial_neg", i8, i32_ty);
+        let x = f.param_value(0);
+        let z = f.emit(e, i32_ty, Inst::ZExt { val: x, to: i32_ty });
+        let m = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0x0f,
+            },
+        );
+        let a = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: z,
+                rhs: m,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(a)));
+        b.finish_function(f);
+    }
+    // I128 width check: and(zext(i1->i128), u128::MAX) -> zext ; and(zext(i1->i128), 2) stays And.
+    {
+        let (mut f, e) = mk1(&mut b, "and_zext_i128", i1, i128_ty);
+        let x = f.param_value(0);
+        let z = f.emit(
+            e,
+            i128_ty,
+            Inst::ZExt {
+                val: x,
+                to: i128_ty,
+            },
+        );
+        let m = f.emit(
+            e,
+            i128_ty,
+            Inst::ConstInt {
+                ty: i128_ty,
+                value: u128::MAX,
+            },
+        );
+        let a = f.emit(
+            e,
+            i128_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: z,
+                rhs: m,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(a)));
+        b.finish_function(f);
+    }
+    {
+        let (mut f, e) = mk1(&mut b, "and_zext_i128_neg", i1, i128_ty);
+        let x = f.param_value(0);
+        let z = f.emit(
+            e,
+            i128_ty,
+            Inst::ZExt {
+                val: x,
+                to: i128_ty,
+            },
+        );
+        let m = f.emit(
+            e,
+            i128_ty,
+            Inst::ConstInt {
+                ty: i128_ty,
+                value: 2,
+            },
+        );
+        let a = f.emit(
+            e,
+            i128_ty,
+            Inst::BinOp {
+                op: BinOp::And,
+                lhs: z,
+                rhs: m,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(a)));
+        b.finish_function(f);
+    }
+    // Select(cond, 1, 0) -> ZExt(cond)
+    {
+        let (mut f, e) = mk1(&mut b, "sel_bool_to_zext", i1, i32_ty);
+        let c = f.param_value(0);
+        let c1 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        let c0 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        let s = f.emit(
+            e,
+            i32_ty,
+            Inst::Select {
+                cond: c,
+                then_val: c1,
+                else_val: c0,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(s)));
+        b.finish_function(f);
+    }
+    // Commutative canonicalization: add(5, x) -> add(x, 5); add(y, x) == add(x, y) -> CSE hits!
+    {
+        let mut f = b.begin_function(
+            "comm_canon_cse",
+            Linkage::External,
+            CallingConv::C,
+            vec![("x", i32_ty), ("y", i32_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let y = f.param_value(1);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let c5 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 5,
+            },
+        );
+        let a1 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: c5,
+                rhs: x,
+            },
+        );
+        let a2 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: y,
+                rhs: x,
+            },
+        );
+        let a3 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: x,
+                rhs: y,
+            },
+        );
+        let s1 = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Sub,
+                lhs: a2,
+                rhs: a3,
+            },
+        );
+        let r = f.emit(
+            e,
+            i32_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: a1,
+                rhs: s1,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(r)));
+        b.finish_function(f);
+    }
+
+    // trunc(zext(x: i8, i32), i8) -> x ; trunc(sext(x: i8, i32), i8) -> x ; select(c, 1:i1, 0:i1) -> c
+    {
+        let (mut f, e) = mk1(&mut b, "trunc_zext_sext", i8, i8);
+        let x = f.param_value(0);
+        let z = f.emit(e, i32_ty, Inst::ZExt { val: x, to: i32_ty });
+        let tz = f.emit(e, i8, Inst::Trunc { val: z, to: i8 });
+        let s = f.emit(e, i32_ty, Inst::SExt { val: x, to: i32_ty });
+        let ts = f.emit(e, i8, Inst::Trunc { val: s, to: i8 });
+        let sum = f.emit(
+            e,
+            i8,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: tz,
+                rhs: ts,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(sum)));
+        b.finish_function(f);
+    }
+    {
+        let (mut f, e) = mk1(&mut b, "sel_i1_to_cond", i1, i1);
+        let c = f.param_value(0);
+        let c1 = f.emit(e, i1, Inst::ConstInt { ty: i1, value: 1 });
+        let c0 = f.emit(e, i1, Inst::ConstInt { ty: i1, value: 0 });
+        let s = f.emit(
+            e,
+            i1,
+            Inst::Select {
+                cond: c,
+                then_val: c1,
+                else_val: c0,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(s)));
+        b.finish_function(f);
+    }
+    // Negative select: select(cond, 2, 0) must NOT fold to ZExt.
+    {
+        let (mut f, e) = mk1(&mut b, "sel_non_bool_neg", i1, i32_ty);
+        let c = f.param_value(0);
+        let c2 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 2,
+            },
+        );
+        let c0 = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        let s = f.emit(
+            e,
+            i32_ty,
+            Inst::Select {
+                cond: c,
+                then_val: c2,
+                else_val: c0,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(s)));
+        b.finish_function(f);
+    }
+    let verified = verify_ssa(b.finish()).expect("ic fixture must verify");
+    let (opt, _) = run_single_pass(InstCombinePass, verified);
+    // Fixed-point stability check.
+    let (_, stats2) = run_single_pass(InstCombinePass, opt.clone());
+    assert_eq!(
+        stats2.changed_passes, 0,
+        "InstCombinePass must reach fixed point in 1 pass"
+    );
+    let tzs = find_fn(&opt, "trunc_zext_sext");
+    assert!(
+        matches!(ret_inst(tzs), Inst::BinOp { op: BinOp::Add, lhs, rhs } if *lhs == tzs.params[0].value && *rhs == tzs.params[0].value),
+        "trunc(zext/sext) must collapse to original x"
+    );
+    let si1 = find_fn(&opt, "sel_i1_to_cond");
+    assert_eq!(
+        si1.blocks.get(0).unwrap().term,
+        Term::Ret(Some(si1.params[0].value))
+    );
+    assert!(matches!(
+        ret_inst(find_fn(&opt, "sel_non_bool_neg")),
+        Inst::Select { .. }
+    ));
+
+    let na = find_fn(&opt, "nested_and");
+    assert!(
+        matches!(ret_inst(na), Inst::BinOp { op: BinOp::And, lhs, rhs } if *lhs == na.params[0].value && is_const_int(na, *rhs, 0x0f)),
+        "nested_and must fold to (x & 0x0f), got {:?}",
+        ret_inst(na)
+    );
+    assert_eq!(
+        *ret_inst(find_fn(&opt, "nested_and_zero")),
+        Inst::ConstInt {
+            ty: i32_ty,
+            value: 0
+        }
+    );
+    let no = find_fn(&opt, "nested_or");
+    assert!(
+        matches!(ret_inst(no), Inst::BinOp { op: BinOp::Or, lhs, rhs } if *lhs == no.params[0].value && is_const_int(no, *rhs, 0x03)),
+        "nested_or must fold to (x | 0x03), got {:?}",
+        ret_inst(no)
+    );
+    assert_eq!(
+        *ret_inst(find_fn(&opt, "nested_or_all_ones")),
+        Inst::ConstInt {
+            ty: i8,
+            value: 0xff
+        }
+    );
+    assert!(matches!(
+        ret_inst(find_fn(&opt, "and_zext_full")),
+        Inst::ZExt { .. }
+    ));
+    assert!(matches!(
+        ret_inst(find_fn(&opt, "and_zext_partial_neg")),
+        Inst::BinOp { op: BinOp::And, .. }
+    ));
+    assert!(matches!(
+        ret_inst(find_fn(&opt, "and_zext_i128")),
+        Inst::ZExt { .. }
+    ));
+    assert!(matches!(
+        ret_inst(find_fn(&opt, "and_zext_i128_neg")),
+        Inst::BinOp { op: BinOp::And, .. }
+    ));
+    assert!(
+        matches!(
+            ret_inst(find_fn(&opt, "sel_bool_to_zext")),
+            Inst::ZExt { .. }
+        ),
+        "select(cond, 1, 0) must fold to ZExt(cond), got {:?}",
+        ret_inst(find_fn(&opt, "sel_bool_to_zext"))
+    );
+
+    let (cse_opt, _) = run_single_pass(CsePass, opt);
+    let (cse_dce, _) = run_single_pass(DcePass, cse_opt);
+    let cc = find_fn(&cse_dce, "comm_canon_cse");
+    assert!(
+        cc.blocks.get(0).unwrap().insts.iter().any(|n| matches!(
+            n.inst,
+            Inst::BinOp { op: BinOp::Add, lhs, rhs } if lhs == cc.params[0].value && is_const_int(cc, rhs, 5)
+        )),
+        "add(5, x) must canonicalize to add(x, 5)"
+    );
+    assert_eq!(
+        cc.blocks.get(0).unwrap().insts.iter().filter(|n| matches!(n.inst, Inst::BinOp { op: BinOp::Add, lhs, rhs } if lhs == cc.params[0].value && rhs == cc.params[1].value)).count(),
+        1,
+        "canonicalized add(x, y) must allow CSE+DCE deduplication"
+    );
+}
+
+// TEST-V2-W12-12B-INLINE-01
+#[test]
+fn test_v2_w12_12b_inline_alloca_byte_cap_and_escape_guard() {
+    use utiny_ir::ssa::InlinePass;
+
+    let i32_ty = SsaTypeTable::I32;
+    let i64_ty = SsaTypeTable::I64;
+    let ptr_ty = SsaTypeTable::PTR;
+
+    let mut b = SsaModuleBuilder::new("w12b-inline-cap", X86_64);
+    let i128_ty = b.intern_type(SsaType::Int { bits: 128 });
+    let arr_136 = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 136,
+    });
+    let arr_40 = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 40,
+    });
+    let arr_32 = b.intern_type(SsaType::Array {
+        elem: SsaTypeTable::I8,
+        len: 32,
+    });
+
+    // 1. Rejected: > 128 B hoisted alloca (136 B)
+    let over_128_id = {
+        let mut f = b.begin_function(
+            "c_over_128",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let _ = f.alloca(e, arr_136, 1);
+        let z = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 0,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(z)));
+        b.finish_function(f)
+    };
+    // 2. Accepted: exactly 128 B of promotable scalar allocas (8 * i128)
+    let ok_128_promotable_id = {
+        let mut f = b.begin_function(
+            "c_ok_128_prom",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("x", i128_ty)],
+            i32_ty,
+            false,
+        );
+        let x = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        for _ in 0..8 {
+            let s = f.alloca(e, i128_ty, 16);
+            emit_void(
+                &mut f,
+                e,
+                Inst::Store {
+                    ptr: s,
+                    val: x,
+                    align: 16,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+            let _ = f.emit(
+                e,
+                i128_ty,
+                Inst::Load {
+                    ptr: s,
+                    ty: i128_ty,
+                    align: 16,
+                    volatile: false,
+                    atomic: None,
+                },
+            );
+        }
+        let z = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 1,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(z)));
+        b.finish_function(f)
+    };
+    // 3. Rejected: 2 escaping allocas (each only 4 B, but >1 escaping!)
+    let two_esc_id = {
+        let mut f = b.begin_function(
+            "c_two_esc",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![("o", ptr_ty)],
+            i64_ty,
+            false,
+        );
+        let _o = f.param_value(0);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s1 = f.alloca(e, i32_ty, 4);
+        let s2 = f.alloca(e, i32_ty, 4);
+        let p1 = f.emit(
+            e,
+            i64_ty,
+            Inst::PtrToInt {
+                val: s1,
+                to: i64_ty,
+            },
+        );
+        let p2 = f.emit(
+            e,
+            i64_ty,
+            Inst::PtrToInt {
+                val: s2,
+                to: i64_ty,
+            },
+        );
+        let sum = f.emit(
+            e,
+            i64_ty,
+            Inst::BinOp {
+                op: BinOp::Add,
+                lhs: p1,
+                rhs: p2,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(sum)));
+        b.finish_function(f)
+    };
+    // 4. Rejected: 1 escaping alloca > 32 B (40 B)
+    let big_esc_id = {
+        let mut f = b.begin_function(
+            "c_big_esc",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![],
+            i64_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, arr_40, 1);
+        let p = f.emit(e, i64_ty, Inst::PtrToInt { val: s, to: i64_ty });
+        f.terminate(e, Term::Ret(Some(p)));
+        b.finish_function(f)
+    };
+    // 5. Accepted: 1 escaping alloca == 32 B
+    let ok_esc_32_id = {
+        let mut f = b.begin_function(
+            "c_ok_esc_32",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![],
+            i64_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let s = f.alloca(e, arr_32, 1);
+        let p = f.emit(e, i64_ty, Inst::PtrToInt { val: s, to: i64_ty });
+        f.terminate(e, Term::Ret(Some(p)));
+        b.finish_function(f)
+    };
+    // 6. Accepted: AlwaysInline overrides > 128 B byte cap
+    let always_big_id = {
+        let mut f = b.begin_function(
+            "c_always_big",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![],
+            i32_ty,
+            false,
+        );
+        f.set_inline_hint(InlineHint::AlwaysInline);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let _ = f.alloca(e, arr_136, 1);
+        let z = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 9,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(z)));
+        b.finish_function(f)
+    };
+
+    let mut caller = b.begin_function(
+        "caller_caps",
+        Linkage::External,
+        CallingConv::C,
+        vec![("x", i128_ty), ("o", ptr_ty)],
+        i32_ty,
+        false,
+    );
+    let x = caller.param_value(0);
+    let o = caller.param_value(1);
+    let e = caller.new_block("entry");
+    caller.set_entry(e);
+    let _r1 = caller.emit(
+        e,
+        i32_ty,
+        Inst::Call {
+            callee: over_128_id,
+            args: vec![],
+        },
+    );
+    let _r2 = caller.emit(
+        e,
+        i32_ty,
+        Inst::Call {
+            callee: ok_128_promotable_id,
+            args: vec![x],
+        },
+    );
+    let _r3 = caller.emit(
+        e,
+        i64_ty,
+        Inst::Call {
+            callee: two_esc_id,
+            args: vec![o],
+        },
+    );
+    let _r4 = caller.emit(
+        e,
+        i64_ty,
+        Inst::Call {
+            callee: big_esc_id,
+            args: vec![],
+        },
+    );
+    let _r5 = caller.emit(
+        e,
+        i64_ty,
+        Inst::Call {
+            callee: ok_esc_32_id,
+            args: vec![],
+        },
+    );
+    let r6 = caller.emit(
+        e,
+        i32_ty,
+        Inst::Call {
+            callee: always_big_id,
+            args: vec![],
+        },
+    );
+    caller.terminate(e, Term::Ret(Some(r6)));
+    b.finish_function(caller);
+
+    let verified = verify_ssa(b.finish()).expect("inline cap fixture must verify");
+    let (opt, _) = run_single_pass(InlinePass::default(), verified);
+    let cf = find_fn(&opt, "caller_caps");
+    let remaining: Vec<&str> = cf
+        .blocks
+        .get(0)
+        .unwrap()
+        .insts
+        .iter()
+        .filter_map(|n| match n.inst {
+            Inst::Call { callee, .. } => Some(opt.functions().get(callee.0).unwrap().name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        remaining,
+        vec!["c_over_128", "c_two_esc", "c_big_esc"],
+        "InlinePass must reject >128B total, >1 escaping, and >32B escaping allocas while inlining 128B promotable, 32B escaping, and AlwaysInline"
+    );
+}

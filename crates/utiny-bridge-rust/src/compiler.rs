@@ -620,18 +620,10 @@ fn compile_via_cargo(
     };
     if let Some(cfg) = backend_cfg {
         let be = cfg.backend_path.display().to_string();
-        if let Some(t) = effective_target {
-            let key = format!(
-                "CARGO_TARGET_{}_RUSTFLAGS",
-                t.to_ascii_uppercase().replace('-', "_")
-            );
-            cmd.env(key, format!("-Zcodegen-backend={be} -Cpanic=abort"));
-        } else {
-            cmd.env(
-                "CARGO_ENCODED_RUSTFLAGS",
-                format!("-Zcodegen-backend={be}\x1f-C\x1fpanic=abort"),
-            );
-        }
+        cmd.env(
+            "CARGO_ENCODED_RUSTFLAGS",
+            format!("-Zcodegen-backend={be}\x1f-C\x1fpanic=abort"),
+        );
     }
     let effective_kind =
         if ctx.lto && backend_cfg.is_some() && ctx.build_kind != BridgeBuildKind::CheckOnly {

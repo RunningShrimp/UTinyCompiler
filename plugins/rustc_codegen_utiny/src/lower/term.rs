@@ -1166,6 +1166,25 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                             reg,
                             InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
                                 X86InlineAsmRegClass::reg_byte
+                            )) | InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(
+                                X86InlineAsmReg::al
+                                    | X86InlineAsmReg::ah
+                                    | X86InlineAsmReg::bl
+                                    | X86InlineAsmReg::bh
+                                    | X86InlineAsmReg::cl
+                                    | X86InlineAsmReg::ch
+                                    | X86InlineAsmReg::dl
+                                    | X86InlineAsmReg::dh
+                                    | X86InlineAsmReg::sil
+                                    | X86InlineAsmReg::dil
+                                    | X86InlineAsmReg::r8b
+                                    | X86InlineAsmReg::r9b
+                                    | X86InlineAsmReg::r10b
+                                    | X86InlineAsmReg::r11b
+                                    | X86InlineAsmReg::r12b
+                                    | X86InlineAsmReg::r13b
+                                    | X86InlineAsmReg::r14b
+                                    | X86InlineAsmReg::r15b
                             ))
                         ) {
                             SsaTypeTable::I8

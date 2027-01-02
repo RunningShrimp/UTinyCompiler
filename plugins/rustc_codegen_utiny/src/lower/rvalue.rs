@@ -849,7 +849,7 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
         rhs_op: &Operand<'tcx>,
     ) {
         let lhs_layout = self.operand_layout(lhs_op);
-        if matches!(lhs_layout.backend_repr, BackendRepr::ScalarPair { .. })
+        if let BackendRepr::ScalarPair { a: s1, b: s2, .. } = lhs_layout.backend_repr
             && matches!(
                 op,
                 MirBinOp::Eq
@@ -860,6 +860,24 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     | MirBinOp::Ge
             )
         {
+            let is_ptr_or_unsigned = |s: rustc_abi::Scalar| {
+                matches!(
+                    s.primitive(),
+                    Primitive::Pointer(_) | Primitive::Int(_, Signedness::Unsigned)
+                )
+            };
+            let rhs_layout = self.operand_layout(rhs_op);
+            let rhs_ok = matches!(
+                rhs_layout.backend_repr,
+                BackendRepr::ScalarPair { a: r1, b: r2, .. }
+                    if is_ptr_or_unsigned(r1) && is_ptr_or_unsigned(r2)
+            );
+            if !is_ptr_or_unsigned(s1) || !is_ptr_or_unsigned(s2) || !rhs_ok {
+                self.cx.tcx.dcx().fatal(format!(
+                    "rustc_codegen_utiny: unsupported ScalarPair comparison `{op:?}` on `{}` vs `{}` in `{}`",
+                    lhs_layout.ty, rhs_layout.ty, self.instance
+                ));
+            }
             let lhs_place = self.eval_operand_to_place(lhs_op);
             let rhs_place = self.eval_operand_to_place(rhs_op);
             let (la_raw, lb_raw) = self.load_fat_ptr(lhs_place);

@@ -193,7 +193,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | `Linux v6.6.70` 24-TU `-O2 --full` | **`24/24` PASS**（`w=1 30.457s`、`w=4 8.344s`、`bytes=182,752`、`w=1==w=4` `24/24` 相同、相对 `/tmp/utiny-w11e-linux.sha256` `eq=24/24 changed=0/24`、`EXIT=0`） | `/tmp/utiny-w12a-linux.log` |
 | 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12a-selfcheck.log` |
 
-### 7.5 Track 12A-fix 审计 P1/P2 修复记录（2027-01-02）
+### 7.5 Track 12A-fix 审计 P1/P2 修复记录（2027-01-02；注：7.4 为独立只读审计阶段编号，未单设正文小节）
 
 - **P1-1（零长度数组无括号初始化死循环 + 零字节元素数组超大槽位分配）**：
   - `crates/utiny-frontend-c/src/c_v2/sema/init_check.rs`：在 `check_initializer_inner` 的全部 3 处 `check_initializer_from_slice` 调用前记录 `let start_i = i;` 并保证前进（`if i == start_i { i += 1; }`）；在 `check_initializer_from_slice`（委托至 `check_initializer_from_slice_inner`）补充 `enter_depth`/`leave_depth` 深度守卫、`Array` 循环零推进即 `break`（防止 `int hm[100000000][0]` 空转）、以及 `Record` 循环在零推进时保留 `first_rhs` 且仅在 `!field_ok` 时提前 `break`。
@@ -321,7 +321,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 1. **`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:470, 1266`**：在独立整型全局初始化与字节缓冲标量初始化分支中补充 `self.try_eval_const_addr_int(e)` 回退，修复 `tinycc` `#define offsetof(type, field) ((size_t) &((type *)0)->field)` 触发的 `E-C-INIT`。回归测试 `TEST-V2-W12-12C-OFFSETOF-GLOBAL-01`（`crates/utiny-frontend-c/tests/c_lower_v3.rs:6172`）：红 `/tmp/utiny-w12c-tdd-red.log`（`EXIT=101`，3× `E-C-INIT`）→ 绿 `/tmp/utiny-w12c-tdd-green.log`（`EXIT=0`，`1 passed`）。
 2. **`plugins/rustc_codegen_utiny/src/lower/term.rs:1071-1096, 1145-1183`**：支持被丢弃的 `InlineAsmOperand::Out { place: None }`（按 `xmm_reg`/`reg_byte`/指针位宽选取 `I128`/`I8`/`I32`/`I64`），并补齐 x86_64 寄存器 `r8`–`r15` 与字节寄存器 `al`/`ah`/`bl`/`bh`/`cl`/`ch`/`dl`/`dh`/`sil`/`dil`/`r8b`–`r15b`（修复 `portable-atomic` `x86::fence` 与 `cmpxchg16b`）。
 3. **`plugins/rustc_codegen_utiny/src/lower/rvalue.rs:852`**：在 `lower_binop` 支持 `BackendRepr::ScalarPair` 比较运算（`Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge`，经 `load_fat_ptr` + `PtrToInt` 比较），修复 Stage-2 自举中 `utiny-frontend-c` 的 `Arc<str>` `ArcEqIdent::eq`。
-4. **`crates/utiny-bridge-rust/src/compiler.rs:165, 472-492, 577, 636, 970, 1048, 1230-1248`、`crates/utiny-driver/src/cache.rs:707`、`crates/utiny-driver/src/parallel.rs:1609`**：新增 opt-in `UTINY_RUST_CODEGEN_BACKEND`（及可选 `UTINY_RUST_TOOLCHAIN`）支持，未设置时 100% 保留 stock `rustc` LLVM-18 偏斜 fail-closed 行为；设置时经 `rustc -Zcodegen-backend=... -C panic=abort`（及 Cargo 的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`）产出 LLVM-18 IR（含 `out_path` 不存在时按排序收集 `.rcgu.ll` 回退）并纳入 `rust_bridge_tool_fp` 缓存指纹；`parallel.rs` 仅 `+5/-3`（净增 2 行，`2,391 <= 2,400`）。
+4. **`crates/utiny-bridge-rust/src/compiler.rs:165, 472-492, 577, 636, 970, 1048, 1229-1267`、`crates/utiny-driver/src/cache.rs:707`、`crates/utiny-driver/src/parallel.rs:1609`**：新增 opt-in `UTINY_RUST_CODEGEN_BACKEND`（及可选 `UTINY_RUST_TOOLCHAIN`）支持，未设置时 100% 保留 stock `rustc` LLVM-18 偏斜 fail-closed 行为；设置时经 `rustc -Zcodegen-backend=... -C panic=abort`（及 Cargo 的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`；Track 12D P2-4 统一为 `CARGO_ENCODED_RUSTFLAGS`）产出 LLVM-18 IR（含 `out_path` 不存在时按排序收集 `.rcgu.ll` 回退）并纳入 `rust_bridge_tool_fp` 缓存指纹；`parallel.rs` 仅 `+5/-3`（净增 2 行，`2,391 <= 2,400`）。
 
 ### 9.5 全量验证门禁与棘轮核验
 
@@ -335,3 +335,58 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12c-selfcheck.log` |
 
 - **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,963` LOC，max `parallel.rs = 2,391 <= 2,400`）、`plugins/*/src = 10`（`9,526` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff（`Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml`/`inst.rs`）、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零新增探针、仓内零 `*.profraw`/`lcov.info`、无残留 `/tmp/utiny-cg-test-*`、`rustup default = stable-x86_64-unknown-linux-gnu`、`/tmp/utiny-corpus/{tinycc,libpng,zlib}` 均 `dirty=0`。
+
+---
+
+## 10. Track 12D 实测记录（真实行为覆盖率冲刺至 `>= 92.5%` LH/LF + 审计 P2 打磨）
+
+- **基线提交**：`e97ae5c8d4bf562026ad23189b760a9f39d6a325`（`feat/v2-wave12`）
+- **核心结论**：在 17/17 workspace packages、121/121 root 集成测试、严格不相交分片（`dup_sf=0`, `dup_da=0`）口径下，干净 `cargo llvm-cov` 覆盖率由基线 `LH=74,537 / LF=80,993`（**`92.0289%`**）、`DA=74,076 / 79,822`（**`92.8015%`**）提升至最终 `LH=74,983 / LF=80,993`（**`92.5796%`**，**`+446` / `+0.5507pp`**）、`DA=74,490 / 79,822`（**`93.3201%`**，**`+414` / `+0.5187pp`**），通过 `cargo llvm-cov report --fail-under-lines 92.5`（`REPORT_RC=0`）。
+
+### 10.1 安全审计 P2 打磨（6 项全部落地）
+
+1. **12A-fix P2-1**（`crates/utiny-frontend-c/src/c_v2/sema/init_check.rs:380-390`）：`check_initializer_from_slice_inner` 命中零长数组（`n == 0`）且 `prechecked_rhs.is_none()` 时仍调用 `self.check_expr_decayed(e)`（保持 O(1) 终止与零 OOM，并上报 `E-C-UNDEF`）。扩展 `crates/utiny-frontend-c/tests/c_lower_v3.rs::test_v2_w12_12a_fix_zero_len_array_init_terminates` 覆盖 `int m[2][0] = { undef_var };`、`int hm[100000000][0] = { undef_var };` 与 `int a[2][2][0] = { undef_var };`（`/tmp/utiny-w12d-tdd-green.log` `EXIT=0`, `1 passed`；注：`/tmp/utiny-w12d-tdd-red.log` `EXIT=101` 系初始测试调用了丢弃 `checked.diagnostics` 的 `lower_with_diags` 时的输出，并非修复前检查 `checked.diagnostics` 的独立红态运行）。
+2. **12C P2-2**（`plugins/rustc_codegen_utiny/src/lower/term.rs:1166-1190`）：将丢弃的显式 x86 字节寄存器 `Out { place: None }`（`al`/`ah`/`bl`/`bh`/`cl`/`ch`/`dl`/`dh`/`sil`/`dil`/`r8b`–`r15b`）与 `reg_byte` 统一映射为 `SsaTypeTable::I8`。在 `plugins/rustc_codegen_utiny/tests/codegen_e2e.rs:4303-4333` 追加 check 6（`out("al") _`，断言 `call i8 asm` 与 `=&{al}`，保持插件总测试数 `32/32`）。
+3. **12C P2-3**（`plugins/rustc_codegen_utiny/src/lower/rvalue.rs:852-880`）：将 `BackendRepr::ScalarPair` 比较守卫收紧为双方均为 `Primitive::Pointer(_) | Primitive::Int(_, Signedness::Unsigned)`，否则 `dcx().fatal(...)` fail-closed；Stage-2 自举 `TEST-V2-W12-12C-SELFHOST-STAGE2-01`（`516.06s`）回归通过。
+4. **12C P2-4**（`crates/utiny-bridge-rust/src/compiler.rs:621-627`）：Cargo 传递 backend 参数统一使用 `\x1f` 分隔的 `CARGO_ENCODED_RUSTFLAGS`（替代空格分隔的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`），实测不破坏目标构建亦不泄漏至 host `build.rs`，并在 `TEST-V2-W12-12D-COV-BRIDGES-CPP-GO-RUST-01` 以含空格路径端到端验证通过。
+5. **12C P2-5**（`tests/v2_w12_track12c_corpus.rs:1424-1429`）：收紧 `RUST-LTO-01` step 4（`skew_build`）断言 `skew_stderr.contains("E-NATIVE-TOOLCHAIN-FAILED")`。
+6. **12C P2-6**（`docs/specs/SPEC-V2-WAVE12.md`）：补充 `### 7.5` 说明注记，修正第 324 行源码行号引用为 `1229-1267`。
+
+### 10.2 Clean Sharded `llvm-cov` 对比与分 Crate 增量
+
+- **基线**：`/tmp/utiny-w12d-cov-baseline.log`（`EXIT=0`）、`/tmp/utiny-w12d-baseline-lcov.info` — `LH=74,537 / LF=80,993`（`92.0289%`）、`DA=74,076 / 79,822`（`92.8015%`）、`sf=135`、`dup_sf=0`、`dup_da=0`、`pkgs=17/17`。
+- **终态**：`/tmp/utiny-w12d-cov.log`（`REPORT_RC=0`；脚本内联 `best_len` 匹配逻辑因根包 `src/lib.rs` 为纯重导出导致误报 `missing_pkgs=['utiny-compiler']` 而记 `EXIT=1`，随后由独立核验日志 `/tmp/utiny-w12d-cov-verify.log` 复核 **`pkgs=17/17 missing=[]`、`EXIT=0`**）、`/tmp/utiny-w12d-lcov.info` — `LH=74,983 / LF=80,993`（**`92.5796%`**）、`DA=74,490 / 79,822`（**`93.3201%`**）、`sf=135`、`dup_sf=0`、`dup_da=0`、`pkgs=17/17`。
+- 注：清理阶段已确认 `target/llvm-cov-target` 不存在且仓内 `*.profraw` / `lcov.info` 数量为 `0`。
+
+| Crate | Baseline `DA_H/DA_T` | Final `DA_H/DA_T` | Delta |
+|---|---:|---:|---:|
+| `utiny-frontend-c` | 29,763/32,070 (92.81%) | 29,991/32,070 (93.52%) | +228 (+0.71pp) |
+| `utiny-bridge-python` | 6,141/6,691 (91.78%) | 6,213/6,691 (92.86%) | +72 (+1.08pp) |
+| `utiny-backend-llvm` | 6,717/7,335 (91.57%) | 6,760/7,335 (92.16%) | +43 (+0.59pp) |
+| `utiny-base` | 1,332/1,447 (92.05%) | 1,362/1,447 (94.13%) | +30 (+2.07pp) |
+| `utiny-bridge-cpp` | 4,119/4,483 (91.88%) | 4,139/4,483 (92.33%) | +20 (+0.45pp) |
+| `utiny-bridge-rust` | 3,124/3,434 (90.97%) | 3,134/3,434 (91.26%) | +10 (+0.29pp) |
+| `utiny-bridge-go` | 2,979/3,259 (91.41%) | 2,984/3,259 (91.56%) | +5 (+0.15pp) |
+| `utiny-ir` | 9,303/9,694 (95.97%) | 9,307/9,694 (96.01%) | +4 (+0.04pp) |
+| `utiny-driver` | 7,356/7,982 (92.16%) | 7,358/7,982 (92.18%) | +2 (+0.03pp) |
+
+- **Top 文件增量（`DA_H`）**：`f80.rs` (`+48`)、`func_emit.rs` (`+48`)、`global_init.rs` (`+31`)、`init_check.rs` (`+29`)、`numerics.rs` (`+28`)、`emit/mod.rs` (`+21`)、`ssa_lower/mod.rs` (`+20`)、`bridge-cpp/abi.rs` (`+20`)、`preproc/mod.rs` (`+18`)、`sema/const_eval.rs` (`+18`)、`stmts/dataflow.rs` (`+15`)、`global_addr.rs` (`+15`)、`sema/decls.rs` (`+12`)、`macro_expand.rs` (`+8`)、`bridge-rust/abi.rs` (`+8`)、`stmts/mod.rs` (`+7`)、`sema/exprs.rs` (`+6`)、`lower/const_eval.rs` (`+6`)、`toolchain/resolve.rs` (`+6`)、`emit/inst.rs` (`+6`)、`emit/call_va.rs` (`+6`)、`bridge-go/abi.rs` (`+5`)、`stmt/labels.rs` (`+4`)、`dwarf.rs` (`+4`)、`dce.rs` (`+3`)。
+
+### 10.3 新增真实行为覆盖测试（`tests/v2_w12_track12d_coverage.rs`，34 项）
+
+- 全部 34 项（零空壳/getter-only 测试、零伪造 OS 错误 mock）：`TEST-V2-W12-12D-COV-C-GLOBAL-INIT-01`、`TEST-V2-W12-12D-COV-C-GLOBAL-ADDR-01`、`TEST-V2-W12-12D-COV-C-EXPR-ASM-INIT-01`、`TEST-V2-W12-12D-COV-BASE-NUMERICS-01`、`TEST-V2-W12-12D-COV-LLVM-ARCHIVE-EMIT-01`、`TEST-V2-W12-12D-COV-IR-PASSES-01`、`TEST-V2-W12-12D-COV-PY-CHECKER-01`、`TEST-V2-W12-12D-COV-BRIDGES-CPP-GO-RUST-01`、`TEST-V2-W12-12D-COV-C-SEMA-PP-BITCAST-01`、`TEST-V2-W12-12D-COV-LLVM-ABI-SYSV-01`、`TEST-V2-W12-12D-COV-PY-LOWER-01`、`TEST-V2-W12-12D-COV-BRIDGES-DISCOVERY-01`、`TEST-V2-W12-12D-COV-C-F80-01`、`TEST-V2-W12-12D-COV-IR-MEMOPT-EMIT-01`、`TEST-V2-W12-12D-COV-PY-MULTI-AND-PP-01`、`TEST-V2-W12-12D-COV-TOOLCHAIN-CACHE-01`、`TEST-V2-W12-12D-COV-SYSV-SCALAR-EXHAUST-01`、`TEST-V2-W12-12D-COV-PY-AOT-PATHS-01`、`TEST-V2-W12-12D-COV-C-CONST-F80-01`、`TEST-V2-W12-12D-COV-C23-F80-CONST-01`、`TEST-V2-W12-12D-COV-PY-AOT-DEEP-01`、`TEST-V2-W12-12D-COV-C-F80-ARITH-01`、`TEST-V2-W12-12D-COV-C-CONST-BUILTINS-01`、`TEST-V2-W12-12D-COV-C-ASM-DATAFLOW-01`、`TEST-V2-W12-12D-COV-PY-AOT-VALID-01`、`TEST-V2-W12-12D-COV-LLVM-EMIT-ABI-01`、`TEST-V2-W12-12D-COV-GO-ABI-LEX-01`、`TEST-V2-W12-12D-COV-C-EXPR-GLOBAL-EXT-01`、`TEST-V2-W12-12D-COV-PY-AOT-ERRORS-02`、`TEST-V2-W12-12D-COV-C-BACKEND-EDGE-01`、`TEST-V2-W12-12D-COV-CPP-RUST-ABI-DEEP-01`、`TEST-V2-W12-12D-COV-IR-SROA-EDGES-01`、`TEST-V2-W12-12D-COV-LLVM-ARCHIVE-ERR-01`、`TEST-V2-W12-12D-COV-C-SEMA-DECL-EXPR-01`。
+- **新发现的既有 C 前端 Bug（未在 12D 范围修改，留待后续专题修复）**：对于指定索引后接未加花括号标量序列的嵌套结构体数组初始化（如 `struct Pair ps[2] = { [0] = 1, 2, 3, 4 };`、`struct Outer os[2] = { [0] = (struct Inner){ 5 }, 6 };`），`clang-18` 输出 `1,4,5,6` 且 `init_check.rs:222-259` 放行，但 `local_init.rs` 会静默误编为 `1,3,5,0`，`global_init.rs` 则报错 `E-C-INIT: non-constant scalar value in global initializer`（已在 `TEST-V2-W12-12D-COV-C-EXPR-GLOBAL-EXT-01` 锁定当前 `global_init` 诊断行为）。
+
+### 10.4 全量验证门禁与棘轮核验
+
+| 门禁 | 结果 | 日志 |
+|---|---|---|
+| 格式（`cargo fmt` + nightly `rustfmt` + `gofmt -l crates plugins scripts` + `bash -n`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12d-fmt.log` |
+| Lint（`CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12d-clippy.log` |
+| Clean sharded `llvm-cov`（17 pkgs, `121/121` root tests） | **`LH=74,983/80,993 (92.5796%)`**, **`DA=74,490/79,822 (93.3201%)`**, `dup_sf=0`, `dup_da=0`, `pkgs=17/17`, `REPORT_RC=0` | `/tmp/utiny-w12d-cov.log`, `/tmp/utiny-w12d-cov-verify.log` |
+| Workspace 分片全量测试（`part1`/`part2`/`part3a`/`part3b`/`part3c`/`part4`/`part5`/`part6a`/`part6b`，`121/121` root tests） | `156` unique suites（`157` runs）/ **`1,244` passed** / `0` failed / `0` ignored / `0` skips（`part6a=3 + part6b=1` 精确不相交，`EXIT=0`） | `/tmp/utiny-w12d-tests.log` (`-part*.log`) |
+| Nightly 插件测试（4 disjoint shards） | **`32/32` passed** / `0` failed / `0` ignored / `0` skips / `0` warnings（`part1=29, part2=1 (297.50s), part3=1 (224.04s), part4=1 (516.06s)`, `EXIT=0`） | `/tmp/utiny-w12d-plugin.log` (`-part1..4.log`) |
+| 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12d-selfcheck.log` |
+
+- **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,964` LOC，max `crates/utiny-driver/src/parallel.rs = 2,391 <= 2,400`）、`plugins/*/src = 10`（`9,563` LOC，max `plugins/rustc_codegen_utiny/src/intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff（`Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs`）、非测试 `use super::*; = 0`、`*_fn.rs = 0`、仓内零 `*.profraw`/`lcov.info`、`target/llvm-cov-target` 已删除、`rustup default = stable-x86_64-unknown-linux-gnu`。注：`cargo test` 期间发现此前 `llvm-cov` 遗留的带插桩 `target/debug/utiny`，已通过 `cargo clean -p utiny-cli` + 重建干净二进制清除全部 `__llvm_profile*` 符号及 `.profraw`（后续 `PROFRAW_COUNT=0`）。
+

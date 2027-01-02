@@ -6136,6 +6136,48 @@ fn test_v2_w12_12a_fix_zero_len_array_init_terminates() {
         }
     }
 
+    for (name, src) in [
+        ("z_mat_undef", "int m[2][0] = { undef_var };\n"),
+        ("z_huge_undef", "int hm[100000000][0] = { undef_var };\n"),
+        ("z_3d_undef", "int a[2][2][0] = { undef_var };\n"),
+    ] {
+        let pp_cfg = PreprocConfig::new(target(), CStandard::Gnu11);
+        let pp = preprocess(name, src, &pp_cfg, &MemoryHeaderProvider::default());
+        let parsed = parse_translation_unit_with_pragmas(
+            &pp.tokens,
+            &pp.pragma_visibilities,
+            target(),
+            CStandard::Gnu11,
+        );
+        let checked = check_parsed(&parsed, &CSemaConfig::new(target(), CStandard::Gnu11));
+        let undef_cnt = checked
+            .diagnostics
+            .items()
+            .iter()
+            .filter(|x| x.code == "E-C-UNDEF")
+            .count();
+        assert_eq!(
+            undef_cnt,
+            1,
+            "{name} must emit exactly one E-C-UNDEF, got {:?}",
+            checked.diagnostics.items()
+        );
+        let mut lower_diags = DiagnosticBag::new(DiagnosticLimits::default());
+        let _ = lower_checked_unit(
+            &parsed.tu,
+            &checked,
+            &CLowerConfig {
+                module_id: name.to_owned(),
+                source_file: Some(format!("{name}.c")),
+                target: target(),
+                standard: CStandard::Gnu11,
+                freestanding: false,
+                ubsan: false,
+            },
+            &mut lower_diags,
+        );
+    }
+
     // Verify sema depth guard catches extreme nested unbraced aggregate slicing cleanly.
     let mut deep_src = String::from("struct D0 { int x; };\n");
     for k in 1..=140 {

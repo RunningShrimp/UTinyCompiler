@@ -378,6 +378,15 @@ impl<'a> Sema<'a> {
                             }
                         }
                         let n = len.unwrap_or(1) as usize;
+                        if n == 0 {
+                            if prechecked_rhs.is_none() {
+                                let rhs_ty = self.check_expr_decayed(e);
+                                if matches!(self.types.get(rhs_ty).kind, CTypeKind::Error) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        }
                         let mut ok = true;
                         let mut first_rhs = prechecked_rhs;
                         for _ in 0..n {

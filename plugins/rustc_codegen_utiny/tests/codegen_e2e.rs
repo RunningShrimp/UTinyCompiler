@@ -4299,6 +4299,38 @@ fn main() {
         "expected unknown template modifier to fail closed, status={:?}, stderr:\n{mod_stderr}",
         mod_build.status
     );
+
+    // 6. Discarded explicit x86 byte register out("al") _ must lower as i8.
+    let byte_out_src = tmp.write(
+        "asm_byte_out.rs",
+        r#"use std::arch::asm;
+#[unsafe(no_mangle)]
+pub extern "C" fn clobber_al() {
+    unsafe { asm!("mov al, 0", out("al") _, options(nostack, nomem, preserves_flags)); }
+}
+fn main() {
+    clobber_al();
+}
+"#,
+    );
+    let byte_ir_dir = tmp.path("ir_byte_out");
+    fs::create_dir_all(&byte_ir_dir).expect("mkdir ir_byte_out");
+    let byte_build = run_rustc_utiny(
+        &byte_out_src,
+        &tmp.path("asm_byte_out"),
+        &[],
+        Some(&byte_ir_dir),
+    );
+    assert!(
+        byte_build.status.success(),
+        "explicit byte reg discarded out build failed:\n{}",
+        String::from_utf8_lossy(&byte_build.stderr)
+    );
+    let byte_ir = read_dumped_ir(&byte_ir_dir);
+    assert!(
+        byte_ir.contains("call i8 asm") && byte_ir.contains("=&{al}"),
+        "expected discarded out(\"al\") _ to emit call i8 asm with =&{{al}}, got IR:\n{byte_ir}"
+    );
 }
 
 // TEST-V2-W8-8D-FIX-SIMD-DYLIB-01

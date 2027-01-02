@@ -1421,7 +1421,12 @@ pub extern "C" fn rs_lto_compute(x: i32, y: i32) -> i32 {
         },
         "utiny build --lto stock skew check",
     );
-    assert!(!skew_build.status.success(), "stock --lto must fail closed");
+    let skew_stderr = String::from_utf8_lossy(&skew_build.stderr);
+    assert!(
+        !skew_build.status.success() && skew_stderr.contains("E-NATIVE-TOOLCHAIN-FAILED"),
+        "stock --lto must fail closed with E-NATIVE-TOOLCHAIN-FAILED, status={:?}, stderr:\n{skew_stderr}",
+        skew_build.status
+    );
 
     let out_lto = run_cmd(Command::new(&lto_bin), "run app_lto");
     let out_stock = run_cmd(Command::new(&stock_bin), "run app_stock");

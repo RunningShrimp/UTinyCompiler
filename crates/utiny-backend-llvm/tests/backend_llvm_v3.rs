@@ -6577,3 +6577,117 @@ fn test_v2_w11_11d_cov_abi_spills_archive_and_probe_cache() {
     let msg = utiny_abi::classify::AbiError::OverAligned { align: 32 }.to_string();
     assert!(msg.contains("32"), "unexpected AbiError message: {msg}");
 }
+
+// TEST-V2-W12-12A-LLVM-USED-01 (IR/serde/text/verify/link/emit)
+#[test]
+fn test_v2_w12_12a_linker_used_symbols_roundtrip_link_and_emit() {
+    let mut b0 = SsaModuleBuilder::new("lu_m0", X86_64);
+    let _g_lnk = b0.add_global(GlobalData {
+        name: "keep_lnk".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 11,
+        },
+        span: None,
+    });
+    let g_cmp = b0.add_global(GlobalData {
+        name: "keep_cmp".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 22,
+        },
+        span: None,
+    });
+    b0.mark_used(SymbolRef::Global(g_cmp));
+    let mut m0 = b0.finish();
+    m0.set_linker_used_symbol("keep_lnk", true);
+    assert!(m0.linker_used_symbols().contains("keep_lnk"));
+    assert!(m0.to_string().contains("linker_used [@keep_lnk]"));
+
+    // Verify rejects unknown and empty/whitespace names with E-SSA-GLOBAL
+    for bad_name in ["", "bad name", "nonexistent_sym"] {
+        let mut bad = m0.clone();
+        bad.set_linker_used_symbol(bad_name, true);
+        let err = verify_ssa(bad).expect_err("invalid linker_used_symbols entry must fail");
+        assert!(
+            err.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "bad_name={bad_name:?}: {:?}",
+            err.items()
+        );
+    }
+
+    // Internal symbol rename during link_ssa_modules keeps linker_used_symbols in sync
+    let mut b1 = SsaModuleBuilder::new("lu_m1", X86_64);
+    b1.add_global(GlobalData {
+        name: "priv_lnk".to_owned(),
+        ty: SsaTypeTable::I64,
+        linkage: Linkage::Internal,
+        is_const: true,
+        align: 8,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I64,
+            value: 33,
+        },
+        span: None,
+    });
+    let mut m1 = b1.finish();
+    m1.set_linker_used_symbol("priv_lnk", true);
+
+    let v0 = verify_ssa(m0).expect("v0");
+    let v1 = verify_ssa(m1).expect("v1");
+    let linked = link_ssa_modules("lu_linked", &[v0, v1]).expect("link");
+    assert!(linked.linker_used_symbols().contains("keep_lnk"));
+    assert!(
+        linked
+            .linker_used_symbols()
+            .iter()
+            .any(|n| n.contains("priv_lnk")),
+        "{:?}",
+        linked.linker_used_symbols()
+    );
+
+    let emitted = LlvmSsaEmitter
+        .emit(&linked, &EmitOpts::default())
+        .expect("emit");
+    assert!(
+        emitted
+            .llvm_ir
+            .contains("@llvm.used = appending global [2 x ptr]")
+            && emitted.llvm_ir.contains("ptr @keep_lnk")
+            && emitted.llvm_ir.contains("priv_lnk"),
+        "expected @llvm.used in:\n{}",
+        emitted.llvm_ir
+    );
+    assert!(
+        emitted
+            .llvm_ir
+            .contains("@llvm.compiler.used = appending global [1 x ptr] [ptr @keep_cmp]"),
+        "expected @llvm.compiler.used with keep_cmp only in:\n{}",
+        emitted.llvm_ir
+    );
+    let tmp = TempDir::new("lu_emit");
+    let ll_path = tmp.path("lu_emit.ll");
+    fs::write(&ll_path, &emitted.llvm_ir).expect("write ll");
+    let out = Command::new("opt-18")
+        .args(["-passes=verify", "-disable-output"])
+        .arg(&ll_path)
+        .output()
+        .expect("opt-18 verify");
+    assert!(
+        out.status.success(),
+        "opt-18 verify failed:\n{}\nIR:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        emitted.llvm_ir
+    );
+}

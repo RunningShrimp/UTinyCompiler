@@ -1076,7 +1076,7 @@ pub fn compile_modular_ssa_v3_parallel(
             );
             if eff_mode == CacheMode::Default {
                 if let Some(rec) = shared_cache.load_inlined_deps(&key, &ws_file_digests) {
-                    if rec.has_included_closure && !rec.included_files.is_empty() {
+                    if rec.has_included_closure {
                         unit_included_files.insert(mod_snap.module_id.clone(), rec.included_files);
                     }
                     for (inc, targets) in rec.deps {
@@ -1136,7 +1136,7 @@ pub fn compile_modular_ssa_v3_parallel(
                     })
                 };
             for (key, module_id, disc) in discovered {
-                let has_included_closure = !disc.included_files.is_empty();
+                let has_included_closure = disc.included_closure_known;
                 if has_included_closure {
                     unit_included_files.insert(module_id, disc.included_files.clone());
                 }

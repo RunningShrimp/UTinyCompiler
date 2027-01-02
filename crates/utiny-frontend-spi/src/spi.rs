@@ -109,6 +109,9 @@ pub struct FrontendSsaUnitOutput {
 pub struct UnitInlinedDiscovery {
     pub includer_to_siblings: BTreeMap<String, BTreeSet<String>>,
     pub included_files: BTreeSet<String>,
+    /// `true` when every source file in the unit was preprocessed successfully,
+    /// so `included_files` (including the empty set for zero-include TUs) is exact.
+    pub included_closure_known: bool,
 }
 
 /// Modular per-unit compilation capability (`CompilationMode::ModularSsaV3`).

@@ -3164,3 +3164,37 @@ fn test_v2_w10_10c_thread_local_globals_serde_roundtrip() {
         serde_json::from_value(val).expect("deserialize legacy without thread_local_globals");
     assert!(legacy.thread_local_globals.is_empty());
 }
+
+// TEST-V2-W12-12A-LLVM-USED-01 (serde round-trip + legacy default)
+#[test]
+fn test_v2_w12_12a_linker_used_symbols_serde_roundtrip() {
+    let mut b = SsaModuleBuilder::new("lu_serde", "x86_64-unknown-linux-gnu");
+    b.add_global(GlobalData {
+        name: "lu_slot".to_owned(),
+        ty: SsaTypeTable::I32,
+        linkage: Linkage::External,
+        is_const: true,
+        align: 4,
+        section: None,
+        init: GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 5,
+        },
+        span: None,
+    });
+    let mut m = b.finish();
+    m.set_linker_used_symbol("lu_slot", true);
+    let json = serde_json::to_vec(m.data()).expect("serialize linker_used module");
+    let decoded: utiny_ir::ssa::SsaModuleData =
+        serde_json::from_slice(&json).expect("deserialize linker_used module");
+    let m_rt = utiny_ir::ssa::SsaModule::from_data(decoded);
+    assert!(m_rt.linker_used_symbols().contains("lu_slot"));
+
+    let mut val = serde_json::to_value(m.data()).expect("to_value");
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("linker_used_symbols");
+    }
+    let legacy: utiny_ir::ssa::SsaModuleData =
+        serde_json::from_value(val).expect("deserialize legacy without linker_used_symbols");
+    assert!(legacy.linker_used_symbols.is_empty());
+}

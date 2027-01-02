@@ -80,6 +80,15 @@ pub fn dump_ssa_module(module: &SsaModuleData) -> String {
             .join(", ");
         let _ = writeln!(out, "used [{items}]");
     }
+    if !module.linker_used_symbols.is_empty() {
+        let items = module
+            .linker_used_symbols
+            .iter()
+            .map(|s| format!("@{s}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "linker_used [{items}]");
+    }
     for (fid, f) in module.functions.iter() {
         let params = f
             .params

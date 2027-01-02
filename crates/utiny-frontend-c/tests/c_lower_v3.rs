@@ -5501,8 +5501,13 @@ L14: return 14;
 "#;
     let (_m_lbl, d_lbl) = lower_with_diags("lbl_cov", lbl_src, CStandard::Gnu11, target());
     assert!(
-        !d_lbl.items().is_empty() || _m_lbl.is_some(),
-        "label walker lowering must produce either a verified module or diagnostics"
+        d_lbl.has_errors()
+            && d_lbl
+                .items()
+                .iter()
+                .any(|d| d.code == "E-C-INIT" || d.code == "E-C-TYPE"),
+        "expected non-constant static initializer diagnostic for lbl_src, got {:?}",
+        d_lbl.items()
     );
 
     // Global register variable single & multi-output inline asm + int->ptr output conversion
@@ -5552,7 +5557,19 @@ struct WithFam g_fam = { 4, { 1, 2, 3, 4 } };
 struct Outer { int a; union U u; } g_o[2] = { 10, 20, 30, 40 };
 "#;
     let (m_ok, d_ok) = lower_with_diags("gslot_ok", slot_src, CStandard::Gnu11, target());
-    assert!(m_ok.is_some() || d_ok.has_errors());
+    let m_ok = m_ok
+        .unwrap_or_else(|| panic!("slot_src must lower cleanly, got diags: {:?}", d_ok.items()));
+    assert!(
+        !d_ok.has_errors(),
+        "slot_src must not emit errors: {:?}",
+        d_ok.items()
+    );
+    for gname in ["g_uarr", "g_p1", "g_p2", "g_parr", "g_fam", "g_o"] {
+        assert!(
+            m_ok.globals().iter().any(|(_, g)| g.name == gname),
+            "missing lowered global {gname}"
+        );
+    }
 
     // Invoke lower_checked_unit directly on malformed global initializers so
     // global_init.rs defensive E-C-INIT error paths run even when sema reports errors.
@@ -5855,4 +5872,235 @@ int cov_final2(int n, void *p, long v) {
     let m = lower_src("final2_x64", "final2.c", src, CStandard::Gnu11);
     assert!(!find_func(&m, "cov_final2").blocks.is_empty());
     assert!(m.globals().iter().any(|(_, g)| g.name == "g_hu"));
+}
+
+// TEST-V2-W12-12A-ABI-01
+#[test]
+fn test_v2_w12_12a_abi_word_chunked_layouts() {
+    use utiny_ir::ssa::SsaTypeTable;
+
+    let src = r#"
+typedef union { long long i64; double d; } U8;
+typedef struct { U8 u; long long tag; } S16;
+typedef union { int i; float f; } U4;
+typedef struct { U4 u; int a; int b; } S12;
+typedef struct { long long a; U4 u; int b; int c; } S24;
+typedef struct { unsigned char b[3]; } __attribute__((packed)) P3;
+
+S16 g_s16;
+S12 g_s12;
+S24 g_s24;
+U8 g_u8;
+P3 g_p3;
+"#;
+    let m = lower_src("abi_chunks", "abi.c", src, CStandard::Gnu11);
+    let find_fields = |gname: &str| {
+        let g = m
+            .globals()
+            .iter()
+            .find_map(|(_, g)| (g.name == gname).then_some(g))
+            .expect(gname);
+        match m.types().get(g.ty) {
+            Some(SsaType::Struct { fields, packed, .. }) => {
+                assert!(packed, "{gname} must stay packed");
+                fields.clone()
+            }
+            other => panic!("{gname}: expected ABI struct, got {other:?}"),
+        }
+    };
+    let arr_desc = |tid| match m.types().get(tid) {
+        Some(SsaType::Array { elem, len }) => (*elem, *len),
+        other => panic!("expected Array field, got {other:?}"),
+    };
+
+    let f16 = find_fields("g_s16");
+    assert_eq!(f16.len(), 1);
+    assert_eq!(arr_desc(f16[0]), (SsaTypeTable::I64, 2));
+
+    let f12 = find_fields("g_s12");
+    assert_eq!(f12.len(), 1);
+    assert_eq!(arr_desc(f12[0]), (SsaTypeTable::I32, 3));
+
+    let f24 = find_fields("g_s24");
+    assert_eq!(f24.len(), 1);
+    assert_eq!(arr_desc(f24[0]), (SsaTypeTable::I64, 3));
+
+    let f8 = find_fields("g_u8");
+    assert_eq!(f8.len(), 1);
+    assert_eq!(arr_desc(f8[0]), (SsaTypeTable::I64, 1));
+
+    let f3 = find_fields("g_p3");
+    assert_eq!(f3.len(), 1);
+    assert_eq!(arr_desc(f3[0]), (SsaTypeTable::I8, 3));
+}
+
+// TEST-V2-W12-12A-INIT-01
+#[test]
+fn test_v2_w12_12a_unbraced_array_struct_compound_lit_union() {
+    let ok_src = r#"
+typedef union { int i; double d; } UVal;
+typedef struct { UVal v; int tag; } Box;
+Box g_arr[2] = { (UVal){ .i = 7 }, 1, (UVal){ .d = 2.5 }, 2 };
+int check_local(void) {
+    Box l_arr[2] = { (UVal){ .i = 9 }, 3, (UVal){ .d = 4.5 }, 4 };
+    return g_arr[0].v.i + g_arr[0].tag + g_arr[1].tag + l_arr[0].v.i + l_arr[1].tag;
+}
+"#;
+    let pp_cfg = PreprocConfig::new(target(), CStandard::Gnu11);
+    let pp_ok = preprocess("ok.c", ok_src, &pp_cfg, &MemoryHeaderProvider::default());
+    let parsed_ok = parse_translation_unit_with_pragmas(
+        &pp_ok.tokens,
+        &pp_ok.pragma_visibilities,
+        target(),
+        CStandard::Gnu11,
+    );
+    let checked_ok = check_parsed(&parsed_ok, &CSemaConfig::new(target(), CStandard::Gnu11));
+    assert!(
+        !checked_ok.diagnostics.has_errors(),
+        "valid unbraced compound-literal union init must pass sema, got {:?}",
+        checked_ok.diagnostics.items()
+    );
+    let (m_ok, d_ok) = lower_with_diags("init_clit_ok", ok_src, CStandard::Gnu11, target());
+    assert!(
+        m_ok.is_some() && !d_ok.has_errors(),
+        "valid unbraced compound-literal union init must lower cleanly, got {:?}",
+        d_ok.items()
+    );
+
+    let bad_src = r#"
+typedef struct { int x; } Other;
+typedef union { int i; double d; } UVal;
+typedef struct { UVal v; int tag; } Box;
+Box g_bad[1] = { (Other){ 7 } };
+"#;
+    let pp_bad = preprocess("bad.c", bad_src, &pp_cfg, &MemoryHeaderProvider::default());
+    let parsed_bad = parse_translation_unit_with_pragmas(
+        &pp_bad.tokens,
+        &pp_bad.pragma_visibilities,
+        target(),
+        CStandard::Gnu11,
+    );
+    let checked_bad = check_parsed(&parsed_bad, &CSemaConfig::new(target(), CStandard::Gnu11));
+    assert!(
+        checked_bad
+            .diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-C-TYPE"),
+        "genuinely mismatched record type must emit E-C-TYPE in sema, got {:?}",
+        checked_bad.diagnostics.items()
+    );
+}
+
+// TEST-V2-W12-12A-GLOBAL-PTR-01
+#[test]
+fn test_v2_w12_12a_global_ptr_float_single_diag() {
+    let bad_src = r#"
+void *p = 1.5;
+"#;
+    let pp_cfg = PreprocConfig::new(target(), CStandard::Gnu11);
+    let pp = preprocess(
+        "ptr_bad.c",
+        bad_src,
+        &pp_cfg,
+        &MemoryHeaderProvider::default(),
+    );
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        target(),
+        CStandard::Gnu11,
+    );
+    let checked = check_parsed(&parsed, &CSemaConfig::new(target(), CStandard::Gnu11));
+    let mut diags = DiagnosticBag::new(DiagnosticLimits::default());
+    let _ = lower_checked_unit(
+        &parsed.tu,
+        &checked,
+        &CLowerConfig {
+            module_id: "ptr_bad".to_owned(),
+            source_file: Some("ptr_bad.c".to_owned()),
+            target: target(),
+            standard: CStandard::Gnu11,
+            freestanding: false,
+            ubsan: false,
+        },
+        &mut diags,
+    );
+    let init_errs = diags
+        .items()
+        .iter()
+        .filter(|d| d.code == "E-C-INIT")
+        .count();
+    assert_eq!(
+        init_errs,
+        1,
+        "void *p = 1.5 must emit exactly ONE E-C-INIT, got {:?}",
+        diags.items()
+    );
+
+    let ok_src = r#"
+void *z = 0;
+void *q = (void *)0x1000;
+"#;
+    let m_ok = lower_src("ptr_ok", "ptr_ok.c", ok_src, CStandard::Gnu11);
+    let z = m_ok
+        .globals()
+        .iter()
+        .find_map(|(_, g)| (g.name == "z").then_some(g))
+        .expect("z");
+    assert!(matches!(
+        z.init,
+        GlobalInit::Int { value: 0, .. } | GlobalInit::ZeroInit
+    ));
+    let q = m_ok
+        .globals()
+        .iter()
+        .find_map(|(_, g)| (g.name == "q").then_some(g))
+        .expect("q");
+    assert!(matches!(q.init, GlobalInit::Int { value: 0x1000, .. }));
+
+    // Also test byte-buffer aggregate path (fill_global_value_bytes) with union/struct ptr = 1.5.
+    let agg_bad_src = r#"
+union UPtr { void *p; int i; };
+struct Wrap { union UPtr u; };
+struct Wrap gw = { { .p = 1.5 } };
+"#;
+    let pp2 = preprocess(
+        "ptr_agg_bad.c",
+        agg_bad_src,
+        &pp_cfg,
+        &MemoryHeaderProvider::default(),
+    );
+    let parsed2 = parse_translation_unit_with_pragmas(
+        &pp2.tokens,
+        &pp2.pragma_visibilities,
+        target(),
+        CStandard::Gnu11,
+    );
+    let checked2 = check_parsed(&parsed2, &CSemaConfig::new(target(), CStandard::Gnu11));
+    let mut diags2 = DiagnosticBag::new(DiagnosticLimits::default());
+    let _ = lower_checked_unit(
+        &parsed2.tu,
+        &checked2,
+        &CLowerConfig {
+            module_id: "ptr_agg_bad".to_owned(),
+            source_file: Some("ptr_agg_bad.c".to_owned()),
+            target: target(),
+            standard: CStandard::Gnu11,
+            freestanding: false,
+            ubsan: false,
+        },
+        &mut diags2,
+    );
+    let agg_init_errs = diags2
+        .items()
+        .iter()
+        .filter(|d| d.code == "E-C-INIT")
+        .count();
+    assert_eq!(
+        agg_init_errs,
+        1,
+        "aggregate union ptr = 1.5 must emit exactly ONE E-C-INIT, got {:?}",
+        diags2.items()
+    );
 }

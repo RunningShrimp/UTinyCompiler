@@ -10,6 +10,7 @@
 mod const_eval;
 mod decls;
 mod exprs;
+mod init_check;
 mod stmts;
 
 pub(crate) use const_eval::{classify_c_type, nan_tag_from_expr, parse_nan_payload_tag};

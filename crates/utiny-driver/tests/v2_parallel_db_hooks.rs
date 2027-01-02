@@ -535,3 +535,446 @@ fn test_v2_w11_11d_cov_driver_invalid_profile_and_error_report() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+// TEST-V2-W12-12A-ZERO-INC-01
+#[test]
+fn test_v2_w12_12a_zero_include_tu_scoped_cache() {
+    let dir = std::env::temp_dir().join(format!(
+        "utiny-w12a-zero-inc-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join("a.h"), "#define A_VAL 10\n").expect("write a.h");
+    fs::write(dir.join("b.h"), "#define B_VAL 20\n").expect("write b.h");
+    fs::write(
+        dir.join("a.c"),
+        "#include \"a.h\"\nint fn_a(void) { return A_VAL; }\n",
+    )
+    .expect("write a.c");
+    fs::write(
+        dir.join("b.c"),
+        "#include \"b.h\"\nint fn_b(void) { return B_VAL; }\n",
+    )
+    .expect("write b.c");
+    fs::write(
+        dir.join("main.c"),
+        "extern int fn_a(void);\nextern int fn_b(void);\nint main(void) { return fn_a() + fn_b(); }\n",
+    )
+    .expect("write main.c");
+
+    let input = ProjectInput {
+        root: dir.clone(),
+        manifest: Manifest {
+            language_profile: "c11-native/0.5".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["main.c".to_owned(), "a.c".to_owned(), "b.c".to_owned()],
+        },
+        workspace: Some(WorkspaceConfig {
+            discovery: DiscoveryMode::Explicit,
+            module_path: None,
+            modules: Vec::new(),
+            include_dirs: vec![".".to_owned()],
+            defines: BTreeMap::new(),
+            forced_includes: Vec::new(),
+            stdlib: true,
+            entry_module: None,
+            schema_version: None,
+            abi: None,
+            target_triple: None,
+            std: None,
+            freestanding: false,
+            unsigned_char: false,
+            short_wchar: false,
+            undefs: Vec::new(),
+            codegen_flags: Vec::new(),
+        }),
+    };
+    let registry = FrontendRegistry::builtin_copy();
+    let frontend = registry.get("c11-native/0.5").expect("c11-native/0.5");
+    let cfg = SsaBuildConfig {
+        opt_level: 2,
+        ..SsaBuildConfig::default()
+    };
+    let sess = Session::new();
+
+    // 1. Cold build: 0 hits / 3 misses
+    let ws1 = input
+        .capture_workspace_with_registry(&registry)
+        .expect("load ws1");
+    let mut c1 = sess.cache_access(&input);
+    let out1 = compile_modular_ssa_v3_parallel(
+        Arc::clone(frontend),
+        &ws1,
+        &ws1.snapshot,
+        "c11-native/0.5",
+        &cfg,
+        &mut c1,
+        1,
+        DiagnosticLimits::default(),
+    );
+    assert!(
+        !out1.diagnostics.has_errors(),
+        "{:?}",
+        out1.diagnostics.items()
+    );
+    assert_eq!(c1.reuse.modules.hits, 0, "cold hits");
+    assert_eq!(c1.reuse.modules.misses, 3, "cold misses");
+
+    // 2. Warm build: 3 hits / 0 misses
+    let ws2 = input
+        .capture_workspace_with_registry(&registry)
+        .expect("load ws2");
+    let mut c2 = sess.cache_access(&input);
+    let out2 = compile_modular_ssa_v3_parallel(
+        Arc::clone(frontend),
+        &ws2,
+        &ws2.snapshot,
+        "c11-native/0.5",
+        &cfg,
+        &mut c2,
+        1,
+        DiagnosticLimits::default(),
+    );
+    assert!(
+        !out2.diagnostics.has_errors(),
+        "{:?}",
+        out2.diagnostics.items()
+    );
+    assert_eq!(c2.reuse.modules.hits, 3, "warm hits");
+    assert_eq!(c2.reuse.modules.misses, 0, "warm misses");
+
+    // 3. Modify b.h: main.c (0 includes) and a.c (includes a.h) MUST reuse -> hits=2, misses=1
+    fs::write(dir.join("b.h"), "#define B_VAL 25\n").expect("update b.h");
+    let ws3 = input
+        .capture_workspace_with_registry(&registry)
+        .expect("load ws3");
+    let mut c3 = sess.cache_access(&input);
+    let out3 = compile_modular_ssa_v3_parallel(
+        Arc::clone(frontend),
+        &ws3,
+        &ws3.snapshot,
+        "c11-native/0.5",
+        &cfg,
+        &mut c3,
+        1,
+        DiagnosticLimits::default(),
+    );
+    assert!(
+        !out3.diagnostics.has_errors(),
+        "{:?}",
+        out3.diagnostics.items()
+    );
+    assert_eq!(
+        c3.reuse.modules.hits, 2,
+        "expected main.c and a.c reused when b.h changes, entries={:?}",
+        c3.reuse.modules.entries
+    );
+    assert_eq!(
+        c3.reuse.modules.misses, 1,
+        "expected only b.c rebuilt when b.h changes, entries={:?}",
+        c3.reuse.modules.entries
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// TEST-V2-W12-12A-ABI-01 (E2E x86_64 + ARM64 word-chunked %__utiny_abi_* layout & differential)
+#[test]
+fn test_v2_w12_12a_abi_word_chunked_x86_and_arm64_diff() {
+    use std::process::Command;
+    use utiny_backend_llvm::{
+        CompileObjectOpts, EmitOpts, HostToolchain, LinkOpts, LlvmSsaEmitter, NativeEmitter,
+        ProcessToolchainPort, ToolchainConfig,
+    };
+
+    let src = r#"
+extern int printf(const char *fmt, ...);
+typedef union { long long i64; double d; int i32[2]; } U16;
+typedef struct { U16 u; long long tag; } S16;
+typedef union { int i; float f; } U4;
+typedef struct { U4 u; int a; int b; } S12;
+typedef struct { long long a; U4 u; int b; int c; } S20;
+
+S16 g_s16 = { { .i64 = 0x112233445566LL }, 7 };
+S12 g_s12 = { { .i = 42 }, 3, 9 };
+S20 g_s20 = { 99, { .i = -5 }, 11, 13 };
+
+__attribute__((noinline)) S16 bump_s16(S16 x) {
+    x.u.i64 += x.tag;
+    x.tag += 10;
+    return x;
+}
+
+__attribute__((noinline)) S12 bump_s12(S12 x) {
+    x.u.i += x.a;
+    x.b *= 2;
+    return x;
+}
+
+__attribute__((noinline)) S20 bump_s20(S20 x) {
+    x.a += x.u.i;
+    x.c += x.b;
+    return x;
+}
+
+int main(void) {
+    S16 r16 = bump_s16(g_s16);
+    S12 r12 = bump_s12(g_s12);
+    S20 r20 = bump_s20(g_s20);
+    printf("%lld %lld %d %d %d %lld %d %d %d\n",
+        r16.u.i64, r16.tag, r12.u.i, r12.a, r12.b, r20.a, r20.u.i, r20.b, r20.c);
+    return 0;
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("utiny-w12a-abi-diff-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let src_path = dir.join("abi.c");
+    fs::write(&src_path, src).expect("write abi.c");
+
+    let input = ProjectInput {
+        root: dir.clone(),
+        manifest: Manifest {
+            language_profile: "c11-native/0.5".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["abi.c".to_owned()],
+        },
+        workspace: None,
+    };
+    let registry = FrontendRegistry::builtin_copy();
+    let frontend = registry.get("c11-native/0.5").expect("c11-native/0.5");
+
+    for (triple, ref_cc, runner) in [
+        ("x86_64-unknown-linux-gnu", "clang-18", None),
+        (
+            "aarch64-unknown-linux-gnu",
+            "aarch64-linux-gnu-gcc",
+            Some("qemu-aarch64-static"),
+        ),
+    ] {
+        let ws = input
+            .capture_workspace_with_registry(&registry)
+            .expect("load ws");
+        let sess = Session::new();
+        let mut cache = sess.cache_access(&input);
+        let cfg = SsaBuildConfig {
+            target_triple: triple.to_owned(),
+            opt_level: 2,
+            ..SsaBuildConfig::default()
+        };
+        let out = compile_modular_ssa_v3_parallel(
+            Arc::clone(frontend),
+            &ws,
+            &ws.snapshot,
+            "c11-native/0.5",
+            &cfg,
+            &mut cache,
+            1,
+            DiagnosticLimits::default(),
+        );
+        assert!(
+            !out.diagnostics.has_errors(),
+            "{triple}: {:?}",
+            out.diagnostics.items()
+        );
+        let verified = &out.modules[0];
+        let emitted = LlvmSsaEmitter
+            .emit(
+                verified,
+                &EmitOpts {
+                    opt_level: 2,
+                    ..EmitOpts::default()
+                },
+            )
+            .expect("emit llvm ir");
+        assert!(
+            emitted.llvm_ir.contains("<{ [2 x i64] }>"),
+            "{triple}: expected word-chunked <{{ [2 x i64] }}>, got:\n{}",
+            emitted.llvm_ir
+        );
+        assert!(
+            emitted.llvm_ir.contains("<{ [3 x i32] }>"),
+            "{triple}: expected word-chunked <{{ [3 x i32] }}>, got:\n{}",
+            emitted.llvm_ir
+        );
+        assert!(
+            emitted.llvm_ir.contains("<{ [3 x i64] }>"),
+            "{triple}: expected word-chunked <{{ [3 x i64] }}>, got:\n{}",
+            emitted.llvm_ir
+        );
+        assert!(
+            !emitted.llvm_ir.contains("<{ [16 x i8] }>")
+                && !emitted.llvm_ir.contains("<{ [12 x i8] }>")
+                && !emitted.llvm_ir.contains("<{ [24 x i8] }>"),
+            "{triple}: unexpected byte-array ABI struct in IR"
+        );
+
+        let tc = HostToolchain::discover(
+            ToolchainConfig {
+                target_triple: Some(triple.to_owned()),
+                linker_override: (triple == "aarch64-unknown-linux-gnu")
+                    .then(|| std::path::PathBuf::from("/usr/bin/aarch64-linux-gnu-gcc")),
+                ..ToolchainConfig::default()
+            },
+            Arc::new(ProcessToolchainPort),
+        )
+        .expect("discover toolchain");
+        let bin_path = dir.join(format!("abi-{triple}.utiny"));
+        let ref_bin = dir.join(format!("abi-{triple}.ref"));
+        let obj_opts = CompileObjectOpts {
+            opt_level: 2,
+            ..CompileObjectOpts::default()
+        };
+        let obj_bytes = tc
+            .compile_ir_to_object(&emitted.llvm_ir, &obj_opts)
+            .expect("compile ir");
+        if triple == "aarch64-unknown-linux-gnu" {
+            let obj_path = dir.join("abi-aarch64.o");
+            fs::write(&obj_path, &obj_bytes).expect("write aarch64 obj");
+            let lout = Command::new("aarch64-linux-gnu-gcc")
+                .args(["-static", "-o"])
+                .arg(&bin_path)
+                .arg(&obj_path)
+                .output()
+                .expect("link aarch64 static");
+            assert!(
+                lout.status.success(),
+                "aarch64 link failed: {}",
+                String::from_utf8_lossy(&lout.stderr)
+            );
+        } else {
+            tc.link_executable(&[obj_bytes], &bin_path, &LinkOpts::default())
+                .expect("link utiny");
+        }
+
+        let mut ref_cmd = Command::new(ref_cc);
+        ref_cmd.args(["-O2", "-o"]).arg(&ref_bin).arg(&src_path);
+        if triple == "aarch64-unknown-linux-gnu" {
+            ref_cmd.arg("-static");
+        }
+        let ref_build = ref_cmd.output().expect("build ref");
+        assert!(
+            ref_build.status.success(),
+            "{ref_cc} failed: {}",
+            String::from_utf8_lossy(&ref_build.stderr)
+        );
+
+        let run_utiny = if let Some(qemu) = runner {
+            Command::new(qemu)
+                .arg(&bin_path)
+                .output()
+                .expect("run qemu utiny")
+        } else {
+            Command::new(&bin_path).output().expect("run utiny")
+        };
+        let run_ref = if let Some(qemu) = runner {
+            Command::new(qemu)
+                .arg(&ref_bin)
+                .output()
+                .expect("run qemu ref")
+        } else {
+            Command::new(&ref_bin).output().expect("run ref")
+        };
+        assert_eq!(
+            run_utiny.status.code(),
+            run_ref.status.code(),
+            "{triple} exit mismatch"
+        );
+        assert_eq!(run_utiny.stdout, run_ref.stdout, "{triple} stdout mismatch");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// TEST-V2-W12-12A-INIT-01 (E2E clang-18 BYTE_IDENTICAL for unbraced array-of-struct w/ union compound lit)
+#[test]
+fn test_v2_w12_12a_unbraced_array_struct_union_clit_diff() {
+    use std::process::Command;
+    use utiny_backend_llvm::{
+        CompileObjectOpts, EmitOpts, HostToolchain, LinkOpts, LlvmSsaEmitter, NativeEmitter,
+        ProcessToolchainPort, ToolchainConfig,
+    };
+
+    let src = r#"
+extern int printf(const char *fmt, ...);
+typedef union { int i; double d; } UVal;
+typedef struct { UVal v; int tag; } Box;
+Box g_arr[2] = { (UVal){ .i = 7 }, 1, (UVal){ .d = 2.5 }, 2 };
+
+int main(void) {
+    Box l_arr[2] = { (UVal){ .i = 9 }, 3, (UVal){ .d = 4.5 }, 4 };
+    printf("%d %d %.1f %d | %d %d %.1f %d\n",
+        g_arr[0].v.i, g_arr[0].tag, g_arr[1].v.d, g_arr[1].tag,
+        l_arr[0].v.i, l_arr[0].tag, l_arr[1].v.d, l_arr[1].tag);
+    return 0;
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("utiny-w12a-init-diff-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let src_path = dir.join("init.c");
+    fs::write(&src_path, src).expect("write init.c");
+
+    let input = ProjectInput {
+        root: dir.clone(),
+        manifest: Manifest {
+            language_profile: "c11-native/0.5".to_owned(),
+            target: "native".to_owned(),
+            files: vec!["init.c".to_owned()],
+        },
+        workspace: None,
+    };
+    let registry = FrontendRegistry::builtin_copy();
+    let frontend = registry.get("c11-native/0.5").expect("c11-native/0.5");
+    let ws = input
+        .capture_workspace_with_registry(&registry)
+        .expect("load ws");
+    let sess = Session::new();
+    let mut cache = sess.cache_access(&input);
+    let out = compile_modular_ssa_v3_parallel(
+        Arc::clone(frontend),
+        &ws,
+        &ws.snapshot,
+        "c11-native/0.5",
+        &SsaBuildConfig::default(),
+        &mut cache,
+        1,
+        DiagnosticLimits::default(),
+    );
+    assert!(
+        !out.diagnostics.has_errors(),
+        "{:?}",
+        out.diagnostics.items()
+    );
+    let verified = &out.modules[0];
+    let emitted = LlvmSsaEmitter
+        .emit(verified, &EmitOpts::default())
+        .expect("emit");
+    let tc = HostToolchain::discover(ToolchainConfig::default(), Arc::new(ProcessToolchainPort))
+        .expect("toolchain");
+    let bin_path = dir.join("init.utiny");
+    let ref_bin = dir.join("init.ref");
+    let obj_bytes = tc
+        .compile_ir_to_object(&emitted.llvm_ir, &CompileObjectOpts::default())
+        .expect("compile ir");
+    tc.link_executable(&[obj_bytes], &bin_path, &LinkOpts::default())
+        .expect("link");
+    let ref_build = Command::new("clang-18")
+        .args(["-O2", "-o"])
+        .arg(&ref_bin)
+        .arg(&src_path)
+        .output()
+        .expect("clang-18");
+    assert!(ref_build.status.success());
+    let u = Command::new(&bin_path).output().expect("run utiny");
+    let r = Command::new(&ref_bin).output().expect("run ref");
+    assert_eq!(u.status.code(), r.status.code());
+    assert_eq!(u.stdout, r.stdout);
+
+    let _ = fs::remove_dir_all(&dir);
+}

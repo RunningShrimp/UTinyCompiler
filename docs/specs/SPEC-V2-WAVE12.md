@@ -138,3 +138,58 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
    - `bash scripts/self-check.sh`（`4/4 PASS`）
 4. **逐轨独立只读审计**：每一轨（`12A / 12B / 12C / 12D / 12E`）完成后必须通过独立只读审计达成 **`0 P0 / 0 P1`** 方可进入下一轨。
 5. **终审与合入守卫**：Wave 12 全轨完成后须完成全分支独立只读终审（`0 P0 / 0 P1`）、活体文档同步（本规格实测章节与 `INSTANCE.md <= 80` 行）并经 **`ask_question` 获得用户签核**，此前严禁合入 `main`。
+
+## 7. Track 12A 实测记录（2027-01-02，分支 `feat/v2-wave12`）
+
+### 7.1 零净增文件重构与单文件棘轮（`142 → 142/150`，max `<= 2,400`）
+
+- **内联 4 个小体量文件（`-4`，保留 100% `pub mod` 与 `pub use` 路径）**：
+  - 删除 `crates/utiny-ir/src/ssa/arena.rs`（`88` LOC）→ 内联至 `crates/utiny-ir/src/ssa/mod.rs`（`pub mod arena`）
+  - 删除 `crates/utiny-abi/src/header.rs`（`104` LOC）→ 内联至 `crates/utiny-abi/src/lib.rs`（`pub mod header`）
+  - 删除 `crates/utiny-frontend-kit/src/layout.rs`（`121` LOC）→ 内联至 `crates/utiny-frontend-kit/src/lib.rs`（`pub mod layout`）
+  - 删除 `crates/utiny-frontend-spi/src/graph.rs`（`146` LOC）→ 内联至 `crates/utiny-frontend-spi/src/lib.rs`（`pub mod graph`）
+- **拆分 Top-4 超 `2,400` LOC 单文件（`+4`，显式导入，零 `use super::*;`）**：
+
+| 原文件 | 原 LOC | 拆分后主文件（LOC） | 新抽离文件（LOC） |
+|---|---:|---|---|
+| `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs` | `2,646` | `global_init.rs`（`1,783`） | `global_addr.rs`（`883`） |
+| `crates/utiny-frontend-c/src/c_v2/lower/mod.rs` | `2,642` | `lower/mod.rs`（`2,048`） | `abi_layout.rs`（`634`） |
+| `crates/utiny-backend-llvm/src/emit/inst.rs` | `2,600` | `emit/inst.rs`（`1,718`） | `call_va.rs`（`868`） |
+| `crates/utiny-frontend-c/src/c_v2/sema/decls.rs` | `2,515` | `sema/decls.rs`（`2,103`） | `init_check.rs`（`558`） |
+
+- **当前棘轮实测**：
+  - `crates/*/src = 142/150` `.rs` 文件（总计 `107,292` LOC；净文件变化 **`+0`**）
+  - `crates/*/src` Top-5：`parallel.rs = 2,389`、`bridge-cpp/abi.rs = 2,316`、`bridge-python/func_emit.rs = 2,289`、`bridge-cpp/compiler.rs = 2,209`、`sema/decls.rs = 2,103` — **全部 `<= 2,400`**
+  - `plugins/*/src = 10` `.rs` 文件（总计 `9,354` LOC；最大 `intrinsics/mod.rs = 1,672 <= 1,800`）
+  - `crates/utiny-ir/src/ssa/inst.rs = 33/35`；`Cargo.toml` / `Cargo.lock` / `plugins/rustc_codegen_utiny/Cargo.toml` / `inst.rs` 相对 `2f3d8ad` **零 diff**
+  - 非测试 `use super::*; = 0`、`*_fn.rs = 0`、`src/` 零探针残留、仓内零 `*.profraw`/`lcov.info`、`rustup default = stable-x86_64-unknown-linux-gnu`
+
+### 7.2 7 项真实缺陷修复与 R2 TDD 红/绿证据
+
+- **红态证据**：`/tmp/utiny-w12a-tdd-red.log`（`EXIT=1`）：
+  - `TEST-V2-W12-12A-ABI-01`（`c_lower_v3` & `v2_parallel_db_hooks`）：红态暴露 `<{ [16 x i8] }>`（`TypeId(2), 16`）而非 `<{ [2 x i64] }>`（`TypeId(5), 2`）；
+  - `TEST-V2-W12-12A-INIT-01`（`c_lower_v3` & `v2_parallel_db_hooks`）：红态暴露 `E-C-INIT: non-constant scalar value in global initializer`；
+  - `TEST-V2-W12-12A-ZERO-INC-01`（`v2_parallel_db_hooks`）：红态修改 `b.h` 后 `hits=0`（预期 `2`）；
+  - `TEST-V2-W12-12A-LINKER-TLS-01`（`utiny-ir::ssa::linker::tests`）：红态允许 TLS weak 全局与非 TLS 强别名链接通过且 `thread_local_globals` 泄漏 `GlobalId(0)`；
+  - `TEST-V2-W12-12A-LLVM-USED-01`（`plugins/rustc_codegen_utiny`）：红态将 `@KEEP_LINKER_SYM` 误发进 `@llvm.compiler.used`；
+  - `TEST-V2-W12-12A-GLOBAL-PTR-01`：确认修复前存在冗余 `eval_const_expr` 二次求值与 `write_scalar_const_bytes` `unwrap_or(0)` 静默清零路径（顶层/聚合测试均核验单条 `E-C-INIT`）；
+  - Fix 7（`c_lower_v3.rs:5503,5555`）：收紧为精确错误码校验（`E-C-INIT`/`E-C-TYPE`）与全部 6 个全局符号无错降级校验（注：`c_lower_v3.rs` 中 `S20` 按 C ABI 8 字节对齐实际为 `24 B` → `<{ [3 x i64] }>`；`utiny-ir/src/ssa/text.rs` 当前仅含打印器无解析器，反序列化由 `serde_json` 覆盖）。
+- **绿态证据**：`/tmp/utiny-w12a-tdd-green.log`（`EXIT=0`，`12/12` 通过）：
+  - `utiny-frontend-c` (`c_lower_v3`): `5/5 ok`（含 `ABI-01`、`INIT-01` 正负例、`GLOBAL-PTR-01`、Fix 7 收紧用例）
+  - `utiny-driver` (`v2_parallel_db_hooks`): `3/3 ok`（含 `ZERO-INC-01` `0/3 → 3/0 → 2/1`、`ABI-01` x86_64 vs `clang-18` 与 ARM64 `qemu-aarch64-static` vs `aarch64-linux-gnu-gcc` `BYTE_IDENTICAL`、`INIT-01` vs `clang-18` `BYTE_IDENTICAL`）
+  - `utiny-ir`: `linker::tests` `1/1 ok`（Cases A–E）、`ssa_ir_v3` `1/1 ok`（`linker_used_symbols` serde 往返与旧版缺省）
+  - `utiny-backend-llvm` (`backend_llvm_v3`): `1/1 ok`（`linker_used_symbols` 文本打印、`E-SSA-GLOBAL` 校验、内部重命名合并、`@llvm.used`/`@llvm.compiler.used` 分离及 `opt-18 -passes=verify`）
+  - `rustc_codegen_utiny` (`codegen_e2e`): `1/1 ok`（`#[used(linker)]` → `@llvm.used`、`#[used(compiler)]` → `@llvm.compiler.used`、`-Wl,--gc-sections` 后 `nm` 保活）
+
+### 7.3 全量验证门禁日志汇总
+
+| 门禁 | 结果 | 日志 |
+|---|---|---|
+| 格式（`cargo fmt` + nightly `rustfmt` + `gofmt -l` + `bash -n`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12a-fmt.log` |
+| Lint（`clippy --locked --workspace --all-targets -- -D warnings`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12a-clippy.log` |
+| Workspace 分片全量测试（5 parts，`119/119` root tests） | `154` suites / **`1,196` passed** / `0` failed / `0` ignored / `0` filtered / `0` skips（`dup=0`, `missed=0`, `extra=0`, `EXIT=0`） | `/tmp/utiny-w12a-tests.log` (`-part1..5.log`) |
+| Nightly 插件测试（2 disjoint parts） | **`30/30` passed** / `0` failed / `0` ignored / `0` skips / `0` warnings（`EXIT=0`） | `/tmp/utiny-w12a-plugin.log` (`-part1..2.log`) |
+| 仓外 C 语料（release `utiny`） | **`13/13` passed** / `0` failed（`EXIT=0`） | `/tmp/utiny-w12a-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2 --full` | **`24/24` PASS**（`w=1 30.457s`、`w=4 8.344s`、`bytes=182,752`、`w=1==w=4` `24/24` 相同、相对 `/tmp/utiny-w11e-linux.sha256` `eq=24/24 changed=0/24`、`EXIT=0`） | `/tmp/utiny-w12a-linux.log` |
+| 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12a-selfcheck.log` |
+

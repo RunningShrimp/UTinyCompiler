@@ -428,13 +428,17 @@ impl<'tcx> ModuleCtx<'tcx> {
             g.is_const = g_is_const;
             g.section = section;
         }
-        if attrs
+        let used_linker = attrs
             .flags
-            .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::USED_COMPILER)
-            || attrs
-                .flags
-                .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::USED_LINKER)
-        {
+            .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::USED_LINKER);
+        let used_compiler = attrs
+            .flags
+            .contains(rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::USED_COMPILER);
+        if used_linker {
+            if let Some(name) = self.module.globals().get(gid.0).map(|g| g.name.clone()) {
+                self.module.set_linker_used_symbol(name, true);
+            }
+        } else if used_compiler {
             let sym = SymbolRef::Global(gid);
             if !self.module.used_symbols().contains(&sym) {
                 self.module.used_symbols_mut().push(sym);

@@ -181,6 +181,8 @@ pub struct SsaModuleData {
     pub abi_layouts: BTreeMap<TypeId, utiny_abi::TypeLayout>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub thread_local_globals: BTreeSet<GlobalId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub linker_used_symbols: BTreeSet<String>,
 }
 
 impl SsaModuleData {
@@ -199,6 +201,7 @@ impl SsaModuleData {
             module_asm: Vec::new(),
             abi_layouts: BTreeMap::new(),
             thread_local_globals: BTreeSet::new(),
+            linker_used_symbols: BTreeSet::new(),
         }
     }
 
@@ -223,6 +226,19 @@ impl SsaModuleData {
             self.thread_local_globals.insert(gid);
         } else {
             self.thread_local_globals.remove(&gid);
+        }
+    }
+
+    pub fn linker_used_symbols(&self) -> &BTreeSet<String> {
+        &self.linker_used_symbols
+    }
+
+    pub fn set_linker_used_symbol(&mut self, name: impl Into<String>, used: bool) {
+        let name = name.into();
+        if used {
+            self.linker_used_symbols.insert(name);
+        } else {
+            self.linker_used_symbols.remove(&name);
         }
     }
 
@@ -377,6 +393,14 @@ impl SsaModule<Unverified> {
     pub fn set_global_thread_local(&mut self, gid: GlobalId, is_tls: bool) {
         self.data.set_global_thread_local(gid, is_tls);
     }
+
+    pub fn linker_used_symbols(&self) -> &BTreeSet<String> {
+        self.data.linker_used_symbols()
+    }
+
+    pub fn set_linker_used_symbol(&mut self, name: impl Into<String>, used: bool) {
+        self.data.set_linker_used_symbol(name, used);
+    }
 }
 
 impl SsaModule<Verified> {
@@ -433,6 +457,10 @@ impl SsaModule<Verified> {
 
     pub fn thread_local_globals(&self) -> &BTreeSet<GlobalId> {
         self.data.thread_local_globals()
+    }
+
+    pub fn linker_used_symbols(&self) -> &BTreeSet<String> {
+        self.data.linker_used_symbols()
     }
 
     pub fn module_id(&self) -> &str {

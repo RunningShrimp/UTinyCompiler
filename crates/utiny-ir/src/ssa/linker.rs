@@ -283,6 +283,14 @@ pub fn link_ssa_modules(
     }
 
     // Pass 3: merge and remap aliases against winning definitions.
+    let mut tls_targets: BTreeSet<GlobalId> = BTreeSet::new();
+    for (mod_idx, m) in modules.iter().enumerate() {
+        for &src_gid in m.thread_local_globals() {
+            if let Some(&dst_gid) = global_maps[mod_idx].get(src_gid.0 as usize) {
+                tls_targets.insert(dst_gid);
+            }
+        }
+    }
     let mut alias_winners: BTreeMap<String, usize> = BTreeMap::new();
     let mut overridden_targets: BTreeMap<SymbolRef, SymbolRef> = BTreeMap::new();
     for (mod_idx, m) in modules.iter().enumerate() {
@@ -300,6 +308,21 @@ pub fn link_ssa_modules(
                     span: alias.span.clone(),
                 });
                 continue;
+            }
+            if let Some(gw) = global_winners.get(&alias.name) {
+                let mismatch = match target {
+                    SymbolRef::Global(tgid) => gw.is_tls != tls_targets.contains(&tgid),
+                    SymbolRef::Func(_) => gw.is_tls,
+                };
+                if mismatch {
+                    bag.push_boxed(Diagnostic::ir_invalid(
+                        "E-SSA-GLOBAL",
+                        "link",
+                        format!("TLS mismatch between global `{}` and alias target", alias.name),
+                        "ensure aliases overriding or matching a thread_local global target a thread_local global",
+                    ));
+                    continue;
+                }
             }
             let gw_link = global_winners
                 .get(&alias.name)
@@ -489,14 +512,38 @@ pub fn link_ssa_modules(
     out.alias_visibilities = merged_alias_vis;
 
     let mut merged_tls_globals: BTreeSet<GlobalId> = BTreeSet::new();
-    for (mod_idx, m) in modules.iter().enumerate() {
-        for &src_gid in m.thread_local_globals() {
-            if let Some(&dst_gid) = global_maps[mod_idx].get(src_gid.0 as usize) {
-                merged_tls_globals.insert(dst_gid);
-            }
+    for dst_gid in tls_targets {
+        if !overridden_targets.contains_key(&SymbolRef::Global(dst_gid)) {
+            merged_tls_globals.insert(dst_gid);
         }
     }
     out.thread_local_globals = merged_tls_globals;
+
+    let mut merged_linker_used: BTreeSet<String> = BTreeSet::new();
+    for (mod_idx, m) in modules.iter().enumerate() {
+        for sym_name in m.linker_used_symbols() {
+            let mapped = m
+                .globals()
+                .iter()
+                .find_map(|(raw_gid, g)| {
+                    (g.linkage == Linkage::Internal && g.name == *sym_name).then(|| {
+                        let dst = global_maps[mod_idx][raw_gid as usize];
+                        out.globals.get(dst.0).map(|dg| dg.name.clone())
+                    })?
+                })
+                .or_else(|| {
+                    m.functions().iter().find_map(|(raw_fid, f)| {
+                        (f.linkage == Linkage::Internal && f.name == *sym_name).then(|| {
+                            let dst = func_maps[mod_idx][raw_fid as usize];
+                            out.functions.get(dst.0).map(|df| df.name.clone())
+                        })?
+                    })
+                })
+                .unwrap_or_else(|| sym_name.clone());
+            merged_linker_used.insert(mapped);
+        }
+    }
+    out.linker_used_symbols = merged_linker_used;
 
     verify_ssa(SsaModule::from_data(out))
 }
@@ -925,6 +972,193 @@ mod tests {
         assert!(
             err_ty.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
             "expected E-SSA-GLOBAL, got {err_ty:?}"
+        );
+    }
+
+    // TEST-V2-W12-12A-LINKER-TLS-01
+    #[test]
+    fn test_v2_w12_12a_linker_alias_tls_crosscheck() {
+        use crate::ssa::arena::{Arena, FuncId, GlobalId, SymbolRef};
+        use crate::ssa::inst::Linkage;
+        use crate::ssa::module::{GlobalData, GlobalInit, SsaFunction, SymbolAlias};
+
+        let make_global = |name: &str, linkage: Linkage, init: GlobalInit| GlobalData {
+            name: name.to_owned(),
+            ty: SsaTypeTable::I32,
+            linkage,
+            init,
+            align: 4,
+            is_const: false,
+            section: None,
+            span: None,
+        };
+        let def_init = || GlobalInit::Int {
+            ty: SsaTypeTable::I32,
+            value: 1,
+        };
+
+        // Case A: weak TLS global `x` vs strong alias `x -> plain_y` (non-TLS) => E-SSA-GLOBAL
+        let mut d1 = SsaModuleData::new("m1", "x86_64-unknown-linux-gnu");
+        let gx1 = GlobalId(
+            d1.globals
+                .alloc(make_global("x", Linkage::Weak, def_init())),
+        );
+        d1.thread_local_globals.insert(gx1);
+        let m1 = verify_ssa(SsaModule::from_data(d1)).expect("m1");
+        let mut d2 = SsaModuleData::new("m2", "x86_64-unknown-linux-gnu");
+        let gy2 = GlobalId(
+            d2.globals
+                .alloc(make_global("plain_y", Linkage::External, def_init())),
+        );
+        d2.aliases.push(SymbolAlias {
+            name: "x".to_owned(),
+            target: SymbolRef::Global(gy2),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let m2 = verify_ssa(SsaModule::from_data(d2)).expect("m2");
+        let err_a = link_ssa_modules("la", &[m1, m2]).expect_err("TLS weak vs non-TLS alias");
+        assert!(
+            err_a.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "{err_a:?}"
+        );
+
+        // Case B: weak non-TLS global `x` vs strong alias `x -> tls_y` (TLS) => E-SSA-GLOBAL
+        let mut d3 = SsaModuleData::new("m3", "x86_64-unknown-linux-gnu");
+        let _gx3 = GlobalId(
+            d3.globals
+                .alloc(make_global("x", Linkage::Weak, def_init())),
+        );
+        let m3 = verify_ssa(SsaModule::from_data(d3)).expect("m3");
+        let mut d4 = SsaModuleData::new("m4", "x86_64-unknown-linux-gnu");
+        let gy4 = GlobalId(
+            d4.globals
+                .alloc(make_global("tls_y", Linkage::External, def_init())),
+        );
+        d4.thread_local_globals.insert(gy4);
+        d4.aliases.push(SymbolAlias {
+            name: "x".to_owned(),
+            target: SymbolRef::Global(gy4),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let m4 = verify_ssa(SsaModule::from_data(d4)).expect("m4");
+        let err_b = link_ssa_modules("lb", &[m3, m4]).expect_err("non-TLS weak vs TLS alias");
+        assert!(
+            err_b.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "{err_b:?}"
+        );
+
+        // Case C: TLS global `x` vs alias `x -> fn_target` (Func) => E-SSA-GLOBAL
+        let mut d5 = SsaModuleData::new("m5", "x86_64-unknown-linux-gnu");
+        let gx5 = GlobalId(
+            d5.globals
+                .alloc(make_global("x", Linkage::Weak, def_init())),
+        );
+        d5.thread_local_globals.insert(gx5);
+        let m5 = verify_ssa(SsaModule::from_data(d5)).expect("m5");
+        let mut d6 = SsaModuleData::new("m6", "x86_64-unknown-linux-gnu");
+        let mut fn_blocks = Arena::new();
+        let entry_bb = crate::ssa::arena::BlockId(fn_blocks.alloc(crate::ssa::module::SsaBlock {
+            name: "entry".to_owned(),
+            insts: Vec::new(),
+            term: crate::ssa::inst::Term::Ret(None),
+        }));
+        let fid = FuncId(d6.functions.alloc(SsaFunction {
+            name: "fn_target".to_owned(),
+            linkage: Linkage::External,
+            calling_conv: crate::ssa::inst::CallingConv::C,
+            params: Vec::new(),
+            ret_ty: SsaTypeTable::VOID,
+            variadic: false,
+            section: None,
+            is_declaration: false,
+            is_noreturn: false,
+            inline_hint: crate::ssa::module::InlineHint::None,
+            values: Arena::new(),
+            blocks: fn_blocks,
+            entry: Some(entry_bb),
+            debug_subprogram: None,
+            span: None,
+        }));
+        d6.aliases.push(SymbolAlias {
+            name: "x".to_owned(),
+            target: SymbolRef::Func(fid),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let m6 = verify_ssa(SsaModule::from_data(d6)).expect("m6");
+        let err_c = link_ssa_modules("lc", &[m5, m6]).expect_err("TLS global vs func alias");
+        assert!(
+            err_c.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "{err_c:?}"
+        );
+
+        // Case D: weak TLS global `x` overridden by strong TLS alias `x -> tls_y` succeeds,
+        // and overridden `gw.slot` (downgraded to ExternDecl) does NOT leak into thread_local_globals.
+        let mut d7 = SsaModuleData::new("m7", "x86_64-unknown-linux-gnu");
+        let gx7 = GlobalId(
+            d7.globals
+                .alloc(make_global("x", Linkage::Weak, def_init())),
+        );
+        d7.thread_local_globals.insert(gx7);
+        let m7 = verify_ssa(SsaModule::from_data(d7)).expect("m7");
+        let mut d8 = SsaModuleData::new("m8", "x86_64-unknown-linux-gnu");
+        let gy8 = GlobalId(
+            d8.globals
+                .alloc(make_global("tls_y", Linkage::External, def_init())),
+        );
+        d8.thread_local_globals.insert(gy8);
+        d8.aliases.push(SymbolAlias {
+            name: "x".to_owned(),
+            target: SymbolRef::Global(gy8),
+            linkage: Linkage::External,
+            span: None,
+        });
+        let m8 = verify_ssa(SsaModule::from_data(d8)).expect("m8");
+        let ok = link_ssa_modules("ld", &[m7, m8]).expect("matching TLS alias override");
+        let x_slot = ok
+            .globals()
+            .iter()
+            .find_map(|(id, g)| (g.name == "x").then_some(GlobalId(id)))
+            .expect("x slot");
+        let y_slot = ok
+            .globals()
+            .iter()
+            .find_map(|(id, g)| (g.name == "tls_y").then_some(GlobalId(id)))
+            .expect("tls_y slot");
+        assert!(
+            !ok.thread_local_globals().contains(&x_slot),
+            "overridden weak TLS ExternDecl slot must not leak into thread_local_globals"
+        );
+        assert!(ok.thread_local_globals().contains(&y_slot));
+
+        // Case E: TLS ExternDecl `x` vs weak alias `x -> plain_y` => E-SSA-GLOBAL
+        let mut d9 = SsaModuleData::new("m9", "x86_64-unknown-linux-gnu");
+        let gx9 = GlobalId(d9.globals.alloc(make_global(
+            "x",
+            Linkage::ExternDecl,
+            GlobalInit::Extern,
+        )));
+        d9.thread_local_globals.insert(gx9);
+        let m9 = verify_ssa(SsaModule::from_data(d9)).expect("m9");
+        let mut d10 = SsaModuleData::new("m10", "x86_64-unknown-linux-gnu");
+        let gy10 = GlobalId(d10.globals.alloc(make_global(
+            "plain_y",
+            Linkage::External,
+            def_init(),
+        )));
+        d10.aliases.push(SymbolAlias {
+            name: "x".to_owned(),
+            target: SymbolRef::Global(gy10),
+            linkage: Linkage::Weak,
+            span: None,
+        });
+        let m10 = verify_ssa(SsaModule::from_data(d10)).expect("m10");
+        let err_e = link_ssa_modules("le", &[m9, m10]).expect_err("TLS extern vs weak plain alias");
+        assert!(
+            err_e.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
+            "{err_e:?}"
         );
     }
 }

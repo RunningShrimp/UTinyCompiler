@@ -210,6 +210,32 @@ pub(super) fn verify_used_symbols(data: &SsaModuleData, bag: &mut DiagnosticBag)
             );
         }
     }
+    if !data.linker_used_symbols.is_empty() {
+        let known_names: BTreeSet<&str> = data
+            .globals
+            .iter()
+            .map(|(_, g)| g.name.as_str())
+            .chain(data.functions.iter().map(|(_, f)| f.name.as_str()))
+            .chain(data.aliases.iter().map(|a| a.name.as_str()))
+            .collect();
+        for name in &data.linker_used_symbols {
+            if name.is_empty() || name.bytes().any(|b| b == 0 || b.is_ascii_whitespace()) {
+                err(
+                    bag,
+                    "E-SSA-GLOBAL",
+                    format!("linker_used_symbols contains invalid symbol name `{name}`"),
+                    "only record valid non-empty symbol names in linker_used_symbols",
+                );
+            } else if !known_names.contains(name.as_str()) {
+                err(
+                    bag,
+                    "E-SSA-GLOBAL",
+                    format!("linker_used_symbols references unknown symbol `{name}`"),
+                    "only add globals, functions, or aliases declared in the module",
+                );
+            }
+        }
+    }
 }
 
 pub(super) fn verify_aliases(data: &SsaModuleData, bag: &mut DiagnosticBag) {

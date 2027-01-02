@@ -955,9 +955,6 @@ impl CFrontend {
             return UnitInlinedDiscovery::default();
         };
         let sibling_norm_to_logical = collect_c_siblings(ws);
-        if sibling_norm_to_logical.len() <= 1 {
-            return UnitInlinedDiscovery::default();
-        }
         let shared = shared_state.and_then(|s| s.downcast_ref::<CSharedState>());
         let local_cache;
         let fs_cache = match shared {
@@ -986,6 +983,7 @@ impl CFrontend {
         );
 
         let mut discovery = UnitInlinedDiscovery::default();
+        let mut all_c_preprocessed = true;
         let mut local_pps: BTreeMap<String, PreprocOutput> = BTreeMap::new();
         let mut candidate_deps: Vec<(String, String, String)> = Vec::new();
         for fpath in &module.files {
@@ -999,14 +997,18 @@ impl CFrontend {
                 .find(|f| f.logical_path == *fpath)
                 .and_then(|f| std::str::from_utf8(&f.bytes).ok())
             else {
+                all_c_preprocessed = false;
                 continue;
             };
             let pp = preprocess(fpath, src, &pp_cfg, &provider);
+            if pp.diagnostics.has_errors() {
+                all_c_preprocessed = false;
+            }
             let norm_self = normalize_path(fpath);
             for inc in &pp.included_files {
                 discovery.included_files.insert(inc.clone());
                 let norm_inc = normalize_path(inc);
-                if norm_inc != norm_self {
+                if norm_inc != norm_self && sibling_norm_to_logical.len() > 1 {
                     if let Some(logical_target) = sibling_norm_to_logical.get(&norm_inc) {
                         candidate_deps.push((fpath.clone(), norm_inc, logical_target.clone()));
                     }
@@ -1014,6 +1016,7 @@ impl CFrontend {
             }
             local_pps.insert(fpath.clone(), pp);
         }
+        discovery.included_closure_known = all_c_preprocessed;
 
         let mut extra_pps: BTreeMap<String, PreprocOutput> = BTreeMap::new();
         for (includer, norm_target, logical_target) in candidate_deps {

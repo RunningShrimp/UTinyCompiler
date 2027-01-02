@@ -6623,3 +6623,84 @@ fn test_v2_w11_11c_rust_parking_lot_crossbeam_sha2() {
         20,
     );
 }
+
+// TEST-V2-W12-12A-LLVM-USED-01
+#[test]
+fn test_v2_w12_12a_used_linker_emits_llvm_used_and_survives_gc() {
+    let tmp = TempDir::new("w12a-llvm-used");
+    let src = tmp.write(
+        "used_linker.rs",
+        r#"#![feature(used_with_arg)]
+
+#[used(linker)]
+#[unsafe(no_mangle)]
+static KEEP_LINKER_SYM: u32 = 0x12345678;
+
+#[used(compiler)]
+#[unsafe(no_mangle)]
+static KEEP_COMPILER_SYM: u32 = 0xCAFEBABE;
+
+fn main() {
+    println!("ok");
+}
+"#,
+    );
+    let out_bin = tmp.path("used_linker_bin");
+    let ir_dir = tmp.path("ir");
+    fs::create_dir_all(&ir_dir).expect("mkdir ir");
+    let res = run_rustc_utiny(
+        &src,
+        &out_bin,
+        &["-C", "link-arg=-Wl,--gc-sections"],
+        Some(&ir_dir),
+    );
+    assert!(
+        res.status.success(),
+        "rustc_codegen_utiny failed:\n{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    let mut saw_llvm_used = false;
+    let mut saw_compiler_used = false;
+    for entry in fs::read_dir(&ir_dir).expect("read ir dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) == Some("ll") {
+            let ir = fs::read_to_string(&path).expect("read ll");
+            for line in ir.lines() {
+                if line.starts_with("@llvm.used = appending global")
+                    && line.contains("@KEEP_LINKER_SYM")
+                {
+                    assert!(
+                        !line.contains("@KEEP_COMPILER_SYM"),
+                        "KEEP_COMPILER_SYM must not be in @llvm.used: {line}"
+                    );
+                    saw_llvm_used = true;
+                }
+                if line.starts_with("@llvm.compiler.used = appending global")
+                    && line.contains("@KEEP_COMPILER_SYM")
+                {
+                    assert!(
+                        !line.contains("@KEEP_LINKER_SYM"),
+                        "KEEP_LINKER_SYM must not be in @llvm.compiler.used: {line}"
+                    );
+                    saw_compiler_used = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_llvm_used,
+        "expected @llvm.used containing @KEEP_LINKER_SYM"
+    );
+    assert!(
+        saw_compiler_used,
+        "expected @llvm.compiler.used containing @KEEP_COMPILER_SYM"
+    );
+
+    let nm = Command::new("nm").arg(&out_bin).output().expect("run nm");
+    assert!(nm.status.success());
+    let nm_out = String::from_utf8_lossy(&nm.stdout);
+    assert!(
+        nm_out.contains("KEEP_LINKER_SYM"),
+        "KEEP_LINKER_SYM must survive --gc-sections:\n{nm_out}"
+    );
+}

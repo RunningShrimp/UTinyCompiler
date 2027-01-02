@@ -1,6 +1,7 @@
 //! Direct LLVM 18 textual IR emitter consuming strictly `SsaModule<Verified>`.
 
 mod abi;
+mod call_va;
 mod fmt;
 mod inst;
 
@@ -79,6 +80,18 @@ fn collect_referenced_symbols(data: &SsaModuleData) -> (BTreeSet<SymbolRef>, BTr
     }
     for &sym in &data.used_symbols {
         collector.syms.insert(sym);
+    }
+    if !data.linker_used_symbols.is_empty() {
+        for (gid, g) in data.globals.iter() {
+            if data.linker_used_symbols.contains(g.name.as_str()) {
+                collector.syms.insert(SymbolRef::Global(GlobalId(gid)));
+            }
+        }
+        for (fid, f) in data.functions.iter() {
+            if data.linker_used_symbols.contains(f.name.as_str()) {
+                collector.syms.insert(SymbolRef::Func(FuncId(fid)));
+            }
+        }
     }
     (collector.syms, asm_tokens)
 }
@@ -582,6 +595,34 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     fn emit_compiler_used(&self, out: &mut String) {
+        if !self.data.linker_used_symbols.is_empty() {
+            let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+            let mut elems: Vec<String> = Vec::new();
+            for name in &self.data.linker_used_symbols {
+                let exists_concrete = self.data.globals.iter().any(|(_, g)| {
+                    g.name == *name
+                        && !matches!(g.init, GlobalInit::Extern)
+                        && !matches!(g.linkage, Linkage::ExternDecl | Linkage::ExternWeak)
+                }) || self
+                    .data
+                    .functions
+                    .iter()
+                    .any(|(_, f)| f.name == *name && !f.is_declaration)
+                    || self.data.aliases.iter().any(|a| a.name == *name);
+                if exists_concrete && seen_names.insert(name.as_str()) {
+                    elems.push(format!("ptr {}", llvm_global_name(name)));
+                }
+            }
+            if !elems.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"",
+                    elems.len(),
+                    elems.join(", ")
+                );
+                let _ = writeln!(out);
+            }
+        }
         if self.data.used_symbols.is_empty() {
             return;
         }

@@ -241,6 +241,9 @@ impl<'a> ModuleLowerer<'a> {
         }
         match (kind, init) {
             (CTypeKind::Array { elem, len }, Initializer::List(items, _)) => {
+                if self.c_sizeof(elem) == 0 {
+                    return (ssa_ty, GlobalInit::ZeroInit);
+                }
                 let n = match len {
                     Some(l) if l > 0 => l as usize,
                     _ => self.compute_global_array_len(items, elem),
@@ -848,6 +851,9 @@ impl<'a> ModuleLowerer<'a> {
                         *idx += 1;
                         return res;
                     }
+                }
+                if self.c_sizeof(elem) == 0 {
+                    return (ssa_ty, GlobalInit::ZeroInit);
                 }
                 let n = len.unwrap_or(0) as usize;
                 let elem_ssa = self.lower_value_type(elem);

@@ -50,8 +50,8 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
   3. **零 `#include` TU 的 `included_closure_known` 作用域缓存**：补齐零头文件包含 TU 的闭包已知标记，确保其纳入单 TU 作用域缓存且不发生误失效或保守回退；
   4. **`crates/utiny-ir/src/ssa/linker.rs` Pass 3 alias / weak TLS 跨模块冲突检查**：补齐别名（alias）与弱符号（weak）TLS / 非 TLS 交叉校验并按契约发射 `E-SSA-GLOBAL`；
   5. **`@llvm.used` 与 `@llvm.compiler.used` `linker_used_symbols` 旁表**：引入 `linker_used_symbols` 旁表严格区分链接期保留符号（`@llvm.used`）与编译器内部保留符号（`@llvm.compiler.used`），零新增 `Inst` 变体（`33/35`），为 Track 12C `utiny-db` + `salsa-0.28.2` + `inventory` 自举奠基；
-  6. **`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:1163-1173` 冗余回退与 `unwrap_or(0)` 清理**：消除冗余分支与静默 `unwrap_or(0)` 回退，确保异常路径显式诊断或安全收敛；
-  7. **`crates/utiny-frontend-c/tests/c_lower_v3.rs:5503,5555` 宽松断言收紧**：替换 `|| _m_lbl.is_some()` 与 `m_ok.is_some() || d_ok.has_errors()` 等过宽断言为精确行为与诊断校验。
+  6. **`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:1163-1172` 冗余回退与 `unwrap_or(0)` 清理**（`5ad3984` 基线行号）：消除冗余分支与静默 `unwrap_or(0)` 回退，确保异常路径显式诊断或安全收敛；
+  7. **`crates/utiny-frontend-c/tests/c_lower_v3.rs:5503-5511, 5560-5572` 宽松断言收紧**（`5ad3984` 原 `5503,5555`）：替换 `|| _m_lbl.is_some()` 与 `m_ok.is_some() || d_ok.has_errors()` 等过宽断言为精确行为与诊断校验。
 
 ### Track 12B：中端优化升级（`inst.rs = 33/35`，`142/150`，max `<= 2,400`）
 
@@ -95,7 +95,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | ID | 归属 | EARS 准则 | 对应测试 ID / 证据 |
 |---|---|---|---|
 | `AC-W12-01` | 12A | WHEN 执行零净增文件 Top-4 拆分（内联 `arena.rs`/`header.rs`/`layout.rs`/`graph.rs` `-4`，拆分 `global_init.rs`→`global_addr.rs`、`lower/mod.rs`→`abi_layout.rs`、`emit/inst.rs`→`call_va.rs`、`sema/decls.rs`→`init_check.rs` `+4`）, THEN `crates/*/src` SHALL 保持 **`142/150`**（`<= 145`）、max `crates/*/src <= 2,400` LOC、`use super::*; = 0`、`*_fn.rs = 0`，符号与契约 100% 守恒。 | `TEST-V2-W12-12A-SLOTS-*` + 布局/行数校验 |
-| `AC-W12-02` | 12A | WHEN 触发 7 项 12A 问题场景（ARM64 `%__utiny_abi_*` 字分块、未加花括号含复合字面量 union 结构体数组初始化、零 include `included_closure_known` 缓存、Pass 3 alias/weak TLS 冲突、`@llvm.used` vs `@llvm.compiler.used` `linker_used_symbols` 旁表、`global_init.rs:1163-1173` 冗余回退/`unwrap_or(0)`、`c_lower_v3.rs:5503,5555` 宽松断言）, THEN 7 项 SHALL 全部按 R2 TDD 红转绿闭环（TLS 冲突发 `E-SSA-GLOBAL`）。 | `TEST-V2-W12-12A-BUG-*` |
+| `AC-W12-02` | 12A | WHEN 触发 7 项 12A 问题场景（ARM64 `%__utiny_abi_*` 字分块、未加花括号含复合字面量 union 结构体数组初始化、零 include `included_closure_known` 缓存、Pass 3 alias/weak TLS 冲突、`@llvm.used` vs `@llvm.compiler.used` `linker_used_symbols` 旁表、`global_init.rs:1163-1172` 冗余回退/`unwrap_or(0)`、`c_lower_v3.rs:5503-5511, 5560-5572` 宽松断言）, THEN 7 项 SHALL 全部按 R2 TDD 红转绿闭环（TLS 冲突发 `E-SSA-GLOBAL`）。 | `TEST-V2-W12-12A-BUG-*` |
 | `AC-W12-03` | 12B | WHEN 在 `SsaModule<Verified>` 上运行升级后的中端 Pass, THEN SHALL 实现内部函数级 GlobalDCE（含 `FuncId` 重映射与根可达性）、`simplify_cfg.rs` Jump Threading 与 `const_prop.rs` 边敏感分支值传播，`inst.rs = 33/35`、`crates/*/src = 142/150`。 | `TEST-V2-W12-12B-GDCE-*` / `TEST-V2-W12-12B-CFG-*` |
 | `AC-W12-04` | 12B | WHEN 运行增强型 `InstCombinePass` 与 `InlinePass`, THEN `InstCombinePass` SHALL 支持掩码/移位/`zext`-`trunc`/`select`/交换律规范化；`InlinePass` SHALL 执行入口上提 `Alloca` `128 B` 字节上限与可提升性/逃逸守卫。 | `TEST-V2-W12-12B-IC-*` / `TEST-V2-W12-12B-INLINE-*` |
 | `AC-W12-05` | 12C | WHEN 使用 `rustc_codegen_utiny` Stage-2 自举全部 7 个 UTiny C 编译器核心 crate（`70.2k` LOC）及 `utiny-db`+`salsa-0.28.2`（`@llvm.used` + `inventory`）, THEN LLVM IR + ELF `.o` + 编译后 C 可执行输出对比 stock `rustc` SHALL 达到 **`BYTE_IDENTICAL`**（`31/31 PASS`、`0 SKIP`、`0` warnings）。 | `TEST-V2-W12-12C-SELFHOST-*` / `TEST-V2-W12-12C-SALSA-*` |
@@ -110,7 +110,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | 测试 ID | 归属 | 覆盖目标 |
 |---|---|---|
 | `TEST-V2-W12-12A-SLOTS-*` | 12A | 零净增文件 Top-4 拆分（`142 → 142/150`）、`<= 2,400` 棘轮、零 `use super::*;` / `*_fn.rs` 与符号契约守恒 |
-| `TEST-V2-W12-12A-BUG-*` | 12A | 7 项 TDD 修复回归（ARM64 `%__utiny_abi_*` 字分块、未加花括号复合字面量 union 数组初始化、零 include `included_closure_known` 缓存、Pass 3 alias/weak TLS `E-SSA-GLOBAL`、`@llvm.used`/`@llvm.compiler.used` `linker_used_symbols`、`global_init.rs:1163-1173` 清理、`c_lower_v3.rs:5503,5555` 断言收紧） |
+| `TEST-V2-W12-12A-BUG-*` | 12A | 7 项 TDD 修复回归（ARM64 `%__utiny_abi_*` 字分块、未加花括号复合字面量 union 数组初始化、零 include `included_closure_known` 缓存、Pass 3 alias/weak TLS `E-SSA-GLOBAL`、`@llvm.used`/`@llvm.compiler.used` `linker_used_symbols`、`global_init.rs:1163-1172` 清理、`c_lower_v3.rs:5503-5511, 5560-5572` 断言收紧） |
 | `TEST-V2-W12-12B-GDCE-*` | 12B | 内部函数级 GlobalDCE（根集合可达性、`@llvm.used`/`@llvm.compiler.used` 保活与 `FuncId` 重映射） |
 | `TEST-V2-W12-12B-CFG-*` | 12B | `simplify_cfg.rs` Jump Threading 与 `const_prop.rs` 边敏感分支值传播（含 `cfg_cache` 正确失效） |
 | `TEST-V2-W12-12B-IC-*` | 12B | 增强型 `InstCombinePass`（mask/shift/`zext`-`trunc`/`select`/交换律规范化） |
@@ -173,7 +173,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
   - `TEST-V2-W12-12A-LINKER-TLS-01`（`utiny-ir::ssa::linker::tests`）：红态允许 TLS weak 全局与非 TLS 强别名链接通过且 `thread_local_globals` 泄漏 `GlobalId(0)`；
   - `TEST-V2-W12-12A-LLVM-USED-01`（`plugins/rustc_codegen_utiny`）：红态将 `@KEEP_LINKER_SYM` 误发进 `@llvm.compiler.used`；
   - `TEST-V2-W12-12A-GLOBAL-PTR-01`：确认修复前存在冗余 `eval_const_expr` 二次求值与 `write_scalar_const_bytes` `unwrap_or(0)` 静默清零路径（顶层/聚合测试均核验单条 `E-C-INIT`）；
-  - Fix 7（`c_lower_v3.rs:5503,5555`）：收紧为精确错误码校验（`E-C-INIT`/`E-C-TYPE`）与全部 6 个全局符号无错降级校验（注：`c_lower_v3.rs` 中 `S20` 按 C ABI 8 字节对齐实际为 `24 B` → `<{ [3 x i64] }>`；`utiny-ir/src/ssa/text.rs` 当前仅含打印器无解析器，反序列化由 `serde_json` 覆盖）。
+  - Fix 7（`c_lower_v3.rs:5503-5511, 5560-5572`；`5ad3984` 原 `5503,5555`）：收紧为精确错误码校验（`E-C-INIT`/`E-C-TYPE`）与全部 6 个全局符号无错降级校验（注：`c_lower_v3.rs` 中 `S20` 按 C ABI 8 字节对齐实际为 `24 B` → `<{ [3 x i64] }>`；`utiny-ir/src/ssa/text.rs` 当前仅含打印器无解析器，反序列化由 `serde_json` 覆盖）。
 - **绿态证据**：`/tmp/utiny-w12a-tdd-green.log`（`EXIT=0`，`12/12` 通过）：
   - `utiny-frontend-c` (`c_lower_v3`): `5/5 ok`（含 `ABI-01`、`INIT-01` 正负例、`GLOBAL-PTR-01`、Fix 7 收紧用例）
   - `utiny-driver` (`v2_parallel_db_hooks`): `3/3 ok`（含 `ZERO-INC-01` `0/3 → 3/0 → 2/1`、`ABI-01` x86_64 vs `clang-18` 与 ARM64 `qemu-aarch64-static` vs `aarch64-linux-gnu-gcc` `BYTE_IDENTICAL`、`INIT-01` vs `clang-18` `BYTE_IDENTICAL`）
@@ -193,3 +193,28 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | `Linux v6.6.70` 24-TU `-O2 --full` | **`24/24` PASS**（`w=1 30.457s`、`w=4 8.344s`、`bytes=182,752`、`w=1==w=4` `24/24` 相同、相对 `/tmp/utiny-w11e-linux.sha256` `eq=24/24 changed=0/24`、`EXIT=0`） | `/tmp/utiny-w12a-linux.log` |
 | 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12a-selfcheck.log` |
 
+### 7.5 Track 12A-fix 审计 P1/P2 修复记录（2027-01-02）
+
+- **P1-1（零长度数组无括号初始化死循环 + 零字节元素数组超大槽位分配）**：
+  - `crates/utiny-frontend-c/src/c_v2/sema/init_check.rs`：在 `check_initializer_inner` 的全部 3 处 `check_initializer_from_slice` 调用前记录 `let start_i = i;` 并保证前进（`if i == start_i { i += 1; }`）；在 `check_initializer_from_slice`（委托至 `check_initializer_from_slice_inner`）补充 `enter_depth`/`leave_depth` 深度守卫、`Array` 循环零推进即 `break`（防止 `int hm[100000000][0]` 空转）、以及 `Record` 循环在零推进时保留 `first_rhs` 且仅在 `!field_ok` 时提前 `break`。
+  - `crates/utiny-frontend-c/src/c_v2/lower/global_init.rs`：`lower_global_init`（数组分支）与 `lower_global_init_from_slice`（数组分支）在 `self.c_sizeof(elem) == 0` 时直接短路返回 `(ssa_ty, GlobalInit::ZeroInit)`，修复 `gdb` 实测暴露的 `int hm[100000000][0] = { 42 };` 触发 `vec![GlobalInit::ZeroInit; 100_000_000]` 超时/OOM。
+  - 回归测试：`TEST-V2-W12-12A-FIX-01`（`crates/utiny-frontend-c/tests/c_lower_v3.rs::test_v2_w12_12a_fix_zero_len_array_init_terminates`）覆盖 `struct ZOnly { int a[0]; } arr[1] = { 42 };`、`int m[2][0] = { 42 };`、`struct ZWrap { struct ZOnly z; } arr[1] = { 42 };`、`int hm[100000000][0] = { 42 };`、本地括号结构体数组初始化、`struct ZLead { int a[0]; int b; }` 以及 140 层嵌套触发 `E-C-DEPTH-01`。
+- **P2-1（`linker_used_symbols` 中 `Linkage::Internal` 别名重命名映射）**：
+  - `crates/utiny-ir/src/ssa/linker.rs`：Pass 3 记录 `internal_alias_maps[mod_idx]`，在 `merged_linker_used` 合并时复用 Pass 3 的精确重命名结果（而非二次调用 `fresh_internal_name` 或静默保留原名）。
+  - 回归测试：`TEST-V2-W12-12A-FIX-02`（`crates/utiny-ir/src/ssa/linker.rs::tests::test_v2_w12_12a_fix_linker_used_internal_alias_rename`）验证跨 3 模块（含 `__utiny_int_0_a_int` 冲突保留与同名外部别名）精确映射至 `{"__utiny_int_0_1_a_int", "__utiny_int_1_a_int", "a_int"}` 并通过 `verify_ssa`。
+- **P2-2（`init_check.rs` 丢弃返回值 / 缺深度守卫、`local_init.rs` 括号剥离）**：
+  - `init_check.rs`：`check_initializer_inner` 原 `let _ = self.check_initializer_from_slice(...)` 改为 `all_ok &= ok;`；`check_initializer_from_slice` 已加 `enter_depth`/`leave_depth` 守卫。
+  - `crates/utiny-frontend-c/src/c_v2/lower/stmt/local_init.rs`：`is_whole_agg_expr_init` 对表达式先调用 `unwrap_paren(e)`，与 `global_init.rs:86` 对齐。
+- **P2-4（规格行号校正与临时目录清理）**：
+  - 校正本文 `§3`/`AC-W12-02`/`§5`/`§7.2` 中 `global_init.rs:1163-1172`（`5ad3984` 基线行号）与 `c_lower_v3.rs:5503-5511, 5560-5572` 行号引用。
+  - 清理 `/tmp/utiny-w12a-{abi-diff,init-diff,zero-inc}-*` 临时 TDD 红态目录。
+- **R2 TDD 红/绿证据与全量验证门禁**：
+  - 红态：`/tmp/utiny-w12a-fix-tdd-red.log`（`FIX01_EXIT=124` `timeout 10s`、`FIX02_EXIT=101` `left: {"a_int"}` vs `right: {"__utiny_int_0_1_a_int", "__utiny_int_1_a_int", "a_int"}`、`EXIT=1`）。
+  - 绿态：`/tmp/utiny-w12a-fix-tdd-green.log`（`FIX01_EXIT=0` `0.02s`、`FIX02_EXIT=0` `0.00s`、`EXIT=0`）。
+  - 格式（`cargo fmt` + nightly `rustfmt` + `gofmt -l` + `bash -n`）：`PASS`（`EXIT=0`，`/tmp/utiny-w12a-fix-fmt.log`）。
+  - Lint（`clippy --locked --workspace --all-targets -- -D warnings`）：`PASS`（`EXIT=0`，`/tmp/utiny-w12a-fix-clippy.log`）。
+  - Workspace 分片全量测试（5 parts，`119/119` root tests）：`154` suites / **`1,198` passed** / `0` failed / `0` ignored / `0` filtered / `0` skips（`dup=0`, `missed=0`, `extra=0`, `EXIT=0`，`/tmp/utiny-w12a-fix-tests.log` + `-part1..5.log`）。
+  - 仓外 C 语料（release `utiny`）：**`13/13` PASS**（`EXIT=0`，`/tmp/utiny-w12a-fix-corpus.log`）。
+  - 自检（`bash scripts/self-check.sh`）：**`4/4` PASS**（`EXIT=0`，`/tmp/utiny-w12a-fix-selfcheck.log`）。
+  - Nightly 插件回归（`test_v2_w12_12a_used_linker_emits_llvm_used_and_survives_gc`）：**`1/1` ok**（`0.29s`，`EXIT=0`，`/tmp/utiny-w12a-fix-plugin.log`；`plugins/` 本次零改动）。
+  - 棘轮与保护文件：`crates/*/src = 142/150`（`107,427` LOC，max `parallel.rs = 2,389 <= 2,400`）、`plugins/*/src = 10`（`9,354` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零探针残留、`rustup default = stable-x86_64-unknown-linux-gnu`。

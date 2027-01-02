@@ -6104,3 +6104,65 @@ struct Wrap gw = { { .p = 1.5 } };
         diags2.items()
     );
 }
+
+// TEST-V2-W12-12A-FIX-01
+#[test]
+fn test_v2_w12_12a_fix_zero_len_array_init_terminates() {
+    let cases = [
+        ("z_only", "struct ZOnly { int a[0]; } arr[1] = { 42 };\n"),
+        ("z_mat", "int m[2][0] = { 42 };\n"),
+        (
+            "z_wrap",
+            "struct ZOnly { int a[0]; }; struct ZWrap { struct ZOnly z; } arr[1] = { 42 };\n",
+        ),
+        ("z_huge", "int hm[100000000][0] = { 42 };\n"),
+        (
+            "z_local",
+            "struct P { int a; int b; };\nint f(void) { struct P s1 = { 10, 20 }; struct P s2 = ((s1)); struct P arr[2] = { ((s1)), 30, 40 }; return s2.a + arr[0].b + arr[1].a + arr[1].b; }\n",
+        ),
+        (
+            "z_lead",
+            "struct ZLead { int a[0]; int b; };\nstruct ZLead zl[2] = { 1, 2 };\n",
+        ),
+    ];
+    for (name, src) in cases {
+        let (m, d) = lower_with_diags(name, src, CStandard::Gnu11, target());
+        if name == "z_local" || name == "z_lead" {
+            assert!(
+                m.is_some() && !d.has_errors(),
+                "{name} must lower cleanly without errors, got {:?}",
+                d.items()
+            );
+        }
+    }
+
+    // Verify sema depth guard catches extreme nested unbraced aggregate slicing cleanly.
+    let mut deep_src = String::from("struct D0 { int x; };\n");
+    for k in 1..=140 {
+        deep_src.push_str(&format!("struct D{k} {{ struct D{} f; }};\n", k - 1));
+    }
+    deep_src.push_str("struct D140 g_deep[1] = { 1 };\n");
+    let pp_cfg = PreprocConfig::new(target(), CStandard::Gnu11);
+    let pp_deep = preprocess(
+        "z_depth.c",
+        &deep_src,
+        &pp_cfg,
+        &MemoryHeaderProvider::default(),
+    );
+    let parsed_deep = parse_translation_unit_with_pragmas(
+        &pp_deep.tokens,
+        &pp_deep.pragma_visibilities,
+        target(),
+        CStandard::Gnu11,
+    );
+    let checked_deep = check_parsed(&parsed_deep, &CSemaConfig::new(target(), CStandard::Gnu11));
+    assert!(
+        checked_deep
+            .diagnostics
+            .items()
+            .iter()
+            .any(|d| d.code == "E-C-DEPTH-01"),
+        "deeply nested unbraced aggregate init must emit E-C-DEPTH-01, got {:?}",
+        checked_deep.diagnostics.items()
+    );
+}

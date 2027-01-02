@@ -204,9 +204,13 @@ impl<'a> Sema<'a> {
                                 CTypeKind::Array { .. } | CTypeKind::Record(_)
                             );
                             if item.designators.is_empty() && elem_is_agg {
+                                let start_i = i;
                                 let ok =
                                     self.check_initializer_from_slice(elem_ty, items, &mut i, None);
                                 all_ok &= ok;
+                                if i == start_i {
+                                    i += 1;
+                                }
                                 advanced_slice = true;
                             } else {
                                 let rhs_ty = self.check_expr_decayed(e);
@@ -215,12 +219,17 @@ impl<'a> Sema<'a> {
                                 let rhs_is_record =
                                     matches!(self.types.get(rhs_ty).kind, CTypeKind::Record(_));
                                 if elem_is_record && !rhs_is_record {
-                                    let _ = self.check_initializer_from_slice(
+                                    let start_i = i;
+                                    let ok = self.check_initializer_from_slice(
                                         elem_ty,
                                         items,
                                         &mut i,
                                         Some(rhs_ty),
                                     );
+                                    all_ok &= ok;
+                                    if i == start_i {
+                                        i += 1;
+                                    }
                                     advanced_slice = true;
                                 } else if elem_is_record && rhs_is_record {
                                     let elem_rec = match self.types.get(elem_ty).kind {
@@ -236,6 +245,7 @@ impl<'a> Sema<'a> {
                                             all_ok = false;
                                         }
                                     } else {
+                                        let start_i = i;
                                         let ok = self.check_initializer_from_slice(
                                             elem_ty,
                                             items,
@@ -243,6 +253,9 @@ impl<'a> Sema<'a> {
                                             Some(rhs_ty),
                                         );
                                         all_ok &= ok;
+                                        if i == start_i {
+                                            i += 1;
+                                        }
                                         advanced_slice = true;
                                     }
                                 } else if !self.check_assignable(elem_ty, rhs_ty, e, &e.span) {
@@ -327,6 +340,22 @@ impl<'a> Sema<'a> {
         if *idx >= items.len() {
             return true;
         }
+        let span = items[*idx].span;
+        if !self.enter_depth(&span) {
+            return false;
+        }
+        let ok = self.check_initializer_from_slice_inner(slot_ty, items, idx, prechecked_rhs);
+        self.leave_depth();
+        ok
+    }
+
+    fn check_initializer_from_slice_inner(
+        &mut self,
+        slot_ty: TypeId,
+        items: &[crate::c_v2::InitItem],
+        idx: &mut usize,
+        prechecked_rhs: Option<TypeId>,
+    ) -> bool {
         let slot_u = self.types.unqual(slot_ty);
         let item = &items[*idx];
         match &item.init {
@@ -355,12 +384,16 @@ impl<'a> Sema<'a> {
                             if *idx >= items.len() || !items[*idx].designators.is_empty() {
                                 break;
                             }
+                            let before = *idx;
                             ok &= self.check_initializer_from_slice(
                                 elem,
                                 items,
                                 idx,
                                 first_rhs.take(),
                             );
+                            if *idx == before {
+                                break;
+                            }
                         }
                         ok
                     }
@@ -385,12 +418,15 @@ impl<'a> Sema<'a> {
                             if *idx >= items.len() || !items[*idx].designators.is_empty() {
                                 break;
                             }
-                            ok &= self.check_initializer_from_slice(
-                                f.ty,
-                                items,
-                                idx,
-                                first_rhs.take(),
-                            );
+                            let before = *idx;
+                            let field_ok =
+                                self.check_initializer_from_slice(f.ty, items, idx, first_rhs);
+                            ok &= field_ok;
+                            if *idx != before {
+                                first_rhs = None;
+                            } else if !field_ok {
+                                break;
+                            }
                             if rec.kind == crate::c_v2::RecordKind::Union {
                                 break;
                             }

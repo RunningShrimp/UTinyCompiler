@@ -293,6 +293,8 @@ pub fn link_ssa_modules(
     }
     let mut alias_winners: BTreeMap<String, usize> = BTreeMap::new();
     let mut overridden_targets: BTreeMap<SymbolRef, SymbolRef> = BTreeMap::new();
+    let mut internal_alias_maps: Vec<BTreeMap<String, String>> =
+        vec![BTreeMap::new(); modules.len()];
     for (mod_idx, m) in modules.iter().enumerate() {
         for alias in m.aliases() {
             let target = match alias.target {
@@ -301,6 +303,7 @@ pub fn link_ssa_modules(
             };
             if alias.linkage == Linkage::Internal {
                 let name = fresh_internal_name(mod_idx, &alias.name, &mut reserved_names);
+                internal_alias_maps[mod_idx].insert(alias.name.clone(), name.clone());
                 out.aliases.push(SymbolAlias {
                     name,
                     target,
@@ -539,6 +542,7 @@ pub fn link_ssa_modules(
                         })?
                     })
                 })
+                .or_else(|| internal_alias_maps[mod_idx].get(sym_name).cloned())
                 .unwrap_or_else(|| sym_name.clone());
             merged_linker_used.insert(mapped);
         }
@@ -1159,6 +1163,94 @@ mod tests {
         assert!(
             err_e.items().iter().any(|d| d.code == "E-SSA-GLOBAL"),
             "{err_e:?}"
+        );
+    }
+
+    // TEST-V2-W12-12A-FIX-02
+    #[test]
+    fn test_v2_w12_12a_fix_linker_used_internal_alias_rename() {
+        use std::collections::BTreeSet;
+
+        use crate::ssa::arena::{GlobalId, SymbolRef};
+        use crate::ssa::inst::Linkage;
+        use crate::ssa::module::{GlobalInit, SymbolAlias};
+
+        let make_global = |name: &str, linkage: Linkage| crate::ssa::module::GlobalData {
+            name: name.to_owned(),
+            ty: SsaTypeTable::I32,
+            align: 4,
+            is_const: false,
+            section: None,
+            linkage,
+            init: GlobalInit::Int {
+                ty: SsaTypeTable::I32,
+                value: 1,
+            },
+            span: None,
+        };
+
+        // Module 0: internal alias `a_int` marked linker-used.
+        let mut d0 = SsaModuleData::new("m0", "x86_64-unknown-linux-gnu");
+        let g0 = GlobalId(d0.globals.alloc(make_global("g_a", Linkage::Internal)));
+        d0.aliases.push(SymbolAlias {
+            name: "a_int".to_owned(),
+            target: SymbolRef::Global(g0),
+            linkage: Linkage::Internal,
+            span: None,
+        });
+        d0.linker_used_symbols.insert("a_int".to_owned());
+        let m0 = verify_ssa(SsaModule::from_data(d0)).expect("m0");
+
+        // Module 1: colliding internal alias `a_int` marked linker-used.
+        let mut d1 = SsaModuleData::new("m1", "x86_64-unknown-linux-gnu");
+        let g1 = GlobalId(d1.globals.alloc(make_global("g_a", Linkage::Internal)));
+        d1.aliases.push(SymbolAlias {
+            name: "a_int".to_owned(),
+            target: SymbolRef::Global(g1),
+            linkage: Linkage::Internal,
+            span: None,
+        });
+        d1.linker_used_symbols.insert("a_int".to_owned());
+        let m1 = verify_ssa(SsaModule::from_data(d1)).expect("m1");
+
+        // Module 2: reserves `__utiny_int_0_a_int` (forcing collision-suffix rename in Pass 3)
+        // and defines an external alias `a_int` marked linker-used.
+        let mut d2 = SsaModuleData::new("m2", "x86_64-unknown-linux-gnu");
+        let _reserved = GlobalId(
+            d2.globals
+                .alloc(make_global("__utiny_int_0_a_int", Linkage::External)),
+        );
+        let g2 = GlobalId(d2.globals.alloc(make_global("g_ext", Linkage::External)));
+        d2.aliases.push(SymbolAlias {
+            name: "a_int".to_owned(),
+            target: SymbolRef::Global(g2),
+            linkage: Linkage::External,
+            span: None,
+        });
+        d2.linker_used_symbols.insert("a_int".to_owned());
+        let m2 = verify_ssa(SsaModule::from_data(d2)).expect("m2");
+
+        let linked = link_ssa_modules("la_used", &[m0, m1, m2])
+            .expect("internal aliases in linker_used_symbols must rename and verify cleanly");
+        let alias_names: BTreeSet<&str> =
+            linked.aliases().iter().map(|a| a.name.as_str()).collect();
+        assert!(
+            alias_names.contains("__utiny_int_0_1_a_int"),
+            "{alias_names:?}"
+        );
+        assert!(
+            alias_names.contains("__utiny_int_1_a_int"),
+            "{alias_names:?}"
+        );
+        assert!(alias_names.contains("a_int"), "{alias_names:?}");
+        assert_eq!(
+            linked.linker_used_symbols(),
+            &BTreeSet::from([
+                "__utiny_int_0_1_a_int".to_owned(),
+                "__utiny_int_1_a_int".to_owned(),
+                "a_int".to_owned(),
+            ]),
+            "linker_used_symbols must carry the exact Pass 3 renamed internal alias names"
         );
     }
 }

@@ -61,11 +61,12 @@ impl<'a, 'b> FuncLower<'a, 'b> {
             return false;
         };
         if let CTypeKind::Record(target_rid) = self.ml.checked.types.get(target_ty).kind {
+            let inner = unwrap_paren(e);
             if let CTypeKind::Record(expr_rid) = self
                 .ml
                 .checked
                 .types
-                .get(self.ml.checked.expr_type(e.expr_id))
+                .get(self.ml.checked.expr_type(inner.expr_id))
                 .kind
             {
                 return expr_rid == target_rid;

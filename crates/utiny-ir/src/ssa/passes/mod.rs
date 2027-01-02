@@ -43,12 +43,43 @@ pub(super) struct ValueMap<T> {
     count: usize,
 }
 
+impl<T: Copy> Default for ValueMap<T> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T: Copy> ValueMap<T> {
+    #[inline]
+    pub(super) fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            count: 0,
+        }
+    }
+
     #[inline]
     pub(super) fn with_capacity(len: usize) -> Self {
         Self {
-            slots: vec![None; len],
+            slots: Vec::with_capacity(len),
             count: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        if self.count != 0 {
+            self.slots.clear();
+            self.count = 0;
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear_for_len(&mut self, len: usize) {
+        self.clear();
+        if self.slots.capacity() < len {
+            self.slots.reserve(len - self.slots.len());
         }
     }
 
@@ -99,13 +130,46 @@ pub(super) struct ValueSet {
     count: usize,
 }
 
+impl Default for ValueSet {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ValueSet {
+    #[inline]
+    pub(super) fn new() -> Self {
+        Self {
+            bits: Vec::new(),
+            count: 0,
+        }
+    }
+
+    #[cfg(test)]
     #[inline]
     pub(super) fn with_capacity(len: usize) -> Self {
         Self {
-            bits: vec![false; len],
+            bits: Vec::with_capacity(len),
             count: 0,
         }
+    }
+
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        if self.count != 0 {
+            self.bits.clear();
+            self.count = 0;
+        }
+    }
+
+    #[inline]
+    pub(super) fn copy_from(&mut self, other: &Self) {
+        self.bits.clear();
+        if other.count != 0 {
+            self.bits.extend_from_slice(&other.bits);
+        }
+        self.count = other.count;
     }
 
     #[inline]
@@ -838,11 +902,25 @@ mod tests {
         let mut vm = ValueMap::with_capacity(0);
         assert_eq!(vm.insert(ValueId(3), 10_u32), None);
         assert_eq!(vm.insert(ValueId(3), 20_u32), Some(10_u32));
+        vm.clear_for_len(16);
+        assert!(vm.is_empty());
+        assert_eq!(vm.get(ValueId(3)), None);
+        assert_eq!(vm.insert(ValueId(5), 30_u32), None);
+        vm.clear();
+        assert!(vm.is_empty());
+        assert_eq!(ValueMap::<u32>::new().get(ValueId(0)), None);
+
         let mut vs = ValueSet::with_capacity(0);
         assert!(vs.insert(ValueId(2)));
         assert!(!vs.insert(ValueId(2)));
+        let mut vs_copy = ValueSet::new();
+        vs_copy.copy_from(&vs);
+        assert!(vs_copy.contains(ValueId(2)));
         assert!(vs.remove(ValueId(2)));
         assert!(!vs.remove(ValueId(2)));
+        vs_copy.clear();
+        assert!(vs_copy.is_empty());
+        assert!(!vs_copy.contains(ValueId(2)));
 
         let mut b = SsaModuleBuilder::new("standalone_cfg", "x86_64-unknown-linux-gnu");
         let mut fb = b.begin_function(

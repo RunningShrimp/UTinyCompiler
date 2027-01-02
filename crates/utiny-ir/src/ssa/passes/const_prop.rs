@@ -54,11 +54,12 @@ impl SsaPass for ConstPropPass {
     ) -> bool {
         ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let types = &data.types;
+        let mut scratch = ConstPropScratch::default();
         let mut changed = false;
         for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
                 let cfg = cfg_cache[raw_fid as usize].get_or_insert_with(|| SsaCfg::build(func));
-                changed |= optimize_function(types, cfg, func);
+                changed |= optimize_function(types, cfg, func, &mut scratch);
             }
         }
         changed
@@ -481,22 +482,42 @@ enum DomFrame {
     ExitClear(Vec<(ValueId, EdgeConst)>),
 }
 
-fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
+#[derive(Default)]
+struct ConstPropScratch {
+    consts: ValueMap<ConstInt>,
+    edge_consts: ValueMap<EdgeConst>,
+    undo_log: Vec<(ValueId, Option<EdgeConst>)>,
+    replacements: ValueMap<ValueId>,
+    stack: Vec<DomFrame>,
+}
+
+fn optimize_function(
+    types: &SsaTypeTable,
+    cfg: &SsaCfg,
+    func: &mut SsaFunction,
+    scratch: &mut ConstPropScratch,
+) -> bool {
     let dom_children = compute_dom_tree(cfg, func.blocks.len());
-    let mut consts: ValueMap<ConstInt> = ValueMap::with_capacity(func.values.len());
-    let mut edge_consts: ValueMap<EdgeConst> = ValueMap::with_capacity(func.values.len());
-    let mut undo_log: Vec<(ValueId, Option<EdgeConst>)> = Vec::new();
-    let mut replacements: ValueMap<ValueId> = ValueMap::with_capacity(func.values.len());
+    let consts = &mut scratch.consts;
+    let edge_consts = &mut scratch.edge_consts;
+    let undo_log = &mut scratch.undo_log;
+    let replacements = &mut scratch.replacements;
+    let stack = &mut scratch.stack;
+    consts.clear();
+    edge_consts.clear();
+    undo_log.clear();
+    replacements.clear();
+    stack.clear();
     let mut changed = false;
     let mut inserted_any = false;
 
-    let mut stack = vec![DomFrame::Enter {
+    stack.push(DomFrame::Enter {
         parent: None,
         bb: cfg.entry,
-    }];
+    });
     while let Some(frame) = stack.pop() {
         match frame {
-            DomFrame::ExitEdge(mark) => pop_edge_facts(&mut edge_consts, &mut undo_log, mark),
+            DomFrame::ExitEdge(mark) => pop_edge_facts(edge_consts, undo_log, mark),
             DomFrame::ExitClear(saved) => {
                 for (v, ec) in saved {
                     edge_consts.insert(v, ec);
@@ -506,9 +527,9 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                 if let Some(p) = parent {
                     if is_sole_pred(cfg, bb, p) {
                         let mark = undo_log.len();
-                        let facts = collect_edge_facts(func, types, p, bb, &consts, &edge_consts);
+                        let facts = collect_edge_facts(func, types, p, bb, consts, edge_consts);
                         for (v, fact) in facts {
-                            push_edge_fact(&mut edge_consts, &mut undo_log, v, fact);
+                            push_edge_fact(edge_consts, undo_log, v, fact);
                         }
                         if undo_log.len() > mark {
                             stack.push(DomFrame::ExitEdge(mark));
@@ -545,20 +566,15 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                         Inst::BinOp { op, lhs, rhs } => {
                             if let Some(bits) = types.int_bits(result_ty) {
                                 if let (Some((lc, le)), Some((rc, re))) = (
-                                    lookup_const(lhs, &consts, &edge_consts),
-                                    lookup_const(rhs, &consts, &edge_consts),
+                                    lookup_const(lhs, consts, edge_consts),
+                                    lookup_const(rhs, consts, edge_consts),
                                 ) {
                                     if let Some(val) = fold_binop(op, bits, lc.value, rc.value) {
                                         folded_const = Some((result_ty, val, le || re));
                                     }
-                                } else if let Some((id_fold, used_edge)) = fold_identity_combined(
-                                    op,
-                                    bits,
-                                    lhs,
-                                    rhs,
-                                    &consts,
-                                    &edge_consts,
-                                ) {
+                                } else if let Some((id_fold, used_edge)) =
+                                    fold_identity_combined(op, bits, lhs, rhs, consts, edge_consts)
+                                {
                                     match id_fold {
                                         IdentityFold::ReplaceWith(v) => {
                                             replace_with = Some((v, used_edge));
@@ -573,7 +589,7 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                         Inst::UnaryOp { op, operand } => {
                             if let (Some(bits), Some((oc, oe))) = (
                                 types.int_bits(result_ty),
-                                lookup_const(operand, &consts, &edge_consts),
+                                lookup_const(operand, consts, edge_consts),
                             ) {
                                 if let Some(val) = fold_unary(op, bits, oc.value) {
                                     folded_const = Some((result_ty, val, oe));
@@ -582,8 +598,8 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                         }
                         Inst::ICmp { pred, lhs, rhs } => {
                             if let (Some((lc, le)), Some((rc, re))) = (
-                                lookup_const(lhs, &consts, &edge_consts),
-                                lookup_const(rhs, &consts, &edge_consts),
+                                lookup_const(lhs, consts, edge_consts),
+                                lookup_const(rhs, consts, edge_consts),
                             ) {
                                 if lc.ty == rc.ty {
                                     if let Some(bits) = types.int_bits(lc.ty) {
@@ -596,7 +612,7 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                         }
                         Inst::Trunc { val, to } if to == result_ty => {
                             if let (Some((vc, ve)), Some(dst_bits)) =
-                                (lookup_const(val, &consts, &edge_consts), types.int_bits(to))
+                                (lookup_const(val, consts, edge_consts), types.int_bits(to))
                             {
                                 if types.int_bits(vc.ty).is_some() {
                                     folded_const = Some((to, vc.value & mask_u128(dst_bits), ve));
@@ -604,7 +620,7 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                             }
                         }
                         Inst::ZExt { val, to } if to == result_ty => {
-                            if let Some((vc, ve)) = lookup_const(val, &consts, &edge_consts) {
+                            if let Some((vc, ve)) = lookup_const(val, consts, edge_consts) {
                                 if let Some(src_bits) = types.int_bits(vc.ty) {
                                     if types.int_bits(to).is_some() {
                                         folded_const =
@@ -615,7 +631,7 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                         }
                         Inst::SExt { val, to } if to == result_ty => {
                             if let (Some((vc, ve)), Some(dst_bits)) =
-                                (lookup_const(val, &consts, &edge_consts), types.int_bits(to))
+                                (lookup_const(val, consts, edge_consts), types.int_bits(to))
                             {
                                 if let Some(src_bits) = types.int_bits(vc.ty) {
                                     let extended = (sext_u128(vc.value, src_bits) as u128)
@@ -629,7 +645,7 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                             then_val,
                             else_val,
                         } => {
-                            if let Some((cc, ce)) = lookup_const(cond, &consts, &edge_consts) {
+                            if let Some((cc, ce)) = lookup_const(cond, consts, edge_consts) {
                                 let cond_val = types
                                     .int_bits(cc.ty)
                                     .map_or(cc.value, |b| cc.value & mask_u128(b));
@@ -675,8 +691,8 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                         }
                         if used_edge {
                             push_edge_fact(
-                                &mut edge_consts,
-                                &mut undo_log,
+                                edge_consts,
+                                undo_log,
                                 result,
                                 EdgeConst {
                                     ty,
@@ -694,13 +710,12 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                                 if let Some(&c) = consts.get(target) {
                                     consts.insert(result, c);
                                 } else if let Some(&ec) = edge_consts.get(target) {
-                                    push_edge_fact(&mut edge_consts, &mut undo_log, result, ec);
+                                    push_edge_fact(edge_consts, undo_log, result, ec);
                                 }
-                            } else if let Some((c, _)) = lookup_const(target, &consts, &edge_consts)
-                            {
+                            } else if let Some((c, _)) = lookup_const(target, consts, edge_consts) {
                                 push_edge_fact(
-                                    &mut edge_consts,
-                                    &mut undo_log,
+                                    edge_consts,
+                                    undo_log,
                                     result,
                                     EdgeConst {
                                         ty: c.ty,
@@ -713,13 +728,8 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                     }
                 }
 
-                changed |= rewrite_term_with_edge_consts(
-                    func,
-                    bb,
-                    &consts,
-                    &edge_consts,
-                    &mut inserted_any,
-                );
+                changed |=
+                    rewrite_term_with_edge_consts(func, bb, consts, edge_consts, &mut inserted_any);
 
                 if undo_log.len() > inner_mark {
                     stack.push(DomFrame::ExitEdge(inner_mark));
@@ -734,7 +744,7 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
         }
     }
 
-    changed |= rewrite_uses_dense(func, &replacements);
+    changed |= rewrite_uses_dense(func, replacements);
     if inserted_any {
         compact_function(func, None);
     }

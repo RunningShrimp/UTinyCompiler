@@ -26,10 +26,11 @@ impl SsaPass for DcePass {
     }
 
     fn run_on_module(&self, data: &mut SsaModuleData) -> bool {
+        let mut scratch = DceScratch::default();
         let mut changed = false;
         for (_, func) in data.functions.iter_mut() {
             if !func.is_declaration {
-                changed |= eliminate_dead_in_function(func);
+                changed |= eliminate_dead_in_function(func, &mut scratch);
             }
         }
         changed
@@ -288,6 +289,7 @@ pub(super) fn is_side_effecting(inst: &Inst) -> bool {
     }
 }
 
+#[derive(Default)]
 struct UseCollector(Vec<ValueId>);
 
 impl IrVisitor for UseCollector {
@@ -296,24 +298,39 @@ impl IrVisitor for UseCollector {
     }
 }
 
-fn eliminate_dead_in_function(func: &mut SsaFunction) -> bool {
-    let mut def_site: ValueMap<(BlockId, usize)> = ValueMap::with_capacity(func.values.len());
-    let mut live: Vec<Vec<bool>> = Vec::with_capacity(func.blocks.len());
+#[derive(Default)]
+struct DceScratch {
+    def_site: ValueMap<(BlockId, usize)>,
+    live: Vec<Vec<bool>>,
+    worklist: Vec<(BlockId, usize)>,
+    uses: UseCollector,
+}
+
+fn eliminate_dead_in_function(func: &mut SsaFunction, scratch: &mut DceScratch) -> bool {
+    let def_site = &mut scratch.def_site;
+    let live = &mut scratch.live;
+    let worklist = &mut scratch.worklist;
+    let uses = &mut scratch.uses;
+    def_site.clear_for_len(func.values.len());
+    if live.len() < func.blocks.len() {
+        live.resize_with(func.blocks.len(), Vec::new);
+    }
+    worklist.clear();
+    uses.0.clear();
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
-        live.push(vec![false; block.insts.len()]);
+        let row = &mut live[raw_bb as usize];
+        row.clear();
+        row.resize(block.insts.len(), false);
         for (idx, node) in block.insts.iter().enumerate() {
             def_site.insert(node.result, (bb, idx));
         }
     }
 
-    let mut worklist: Vec<(BlockId, usize)> = Vec::new();
-    let mut uses = UseCollector(Vec::new());
-
     for (raw_bb, block) in func.blocks.iter() {
         let bb = BlockId(raw_bb);
         uses.0.clear();
-        walk_term(&mut uses, &block.term);
+        walk_term(uses, &block.term);
         for &val in &uses.0 {
             if let Some(&loc) = def_site.get(val) {
                 let flag = &mut live[loc.0.0 as usize][loc.1];
@@ -337,7 +354,7 @@ fn eliminate_dead_in_function(func: &mut SsaFunction) -> bool {
     while let Some((bb, idx)) = worklist.pop() {
         uses.0.clear();
         let inst = &func.blocks.get(bb.0).expect("def block exists").insts[idx].inst;
-        walk_inst(&mut uses, inst);
+        walk_inst(uses, inst);
         for &val in &uses.0 {
             if let Some(&loc) = def_site.get(val) {
                 let flag = &mut live[loc.0.0 as usize][loc.1];

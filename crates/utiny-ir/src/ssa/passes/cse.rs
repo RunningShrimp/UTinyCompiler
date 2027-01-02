@@ -36,11 +36,12 @@ impl SsaPass for CsePass {
         cfg_cache: &mut Vec<Option<SsaCfg>>,
     ) -> bool {
         ensure_cfg_cache_len(cfg_cache, data.functions.len());
+        let mut scratch = CseScratch::default();
         let mut changed = false;
         for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
                 let cfg = cfg_cache[raw_fid as usize].get_or_insert_with(|| SsaCfg::build(func));
-                changed |= cse_function(cfg, func);
+                changed |= cse_function(cfg, func, &mut scratch);
             }
         }
         changed
@@ -419,12 +420,25 @@ fn expr_key(
     }
 }
 
-fn cse_function(cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
+#[derive(Default)]
+struct CseScratch {
+    table: BTreeMap<ExprKey, ValueId>,
+    undo_stack: Vec<Vec<ExprKey>>,
+    replacements: ValueMap<ValueId>,
+    dfs_stack: Vec<(BlockId, bool)>,
+}
+
+fn cse_function(cfg: &SsaCfg, func: &mut SsaFunction, scratch: &mut CseScratch) -> bool {
     let dom_children = compute_dom_tree(cfg, func.blocks.len());
-    let mut table: BTreeMap<ExprKey, ValueId> = BTreeMap::new();
-    let mut undo_stack: Vec<Vec<ExprKey>> = Vec::new();
-    let mut replacements: ValueMap<ValueId> = ValueMap::with_capacity(func.values.len());
-    let mut dfs_stack: Vec<(BlockId, bool)> = vec![(cfg.entry, false)];
+    let table = &mut scratch.table;
+    let undo_stack = &mut scratch.undo_stack;
+    let replacements = &mut scratch.replacements;
+    let dfs_stack = &mut scratch.dfs_stack;
+    table.clear();
+    undo_stack.clear();
+    replacements.clear();
+    dfs_stack.clear();
+    dfs_stack.push((cfg.entry, false));
 
     while let Some((bb, exiting)) = dfs_stack.pop() {
         if exiting {
@@ -491,7 +505,7 @@ fn cse_function(cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
                     }
                     continue;
                 }
-                if let Some(key) = expr_key(func, &node.inst, node.result_ty, &replacements) {
+                if let Some(key) = expr_key(func, &node.inst, node.result_ty, replacements) {
                     if let Some(&existing) = table.get(&key) {
                         if existing != node.result {
                             replacements.insert(node.result, existing);
@@ -510,5 +524,5 @@ fn cse_function(cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
         }
     }
 
-    rewrite_uses_dense(func, &replacements)
+    rewrite_uses_dense(func, replacements)
 }

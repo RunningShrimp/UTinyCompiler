@@ -69,15 +69,10 @@ impl SsaPass for InlinePass {
     ) -> bool {
         ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let target = TargetSpec::from_triple(&data.target_triple);
-        let mut callee_plans: Vec<Option<CalleePlan>> = Vec::with_capacity(data.functions.len());
+        let mut callee_plans: Vec<PlanSlot> = Vec::with_capacity(data.functions.len());
+        callee_plans.resize_with(data.functions.len(), || PlanSlot::Uncomputed);
         let mut caller_ids = Vec::new();
         for (raw, f) in data.functions.iter() {
-            callee_plans.push(compute_callee_plan(
-                f,
-                &data.types,
-                target.as_ref(),
-                &mut cfg_cache[raw as usize],
-            ));
             if !f.is_declaration && !f.blocks.is_empty() && f.entry.is_some() {
                 caller_ids.push(FuncId(raw));
             }
@@ -95,6 +90,12 @@ impl SsaPass for InlinePass {
         }
         changed
     }
+}
+
+enum PlanSlot {
+    Uncomputed,
+    Ineligible,
+    Eligible(CalleePlan),
 }
 
 struct CalleePlan {
@@ -360,27 +361,64 @@ fn callee_plan_matches_call(
         .all(|(&arg, &param_ty)| caller.values.get(arg.0).map(|d| d.ty) == Some(param_ty))
 }
 
+fn get_or_compute_callee_plan<'a>(
+    callee_id: FuncId,
+    data: &SsaModuleData,
+    target: Option<&TargetSpec>,
+    callee_plans: &'a mut [PlanSlot],
+    cfg_cache: &mut [Option<SsaCfg>],
+) -> Option<&'a CalleePlan> {
+    let idx = callee_id.0 as usize;
+    if idx >= callee_plans.len() {
+        return None;
+    }
+    if matches!(callee_plans[idx], PlanSlot::Uncomputed) {
+        let computed = data.functions.get(callee_id.0).and_then(|callee| {
+            compute_callee_plan(callee, &data.types, target, &mut cfg_cache[idx])
+        });
+        callee_plans[idx] = match computed {
+            Some(plan) => PlanSlot::Eligible(plan),
+            None => PlanSlot::Ineligible,
+        };
+    }
+    match &callee_plans[idx] {
+        PlanSlot::Eligible(plan) => Some(plan),
+        PlanSlot::Uncomputed | PlanSlot::Ineligible => None,
+    }
+}
+
 fn caller_has_eligible_call(
     caller_id: FuncId,
-    caller: &SsaFunction,
-    callee_plans: &[Option<CalleePlan>],
+    data: &SsaModuleData,
+    target: Option<&TargetSpec>,
+    callee_plans: &mut [PlanSlot],
+    cfg_cache: &mut [Option<SsaCfg>],
     growth_insts: usize,
 ) -> bool {
+    let Some(caller) = data.functions.get(caller_id.0) else {
+        return false;
+    };
     for (_, block) in caller.blocks.iter() {
         for node in &block.insts {
             if let Inst::Call { callee, args } = &node.inst {
-                if let Some(Some(plan)) = callee_plans.get(callee.0 as usize) {
-                    if callee_plan_matches_call(
-                        caller_id,
-                        caller,
-                        node,
-                        *callee,
-                        args,
-                        plan,
-                        growth_insts,
-                    ) {
-                        return true;
-                    }
+                if *callee == caller_id {
+                    continue;
+                }
+                let Some(plan) =
+                    get_or_compute_callee_plan(*callee, data, target, callee_plans, cfg_cache)
+                else {
+                    continue;
+                };
+                if callee_plan_matches_call(
+                    caller_id,
+                    caller,
+                    node,
+                    *callee,
+                    args,
+                    plan,
+                    growth_insts,
+                ) {
+                    return true;
                 }
             }
         }
@@ -390,16 +428,24 @@ fn caller_has_eligible_call(
 
 fn find_next_call_site(
     caller_id: FuncId,
-    caller: &SsaFunction,
+    data: &SsaModuleData,
     caller_cfg: &SsaCfg,
-    callee_plans: &[Option<CalleePlan>],
+    target: Option<&TargetSpec>,
+    callee_plans: &mut [PlanSlot],
+    cfg_cache: &mut [Option<SsaCfg>],
     growth_insts: usize,
 ) -> Option<CallSite> {
+    let caller = data.functions.get(caller_id.0)?;
     for &bb in &caller_cfg.rpo {
         let block = caller.blocks.get(bb.0)?;
         for (inst_idx, node) in block.insts.iter().enumerate() {
             if let Inst::Call { callee, args } = &node.inst {
-                let Some(Some(plan)) = callee_plans.get(callee.0 as usize) else {
+                if *callee == caller_id {
+                    continue;
+                }
+                let Some(plan) =
+                    get_or_compute_callee_plan(*callee, data, target, callee_plans, cfg_cache)
+                else {
                     continue;
                 };
                 if callee_plan_matches_call(
@@ -429,7 +475,7 @@ fn inline_into_caller(
     caller_id: FuncId,
     data: &mut SsaModuleData,
     target: Option<&TargetSpec>,
-    callee_plans: &mut [Option<CalleePlan>],
+    callee_plans: &mut [PlanSlot],
     cfg_cache: &mut [Option<SsaCfg>],
     budgets: &Mutex<BTreeMap<FuncId, (usize, usize)>>,
 ) -> bool {
@@ -442,13 +488,15 @@ fn inline_into_caller(
     if inlined >= MAX_INLINES_PER_CALLER {
         return false;
     }
-    {
-        let Some(caller) = data.functions.get(caller_id.0) else {
-            return false;
-        };
-        if !caller_has_eligible_call(caller_id, caller, callee_plans, growth_insts) {
-            return false;
-        }
+    if !caller_has_eligible_call(
+        caller_id,
+        data,
+        target,
+        callee_plans,
+        cfg_cache,
+        growth_insts,
+    ) {
+        return false;
     }
 
     let mut changed_this_round = false;
@@ -457,9 +505,20 @@ fn inline_into_caller(
             let Some(caller) = data.functions.get(caller_id.0) else {
                 break;
             };
-            let caller_cfg =
-                cfg_cache[caller_id.0 as usize].get_or_insert_with(|| SsaCfg::build(caller));
-            find_next_call_site(caller_id, caller, caller_cfg, callee_plans, growth_insts)
+            let caller_cfg = cfg_cache[caller_id.0 as usize]
+                .take()
+                .unwrap_or_else(|| SsaCfg::build(caller));
+            let found = find_next_call_site(
+                caller_id,
+                data,
+                &caller_cfg,
+                target,
+                callee_plans,
+                cfg_cache,
+                growth_insts,
+            );
+            cfg_cache[caller_id.0 as usize] = Some(caller_cfg);
+            found
         };
         let Some(site) = site else {
             break;
@@ -488,13 +547,8 @@ fn inline_into_caller(
             .insert(caller_id, (inlined, growth_insts));
         let caller = data.functions.get_mut(caller_id.0).expect("caller exists");
         compact_function(caller, None);
-        // Refresh only the mutated caller's summary so later callers never observe stale plans.
-        callee_plans[caller_id.0 as usize] = compute_callee_plan(
-            caller,
-            &data.types,
-            target,
-            &mut cfg_cache[caller_id.0 as usize],
-        );
+        // Invalidate the mutated caller's cached summary so later callers recompute lazily.
+        callee_plans[caller_id.0 as usize] = PlanSlot::Uncomputed;
         true
     } else {
         false

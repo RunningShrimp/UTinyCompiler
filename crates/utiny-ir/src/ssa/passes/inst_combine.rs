@@ -37,11 +37,12 @@ impl SsaPass for InstCombinePass {
     ) -> bool {
         ensure_cfg_cache_len(cfg_cache, data.functions.len());
         let types = &data.types;
+        let mut scratch = InstCombineScratch::default();
         let mut changed = false;
         for (raw_fid, func) in data.functions.iter_mut() {
             if !func.is_declaration && !func.blocks.is_empty() && func.entry.is_some() {
                 let cfg = cfg_cache[raw_fid as usize].get_or_insert_with(|| SsaCfg::build(func));
-                changed |= combine_function(types, cfg, func);
+                changed |= combine_function(types, cfg, func, &mut scratch);
             }
         }
         changed
@@ -133,10 +134,25 @@ fn redundant_zext_mask(
     ((mask & src_mask) == src_mask).then_some(zext_cand)
 }
 
-fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) -> bool {
-    let mut consts: ValueMap<(TypeId, u128)> = ValueMap::with_capacity(func.values.len());
-    let mut replacements: ValueMap<ValueId> = ValueMap::with_capacity(func.values.len());
-    let mut pending_inserts: Vec<(BlockId, usize, InstNode)> = Vec::new();
+#[derive(Default)]
+struct InstCombineScratch {
+    consts: ValueMap<(TypeId, u128)>,
+    replacements: ValueMap<ValueId>,
+    pending_inserts: Vec<(BlockId, usize, InstNode)>,
+}
+
+fn combine_function(
+    types: &SsaTypeTable,
+    cfg: &SsaCfg,
+    func: &mut SsaFunction,
+    scratch: &mut InstCombineScratch,
+) -> bool {
+    let consts = &mut scratch.consts;
+    let replacements = &mut scratch.replacements;
+    let pending_inserts = &mut scratch.pending_inserts;
+    consts.clear();
+    replacements.clear();
+    pending_inserts.clear();
     let mut changed = false;
 
     for &bb in &cfg.rpo {
@@ -214,7 +230,7 @@ fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) 
                     if let [GepIndex::Elem(idx_v)] = indices.as_slice() {
                         let base_res = resolve_replacement_dense(base, replacements.as_slice());
                         let idx_res = resolve_replacement_dense(*idx_v, replacements.as_slice());
-                        if const_masked(idx_res, &consts, types) == Some(0)
+                        if const_masked(idx_res, consts, types) == Some(0)
                             && val_ty(func, base_res) == Some(result_ty)
                         {
                             replace_with = Some(base_res);
@@ -231,11 +247,11 @@ fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) 
                     let e = resolve_replacement_dense(else_val, replacements.as_slice());
                     if t == e {
                         replace_with = Some(t);
-                    } else if let Some(cv) = const_masked(c, &consts, types) {
+                    } else if let Some(cv) = const_masked(c, consts, types) {
                         replace_with = Some(if cv != 0 { t } else { e });
                     } else if val_ty(func, c) == Some(SsaTypeTable::I1)
-                        && const_masked(t, &consts, types) == Some(1)
-                        && const_masked(e, &consts, types) == Some(0)
+                        && const_masked(t, consts, types) == Some(1)
+                        && const_masked(e, consts, types) == Some(0)
                     {
                         if let Some(dst_bits) = types.int_bits(result_ty) {
                             if dst_bits == 1 {
@@ -268,7 +284,7 @@ fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) 
                         fold_const = Some((SsaTypeTable::I1, bit));
                     } else if matches!(pred, ICmpPred::Eq | ICmpPred::Ne)
                         && val_ty(func, l).is_some_and(|t| types.is_int(t) || types.is_ptr(t))
-                        && should_swap_comm(lhs, rhs, &consts)
+                        && should_swap_comm(lhs, rhs, consts)
                     {
                         rewrite_node = Some(Inst::ICmp {
                             pred,
@@ -289,21 +305,21 @@ fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) 
                             _ => {}
                         }
                     } else if op == BinOp::And {
-                        if let Some(z) = redundant_zext_mask(func, l, r, result_ty, &consts, types)
-                            .or_else(|| redundant_zext_mask(func, r, l, result_ty, &consts, types))
+                        if let Some(z) = redundant_zext_mask(func, l, r, result_ty, consts, types)
+                            .or_else(|| redundant_zext_mask(func, r, l, result_ty, consts, types))
                         {
                             replace_with = Some(z);
                         } else if let Some((inner_op, outer_vid, outer_mask)) =
-                            const_masked(r, &consts, types)
+                            const_masked(r, consts, types)
                                 .map(|m| (l, r, m))
-                                .or_else(|| const_masked(l, &consts, types).map(|m| (r, l, m)))
+                                .or_else(|| const_masked(l, consts, types).map(|m| (r, l, m)))
                         {
                             if let Some((x, m1)) = match_binop_const(
                                 func,
                                 inner_op,
                                 BinOp::And,
-                                &replacements,
-                                &consts,
+                                replacements,
+                                consts,
                                 types,
                             ) {
                                 let combined = (m1 & outer_mask) & width_mask;
@@ -352,16 +368,16 @@ fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) 
                         }
                     } else if op == BinOp::Or {
                         if let Some((inner_op, outer_vid, outer_mask)) =
-                            const_masked(r, &consts, types)
+                            const_masked(r, consts, types)
                                 .map(|m| (l, r, m))
-                                .or_else(|| const_masked(l, &consts, types).map(|m| (r, l, m)))
+                                .or_else(|| const_masked(l, consts, types).map(|m| (r, l, m)))
                         {
                             if let Some((x, m1)) = match_binop_const(
                                 func,
                                 inner_op,
                                 BinOp::Or,
-                                &replacements,
-                                &consts,
+                                replacements,
+                                consts,
                                 types,
                             ) {
                                 let combined = (m1 | outer_mask) & width_mask;
@@ -411,7 +427,7 @@ fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) 
                         && replace_with.is_none()
                         && rewrite_node.is_none()
                         && is_comm_binop(op)
-                        && should_swap_comm(lhs, rhs, &consts)
+                        && should_swap_comm(lhs, rhs, consts)
                     {
                         rewrite_node = Some(Inst::BinOp {
                             op,
@@ -448,9 +464,9 @@ fn combine_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction) 
         }
     }
 
-    changed |= rewrite_uses_dense(func, &replacements);
+    changed |= rewrite_uses_dense(func, replacements);
     if !pending_inserts.is_empty() {
-        for (bb, idx, node) in pending_inserts.into_iter().rev() {
+        for (bb, idx, node) in pending_inserts.drain(..).rev() {
             func.blocks
                 .get_mut(bb.0)
                 .expect("block exists")

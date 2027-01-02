@@ -1,6 +1,6 @@
 # SPEC-V2-WAVE12 · UTinyCompiler Wave 12 主计划规格（12A → 12B → 12C → 12D → 12E）
 
-- **状态**：已批准（2027-01-01；分支 `feat/v2-wave12`，待逐轨执行与独立只读审计）
+- **状态**：已完成五轨执行与全量门禁，待全分支独立只读终审与用户签核合入 `main`（2027-01-02；分支 `feat/v2-wave12`）
 - **基线提交**：`main @ 2f3d8ad95dfa42591a4b70bc57ccb2f39f1a6722`（短 SHA：`2f3d8ad`）
 - **上游规格**：[SPEC-V2-WAVE11](./SPEC-V2-WAVE11.md)、[SPEC-V2-WAVE10](./SPEC-V2-WAVE10.md)、[SPEC-V2-WAVE9](./SPEC-V2-WAVE9.md)、[SPEC-V2-WAVE8](./SPEC-V2-WAVE8.md)、[SPEC-V2-WAVE7](./SPEC-V2-WAVE7.md)、[SPEC-V2-WAVE6](./SPEC-V2-WAVE6.md)、[SPEC-V2-WAVE5](./SPEC-V2-WAVE5.md)、[SPEC-V2-WAVE4](./SPEC-V2-WAVE4.md)、[SPEC-V2-REBUILD](./SPEC-V2-REBUILD.md)、[SPEC-ABI-001](./SPEC-ABI-001-utiny-abi-v1.md)、[constitution.md](./constitution.md)（C11、R2 TDD、R5 零 `Cargo.lock` 变更）
 - **执行原则**：宪法 **C11「每一行代码都是负担」**、严格 TDD（R2，红态先于实现）、零虚假标准库/零入库第三方源码、零未经批准依赖变更（R5，零 `Cargo.lock` diff）、严禁修改 `/tmp/utiny-corpus/` 下既有仓库。
@@ -321,7 +321,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 1. **`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:470, 1266`**：在独立整型全局初始化与字节缓冲标量初始化分支中补充 `self.try_eval_const_addr_int(e)` 回退，修复 `tinycc` `#define offsetof(type, field) ((size_t) &((type *)0)->field)` 触发的 `E-C-INIT`。回归测试 `TEST-V2-W12-12C-OFFSETOF-GLOBAL-01`（`crates/utiny-frontend-c/tests/c_lower_v3.rs:6172`）：红 `/tmp/utiny-w12c-tdd-red.log`（`EXIT=101`，3× `E-C-INIT`）→ 绿 `/tmp/utiny-w12c-tdd-green.log`（`EXIT=0`，`1 passed`）。
 2. **`plugins/rustc_codegen_utiny/src/lower/term.rs:1071-1096, 1145-1183`**：支持被丢弃的 `InlineAsmOperand::Out { place: None }`（按 `xmm_reg`/`reg_byte`/指针位宽选取 `I128`/`I8`/`I32`/`I64`），并补齐 x86_64 寄存器 `r8`–`r15` 与字节寄存器 `al`/`ah`/`bl`/`bh`/`cl`/`ch`/`dl`/`dh`/`sil`/`dil`/`r8b`–`r15b`（修复 `portable-atomic` `x86::fence` 与 `cmpxchg16b`）。
 3. **`plugins/rustc_codegen_utiny/src/lower/rvalue.rs:852`**：在 `lower_binop` 支持 `BackendRepr::ScalarPair` 比较运算（`Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge`，经 `load_fat_ptr` + `PtrToInt` 比较），修复 Stage-2 自举中 `utiny-frontend-c` 的 `Arc<str>` `ArcEqIdent::eq`。
-4. **`crates/utiny-bridge-rust/src/compiler.rs:165, 472-492, 577, 636, 970, 1048, 1229-1267`、`crates/utiny-driver/src/cache.rs:707`、`crates/utiny-driver/src/parallel.rs:1609`**：新增 opt-in `UTINY_RUST_CODEGEN_BACKEND`（及可选 `UTINY_RUST_TOOLCHAIN`）支持，未设置时 100% 保留 stock `rustc` LLVM-18 偏斜 fail-closed 行为；设置时经 `rustc -Zcodegen-backend=... -C panic=abort`（及 Cargo 的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`；Track 12D P2-4 统一为 `CARGO_ENCODED_RUSTFLAGS`）产出 LLVM-18 IR（含 `out_path` 不存在时按排序收集 `.rcgu.ll` 回退）并纳入 `rust_bridge_tool_fp` 缓存指纹；`parallel.rs` 仅 `+5/-3`（净增 2 行，`2,391 <= 2,400`）。
+4. **`crates/utiny-bridge-rust/src/compiler.rs:165, 472-492, 577, 636, 970, 1048, 1229-1269`、`crates/utiny-driver/src/cache.rs:707`、`crates/utiny-driver/src/parallel.rs:1609`**：新增 opt-in `UTINY_RUST_CODEGEN_BACKEND`（及可选 `UTINY_RUST_TOOLCHAIN`）支持，未设置时 100% 保留 stock `rustc` LLVM-18 偏斜 fail-closed 行为；设置时经 `rustc -Zcodegen-backend=... -C panic=abort`（及 Cargo 的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`；Track 12D P2-4 统一为 `CARGO_ENCODED_RUSTFLAGS`）产出 LLVM-18 IR（含 `out_path` 不存在时按排序收集 `.rcgu.ll` 回退）并纳入 `rust_bridge_tool_fp` 缓存指纹；`parallel.rs` 仅 `+5/-3`（净增 2 行，`2,391 <= 2,400`）。
 
 ### 9.5 全量验证门禁与棘轮核验
 
@@ -345,7 +345,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 
 ### 10.1 安全审计 P2 打磨（6 项全部落地）
 
-1. **12A-fix P2-1**（`crates/utiny-frontend-c/src/c_v2/sema/init_check.rs:380-390`）：`check_initializer_from_slice_inner` 命中零长数组（`n == 0`）且 `prechecked_rhs.is_none()` 时仍调用 `self.check_expr_decayed(e)`（保持 O(1) 终止与零 OOM，并上报 `E-C-UNDEF`）。扩展 `crates/utiny-frontend-c/tests/c_lower_v3.rs::test_v2_w12_12a_fix_zero_len_array_init_terminates` 覆盖 `int m[2][0] = { undef_var };`、`int hm[100000000][0] = { undef_var };` 与 `int a[2][2][0] = { undef_var };`（`/tmp/utiny-w12d-tdd-green.log` `EXIT=0`, `1 passed`；注：`/tmp/utiny-w12d-tdd-red.log` `EXIT=101` 系初始测试调用了丢弃 `checked.diagnostics` 的 `lower_with_diags` 时的输出，并非修复前检查 `checked.diagnostics` 的独立红态运行）。
+1. **12A-fix P2-1**（`crates/utiny-frontend-c/src/c_v2/sema/init_check.rs:380-390`）：`check_initializer_from_slice_inner` 命中零长数组（`n == 0`）且 `prechecked_rhs.is_none()` 时仍调用 `self.check_expr_decayed(e)`（保持 O(1) 终止与零 OOM，并上报 `E-C-UNDEF`）。扩展 `crates/utiny-frontend-c/tests/c_lower_v3.rs::test_v2_w12_12a_fix_zero_len_array_init_terminates` 覆盖 `int m[2][0] = { undef_var };`、`int hm[100000000][0] = { undef_var };` 与 `int a[2][2][0] = { undef_var };`（`/tmp/utiny-w12d-tdd-green.log` `EXIT=0`, `1 passed`；`/tmp/utiny-w12d-tdd-red.log` `EXIT=101` 直接检查 `checked.diagnostics` 并报 `z_mat_undef must emit exactly one E-C-UNDEF, got []`，`left: 0` vs `right: 1`）。
 2. **12C P2-2**（`plugins/rustc_codegen_utiny/src/lower/term.rs:1166-1190`）：将丢弃的显式 x86 字节寄存器 `Out { place: None }`（`al`/`ah`/`bl`/`bh`/`cl`/`ch`/`dl`/`dh`/`sil`/`dil`/`r8b`–`r15b`）与 `reg_byte` 统一映射为 `SsaTypeTable::I8`。在 `plugins/rustc_codegen_utiny/tests/codegen_e2e.rs:4303-4333` 追加 check 6（`out("al") _`，断言 `call i8 asm` 与 `=&{al}`，保持插件总测试数 `32/32`）。
 3. **12C P2-3**（`plugins/rustc_codegen_utiny/src/lower/rvalue.rs:852-880`）：将 `BackendRepr::ScalarPair` 比较守卫收紧为双方均为 `Primitive::Pointer(_) | Primitive::Int(_, Signedness::Unsigned)`，否则 `dcx().fatal(...)` fail-closed；Stage-2 自举 `TEST-V2-W12-12C-SELFHOST-STAGE2-01`（`516.06s`）回归通过。
 4. **12C P2-4**（`crates/utiny-bridge-rust/src/compiler.rs:621-627`）：Cargo 传递 backend 参数统一使用 `\x1f` 分隔的 `CARGO_ENCODED_RUSTFLAGS`（替代空格分隔的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`），实测不破坏目标构建亦不泄漏至 host `build.rs`，并在 `TEST-V2-W12-12D-COV-BRIDGES-CPP-GO-RUST-01` 以含空格路径端到端验证通过。
@@ -389,4 +389,108 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12d-selfcheck.log` |
 
 - **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,964` LOC，max `crates/utiny-driver/src/parallel.rs = 2,391 <= 2,400`）、`plugins/*/src = 10`（`9,563` LOC，max `plugins/rustc_codegen_utiny/src/intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff（`Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml`/`crates/utiny-ir/src/ssa/inst.rs`）、非测试 `use super::*; = 0`、`*_fn.rs = 0`、仓内零 `*.profraw`/`lcov.info`、`target/llvm-cov-target` 已删除、`rustup default = stable-x86_64-unknown-linux-gnu`。注：`cargo test` 期间发现此前 `llvm-cov` 遗留的带插桩 `target/debug/utiny`，已通过 `cargo clean -p utiny-cli` + 重建干净二进制清除全部 `__llvm_profile*` 符号及 `.profraw`（后续 `PROFRAW_COUNT=0`）。
+
+---
+
+## 11. Track 12E 实测记录与 Wave 12 收口总结（2027-01-02）
+
+- **状态声明**：Wave 12 全部五轨（`12A/12A-fix → 12B/12B-fix → 12C → 12D → 12E`）与全量门禁已执行完毕；当前仍位于分支 `feat/v2-wave12`（**未合入 `main`**），待全分支独立只读终审（`0 P0 / 0 P1`）与用户签核后方可合入 `main`。
+- **代码变更统计（相对 `8ae7fa7`）**：`7` 个中端 Pass 文件（`crates/utiny-ir/src/ssa/passes/{const_prop,cse,dce,inline,inst_combine,mem_opt,mod}.rs`，`+471 / -244` 行，`+0` 新 `src/` 文件）+ 新增集成测试 `tests/v2_w12_track12e_perf.rs`。
+
+### 11.1 零行为变更编译期优化
+
+1. **`crates/utiny-ir/src/ssa/passes/inline.rs`（惰性 `callee_plans`）**：将原模块级全量预计算 `compute_callee_plan` 循环替换为 `enum PlanSlot { Uncomputed, Ineligible, Eligible(CalleePlan) }`，经 `get_or_compute_callee_plan` 仅对可达调用方实际 `Inst::Call` 引用到的非自身 callee 按需计算；某调用方被内联改写（`compact_function`）后仅置回 `PlanSlot::Uncomputed` 惰性失效，避免无后继调用方时的重复计算。
+2. **`crates/utiny-ir/src/ssa/passes/{mod,const_prop,inst_combine,cse,dce,mem_opt}.rs`（惰性分配与复用 Scratch 缓冲区）**：
+   - `mod.rs`：`ValueMap<T>` 新增 `new()`（零堆分配）、`Default`、`clear()`（`count != 0` 时仅置 `len = 0` 保留容量，零 memset）、`clear_for_len(len)`（按需 `reserve` 无预清零）；`with_capacity(len)` 改为 `Vec::with_capacity(len)` 惰性容量分配；`ValueSet` 新增 `new()`、`Default`、`clear()`、`copy_from(&other)`（空集零拷贝/零分配），并补单元断言。
+   - 各 Pass 在 `run_on_module_with_cfg` / `run_on_module` 栈局部复用 scratch 结构体（零 `Mutex`、零跨运行状态）：`ConstPropScratch`、`InstCombineScratch`（`pending_inserts.drain(..).rev()` 保容量）、`CseScratch`、`DceScratch`（`def_site.clear_for_len` + 复用逐块 `live` 行）、`MemOptScratch`（消除 9 个稠密向量 `consts`/`allocas`/`derived_from`/`root_memo`/`root_map`/`escaping`/`non_escaping`/`ptr_memo`/`subst` 及逐块 `killed`/`dead_allocas_at_exit` 的重复分配与清零）。
+
+### 11.2 隔离 Release `-O2 --full` 基准对比与 SHA256 逐字节等价证明
+
+- **日志证据**：
+  - BEFORE（`8ae7fa7`）：`/tmp/utiny-w12e-bench-before.log`（`EXIT=0`，`loadavg_before=2.14 1.36 2.37`，`loadavg_after=1.18 1.29 2.19`）
+  - AFTER Run 1：`/tmp/utiny-w12e-bench-after-run1.log`（`EXIT=0`，`loadavg_before=3.06 1.70 2.06` 紧随 release 构建，`loadavg_after=1.27 1.50 1.93`）
+  - AFTER Run 2（正式记录）：`/tmp/utiny-w12e-bench.log`（`EXIT=0`，`loadavg_before=1.20 1.48 1.92`，`loadavg_after=1.10 1.36 1.81`；注：`w=1` 期间 `fs/proc/cpuinfo.c` 与 `fs/proc_namespace.c` 分别出现 `1.35s→2.09s` 与 `1.40s→2.17s` 的宿主机抖动峰，故下表同时诚实列示 Run 1 与 Run 2）
+
+| 基准目标 | BEFORE (`8ae7fa7`) | AFTER Run 1 | AFTER Run 2 | Run 2 vs BEFORE | vs Wave 11E | vs Wave 5B | 产物体积与 SHA256 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `Linux v6.6.70` 24-TU (`w=1`) | `33.749s` (`sum=33.654s`) | **`32.280s`** (`-4.35%`) | `33.903s` (`sum=33.725s`) | `+0.154s` (`+0.46%`, `0.995x`) | `+1.187s` (`+3.63%`, vs `32.716s`；Run 1 **`-1.33%`**) | **`1.545x`** (Run 1 **`1.623x`** vs `52.394s`) | `182,760 B` (`353edadf354bb748...`) |
+| `Linux v6.6.70` 24-TU (`w=4`) | `8.915s` (`sum=33.790s`) | `9.025s` (`+1.23%`) | **`8.433s`** (`sum=32.140s`) | **`-0.482s` (`-5.41%`, `1.057x`)** | **`-0.893s` (`-9.58%`, `1.106x` vs `9.326s`)** | **`1.607x`** (vs `13.555s`) | `182,760 B` (`w=1==w=4`, `24/24`) |
+| `sqlite3.c` | `37.670s` | `41.122s` (`+9.16%`) | `38.596s` | `+0.926s` (`+2.46%`, `0.976x`) | `+0.059s` (`+0.15%`, vs `38.537s`) | — | `1,572,288 B` (`9257e9e31e6b9d79...`) |
+| `zstd_compress.c` | `2.561s` | `2.771s` (`+8.20%`) | **`2.483s`** | **`-0.078s` (`-3.05%`, `1.031x`)** | `+0.018s` (`+0.73%`, vs `2.465s`) | — | `107,512 B` (`27cd391e3f13c32f...`) |
+| `lua lvm.c` | `1.518s` | `1.441s` (`-5.07%`) | **`1.433s`** | **`-0.085s` (`-5.60%`, `1.059x`)** | `+0.050s` (`+3.62%`, vs `1.383s`) | — | `47,952 B` (`ccbf9d11542789a7...`) |
+| `quickjs.c` (x86_64) | `29.170s` | `29.123s` (`-0.16%`) | **`27.242s`** | **`-1.928s` (`-6.61%`, `1.071x`)** | — | — | `1,391,752 B` (`dca758e900b94def...`) |
+| `quickjs.c` (ARM64) | `28.517s` | `27.469s` (`-3.68%`) | **`27.197s`** | **`-1.320s` (`-4.63%`, `1.049x`)** | — | — | `1,242,168 B` (`e0d1354f4d211f7d...`) |
+
+- **逐字节等价证明**：
+  - `Linux v6.6.70` 24-TU：`w=1 == w=4` `24/24` 完全一致（`combined_sha256=353edadf354bb74809dd022da5803176de001c4c45c17d27d90be4985aa7a27d`）；`diff -u /tmp/utiny-w12e-before-linux.sha256 /tmp/utiny-w12e-linux.sha256` 无差异（`LINUX_24_SHA_DIFF=NONE`）。
+  - 单 TU 5 项（含 Track 12A Fix 1 `%__utiny_abi_*` 字分块布局覆盖下的 `quickjs-x86_64.o` 与 `quickjs-arm64.o`）：`diff -u /tmp/utiny-w12e-before-single.sha256 /tmp/utiny-w12e-single.sha256` 无差异（`SINGLE_5_SHA_DIFF=NONE`）：
+    - `9257e9e31e6b9d790eb343bf9446e65f4d0ff3e5d0c904a0cad2d9fd93532520  sqlite3.o`
+    - `27cd391e3f13c32f85bfa47401c8a3cb37c6be5bd25115e3421ca57034454351  zstd_compress.o`
+    - `ccbf9d11542789a7159af048fbb95ef86af6903accd073d563e4f3e870ec9ed4  lvm.o`
+    - `dca758e900b94def134debd40711c1c67b0f354d20d4f4327e7ee466e933f1f9  quickjs-x86_64.o`
+    - `e0d1354f4d211f7d2834b83f4fc50f54e0b66083371813b33381cefca02b18db  quickjs-arm64.o`
+
+### 11.3 `TEST-V2-W12-12E-PERF-01` 确定性与零 `#include` 复用测试
+
+- 文件：`tests/v2_w12_track12e_perf.rs`（`part3b` 中 `2.38s` `ok`，`0 SKIP`，`/tmp/utiny-w12e-tests-part3b.log:234-236`）。
+- 覆盖 3-TU C 工程（`a.c -> a.h` 含未调用静态函数 `unused_internal_helper` 与嵌套宏拼接/字符串化，`b.c -> b.h` 含跨块转发与死存储，`main.c` 断言含 **0 条 `#include`**）：
+  - 在 `-O0` 与 `-O2` 各自验证全部 5 种构建模式（`--full --jobs 1` 两次、增量 `--jobs 1`、`--full --jobs 4`、增量 `--jobs 4`）`.o` 逐字节相等、排序后完整 JSON stderr 诊断相等（零丢失 `W-UNUSED-PARAM`/`W-C11-IMPLICIT-NARROWING` 及 `in expansion of macro` 溯源），且 `assert_ne!(bytes_o0, bytes_o2)`。
+  - 在复用 `Session` 的 `-O2` 可执行构建下验证：冷构建 `hits=0/misses=3`（`stdout="w12e=510\n"`, `rc=126`）→ 热构建 `hits=3/misses=0` → 仅修改 `b.h`（`B_ADDEND 1→2`）→ **`hits=2/misses=1`**（`a.c` 与零 `#include` 的 `main.c` 均为 `session_hit`，仅 `b.c` 为 `new_key`，`stdout="w12e=508\n"`, `rc=124`）。
+
+### 11.4 `AC-W12-01..10` 达成核对
+
+| ID | 状态 | 证据锚点 |
+|---|---|---|
+| `AC-W12-01` | ✅ PASS | Track 12A（`947f839`）：`crates/*/src = 142/150`（`-4 + 4`），max `parallel.rs = 2,391 <= 2,400`，`use super::*; = 0`，`*_fn.rs = 0` |
+| `AC-W12-02` | ✅ PASS | Track 12A/12A-fix（`947f839`/`e81a814`）：7 项 TDD 修复 + 零长数组防死循环与 `linker_used_symbols` 重命名闭环 |
+| `AC-W12-03` | ✅ PASS | Track 12B/12B-fix（`f96959f`/`09d6125`）：`GlobalDcePass`、Jump Threading、边敏感 `ConstProp` 及 P0 支配/P1 asm token 修复，`inst.rs = 33/35` |
+| `AC-W12-04` | ✅ PASS | Track 12B（`f96959f`）：增强型 `InstCombinePass` 与 `InlinePass` `128 B` 上限/逃逸守卫 |
+| `AC-W12-05` | ✅ PASS | Track 12C（`e97ae5c`）及 12E 复跑：Stage-2 自举 7 核心 crate（`72,192` LOC）+ `utiny-db`/`salsa-0.28.2` 全绿 `BYTE_IDENTICAL`（`/tmp/utiny-w12e-plugin.log` **`32/32 PASS`**） |
+| `AC-W12-06` | ✅ PASS | Track 12C（`e97ae5c`）及 12E 复跑：`tinycc`/`libpng` 4 路 `BYTE_IDENTICAL` + `/tmp/utiny-w12e-corpus.log` **`15/15 PASS`** |
+| `AC-W12-07` | ✅ PASS | Track 12C（`e97ae5c`）及 12E 复跑：ARM64 `Linux v6.6.70` `54/54` TUs（`part6b`）与 `UTINY_RUST_CODEGEN_BACKEND` LLVM-18 Cross-LTO（`part6a`）全绿 |
+| `AC-W12-08` | ✅ PASS | Track 12D（`8ae7fa7`）及 12E 复跑：6 项 P2 打磨 + 34 项覆盖测试，12E clean `llvm-cov` **`LH=75,124/81,132 (92.5948%)`**、`REPORT_RC=0` |
+| `AC-W12-09` | ✅ PASS | Track 12E：惰性 `callee_plans` + 惰性/复用 `ValueMap`/`ValueSet`、`BEFORE==AFTER` 全量 SHA256 一致、`TEST-V2-W12-12E-PERF-01` 通过 |
+| `AC-W12-10` | ⏳ 待终审与签核 | 保护文件零 diff、全量终门禁与 `self-check.sh` 均已绿；待全分支独立只读终审（`0 P0 / 0 P1`）与用户签核后合入 `main` |
+
+### 11.5 全量终门禁与干净分片 `llvm-cov` 汇总
+
+| 门禁 | 结果 | 证据日志 |
+|---|---|---|
+| 格式（`cargo fmt` + nightly `rustfmt` + `gofmt -l crates plugins scripts` + `bash -n`） | `PASS`（`GOFMT_UNFORMATTED=none`, `EXIT=0`） | `/tmp/utiny-w12e-fmt.log` |
+| Lint（`CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12e-clippy.log` |
+| Workspace 分片全量测试（9 shards：`part1`/`part2`/`part3a`/`part3b`/`part3c`/`part4`/`part5`/`part6a`/`part6b`，`122/122` root tests） | `157` unique suites（`158` runs）/ **`1,245` passed** / `0` failed / `0` ignored / `4` shard-split filtered / `0` skips（`part6a=3 + part6b=1` 精确不相交，`MISSED=[]`, `EXTRA=[]`, `EXIT=0`） | `/tmp/utiny-w12e-tests.log` (`-part*.log`) |
+| Nightly 插件测试（4 disjoint shards） | **`32/32` passed** / `0` failed / `0` ignored / `0` warnings / `0` skips（`part1=29`, `part2=1 (367.19s)`, `part3=1 (310.95s)`, `part4=1 (500.11s)`, `EXIT=0`） | `/tmp/utiny-w12e-plugin.log` (`-part1..4.log`) |
+| 仓外 C 语料（release `utiny`，15 目标显式传入） | **`15/15` passed** / `0` failed（`EXIT=0`） | `/tmp/utiny-w12e-corpus.log` |
+| Clean 9-shard `llvm-cov`（`cargo llvm-cov report --lcov --output-path /tmp/utiny-w12e-lcov.info --fail-under-lines 92.5 -p utiny-compiler -p utiny-base -p utiny-abi -p utiny-db -p utiny-ir -p utiny-frontend-kit -p utiny-frontend-spi -p utiny-frontend-c -p utiny-bridge-cpp -p utiny-bridge-go -p utiny-bridge-kit -p utiny-bridge-python -p utiny-bridge-rust -p utiny-frontends -p utiny-driver -p utiny-cli -p utiny-backend-llvm`） | **`LH=75,124/81,132 (92.5948%)`**、**`DA=74,631/79,961 (93.3343%)`**、`dup_sf=0`、`dup_da=0`、`sf_count=135`、`pkgs_with_sf=16/17`（`utiny-compiler` 纯重导出 0 可执行行）、`REPORT_RC=0`、`EXIT=0` | `/tmp/utiny-w12e-cov.log`, `/tmp/utiny-w12e-lcov.info` |
+| 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`，`INSTANCE.md` 编辑后复跑） | `/tmp/utiny-w12e-selfcheck.log` |
+
+- **12E Nightly 自举指标**：`TEST-V2-W11-11C-SELFHOST-01`（`debug=302,959 release=87,396 iso_no_opt=307,976 iso_opt=87,396 delta=220,580 stdout_bytes=1,344`）、`TEST-V2-W12-12C-SELFHOST-SALSA-01`（`debug=299,973 release=79,722 iso_no_opt=283,629 iso_opt=79,722 delta=203,907 stdout_bytes=274`）、`TEST-V2-W12-12C-SELFHOST-STAGE2-01`（`debug=728,826 release=241,042 iso_no_opt=792,205 iso_opt=241,042 delta=551,163 stdout_bytes=295`）。
+
+| Crate（`SF:` 实测 16 个实现包；`utiny-compiler` 为纯 `pub use` 重导出） | `DA_H / DA_T` (`DA%`) | `LH / LF` (`LH%`) |
+|---|---:|---:|
+| `utiny-abi` | `504 / 508` (`99.21%`) | `500 / 508` (`98.43%`) |
+| `utiny-ir` | `9,448 / 9,833` (`96.08%`) | `9,388 / 10,003` (`93.85%`) |
+| `utiny-frontend-kit` | `329 / 345` (`95.36%`) | `329 / 348` (`94.54%`) |
+| `utiny-bridge-kit` | `802 / 843` (`95.14%`) | `819 / 866` (`94.57%`) |
+| `utiny-db` | `394 / 416` (`94.71%`) | `399 / 422` (`94.55%`) |
+| `utiny-base` | `1,362 / 1,447` (`94.13%`) | `1,375 / 1,466` (`93.79%`) |
+| `utiny-frontend-c` | `29,991 / 32,070` (`93.52%`) | `30,241 / 32,365` (`93.44%`) |
+| `utiny-cli` | `880 / 942` (`93.42%`) | `904 / 969` (`93.29%`) |
+| `utiny-bridge-python` | `6,213 / 6,691` (`92.86%`) | `6,297 / 6,824` (`92.28%`) |
+| `utiny-bridge-cpp` | `4,139 / 4,483` (`92.33%`) | `4,122 / 4,530` (`90.99%`) |
+| `utiny-driver` | `7,358 / 7,982` (`92.18%`) | `7,463 / 8,191` (`91.11%`) |
+| `utiny-backend-llvm` | `6,760 / 7,335` (`92.16%`) | `6,822 / 7,464` (`91.40%`) |
+| `utiny-bridge-go` | `2,984 / 3,259` (`91.56%`) | `2,983 / 3,301` (`90.37%`) |
+| `utiny-bridge-rust` | `3,134 / 3,434` (`91.26%`) | `3,147 / 3,500` (`89.91%`) |
+| `utiny-frontends` | `73 / 80` (`91.25%`) | `74 / 81` (`91.36%`) |
+| `utiny-frontend-spi` | `260 / 293` (`88.74%`) | `261 / 294` (`88.78%`) |
+
+### 11.6 最终棘轮与仓卫生核验
+
+- **保护文件相对 `2f3d8ad` 零 diff**：`Cargo.toml`、`Cargo.lock`（`71/71` 外部 crates，`88` `[[package]]`）、`plugins/rustc_codegen_utiny/Cargo.toml`、`crates/utiny-ir/src/ssa/inst.rs`（`33/35` 变体）。
+- **文件数与单文件 LOC 上限**：
+  - `crates/*/src = 142/150` `.rs` 文件（`109,191` LOC；Top-5：`parallel.rs = 2,391`、`bridge-cpp/abi.rs = 2,316`、`func_emit.rs = 2,289`、`bridge-cpp/compiler.rs = 2,209`、`sema/decls.rs = 2,103`，均 `<= 2,400`）。
+  - `plugins/*/src = 10` `.rs` 文件（`9,563` LOC；Top-3：`intrinsics/mod.rs = 1,672`、`lower/rvalue.rs = 1,459`、`lower/term.rs = 1,363`，均 `<= 1,800`）。
+- **卫生与非插桩核验**：非测试 `use super::*; = 0`、`*_fn.rs = 0`、`src/` 探针（`UTINY_PROF`/`UTINY_TRACE`/`Instant::now()`）`= 0`、`target/debug/utiny` 与 `target/release/utiny` 均 `0` 个 `__llvm_profile*` 符号、`target/llvm-cov-target` 已删除、仓内 `*.profraw`/`lcov.info` `= 0`、`rustup default = stable-x86_64-unknown-linux-gnu`、`/tmp/utiny-corpus/{tinycc,libpng,zlib,quickjs}` 均 `dirty=0`。
+
 

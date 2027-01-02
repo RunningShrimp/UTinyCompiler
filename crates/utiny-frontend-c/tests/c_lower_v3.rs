@@ -6166,3 +6166,39 @@ fn test_v2_w12_12a_fix_zero_len_array_init_terminates() {
         checked_deep.diagnostics.items()
     );
 }
+
+// TEST-V2-W12-12C-OFFSETOF-GLOBAL-01
+#[test]
+fn test_v2_w12_12c_offsetof_null_member_global_init() {
+    let src = r#"
+typedef unsigned long size_t;
+typedef unsigned short uint16_t;
+struct FlagState {
+    int a;
+    char pad;
+    int warn_unsupported;
+    int nosse;
+};
+struct FlagDef {
+    uint16_t offset;
+    uint16_t flags;
+    const char *name;
+};
+#define MY_OFFSETOF(type, field) ((size_t) &((type *)0)->field)
+static const uint16_t g_scalar = MY_OFFSETOF(struct FlagState, warn_unsupported);
+static const struct FlagDef g_defs[] = {
+    { MY_OFFSETOF(struct FlagState, warn_unsupported), 1, "unsupported" },
+    { MY_OFFSETOF(struct FlagState, nosse), 2, "sse" },
+    { 0, 0, 0 }
+};
+int read_offsets(void) {
+    return (int)g_scalar + (int)g_defs[0].offset + (int)g_defs[1].offset;
+}
+"#;
+    let (m, d) = lower_with_diags("offsetof_null_glob", src, CStandard::Gnu11, target());
+    assert!(
+        m.is_some() && !d.has_errors(),
+        "null-pointer member offsetof idiom must lower in global initializers without errors: {:?}",
+        d.items()
+    );
+}

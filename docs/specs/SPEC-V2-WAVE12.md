@@ -287,4 +287,51 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 
 - **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,700` LOC，max `parallel.rs = 2,389 <= 2,400`）、`plugins/*/src = 10`（`9,354` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零新增探针、仓内零 `*.profraw`/`lcov.info`、`rustup default = stable-x86_64-unknown-linux-gnu`、`/tmp/utiny-corpus/` 未修改。
 
+## 9. Track 12C 实测记录（2027-01-02，分支 `feat/v2-wave12`）
 
+### 9.1 仓外 C 语料扩张（`14 → 16`，主动目标 `13 → 15/15`）
+
+- `scripts/corpus/fetch-corpus.sh` 新增两个经 `git ls-remote` 核验的 40-hex 固定提交：
+  - `tinycc`（`release_0_9_27`）：`https://repo.or.cz/tinycc.git` @ `d348a9a51d32cece842b7885d27a411436d7887b`（`dirty=0`）。
+  - `libpng`（`v1.6.59^{}`）：`https://github.com/pnggroup/libpng.git` @ `cd952f49f95bb27154ae77dbb103032d95f6e580`（`dirty=0`）。
+- `scripts/acceptance/v2-native-corpus.sh` 新增 `tinycc`（生成 `config.h` 含 `TCC_VERSION "0.9.27"`，`ONE_SOURCE=1`，编译 `tcc.c`）与 `libpng`（拷贝 `scripts/pnglibconf.h.prebuilt` → `pnglibconf.h` 及 `zlib/{zlib.h,zconf.h}`，编译 `png.c`），release `utiny` 实测 **`passed=15 failed=0`**（`/tmp/utiny-w12c-corpus.log`，`EXIT=0`）。
+
+### 9.2 Nightly `rustc_codegen_utiny` Stage-2 自举与 `utiny-db`/`salsa`（`30 → 32/32 PASS`，`0` 警告，`0 SKIP`）
+
+| 测试 ID / 用例 | 规模 | `debug_allocas` | `release_allocas` | `iso_no_opt_allocas` | `iso_opt_allocas` | `delta` | `stdout_bytes` | 耗时 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `TEST-V2-W12-12C-SELFHOST-STAGE2-01`（`codegen_e2e.rs:6708,7181`） | 7 个核心 crate（`utiny-abi` 803 + `utiny-base` 2,416 + `utiny-ir` 14,938 + `utiny-frontend-kit` 590 + `utiny-frontend-spi` 647 + `utiny-frontend-c` 42,873 + `utiny-backend-llvm` 9,925 = **`72,192` LOC**）+ 离线 registry 依赖 | `728,237` | `241,024` | `792,014` | `241,024` | `550,990` | `295` | `522.86s` |
+| `TEST-V2-W12-12C-SELFHOST-SALSA-01`（`codegen_e2e.rs:7203,7495`） | `utiny-base` + `utiny-db`（`719` LOC）+ `salsa-0.28.2`（默认 features，含 `inventory`/`rayon`/`accumulator`） | `299,973` | `79,722` | `283,629` | `79,722` | `203,907` | `274` | `261.64s` |
+
+- `TEST-V2-W12-12C-SELFHOST-STAGE2-01` 在 `TempDir` 中构建完整 Stage-2 C 编译器流水线（`preprocess` → `parse_translation_unit_with_pragmas` + `attach_macro_origins_from_tokens` → `check_parsed` → `lower_checked_unit` + `verify_ssa` → `PassManager::for_opt_level(2).run` → `emit_ssa_module` → `HostToolchain::compile_ir_to_object` → `clang-18` 链接执行），输入涵盖 struct/union/bitfield/指针/computed goto `&&label`/浮点/递归/宏，断言 `stock_debug`/`utiny_debug`/`stock_release`/`utiny_release` 的 LLVM IR、ELF `.o` SHA256 与执行输出均 `BYTE_IDENTICAL`。
+- `TEST-V2-W12-12C-SELFHOST-SALSA-01` 实证 `nightly-2026-12-28` 下 `inventory-0.3.29` 默认 `#[used]` `.init_array` 构造器设置 `USED_LINKER`、直接进入 `@llvm.used` 并穿过 `-Wl,--gc-sections` 在 `main` 前执行，`plugins/rustc_codegen_utiny/src/constant.rs` 无需改动；完整通过冷构建、热复用、单头文件失效与兄弟复用、早截断及编译选项失效断言（`BYTE_IDENTICAL`）。
+- 既有 30 项回归保持全绿：`TEST-V2-W11-11C-SELFHOST-01`（`part2`: `debug=302,336 release=87,378 iso_no_opt=307,797 iso_opt=87,378 delta=220,419 stdout_bytes=1344`, `433.25s`）、`part1` 29/29（`299.77s`）。
+
+### 9.3 重量级 C 语料、ARM64 Linux `54` TUs 与 Rust Cross-LTO（`tests/v2_w12_track12c_corpus.rs`）
+
+| 测试 ID / 用例 | 关键实测指标 | 结果 |
+|---|---|---|
+| `TEST-V2-W12-12C-TINYCC-01`（`v2_w12_track12c_corpus.rs:436`） | 4-way 自举编译 `tinycc`（x86_64 原生 + ARM64 `qemu-aarch64-static`）并由产出的 `tcc` 编译运行 C 程序；`wall=26.41s`（`ref_x86=12.55s utiny_x86=25.78s ref_arm64=13.37s utiny_arm64=21.75s`）；`stdout=tcc=TCC_SELFHOST acc=731 fb=89 va=589 fp=23100 bits=277:-14 raw=86` | 4-way `BYTE_IDENTICAL` |
+| `TEST-V2-W12-12C-LIBPNG-01`（`v2_w12_track12c_corpus.rs:801`） | 15 核心 `libpng` `.c` + 15 `zlib` `.c`（`-DHAVE_UNISTD_H=1 -DPNG_ARM_NEON_OPT=0 -O2 -lm`）4-way PNG 编解码往返；`wall=48.64s`（`ref_x86=12.52s utiny_x86=48.46s ref_arm64=18.05s utiny_arm64=48.49s`）；`png_sha256=701ec18faad99881504da51e1711b130deea2732872d1bb70857fb38aaefc469`；`stdout=png=32x24 b=8 c=6 len=306 png_fnv=c924e847 px_fnv=c270f4c5 match=1` | 4-way `BYTE_IDENTICAL`（stdout + PNG SHA256） |
+| `TEST-V2-W12-12C-ARM64-LINUX-01`（`v2_w12_track12c_corpus.rs:1026`） | `Linux v6.6.70` 扩展至 **`54/54` TUs**（`arch/arm64/{lib,mm,kernel}` + `lib/` + `mm/` + `kernel/`），`total_bytes=239,992`，`matched_global_syms=385`，`wall=356.60s` | `ELF64 EM_AARCH64` + 精确全局符号集与 `clang-18` 一致 |
+| `TEST-V2-W12-12C-RUST-LTO-01`（`v2_w12_track12c_corpus.rs:1249`） | `UTINY_RUST_CODEGEN_BACKEND` 启用 `utiny build --lto` 真实 LLVM-18 Cross-LTO（C11 + Rust）及缺省拒绝/缓存隔离校验；`stdout=cross_lto_v1=107` | `BYTE_IDENTICAL`（vs stock 非 LTO） |
+
+### 9.4 根因修复清单与 R2 TDD 证据
+
+1. **`crates/utiny-frontend-c/src/c_v2/lower/global_init.rs:470, 1266`**：在独立整型全局初始化与字节缓冲标量初始化分支中补充 `self.try_eval_const_addr_int(e)` 回退，修复 `tinycc` `#define offsetof(type, field) ((size_t) &((type *)0)->field)` 触发的 `E-C-INIT`。回归测试 `TEST-V2-W12-12C-OFFSETOF-GLOBAL-01`（`crates/utiny-frontend-c/tests/c_lower_v3.rs:6172`）：红 `/tmp/utiny-w12c-tdd-red.log`（`EXIT=101`，3× `E-C-INIT`）→ 绿 `/tmp/utiny-w12c-tdd-green.log`（`EXIT=0`，`1 passed`）。
+2. **`plugins/rustc_codegen_utiny/src/lower/term.rs:1071-1096, 1145-1183`**：支持被丢弃的 `InlineAsmOperand::Out { place: None }`（按 `xmm_reg`/`reg_byte`/指针位宽选取 `I128`/`I8`/`I32`/`I64`），并补齐 x86_64 寄存器 `r8`–`r15` 与字节寄存器 `al`/`ah`/`bl`/`bh`/`cl`/`ch`/`dl`/`dh`/`sil`/`dil`/`r8b`–`r15b`（修复 `portable-atomic` `x86::fence` 与 `cmpxchg16b`）。
+3. **`plugins/rustc_codegen_utiny/src/lower/rvalue.rs:852`**：在 `lower_binop` 支持 `BackendRepr::ScalarPair` 比较运算（`Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge`，经 `load_fat_ptr` + `PtrToInt` 比较），修复 Stage-2 自举中 `utiny-frontend-c` 的 `Arc<str>` `ArcEqIdent::eq`。
+4. **`crates/utiny-bridge-rust/src/compiler.rs:165, 472-492, 577, 636, 970, 1048, 1230-1248`、`crates/utiny-driver/src/cache.rs:707`、`crates/utiny-driver/src/parallel.rs:1609`**：新增 opt-in `UTINY_RUST_CODEGEN_BACKEND`（及可选 `UTINY_RUST_TOOLCHAIN`）支持，未设置时 100% 保留 stock `rustc` LLVM-18 偏斜 fail-closed 行为；设置时经 `rustc -Zcodegen-backend=... -C panic=abort`（及 Cargo 的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`）产出 LLVM-18 IR（含 `out_path` 不存在时按排序收集 `.rcgu.ll` 回退）并纳入 `rust_bridge_tool_fp` 缓存指纹；`parallel.rs` 仅 `+5/-3`（净增 2 行，`2,391 <= 2,400`）。
+
+### 9.5 全量验证门禁与棘轮核验
+
+| 门禁 | 结果 | 日志 |
+|---|---|---|
+| 格式（`cargo fmt` + nightly `rustfmt` + `gofmt -l crates plugins scripts` + `bash -n`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12c-fmt.log` |
+| Lint（`CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12c-clippy.log` |
+| Workspace 分片全量测试（`part1`/`part2`/`part3a`/`part3b`/`part4`/`part5`/`part6a`/`part6b`，`120/120` root tests） | `155` unique suites（`156` runs）/ **`1,210` passed** / `0` failed / `0` ignored / `0` skips（`dup_tests=0`, `missed=0`, `extra=0`, `v2_w12_track12c_corpus` 精确不相交切分 `part6a=3 + part6b=1`, `EXIT=0`） | `/tmp/utiny-w12c-tests.log` |
+| Nightly 插件测试（4 disjoint shards） | **`32/32` passed** / `0` failed / `0` ignored / `0` skips / `0` warnings（`EXIT=0`） | `/tmp/utiny-w12c-plugin.log` (`-part1..4.log`) |
+| 仓外 C 语料（release `utiny`） | **`15/15` passed** / `0` failed（`EXIT=0`） | `/tmp/utiny-w12c-corpus.log` |
+| 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12c-selfcheck.log` |
+
+- **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,963` LOC，max `parallel.rs = 2,391 <= 2,400`）、`plugins/*/src = 10`（`9,526` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff（`Cargo.toml`/`Cargo.lock`/`plugins/rustc_codegen_utiny/Cargo.toml`/`inst.rs`）、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零新增探针、仓内零 `*.profraw`/`lcov.info`、无残留 `/tmp/utiny-cg-test-*`、`rustup default = stable-x86_64-unknown-linux-gnu`、`/tmp/utiny-corpus/{tinycc,libpng,zlib}` 均 `dirty=0`。

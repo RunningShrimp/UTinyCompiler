@@ -1068,6 +1068,32 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                     X86InlineAsmReg::dx => "{dx}",
                     X86InlineAsmReg::si => "{si}",
                     X86InlineAsmReg::di => "{di}",
+                    X86InlineAsmReg::r8 => "{r8}",
+                    X86InlineAsmReg::r9 => "{r9}",
+                    X86InlineAsmReg::r10 => "{r10}",
+                    X86InlineAsmReg::r11 => "{r11}",
+                    X86InlineAsmReg::r12 => "{r12}",
+                    X86InlineAsmReg::r13 => "{r13}",
+                    X86InlineAsmReg::r14 => "{r14}",
+                    X86InlineAsmReg::r15 => "{r15}",
+                    X86InlineAsmReg::al => "{al}",
+                    X86InlineAsmReg::ah => "{ah}",
+                    X86InlineAsmReg::bl => "{bl}",
+                    X86InlineAsmReg::bh => "{bh}",
+                    X86InlineAsmReg::cl => "{cl}",
+                    X86InlineAsmReg::ch => "{ch}",
+                    X86InlineAsmReg::dl => "{dl}",
+                    X86InlineAsmReg::dh => "{dh}",
+                    X86InlineAsmReg::sil => "{sil}",
+                    X86InlineAsmReg::dil => "{dil}",
+                    X86InlineAsmReg::r8b => "{r8b}",
+                    X86InlineAsmReg::r9b => "{r9b}",
+                    X86InlineAsmReg::r10b => "{r10b}",
+                    X86InlineAsmReg::r11b => "{r11b}",
+                    X86InlineAsmReg::r12b => "{r12b}",
+                    X86InlineAsmReg::r13b => "{r13b}",
+                    X86InlineAsmReg::r14b => "{r14b}",
+                    X86InlineAsmReg::r15b => "{r15b}",
                     other => tcx.dcx().fatal(format!(
                         "rustc_codegen_utiny: unsupported InlineAsm x86 register `{other:?}` in `{instance}`",
                     )),
@@ -1118,28 +1144,41 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
                 }
                 InlineAsmOperand::Out { reg, late, place } => {
                     let c = reg_constraint(reg);
-                    let Some(p) = place else {
-                        self.cx.tcx.dcx().fatal(format!(
-                            "rustc_codegen_utiny: discarded InlineAsm Out operand is not yet supported in `{}`",
-                            self.instance
-                        ));
-                    };
-                    let dst = self.lower_place(p);
-                    let bits = dst.layout.size.bits();
-                    let ty = match bits {
-                        8 => SsaTypeTable::I8,
-                        16 => SsaTypeTable::I16,
-                        32 => SsaTypeTable::I32,
-                        64 => SsaTypeTable::I64,
-                        128 if is_xmm_reg(reg) => int_type(&mut self.cx.module, 128),
-                        _ => self.cx.tcx.dcx().fatal(format!(
-                            "rustc_codegen_utiny: unsupported InlineAsm Out size {bits}b in `{}`",
-                            self.instance
-                        )),
+                    let (dst_opt, ty) = if let Some(p) = place {
+                        let dst = self.lower_place(p);
+                        let bits = dst.layout.size.bits();
+                        let ty = match bits {
+                            8 => SsaTypeTable::I8,
+                            16 => SsaTypeTable::I16,
+                            32 => SsaTypeTable::I32,
+                            64 => SsaTypeTable::I64,
+                            128 if is_xmm_reg(reg) => int_type(&mut self.cx.module, 128),
+                            _ => self.cx.tcx.dcx().fatal(format!(
+                                "rustc_codegen_utiny: unsupported InlineAsm Out size {bits}b in `{}`",
+                                self.instance
+                            )),
+                        };
+                        (Some(dst), ty)
+                    } else {
+                        let ty = if is_xmm_reg(reg) {
+                            int_type(&mut self.cx.module, 128)
+                        } else if matches!(
+                            reg,
+                            InlineAsmRegOrRegClass::RegClass(InlineAsmRegClass::X86(
+                                X86InlineAsmRegClass::reg_byte
+                            ))
+                        ) {
+                            SsaTypeTable::I8
+                        } else if self.cx.ptr_bits == 32 {
+                            SsaTypeTable::I32
+                        } else {
+                            SsaTypeTable::I64
+                        };
+                        (None, ty)
                     };
                     let sub = out_constraints.len();
                     out_constraints.push(format!("{}{c}", if *late { "=" } else { "=&" }));
-                    out_slots.push((Some(dst), ty));
+                    out_slots.push((dst_opt, ty));
                     op_locs.push((true, sub));
                 }
                 InlineAsmOperand::InOut {

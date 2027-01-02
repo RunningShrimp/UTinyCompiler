@@ -24,7 +24,7 @@ Options:
   -h, --help  Show this help text
 
 Corpora (default: cjson xxhash lz4 expat):
-  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, sqlite3, zstd, lua, pcre2, quickjs, linux
+  cjson, xxhash, lz4, expat, libuv, musl, busybox, zlib, sqlite3, zstd, lua, pcre2, quickjs, tinycc, libpng, linux
 
 Environment variables:
   UTINY_CORPUS_DIR  External corpus directory (default: ${TMPDIR:-/tmp}/utiny-corpus)
@@ -110,6 +110,15 @@ build_object() {
 #define SUPPORT_PCRE2_8 1
 #define SUPPORT_UNICODE 1
 PCRE2_CFG
+  elif [[ "${label}" == "tinycc" ]]; then
+    cp -a "${manifest_dir}/." "${stage}/"
+    cat > "${stage}/config.h" <<'TCC_CFG'
+#define TCC_VERSION "0.9.27"
+TCC_CFG
+  elif [[ "${label}" == "libpng" ]]; then
+    cp -a "${manifest_dir}/." "${stage}/"
+    cp "${stage}/scripts/pnglibconf.h.prebuilt" "${stage}/pnglibconf.h"
+    cp "${CORPUS_DIR}/zlib/zlib.h" "${CORPUS_DIR}/zlib/zconf.h" "${stage}/"
   else
     cp -a "${manifest_dir}/." "${stage}/"
   fi
@@ -173,6 +182,17 @@ for name in "${TARGETS[@]}"; do
     quickjs)
       qjs_ver="$(tr -d '\r\n' < "${dir}/VERSION")"
       rc=0; build_object "quickjs" "${dir}" "quickjs.c" '[]' true "{\"_GNU_SOURCE\":\"1\",\"CONFIG_VERSION\":\"\\\"${qjs_ver}\\\"\"}" '[]' 'c11-native/0.5' || rc=$?
+      ;;
+    tinycc)
+      rc=0; build_object "tinycc" "${dir}" "tcc.c" '[]' true '{"ONE_SOURCE":"1","_GNU_SOURCE":"1","CONFIG_TCCDIR":"\"/tmp/tcc\""}' '[]' 'c11-native/0.5' || rc=$?
+      ;;
+    libpng)
+      rc=0
+      if ensure_corpus "zlib"; then
+        build_object "libpng" "${dir}" "png.c" '[]' true '{}' '[]' 'c11-native/0.5' || rc=$?
+      else
+        rc=$?
+      fi
       ;;
     linux)
       echo "[v2-native-corpus] [SKIP] linux requires tinyconfig kbuild flags; run dedicated Wave 4B kernel driver"

@@ -703,3 +703,43 @@ pub fn include_surface_paths_digest(
     }
     Some(utiny_base::hash::blake3_digest(&buf))
 }
+
+pub(crate) fn rust_bridge_tool_fp(default_probe: impl FnOnce() -> String) -> String {
+    let backend = std::env::var_os("UTINY_RUST_CODEGEN_BACKEND").filter(|v| !v.is_empty());
+    let toolchain = std::env::var_os("UTINY_RUST_TOOLCHAIN").filter(|v| !v.is_empty());
+    if backend.is_none() && toolchain.is_none() {
+        return default_probe();
+    }
+    let mut parts = Vec::new();
+    if let Some(tc) = toolchain {
+        let tc_s = tc.to_string_lossy().into_owned();
+        let out = if tc_s.contains(std::path::MAIN_SEPARATOR) || Path::new(&tc_s).is_file() {
+            std::process::Command::new(&tc_s).arg("--version").output()
+        } else {
+            let arg = if tc_s.starts_with('+') {
+                tc_s.clone()
+            } else {
+                format!("+{tc_s}")
+            };
+            std::process::Command::new("rustc")
+                .args([arg.as_str(), "--version"])
+                .output()
+        };
+        let ver = out
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_else(|| "unavailable".to_owned());
+        parts.push(format!("tc={tc_s}:{ver}"));
+    } else {
+        parts.push(format!("tc=default:{}", default_probe()));
+    }
+    if let Some(be) = backend {
+        let be_path = PathBuf::from(&be);
+        let be_fp = fs::read(&be_path)
+            .map(|bytes| digest_bytes(&bytes))
+            .unwrap_or_else(|_| "missing".to_owned());
+        parts.push(format!("backend={}@{be_fp}", be_path.to_string_lossy()));
+    }
+    parts.join("|")
+}

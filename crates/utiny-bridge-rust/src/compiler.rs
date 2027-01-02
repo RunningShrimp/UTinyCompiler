@@ -156,6 +156,93 @@ fn sanitize_crate_name(raw: &str) -> String {
     out
 }
 
+#[derive(Debug, Clone)]
+struct RustBackendConfig {
+    backend_path: PathBuf,
+    toolchain: Option<String>,
+}
+
+fn rust_backend_config() -> Option<RustBackendConfig> {
+    let backend_raw = std::env::var_os("UTINY_RUST_CODEGEN_BACKEND")?;
+    if backend_raw.is_empty() {
+        return None;
+    }
+    let toolchain = std::env::var_os("UTINY_RUST_TOOLCHAIN")
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string_lossy().into_owned());
+    Some(RustBackendConfig {
+        backend_path: PathBuf::from(backend_raw),
+        toolchain,
+    })
+}
+
+fn rust_rustc_command(toolchain: Option<&str>) -> Command {
+    if let Some(tc) = toolchain {
+        if tc.contains(std::path::MAIN_SEPARATOR) || Path::new(tc).is_file() {
+            return sanitized_command(tc);
+        }
+        let mut cmd = sanitized_command("rustc");
+        if tc.starts_with('+') {
+            cmd.arg(tc);
+        } else {
+            cmd.arg(format!("+{tc}"));
+        }
+        return cmd;
+    }
+    sanitized_command("rustc")
+}
+
+fn rust_cargo_command(toolchain: Option<&str>) -> Command {
+    if let Some(tc) = toolchain {
+        if tc.contains(std::path::MAIN_SEPARATOR) || Path::new(tc).is_file() {
+            let mut cmd = sanitized_command("cargo");
+            cmd.env("RUSTC", tc);
+            return cmd;
+        }
+        let mut cmd = sanitized_command("cargo");
+        if tc.starts_with('+') {
+            cmd.arg(tc);
+        } else {
+            cmd.arg(format!("+{tc}"));
+        }
+        return cmd;
+    }
+    sanitized_command("cargo")
+}
+
+fn parse_rustc_info(stdout: &[u8]) -> Option<HostRustcInfo> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut host_triple = String::new();
+    let mut llvm_major = 0u32;
+    for line in text.lines() {
+        if let Some(triple) = line.strip_prefix("host:") {
+            host_triple = triple.trim().to_owned();
+        } else if let Some(ver) = line.strip_prefix("LLVM version:") {
+            if let Some(maj) = ver.trim().split('.').next() {
+                llvm_major = maj.parse::<u32>().unwrap_or(0);
+            }
+        }
+    }
+    if host_triple.is_empty() {
+        return None;
+    }
+    Some(HostRustcInfo {
+        host_triple,
+        llvm_major,
+    })
+}
+
+fn rustc_info_for(toolchain: Option<&str>) -> Option<HostRustcInfo> {
+    let Some(tc) = toolchain else {
+        return host_rustc_info().cloned();
+    };
+    let out = rust_rustc_command(Some(tc)).args(["-vV"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_rustc_info(&out.stdout)
+}
+
 fn host_rustc_info() -> Option<&'static HostRustcInfo> {
     HOST_RUSTC_INFO
         .get_or_init(|| {
@@ -163,25 +250,7 @@ fn host_rustc_info() -> Option<&'static HostRustcInfo> {
             if !out.status.success() {
                 return None;
             }
-            let text = String::from_utf8_lossy(&out.stdout);
-            let mut host_triple = String::new();
-            let mut llvm_major = 0u32;
-            for line in text.lines() {
-                if let Some(triple) = line.strip_prefix("host:") {
-                    host_triple = triple.trim().to_owned();
-                } else if let Some(ver) = line.strip_prefix("LLVM version:") {
-                    if let Some(maj) = ver.trim().split('.').next() {
-                        llvm_major = maj.parse::<u32>().unwrap_or(0);
-                    }
-                }
-            }
-            if host_triple.is_empty() {
-                return None;
-            }
-            Some(HostRustcInfo {
-                host_triple,
-                llvm_major,
-            })
+            parse_rustc_info(&out.stdout)
         })
         .as_ref()
 }
@@ -280,6 +349,7 @@ fn compute_digests(
     edition: &str,
     abi: &BridgeAbiSurface,
     cargo_manifest: Option<(&Path, &Path)>,
+    backend_cfg: Option<&RustBackendConfig>,
 ) -> (String, String) {
     let file_set: BTreeSet<&str> = ctx.module.files.iter().map(String::as_str).collect();
     let mut sh = Sha256Builder::new();
@@ -289,6 +359,16 @@ fn compute_digests(
     sh.field(&ctx.opt_level.to_string());
     sh.field(if ctx.debug { "dbg" } else { "nodbg" });
     sh.field(if ctx.pic { "pic" } else { "nopic" });
+    sh.field(if ctx.lto { "lto" } else { "nolto" });
+    if let Some(cfg) = backend_cfg {
+        sh.field("utiny.rust.backend");
+        sh.field(&cfg.backend_path.to_string_lossy());
+        hash_disk_file(&mut sh, "utiny.rust.backend.bytes", &cfg.backend_path);
+        if let Some(tc) = cfg.toolchain.as_deref() {
+            sh.field("utiny.rust.toolchain");
+            sh.field(tc);
+        }
+    }
     if let Some((ws_root, manifest_path)) = cargo_manifest {
         hash_disk_file(&mut sh, "cargo.toml", manifest_path);
         let ws_lock = ws_root.join("Cargo.lock");
@@ -363,6 +443,7 @@ fn select_crate_root(files: &[String], prefer_lib: bool) -> Option<&str> {
 
 /// Compiles a single Rust module via `cargo` (Cargo.toml roots) or `rustc` (standalone staging).
 pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutput {
+    let backend_cfg = rust_backend_config();
     let edition = resolve_edition(ctx.workspace.language_standard.as_deref());
     let (abi_surface, abi_diags) = extract_abi_surface_and_checks(
         &ctx.module.module_id,
@@ -375,7 +456,8 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
     let cargo_refs = cargo_manifest
         .as_ref()
         .map(|(ws_root, manifest_path)| (ws_root.as_path(), manifest_path.as_path()));
-    let (source_digest, interface_digest) = compute_digests(ctx, edition, &abi_surface, cargo_refs);
+    let (source_digest, interface_digest) =
+        compute_digests(ctx, edition, &abi_surface, cargo_refs, backend_cfg.as_ref());
 
     if !abi_diags.is_empty() {
         let mut bag = DiagnosticBag::new(ctx.limits);
@@ -387,8 +469,27 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
         }
     }
 
-    let host_info = host_rustc_info();
-    let llvm_major = host_info.map_or(0, |i| i.llvm_major);
+    if let Some(cfg) = backend_cfg.as_ref() {
+        if !cfg.backend_path.is_file() {
+            let mut bag = DiagnosticBag::new(ctx.limits);
+            bag.push_boxed(bridge_error(
+                "E-NATIVE-TOOLCHAIN-FAILED",
+                format!(
+                    "UTINY_RUST_CODEGEN_BACKEND does not exist or is not a file: {}",
+                    cfg.backend_path.display()
+                ),
+                "point UTINY_RUST_CODEGEN_BACKEND at a built librustc_codegen_utiny.so",
+            ));
+            return empty_output(ctx, source_digest, interface_digest, abi_surface, bag);
+        }
+    }
+
+    let host_info = rustc_info_for(backend_cfg.as_ref().and_then(|c| c.toolchain.as_deref()));
+    let llvm_major = if backend_cfg.is_some() {
+        18
+    } else {
+        host_info.as_ref().map_or(0, |i| i.llvm_major)
+    };
 
     if ctx.lto && llvm_major != 18 {
         let mut bag = DiagnosticBag::new(ctx.limits);
@@ -429,7 +530,8 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
     }
 
     let pass_target = !ctx.target_triple.is_empty()
-        && host_info.map(|i| i.host_triple.as_str()) != Some(ctx.target_triple);
+        && host_info.as_ref().map(|i| i.host_triple.as_str()) != Some(ctx.target_triple);
+    let host_triple_opt = host_info.as_ref().map(|i| i.host_triple.as_str());
 
     if let Some((ws_root, manifest_path)) = cargo_manifest {
         return compile_via_cargo(
@@ -437,6 +539,8 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
             &ws_root,
             &manifest_path,
             pass_target,
+            host_triple_opt,
+            backend_cfg.as_ref(),
             llvm_major,
             source_digest,
             interface_digest,
@@ -448,6 +552,7 @@ pub fn compile_rust_bridge(ctx: &BridgeCompileContext<'_>) -> BridgeCompileOutpu
         ctx,
         edition,
         pass_target,
+        backend_cfg.as_ref(),
         llvm_major,
         source_digest,
         interface_digest,
@@ -474,6 +579,8 @@ fn compile_via_cargo(
     ws_root: &Path,
     manifest_path: &Path,
     pass_target: bool,
+    host_triple: Option<&str>,
+    backend_cfg: Option<&RustBackendConfig>,
     llvm_major: u32,
     source_digest: String,
     interface_digest: String,
@@ -503,12 +610,37 @@ fn compile_via_cargo(
     let has_lockfile = lock_guard.has_lockfile();
 
     let target_dir = stage.path().join("target");
-    let mut cmd = sanitized_command("cargo");
-    let effective_kind = if ctx.is_mixed && ctx.build_kind != BridgeBuildKind::CheckOnly {
-        BridgeBuildKind::StaticLib
+    let mut cmd = rust_cargo_command(backend_cfg.and_then(|c| c.toolchain.as_deref()));
+    let effective_target = if pass_target {
+        Some(ctx.target_triple)
+    } else if backend_cfg.is_some() {
+        host_triple.filter(|t| !t.is_empty())
     } else {
-        ctx.build_kind
+        None
     };
+    if let Some(cfg) = backend_cfg {
+        let be = cfg.backend_path.display().to_string();
+        if let Some(t) = effective_target {
+            let key = format!(
+                "CARGO_TARGET_{}_RUSTFLAGS",
+                t.to_ascii_uppercase().replace('-', "_")
+            );
+            cmd.env(key, format!("-Zcodegen-backend={be} -Cpanic=abort"));
+        } else {
+            cmd.env(
+                "CARGO_ENCODED_RUSTFLAGS",
+                format!("-Zcodegen-backend={be}\x1f-C\x1fpanic=abort"),
+            );
+        }
+    }
+    let effective_kind =
+        if ctx.lto && backend_cfg.is_some() && ctx.build_kind != BridgeBuildKind::CheckOnly {
+            BridgeBuildKind::LlvmIr
+        } else if ctx.is_mixed && ctx.build_kind != BridgeBuildKind::CheckOnly {
+            BridgeBuildKind::StaticLib
+        } else {
+            ctx.build_kind
+        };
 
     match effective_kind {
         BridgeBuildKind::CheckOnly => {
@@ -519,8 +651,8 @@ fn compile_via_cargo(
                 cmd.arg("--locked");
             }
             apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
-            if pass_target {
-                cmd.args(["--target", ctx.target_triple]);
+            if let Some(t) = effective_target {
+                cmd.args(["--target", t]);
             }
         }
         BridgeBuildKind::Executable => {
@@ -531,8 +663,8 @@ fn compile_via_cargo(
                 cmd.arg("--locked");
             }
             apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
-            if pass_target {
-                cmd.args(["--target", ctx.target_triple]);
+            if let Some(t) = effective_target {
+                cmd.args(["--target", t]);
             }
         }
         BridgeBuildKind::StaticLib => {
@@ -549,8 +681,8 @@ fn compile_via_cargo(
                 cmd.arg("--locked");
             }
             apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
-            if pass_target {
-                cmd.args(["--target", ctx.target_triple]);
+            if let Some(t) = effective_target {
+                cmd.args(["--target", t]);
             }
             cmd.args(["--", "--print=native-static-libs"]);
             if ctx.pic {
@@ -571,8 +703,8 @@ fn compile_via_cargo(
                 cmd.arg("--locked");
             }
             apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
-            if pass_target {
-                cmd.args(["--target", ctx.target_triple]);
+            if let Some(t) = effective_target {
+                cmd.args(["--target", t]);
             }
         }
         BridgeBuildKind::Object => {
@@ -591,8 +723,8 @@ fn compile_via_cargo(
                 cmd.arg("--locked");
             }
             apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
-            if pass_target {
-                cmd.args(["--target", ctx.target_triple]);
+            if let Some(t) = effective_target {
+                cmd.args(["--target", t]);
             }
             cmd.args(["--", "--emit=obj"]);
         }
@@ -612,8 +744,8 @@ fn compile_via_cargo(
                 cmd.arg("--locked");
             }
             apply_cargo_profile_flags(&mut cmd, ctx.opt_level, ctx.debug);
-            if pass_target {
-                cmd.args(["--target", ctx.target_triple]);
+            if let Some(t) = effective_target {
+                cmd.args(["--target", t]);
             }
             cmd.args(["--", "--emit=llvm-ir"]);
         }
@@ -834,10 +966,12 @@ fn find_emitted_cargo_file(r: &CargoArtifactRecord, ext: &str) -> Option<String>
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_via_rustc(
     ctx: &BridgeCompileContext<'_>,
     edition: &str,
     pass_target: bool,
+    backend_cfg: Option<&RustBackendConfig>,
     llvm_major: u32,
     source_digest: String,
     interface_digest: String,
@@ -911,13 +1045,16 @@ fn compile_via_rustc(
     };
     let root_path = stage.path().join(root_rel);
     let crate_name = sanitize_crate_name(&ctx.module.module_id);
-    let effective_kind = if ctx.is_mixed && ctx.build_kind != BridgeBuildKind::CheckOnly {
-        BridgeBuildKind::StaticLib
-    } else {
-        ctx.build_kind
-    };
+    let effective_kind =
+        if ctx.lto && backend_cfg.is_some() && ctx.build_kind != BridgeBuildKind::CheckOnly {
+            BridgeBuildKind::LlvmIr
+        } else if ctx.is_mixed && ctx.build_kind != BridgeBuildKind::CheckOnly {
+            BridgeBuildKind::StaticLib
+        } else {
+            ctx.build_kind
+        };
 
-    let mut cmd = sanitized_command("rustc");
+    let mut cmd = rust_rustc_command(backend_cfg.and_then(|c| c.toolchain.as_deref()));
     cmd.arg("--edition")
         .arg(edition)
         .arg("--crate-name")
@@ -931,6 +1068,10 @@ fn compile_via_rustc(
             "metadata={}",
             &source_digest[..source_digest.len().min(20)]
         ));
+    if let Some(cfg) = backend_cfg {
+        cmd.arg(format!("-Zcodegen-backend={}", cfg.backend_path.display()))
+            .args(["-C", "panic=abort"]);
+    }
     if ctx.debug {
         cmd.args(["-C", "debuginfo=2"]);
     }
@@ -1071,18 +1212,70 @@ fn compile_via_rustc(
                 "verify rustc emitted the requested object file",
             )),
         },
-        BridgeBuildKind::LlvmIr => match fs::read_to_string(&out_path) {
-            Ok(ir_text) => artifacts.push(make_llvm_ir_artifact(
-                &ctx.module.module_id,
-                llvm_major,
-                ir_text,
-            )),
-            Err(e) => bag.push_boxed(bridge_error(
-                "E-RUST-COMPILE",
-                format!("failed to read rustc LLVM IR `{}`: {e}", out_path.display()),
-                "verify rustc emitted the requested LLVM IR file",
-            )),
-        },
+        BridgeBuildKind::LlvmIr => {
+            if out_path.is_file() {
+                match fs::read_to_string(&out_path) {
+                    Ok(ir_text) => artifacts.push(make_llvm_ir_artifact(
+                        &ctx.module.module_id,
+                        llvm_major,
+                        ir_text,
+                    )),
+                    Err(e) => bag.push_boxed(bridge_error(
+                        "E-RUST-COMPILE",
+                        format!("failed to read rustc LLVM IR `{}`: {e}", out_path.display()),
+                        "verify rustc emitted the requested LLVM IR file",
+                    )),
+                }
+            } else if backend_cfg.is_some() {
+                let mut ll_files: Vec<PathBuf> = fs::read_dir(stage.path())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.ok().map(|x| x.path()))
+                    .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("ll"))
+                    .collect();
+                ll_files.sort();
+                if ll_files.is_empty() {
+                    bag.push_boxed(bridge_error(
+                        "E-RUST-COMPILE",
+                        format!(
+                            "rustc codegen backend emitted no LLVM IR files in `{}`",
+                            stage.path().display()
+                        ),
+                        "verify rustc emitted the requested LLVM IR file",
+                    ));
+                } else {
+                    let single = ll_files.len() == 1;
+                    for p in ll_files {
+                        match fs::read_to_string(&p) {
+                            Ok(ir_text) => {
+                                let mod_id = if single {
+                                    ctx.module.module_id.clone()
+                                } else {
+                                    p.file_stem()
+                                        .map(|s| s.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| ctx.module.module_id.clone())
+                                };
+                                artifacts.push(make_llvm_ir_artifact(&mod_id, llvm_major, ir_text));
+                            }
+                            Err(e) => bag.push_boxed(bridge_error(
+                                "E-RUST-COMPILE",
+                                format!("failed to read rustc LLVM IR `{}`: {e}", p.display()),
+                                "verify rustc emitted the requested LLVM IR file",
+                            )),
+                        }
+                    }
+                }
+            } else {
+                bag.push_boxed(bridge_error(
+                    "E-RUST-COMPILE",
+                    format!(
+                        "failed to read rustc LLVM IR `{}`: file not found",
+                        out_path.display()
+                    ),
+                    "verify rustc emitted the requested LLVM IR file",
+                ));
+            }
+        }
     }
 
     BridgeCompileOutput {

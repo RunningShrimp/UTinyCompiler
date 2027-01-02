@@ -849,6 +849,139 @@ impl<'a, 'tcx> FnCtx<'a, 'tcx> {
         rhs_op: &Operand<'tcx>,
     ) {
         let lhs_layout = self.operand_layout(lhs_op);
+        if matches!(lhs_layout.backend_repr, BackendRepr::ScalarPair { .. })
+            && matches!(
+                op,
+                MirBinOp::Eq
+                    | MirBinOp::Ne
+                    | MirBinOp::Lt
+                    | MirBinOp::Le
+                    | MirBinOp::Gt
+                    | MirBinOp::Ge
+            )
+        {
+            let lhs_place = self.eval_operand_to_place(lhs_op);
+            let rhs_place = self.eval_operand_to_place(rhs_op);
+            let (la_raw, lb_raw) = self.load_fat_ptr(lhs_place);
+            let (ra_raw, rb_raw) = self.load_fat_ptr(rhs_place);
+            let u_ty = self.usize_ty();
+            let to_u = |fx: &mut Self, v: ValueId| {
+                if fx.value_ty(v) == SsaTypeTable::PTR {
+                    fx.emit(u_ty, Inst::PtrToInt { val: v, to: u_ty })
+                } else {
+                    v
+                }
+            };
+            let la = to_u(self, la_raw);
+            let ra = to_u(self, ra_raw);
+            let lb = to_u(self, lb_raw);
+            let rb = to_u(self, rb_raw);
+            let res = match op {
+                MirBinOp::Eq => {
+                    let ea = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Eq,
+                            lhs: la,
+                            rhs: ra,
+                        },
+                    );
+                    let eb = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Eq,
+                            lhs: lb,
+                            rhs: rb,
+                        },
+                    );
+                    self.emit(
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::And,
+                            lhs: ea,
+                            rhs: eb,
+                        },
+                    )
+                }
+                MirBinOp::Ne => {
+                    let na = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Ne,
+                            lhs: la,
+                            rhs: ra,
+                        },
+                    );
+                    let nb = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Ne,
+                            lhs: lb,
+                            rhs: rb,
+                        },
+                    );
+                    self.emit(
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::Or,
+                            lhs: na,
+                            rhs: nb,
+                        },
+                    )
+                }
+                _ => {
+                    let (a_cmp, b_cmp) = match op {
+                        MirBinOp::Lt => (ICmpPred::Ult, ICmpPred::Ult),
+                        MirBinOp::Le => (ICmpPred::Ult, ICmpPred::Ule),
+                        MirBinOp::Gt => (ICmpPred::Ugt, ICmpPred::Ugt),
+                        MirBinOp::Ge => (ICmpPred::Ugt, ICmpPred::Uge),
+                        _ => unreachable!(),
+                    };
+                    let ca = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: a_cmp,
+                            lhs: la,
+                            rhs: ra,
+                        },
+                    );
+                    let ea = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: ICmpPred::Eq,
+                            lhs: la,
+                            rhs: ra,
+                        },
+                    );
+                    let cb = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::ICmp {
+                            pred: b_cmp,
+                            lhs: lb,
+                            rhs: rb,
+                        },
+                    );
+                    let tie = self.emit(
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::And,
+                            lhs: ea,
+                            rhs: cb,
+                        },
+                    );
+                    self.emit(
+                        SsaTypeTable::I1,
+                        Inst::BinOp {
+                            op: BinOp::Or,
+                            lhs: ca,
+                            rhs: tie,
+                        },
+                    )
+                }
+            };
+            self.store_scalar(dest, res);
+            return;
+        }
         let lhs = self.eval_operand_scalar(lhs_op);
         let rhs = self.eval_operand_scalar(rhs_op);
         let lhs_ty = self.value_ty(lhs);

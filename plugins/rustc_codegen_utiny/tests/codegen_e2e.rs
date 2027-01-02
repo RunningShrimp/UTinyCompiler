@@ -6704,3 +6704,803 @@ fn main() {
         "KEEP_LINKER_SYM must survive --gc-sections:\n{nm_out}"
     );
 }
+
+fn setup_selfhost_stage2_c_compiler_app(tag: &str) -> TempDir {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .to_path_buf();
+
+    let tmp = TempDir::new(tag);
+    for krate in [
+        "utiny-abi",
+        "utiny-base",
+        "utiny-ir",
+        "utiny-frontend-kit",
+        "utiny-frontend-spi",
+        "utiny-frontend-c",
+        "utiny-backend-llvm",
+    ] {
+        copy_dir_all(
+            &repo_root.join("crates").join(krate).join("src"),
+            &tmp.path(&format!("crates/{krate}/src")),
+        );
+    }
+
+    let serde_dir = require_registry_crate("serde-1.0.229");
+    let serde_core_dir = require_registry_crate("serde_core-1.0.229");
+    let serde_derive_dir = require_registry_crate("serde_derive-1.0.229");
+    let proc_macro2_dir = require_registry_crate("proc-macro2-1.0.107");
+    let unicode_ident_dir = require_registry_crate("unicode-ident-1.0.27");
+    let quote_dir = require_registry_crate("quote-1.0.47");
+    let syn_dir = require_registry_crate("syn-3.0.10");
+    let blake3_dir = require_registry_crate("blake3-1.8.9");
+    let arrayvec_dir = require_registry_crate("arrayvec-0.7.9");
+    let cc_dir = require_registry_crate("cc-1.16.0");
+    let find_msvc_dir = require_registry_crate("find-msvc-tools-0.1.18");
+    let shlex_dir = require_registry_crate("shlex-2.0.1");
+    let cfg_if_dir = require_registry_crate("cfg-if-1.0.5");
+    let cteq_dir = require_registry_crate("constant_time_eq-0.6.2");
+    let rustversion_dir = require_registry_crate("rustversion-1.0.23");
+    let cpufeatures03_dir = require_registry_crate("cpufeatures-0.3.2");
+    let libc_dir = require_registry_crate("libc-0.2.191");
+    let serde_json_dir = require_registry_crate("serde_json-1.0.154");
+    let itoa_dir = require_registry_crate("itoa-1.0.19");
+    let memchr_dir = require_registry_crate("memchr-2.8.3");
+    let zmij_dir = require_registry_crate("zmij-1.0.23");
+    let sha2_dir = require_registry_crate("sha2-0.10.9");
+    let digest_dir = require_registry_crate("digest-0.10.7");
+    let block_buf_dir = require_registry_crate("block-buffer-0.10.4");
+    let generic_arr_dir = require_registry_crate("generic-array-0.14.7");
+    let typenum_dir = require_registry_crate("typenum-1.20.1");
+    let ver_check_dir = require_registry_crate("version_check-0.9.5");
+    let crypto_common_dir = require_registry_crate("crypto-common-0.1.7");
+    let object_dir = require_registry_crate("object-0.41.1");
+    let crc32fast_dir = require_registry_crate("crc32fast-1.5.6");
+    let hashbrown_dir = require_registry_crate("hashbrown-0.17.2");
+    let indexmap_dir = require_registry_crate("indexmap-2.15.0");
+    let alloc_api2_dir = require_registry_crate("allocator-api2-0.2.22");
+    let equivalent_dir = require_registry_crate("equivalent-1.0.3");
+    let foldhash_dir = require_registry_crate("foldhash-0.2.0");
+
+    tmp.write(
+        "crates/utiny-abi/Cargo.toml",
+        r#"[package]
+name = "utiny-abi"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+"#,
+    );
+    tmp.write(
+        "crates/utiny-base/Cargo.toml",
+        r#"[package]
+name = "utiny-base"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+blake3 = { version = "=1.8.9", default-features = false, features = ["std", "pure"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+"#,
+    );
+    tmp.write(
+        "crates/utiny-ir/Cargo.toml",
+        r#"[package]
+name = "utiny-ir"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+utiny-abi = { path = "../utiny-abi" }
+utiny-base = { path = "../utiny-base" }
+"#,
+    );
+    tmp.write(
+        "crates/utiny-frontend-kit/Cargo.toml",
+        r#"[package]
+name = "utiny-frontend-kit"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+utiny-abi = { path = "../utiny-abi" }
+utiny-base = { path = "../utiny-base" }
+"#,
+    );
+    tmp.write(
+        "crates/utiny-frontend-spi/Cargo.toml",
+        r#"[package]
+name = "utiny-frontend-spi"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+utiny-base = { path = "../utiny-base" }
+utiny-ir = { path = "../utiny-ir" }
+"#,
+    );
+    tmp.write(
+        "crates/utiny-frontend-c/Cargo.toml",
+        r#"[package]
+name = "utiny-frontend-c"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+utiny-base = { path = "../utiny-base" }
+utiny-frontend-kit = { path = "../utiny-frontend-kit" }
+utiny-frontend-spi = { path = "../utiny-frontend-spi" }
+utiny-ir = { path = "../utiny-ir" }
+"#,
+    );
+    tmp.write(
+        "crates/utiny-backend-llvm/Cargo.toml",
+        r#"[package]
+name = "utiny-backend-llvm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+object = { version = "=0.41.1", default-features = false, features = ["read_core", "write_std", "archive", "elf", "macho"] }
+utiny-abi = { path = "../utiny-abi" }
+utiny-base = { path = "../utiny-base" }
+utiny-ir = { path = "../utiny-ir" }
+"#,
+    );
+
+    let root_toml = format!(
+        r#"[workspace]
+members = [
+    ".",
+    "crates/utiny-abi",
+    "crates/utiny-base",
+    "crates/utiny-ir",
+    "crates/utiny-frontend-kit",
+    "crates/utiny-frontend-spi",
+    "crates/utiny-frontend-c",
+    "crates/utiny-backend-llvm",
+]
+
+[package]
+name = "w12c_stage2_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+utiny-abi = {{ path = "crates/utiny-abi" }}
+utiny-base = {{ path = "crates/utiny-base" }}
+utiny-ir = {{ path = "crates/utiny-ir" }}
+utiny-frontend-kit = {{ path = "crates/utiny-frontend-kit" }}
+utiny-frontend-spi = {{ path = "crates/utiny-frontend-spi" }}
+utiny-frontend-c = {{ path = "crates/utiny-frontend-c" }}
+utiny-backend-llvm = {{ path = "crates/utiny-backend-llvm" }}
+
+[patch.crates-io]
+serde = {{ path = "{}" }}
+serde_core = {{ path = "{}" }}
+serde_derive = {{ path = "{}" }}
+proc-macro2 = {{ path = "{}" }}
+unicode-ident = {{ path = "{}" }}
+quote = {{ path = "{}" }}
+syn = {{ path = "{}" }}
+blake3 = {{ path = "{}" }}
+arrayvec = {{ path = "{}" }}
+cc = {{ path = "{}" }}
+find-msvc-tools = {{ path = "{}" }}
+shlex = {{ path = "{}" }}
+cfg-if = {{ path = "{}" }}
+constant_time_eq = {{ path = "{}" }}
+rustversion = {{ path = "{}" }}
+cpufeatures = {{ path = "{}" }}
+libc = {{ path = "{}" }}
+serde_json = {{ path = "{}" }}
+itoa = {{ path = "{}" }}
+memchr = {{ path = "{}" }}
+zmij = {{ path = "{}" }}
+sha2 = {{ path = "{}" }}
+digest = {{ path = "{}" }}
+block-buffer = {{ path = "{}" }}
+generic-array = {{ path = "{}" }}
+typenum = {{ path = "{}" }}
+version_check = {{ path = "{}" }}
+crypto-common = {{ path = "{}" }}
+object = {{ path = "{}" }}
+crc32fast = {{ path = "{}" }}
+hashbrown = {{ path = "{}" }}
+indexmap = {{ path = "{}" }}
+allocator-api2 = {{ path = "{}" }}
+equivalent = {{ path = "{}" }}
+foldhash = {{ path = "{}" }}
+"#,
+        serde_dir.display(),
+        serde_core_dir.display(),
+        serde_derive_dir.display(),
+        proc_macro2_dir.display(),
+        unicode_ident_dir.display(),
+        quote_dir.display(),
+        syn_dir.display(),
+        blake3_dir.display(),
+        arrayvec_dir.display(),
+        cc_dir.display(),
+        find_msvc_dir.display(),
+        shlex_dir.display(),
+        cfg_if_dir.display(),
+        cteq_dir.display(),
+        rustversion_dir.display(),
+        cpufeatures03_dir.display(),
+        libc_dir.display(),
+        serde_json_dir.display(),
+        itoa_dir.display(),
+        memchr_dir.display(),
+        zmij_dir.display(),
+        sha2_dir.display(),
+        digest_dir.display(),
+        block_buf_dir.display(),
+        generic_arr_dir.display(),
+        typenum_dir.display(),
+        ver_check_dir.display(),
+        crypto_common_dir.display(),
+        object_dir.display(),
+        crc32fast_dir.display(),
+        hashbrown_dir.display(),
+        indexmap_dir.display(),
+        alloc_api2_dir.display(),
+        equivalent_dir.display(),
+        foldhash_dir.display(),
+    );
+    tmp.write("Cargo.toml", &root_toml);
+    tmp.write(
+        "src/main.rs",
+        r##"use std::fs;
+use std::process::Command;
+use std::sync::Arc;
+
+use utiny_abi::TargetSpec;
+use utiny_backend_llvm::{
+    CompileObjectOpts, EmitOpts, HostToolchain, ProcessToolchainPort, ToolchainConfig,
+    emit_ssa_module,
+};
+use utiny_base::diagnostic::DiagnosticLimits;
+use utiny_base::diagnostic_bag::DiagnosticBag;
+use utiny_base::hash::sha256_hex;
+use utiny_frontend_c::c_v2::{
+    CLowerConfig, CSemaConfig, check_parsed, lower_checked_unit,
+    parse_translation_unit_with_pragmas,
+};
+use utiny_frontend_c::preproc::{CStandard, MemoryHeaderProvider, PreprocConfig, preprocess};
+use utiny_ir::ssa::PassManager;
+
+const C_SRC: &str = r#"
+extern int printf(const char *fmt, ...);
+
+#define MAKE_TAG(a, b) (((a) << 4) | (b))
+#define PASTE(x, y) x##y
+#define STR_INNER(x) #x
+#define STR(x) STR_INNER(x)
+#define MIX_ACC(acc, v) do { (acc) = (acc) * 31 + (v); } while (0)
+
+typedef struct Bits {
+    unsigned int tag : 4;
+    unsigned int mode : 3;
+    unsigned int value : 9;
+    int signed_bias : 8;
+} Bits;
+
+typedef union Payload {
+    Bits bits;
+    unsigned int raw;
+    double dval;
+} Payload;
+
+typedef struct Node {
+    int id;
+    Payload p;
+    struct Node *next;
+} Node;
+
+static int PASTE(fib_, rec)(int n) {
+    if (n <= 1) return n;
+    return fib_rec(n - 1) + fib_rec(n - 2);
+}
+
+static int dispatch_vm(const int *ops, int len, int init) {
+    static const void *const table[4] = { &&op_add, &&op_mul, &&op_xor, &&op_done };
+    int idx = 0;
+    int acc = init;
+    if (len <= 0) return acc;
+    goto *table[ops[idx] & 3];
+op_add:
+    acc += (idx + 3) * 2;
+    idx++;
+    if (idx < len) goto *table[ops[idx] & 3];
+    goto *table[3];
+op_mul:
+    acc = acc * 3 - idx;
+    idx++;
+    if (idx < len) goto *table[ops[idx] & 3];
+    goto *table[3];
+op_xor:
+    acc ^= (idx * 17 + 9);
+    idx++;
+    if (idx < len) goto *table[ops[idx] & 3];
+    goto *table[3];
+op_done:
+    return acc;
+}
+
+static int sum_list(const Node *head) {
+    int acc = 0;
+    for (const Node *cur = head; cur != 0; cur = cur->next) {
+        MIX_ACC(acc, cur->id + (int)cur->p.bits.value + cur->p.bits.signed_bias);
+    }
+    return acc;
+}
+
+int main(void) {
+    Node n3 = { 3, { .bits = { .tag = MAKE_TAG(0, 5), .mode = 2, .value = 301, .signed_bias = -12 } }, 0 };
+    Node n2 = { 2, { .bits = { .tag = 7, .mode = 5, .value = 123, .signed_bias = 19 } }, &n3 };
+    Node n1 = { 1, { .bits = { .tag = 3, .mode = 1, .value = 77, .signed_bias = -5 } }, &n2 };
+    int ops[7] = { 0, 1, 2, 0, 2, 1, 0 };
+    int vm = dispatch_vm(ops, 7, 11);
+    int fb = fib_rec(12);
+    int ls = sum_list(&n1);
+    Payload fp;
+    fp.dval = 3.25 * (double)fb + (double)(vm % 97) * 0.5;
+    int fp_int = (int)(fp.dval * 100.0);
+    printf("stage2=%s vm=%d fib=%d list=%d fp=%d raw_tag=%u\n",
+           STR(UTINY_C11), vm, fb, ls, fp_int, (unsigned int)(n1.p.raw & 0xFu));
+    return 0;
+}
+"#;
+
+fn main() {
+    let target = TargetSpec::from_triple("x86_64-unknown-linux-gnu").expect("target spec");
+    let standard = CStandard::Gnu11;
+    let pp_cfg = PreprocConfig::new(target, standard);
+    let pp = preprocess("stage2_sample.c", C_SRC, &pp_cfg, &MemoryHeaderProvider::default());
+    assert!(!pp.diagnostics.has_errors(), "pp errors: {:?}", pp.diagnostics.items());
+
+    let parsed = parse_translation_unit_with_pragmas(
+        &pp.tokens,
+        &pp.pragma_visibilities,
+        target,
+        standard,
+    );
+    assert!(!parsed.diagnostics.has_errors(), "parse errors: {:?}", parsed.diagnostics.items());
+
+    let sema_cfg = CSemaConfig {
+        target,
+        standard,
+        pragma_packs: pp.pragma_packs.clone(),
+        ..CSemaConfig::new(target, standard)
+    };
+    let checked = check_parsed(&parsed, &sema_cfg);
+    assert!(!checked.diagnostics.has_errors(), "sema errors: {:?}", checked.diagnostics.items());
+
+    let mut lower_diags = DiagnosticBag::new(DiagnosticLimits::default());
+    let lower_cfg = CLowerConfig {
+        module_id: "stage2_sample".to_owned(),
+        source_file: Some("stage2_sample.c".to_owned()),
+        target,
+        standard,
+        freestanding: false,
+        ubsan: false,
+    };
+    let verified = lower_checked_unit(&parsed.tu, &checked, &lower_cfg, &mut lower_diags)
+        .expect("lower_checked_unit");
+    assert!(!lower_diags.has_errors(), "lower errors: {:?}", lower_diags.items());
+
+    let (opted, stats) = PassManager::for_opt_level(2).run(verified).expect("opt -O2");
+    let emit_opts = EmitOpts {
+        debug: false,
+        opt_level: 0,
+        pic: false,
+        target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+        sanitizers: Vec::new(),
+        codegen_flags: Vec::new(),
+    };
+    let emitted = emit_ssa_module(&opted, &emit_opts).expect("emit_ssa_module");
+    let ir_sha = sha256_hex(emitted.llvm_ir.as_bytes());
+
+    let toolchain = HostToolchain::discover(
+        ToolchainConfig {
+            target_triple: Some("x86_64-unknown-linux-gnu".to_owned()),
+            ..ToolchainConfig::default()
+        },
+        Arc::new(ProcessToolchainPort),
+    )
+    .expect("discover toolchain");
+    let obj_bytes = toolchain
+        .compile_ir_to_object(
+            &emitted.llvm_ir,
+            &CompileObjectOpts {
+                opt_level: 2,
+                debug: false,
+                pic: false,
+                ..CompileObjectOpts::default()
+            },
+        )
+        .expect("compile_ir_to_object");
+    let obj_sha = sha256_hex(&obj_bytes);
+
+    let out_dir = std::env::temp_dir().join(format!("utiny-w12c-stage2-run-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).expect("mkdir out_dir");
+    let obj_path = out_dir.join("stage2_sample.o");
+    let exe_path = out_dir.join("stage2_sample.bin");
+    fs::write(&obj_path, &obj_bytes).expect("write .o");
+    let link = Command::new("clang-18")
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("link with clang-18");
+    assert!(
+        link.status.success(),
+        "clang-18 link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe_path).output().expect("run compiled C binary");
+    assert!(
+        run.status.success(),
+        "compiled C binary failed: status={:?} stderr={}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = fs::remove_dir_all(&out_dir);
+
+    println!(
+        "stats rounds={} changed={} total={}",
+        stats.rounds, stats.changed_passes, stats.total_runs
+    );
+    println!(
+        "ir_len={} ir_lines={} ir_sha256={ir_sha}",
+        emitted.llvm_ir.len(),
+        emitted.llvm_ir.lines().count()
+    );
+    println!("obj_len={} obj_sha256={obj_sha}", obj_bytes.len());
+    print!("c_stdout={}", String::from_utf8_lossy(&run.stdout));
+}
+"##,
+    );
+    tmp
+}
+
+// TEST-V2-W12-12C-SELFHOST-STAGE2-01
+#[test]
+fn test_v2_w12_12c_selfhost_stage2_c_compiler() {
+    let tmp = setup_selfhost_stage2_c_compiler_app("w12c-stage2");
+    let ws_root = tmp.0.clone();
+    run_w11c_plugin_diff_test(
+        "TEST-V2-W12-12C-SELFHOST-STAGE2-01",
+        "w12c_stage2_app",
+        &ws_root,
+        &tmp,
+        &[
+            "utiny_abi.",
+            "utiny_base.",
+            "utiny_ir.",
+            "utiny_frontend_kit.",
+            "utiny_frontend_spi.",
+            "utiny_frontend_c.",
+            "utiny_backend_llvm.",
+            "w12c_stage2_app.",
+        ],
+        60,
+    );
+}
+
+fn setup_selfhost_salsa_app(tag: &str) -> TempDir {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .to_path_buf();
+
+    let tmp = TempDir::new(tag);
+    for krate in ["utiny-base", "utiny-db"] {
+        copy_dir_all(
+            &repo_root.join("crates").join(krate).join("src"),
+            &tmp.path(&format!("crates/{krate}/src")),
+        );
+    }
+
+    let crates = [
+        ("allocator-api2", "allocator-api2-0.2.22"),
+        ("arrayvec", "arrayvec-0.7.9"),
+        ("blake3", "blake3-1.8.9"),
+        ("block-buffer", "block-buffer-0.10.4"),
+        ("boxcar", "boxcar-0.2.14"),
+        ("cc", "cc-1.16.0"),
+        ("cfg-if", "cfg-if-1.0.5"),
+        ("constant_time_eq", "constant_time_eq-0.6.2"),
+        ("cpufeatures", "cpufeatures-0.3.2"),
+        ("crossbeam-deque", "crossbeam-deque-0.8.8"),
+        ("crossbeam-epoch", "crossbeam-epoch-0.9.21"),
+        ("crossbeam-queue", "crossbeam-queue-0.3.14"),
+        ("crossbeam-utils", "crossbeam-utils-0.8.23"),
+        ("crypto-common", "crypto-common-0.1.7"),
+        ("digest", "digest-0.10.7"),
+        ("either", "either-1.19.0"),
+        ("equivalent", "equivalent-1.0.3"),
+        ("find-msvc-tools", "find-msvc-tools-0.1.18"),
+        ("foldhash", "foldhash-0.2.0"),
+        ("generic-array", "generic-array-0.14.7"),
+        ("hashbrown", "hashbrown-0.17.2"),
+        ("hashlink", "hashlink-0.12.3"),
+        ("indexmap", "indexmap-2.15.0"),
+        ("intrusive-collections", "intrusive-collections-0.10.3"),
+        ("inventory", "inventory-0.3.29"),
+        ("itoa", "itoa-1.0.19"),
+        ("libc", "libc-0.2.191"),
+        ("lock_api", "lock_api-0.4.14"),
+        ("memchr", "memchr-2.8.3"),
+        ("parking_lot", "parking_lot-0.12.5"),
+        ("parking_lot_core", "parking_lot_core-0.9.12"),
+        ("pin-project-lite", "pin-project-lite-0.2.19"),
+        ("portable-atomic", "portable-atomic-1.15.0"),
+        ("proc-macro2", "proc-macro2-1.0.107"),
+        ("quote", "quote-1.0.47"),
+        ("rayon", "rayon-1.12.0"),
+        ("rayon-core", "rayon-core-1.13.0"),
+        ("rustc-hash", "rustc-hash-2.1.5"),
+        ("rustversion", "rustversion-1.0.23"),
+        ("salsa", "salsa-0.28.2"),
+        ("salsa-macro-rules", "salsa-macro-rules-0.28.2"),
+        ("salsa-macros", "salsa-macros-0.28.2"),
+        ("scopeguard", "scopeguard-1.2.0"),
+        ("serde", "serde-1.0.229"),
+        ("serde_core", "serde_core-1.0.229"),
+        ("serde_derive", "serde_derive-1.0.229"),
+        ("serde_json", "serde_json-1.0.154"),
+        ("sha2", "sha2-0.10.9"),
+        ("shlex", "shlex-2.0.1"),
+        ("smallvec", "smallvec-1.16.7"),
+        ("syn", "syn-3.0.10"),
+        ("thin-vec", "thin-vec-0.2.21"),
+        ("tracing", "tracing-0.1.45"),
+        ("tracing-core", "tracing-core-0.1.37"),
+        ("typeid", "typeid-1.0.3"),
+        ("typenum", "typenum-1.20.1"),
+        ("unicode-ident", "unicode-ident-1.0.27"),
+        ("version_check", "version_check-0.9.5"),
+        ("zmij", "zmij-1.0.23"),
+    ];
+    let mut patch_lines = String::new();
+    for (name, dir_name) in crates {
+        let dir = require_registry_crate(dir_name);
+        patch_lines.push_str(&format!("{name} = {{ path = \"{}\" }}\n", dir.display()));
+    }
+
+    tmp.write(
+        "crates/utiny-base/Cargo.toml",
+        r#"[package]
+name = "utiny-base"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+blake3 = { version = "=1.8.9", default-features = false, features = ["std", "pure"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+"#,
+    );
+    tmp.write(
+        "crates/utiny-db/Cargo.toml",
+        r#"[package]
+name = "utiny-db"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+blake3 = { version = "=1.8.9", default-features = false, features = ["std", "pure"] }
+salsa = "=0.28.2"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+utiny-base = { path = "../utiny-base" }
+"#,
+    );
+    let root_toml = format!(
+        r#"[workspace]
+members = [".", "crates/utiny-base", "crates/utiny-db"]
+
+[package]
+name = "w12c_salsa_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+utiny-base = {{ path = "crates/utiny-base" }}
+utiny-db = {{ path = "crates/utiny-db" }}
+
+[patch.crates-io]
+{patch_lines}"#
+    );
+    tmp.write("Cargo.toml", &root_toml);
+    tmp.write(
+        "src/main.rs",
+        r##"use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use utiny_base::hash::blake3_digest;
+use utiny_db::{
+    CompilationDb, CompilerHooks, FlagsInput, HeaderInput, Setter, SourceInput, TrackedOutput,
+    UnitHeaderDepsInput, WorkspaceInput, emit_object_scoped, parse_unit_scoped,
+};
+
+struct CountingHooks {
+    parse_calls: AtomicUsize,
+    ir_calls: AtomicUsize,
+    obj_calls: AtomicUsize,
+}
+
+impl CountingHooks {
+    fn new() -> Self {
+        Self {
+            parse_calls: AtomicUsize::new(0),
+            ir_calls: AtomicUsize::new(0),
+            obj_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn counts(&self) -> (usize, usize, usize) {
+        (
+            self.parse_calls.load(Ordering::SeqCst),
+            self.ir_calls.load(Ordering::SeqCst),
+            self.obj_calls.load(Ordering::SeqCst),
+        )
+    }
+}
+
+impl CompilerHooks for CountingHooks {
+    fn parse_unit(&self, source: &[u8], closure_digest: [u8; 32]) -> TrackedOutput<Vec<u8>> {
+        self.parse_calls.fetch_add(1, Ordering::SeqCst);
+        let text = String::from_utf8_lossy(source);
+        let sig_line = text
+            .lines()
+            .find(|l| !l.trim().starts_with("//") && !l.trim().is_empty())
+            .unwrap_or("");
+        let mut iface_buf = Vec::new();
+        iface_buf.extend_from_slice(sig_line.as_bytes());
+        iface_buf.extend_from_slice(&closure_digest);
+        let iface = blake3_digest(&iface_buf);
+        let mut payload = Vec::from(sig_line.as_bytes());
+        payload.extend_from_slice(&closure_digest);
+        TrackedOutput {
+            value: Some(payload),
+            diagnostics: Vec::new(),
+            interface_digest: iface,
+        }
+    }
+
+    fn compile_unit_ir(
+        &self,
+        parsed: &[u8],
+        interface_digest: [u8; 32],
+        flags_digest: [u8; 32],
+    ) -> TrackedOutput<Vec<u8>> {
+        self.ir_calls.fetch_add(1, Ordering::SeqCst);
+        let mut buf = Vec::with_capacity(parsed.len() + 64);
+        buf.extend_from_slice(parsed);
+        buf.extend_from_slice(&interface_digest);
+        buf.extend_from_slice(&flags_digest);
+        let dig = blake3_digest(&buf);
+        TrackedOutput {
+            value: Some(dig.to_vec()),
+            diagnostics: Vec::new(),
+            interface_digest,
+        }
+    }
+
+    fn emit_object(
+        &self,
+        ir: &[u8],
+        interface_digest: [u8; 32],
+        target_triple: &str,
+    ) -> TrackedOutput<Vec<u8>> {
+        self.obj_calls.fetch_add(1, Ordering::SeqCst);
+        let mut buf = Vec::with_capacity(ir.len() + target_triple.len());
+        buf.extend_from_slice(ir);
+        buf.extend_from_slice(target_triple.as_bytes());
+        TrackedOutput {
+            value: Some(blake3_digest(&buf).to_vec()),
+            diagnostics: Vec::new(),
+            interface_digest,
+        }
+    }
+}
+
+fn hex_short(bytes: &[u8]) -> String {
+    bytes.iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+fn main() {
+    let hooks = Arc::new(CountingHooks::new());
+    let mut db = CompilationDb::new(hooks.clone());
+
+    let src_a = SourceInput::new(&db, "a.c".to_owned(), b"int a(void) { return 1; }\n".to_vec());
+    let src_b = SourceInput::new(&db, "b.c".to_owned(), b"int b(void) { return 2; }\n".to_vec());
+    let hdr_a = HeaderInput::new(&db, "a.h".to_owned(), b"#define A 1\n".to_vec());
+    let hdr_b = HeaderInput::new(&db, "b.h".to_owned(), b"#define B 2\n".to_vec());
+    let flags = FlagsInput::new(
+        &db,
+        "c11/0.3".to_owned(),
+        "x86_64-unknown-linux-gnu".to_owned(),
+        vec![("MODE".to_owned(), Some("1".to_owned()))],
+        vec!["include".to_owned()],
+        vec![],
+        2,
+        false,
+        vec![],
+        "utiny-stage2".to_owned(),
+    );
+    let paths_dig = blake3_digest(b"a.h\0b.h");
+    let deps_a = UnitHeaderDepsInput::new(&db, Some(vec![hdr_a]), paths_dig);
+    let deps_b = UnitHeaderDepsInput::new(&db, Some(vec![hdr_b]), paths_dig);
+    let ws = WorkspaceInput::new(&db, vec![src_a, src_b], vec![hdr_a, hdr_b], flags);
+
+    // Rev 1: cold build
+    let oa1 = emit_object_scoped(&db, src_a, deps_a, ws).value.unwrap();
+    let ob1 = emit_object_scoped(&db, src_b, deps_b, ws).value.unwrap();
+    println!("rev1_cold counts={:?} a={} b={}", hooks.counts(), hex_short(&oa1), hex_short(&ob1));
+
+    // Rev 2: warm reuse hit (zero recomputation)
+    let oa2 = emit_object_scoped(&db, src_a, deps_a, ws).value.unwrap();
+    let ob2 = emit_object_scoped(&db, src_b, deps_b, ws).value.unwrap();
+    assert_eq!(oa1, oa2);
+    assert_eq!(ob1, ob2);
+    println!("rev2_warm counts={:?} a={} b={}", hooks.counts(), hex_short(&oa2), hex_short(&ob2));
+
+    // Rev 3: single-header invalidation (only a.c recomputes, sibling b.c reuses)
+    hdr_a.set_bytes(&mut db).to(b"#define A 99\n".to_vec());
+    let oa3 = emit_object_scoped(&db, src_a, deps_a, ws).value.unwrap();
+    let ob3 = emit_object_scoped(&db, src_b, deps_b, ws).value.unwrap();
+    assert_ne!(oa1, oa3);
+    assert_eq!(ob1, ob3);
+    println!("rev3_hdr_a counts={:?} a={} b={}", hooks.counts(), hex_short(&oa3), hex_short(&ob3));
+
+    // Rev 4: comment-only change on b.c (early cutoff skips IR/obj!)
+    src_b.set_bytes(&mut db).to(b"// comment\nint b(void) { return 2; }\n".to_vec());
+    let _pb4 = parse_unit_scoped(&db, src_b, deps_b, ws);
+    let ob4 = emit_object_scoped(&db, src_b, deps_b, ws).value.unwrap();
+    assert_eq!(ob1, ob4);
+    println!("rev4_cutoff counts={:?} b={}", hooks.counts(), hex_short(&ob4));
+
+    // Rev 5: opt-level flag change invalidates IR/obj for both without reparsing
+    flags.set_opt_level(&mut db).to(0);
+    let oa5 = emit_object_scoped(&db, src_a, deps_a, ws).value.unwrap();
+    let ob5 = emit_object_scoped(&db, src_b, deps_b, ws).value.unwrap();
+    assert_ne!(oa3, oa5);
+    assert_ne!(ob4, ob5);
+    println!("rev5_flags counts={:?} a={} b={}", hooks.counts(), hex_short(&oa5), hex_short(&ob5));
+}
+"##,
+    );
+    tmp
+}
+
+// TEST-V2-W12-12C-SELFHOST-SALSA-01
+#[test]
+fn test_v2_w12_12c_selfhost_utiny_db_salsa() {
+    let tmp = setup_selfhost_salsa_app("w12c-salsa");
+    let ws_root = tmp.0.clone();
+    run_w11c_plugin_diff_test(
+        "TEST-V2-W12-12C-SELFHOST-SALSA-01",
+        "w12c_salsa_app",
+        &ws_root,
+        &tmp,
+        &["utiny_base.", "utiny_db.", "salsa.", "w12c_salsa_app."],
+        30,
+    );
+}

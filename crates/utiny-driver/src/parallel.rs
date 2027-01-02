@@ -1606,9 +1606,11 @@ fn bridge_tool_version_fp(profile: &str) -> String {
                 .get_or_init(|| probe_tool_version(&["clang++-18", "clang++"], "--version"))
                 .clone()
         }
-        LANG_RUST => RUST_FP
-            .get_or_init(|| probe_tool_version(&["rustc"], "--version"))
-            .clone(),
+        LANG_RUST => crate::cache::rust_bridge_tool_fp(|| {
+            RUST_FP
+                .get_or_init(|| probe_tool_version(&["rustc"], "--version"))
+                .clone()
+        }),
         LANG_GO => {
             if let Some(ov) = std::env::var_os("UTINY_GO").filter(|v| !v.is_empty()) {
                 let s = ov.to_string_lossy();

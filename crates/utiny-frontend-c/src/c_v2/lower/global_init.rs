@@ -467,6 +467,15 @@ impl<'a> ModuleLowerer<'a> {
                                 },
                             );
                         }
+                        if let Some(addr_int) = self.try_eval_const_addr_int(e) {
+                            return (
+                                ssa_ty,
+                                GlobalInit::Int {
+                                    ty: ssa_ty,
+                                    value: mask_to_bits(bits, addr_int),
+                                },
+                            );
+                        }
                         if bits == u16::from(self.config.target.pointer_width) * 8
                             && let Some((sym, off)) = self.try_resolve_global_sym_offset(e)
                         {
@@ -1242,6 +1251,25 @@ impl<'a> ModuleLowerer<'a> {
                         crate::c_v2::sema::ConstVal::Int(diff)
                     } else {
                         crate::c_v2::sema::ConstVal::UInt(diff as u128)
+                    };
+                    relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
+                    let _ = write_scalar_const_bytes(
+                        buf,
+                        off,
+                        sz,
+                        c_ty,
+                        cv,
+                        &self.checked.types,
+                        big_endian,
+                    );
+                } else if self.checked.types.is_int(c_ty)
+                    && let Some(addr_int) = self.try_eval_const_addr_int(e)
+                {
+                    let sz = self.c_sizeof(c_ty) as usize;
+                    let cv = if self.checked.types.is_signed_int(c_ty) {
+                        crate::c_v2::sema::ConstVal::Int(addr_int as i128)
+                    } else {
+                        crate::c_v2::sema::ConstVal::UInt(addr_int)
                     };
                     relocs.retain(|&roff, _| roff + ptr_w <= off || off + sz <= roff);
                     let _ = write_scalar_const_bytes(

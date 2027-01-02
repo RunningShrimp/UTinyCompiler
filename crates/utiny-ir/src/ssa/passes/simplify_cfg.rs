@@ -354,8 +354,17 @@ fn thread_jumps(
                 if !phi_ok {
                     continue;
                 }
-                // Refuse if any forwarded incoming from pred is itself a Phi in mid.
-                if mid_phis.values().any(|v| mid_phis.contains_key(v)) {
+                // Refuse if any incoming value (from pred or any other predecessor such as a
+                // loop latch) references a Phi defined in mid, since threading pred -> succ
+                // can break mid's dominance over that predecessor.
+                if mid_blk.insts.iter().any(|node| {
+                    let Inst::Phi { incoming } = &node.inst else {
+                        return false;
+                    };
+                    incoming
+                        .iter()
+                        .any(|&(_, in_val)| mid_phis.contains_key(&in_val))
+                }) {
                     continue;
                 }
                 let Some(&cond_in) = mid_phis.get(&cond_val) else {

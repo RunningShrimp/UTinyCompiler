@@ -18631,3 +18631,443 @@ fn test_v2_w12_12b_inline_alloca_byte_cap_and_escape_guard() {
         "InlinePass must reject >128B total, >1 escaping, and >32B escaping allocas while inlining 128B promotable, 32B escaping, and AlwaysInline"
     );
 }
+
+// TEST-V2-W12-12B-FIX-01
+#[test]
+fn test_v2_w12_12b_fix_01_thread_jumps_loop_carried_mid_phi_and_control() {
+    let i1 = SsaTypeTable::I1;
+    let i32_ty = SsaTypeTable::I32;
+
+    let mut b = SsaModuleBuilder::new("w12b-fix-01", X86_64);
+
+    // 1. Minimal counterexample: self-referential loop-carried Phi in mid.
+    let (self_fid, self_mid, self_p) = {
+        let mut f = b.begin_function(
+            "loop_self_phi",
+            Linkage::External,
+            CallingConv::C,
+            vec![("sel", i1)],
+            i32_ty,
+            false,
+        );
+        let sel = f.param_value(0);
+        let entry = f.new_block("entry");
+        let pred = f.new_block("pred");
+        let other = f.new_block("other");
+        let mid = f.new_block("mid");
+        let latch = f.new_block("latch");
+        let exit = f.new_block("exit");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: sel,
+                then_bb: pred,
+                else_bb: other,
+            },
+        );
+        let c1 = f.emit(pred, i1, Inst::ConstInt { ty: i1, value: 1 });
+        f.terminate(pred, Term::Br(mid));
+        let c0 = f.emit(other, i1, Inst::ConstInt { ty: i1, value: 0 });
+        f.terminate(other, Term::Br(mid));
+
+        let p = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pred, c1), (other, c0), (latch, c1)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p,
+                then_bb: latch,
+                else_bb: exit,
+            },
+        );
+        f.terminate(latch, Term::Br(mid));
+        let z = f.emit(
+            exit,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 7,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(z)));
+        (b.finish_function(f), mid, p)
+    };
+
+    // 2. Mutual cross-Phi loop-carried pair in mid.
+    let (mut_fid, mut_mid, mut_p1, mut_p2) = {
+        let mut f = b.begin_function(
+            "loop_mutual_phi",
+            Linkage::External,
+            CallingConv::C,
+            vec![("sel", i1)],
+            i32_ty,
+            false,
+        );
+        let sel = f.param_value(0);
+        let entry = f.new_block("entry");
+        let pred = f.new_block("pred");
+        let other = f.new_block("other");
+        let mid = f.new_block("mid");
+        let latch = f.new_block("latch");
+        let exit = f.new_block("exit");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: sel,
+                then_bb: pred,
+                else_bb: other,
+            },
+        );
+        let c1 = f.emit(pred, i1, Inst::ConstInt { ty: i1, value: 1 });
+        let c0p = f.emit(pred, i1, Inst::ConstInt { ty: i1, value: 0 });
+        f.terminate(pred, Term::Br(mid));
+        let c0 = f.emit(other, i1, Inst::ConstInt { ty: i1, value: 0 });
+        let c1o = f.emit(other, i1, Inst::ConstInt { ty: i1, value: 1 });
+        f.terminate(other, Term::Br(mid));
+
+        let p1 = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pred, c1), (other, c0), (latch, c1)],
+            },
+        );
+        let p2 = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pred, c0p), (other, c1o), (latch, c0p)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p1,
+                then_bb: latch,
+                else_bb: exit,
+            },
+        );
+        f.terminate(latch, Term::Br(mid));
+        let z = f.emit(
+            exit,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 9,
+            },
+        );
+        f.terminate(exit, Term::Ret(Some(z)));
+        (b.finish_function(f), mid, p1, p2)
+    };
+
+    // 3. Control: non-self-referential mid Phi must still jump-thread pred -> st.
+    {
+        let mut f = b.begin_function(
+            "control_threads",
+            Linkage::External,
+            CallingConv::C,
+            vec![("sel", i1), ("dyn_c", i1)],
+            i32_ty,
+            false,
+        );
+        let sel = f.param_value(0);
+        let dyn_c = f.param_value(1);
+        let entry = f.new_block("entry");
+        let pred = f.new_block("pred");
+        let other = f.new_block("other");
+        let mid = f.new_block("mid");
+        let st = f.new_block("st");
+        let sf = f.new_block("sf");
+        f.set_entry(entry);
+        f.terminate(
+            entry,
+            Term::CondBr {
+                cond: sel,
+                then_bb: pred,
+                else_bb: other,
+            },
+        );
+        let c1 = f.emit(pred, i1, Inst::ConstInt { ty: i1, value: 1 });
+        f.terminate(pred, Term::Br(mid));
+        f.terminate(other, Term::Br(mid));
+        let p = f.emit(
+            mid,
+            i1,
+            Inst::Phi {
+                incoming: vec![(pred, c1), (other, dyn_c)],
+            },
+        );
+        f.terminate(
+            mid,
+            Term::CondBr {
+                cond: p,
+                then_bb: st,
+                else_bb: sf,
+            },
+        );
+        let v10 = f.emit(
+            st,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 10,
+            },
+        );
+        f.terminate(st, Term::Ret(Some(v10)));
+        let v20 = f.emit(
+            sf,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: 20,
+            },
+        );
+        f.terminate(sf, Term::Ret(Some(v20)));
+        b.finish_function(f);
+    }
+
+    let mut data = b.finish().into_data();
+    {
+        let sf = data.functions.get_mut(self_fid.0).unwrap();
+        let Inst::Phi { incoming } = &mut sf.blocks.get_mut(self_mid.0).unwrap().insts[0].inst
+        else {
+            panic!("expected phi");
+        };
+        incoming[2].1 = self_p;
+    }
+    {
+        let mf = data.functions.get_mut(mut_fid.0).unwrap();
+        let mid_blk = mf.blocks.get_mut(mut_mid.0).unwrap();
+        let Inst::Phi { incoming: inc1 } = &mut mid_blk.insts[0].inst else {
+            panic!("expected phi1");
+        };
+        inc1[2].1 = mut_p2;
+        let Inst::Phi { incoming: inc2 } = &mut mid_blk.insts[1].inst else {
+            panic!("expected phi2");
+        };
+        inc2[2].1 = mut_p1;
+    }
+
+    let verified = verify_ssa(utiny_ir::ssa::SsaModule::from_data(data))
+        .expect("w12b-fix-01 fixture must verify");
+
+    let (opt_cfg, _) = run_single_pass(SimplifyCfgPass, verified.clone());
+    // Loop-carried self/mutual mid Phis must not break mid's dominance over latch.
+    let sf = find_fn(&opt_cfg, "loop_self_phi");
+    let pred_blk = sf
+        .blocks
+        .iter()
+        .find(|(_, blk)| blk.name == "pred")
+        .map(|(_, blk)| blk)
+        .expect("pred survives");
+    let mid_id = sf
+        .blocks
+        .iter()
+        .find(|(_, blk)| blk.name == "mid")
+        .map(|(id, _)| utiny_ir::ssa::BlockId(id))
+        .expect("mid survives");
+    assert_eq!(
+        pred_blk.term,
+        Term::Br(mid_id),
+        "pred must remain branching to mid when mid holds a self-referential loop-carried Phi"
+    );
+
+    let mf = find_fn(&opt_cfg, "loop_mutual_phi");
+    let m_pred = mf
+        .blocks
+        .iter()
+        .find(|(_, blk)| blk.name == "pred")
+        .map(|(_, blk)| blk)
+        .expect("mutual pred survives");
+    let m_mid_id = mf
+        .blocks
+        .iter()
+        .find(|(_, blk)| blk.name == "mid")
+        .map(|(id, _)| utiny_ir::ssa::BlockId(id))
+        .expect("mutual mid survives");
+    assert_eq!(
+        m_pred.term,
+        Term::Br(m_mid_id),
+        "pred must remain branching to mid when mid holds mutually referencing loop-carried Phis"
+    );
+
+    // Control: non-self-referential mid Phi must still thread pred directly to st.
+    let cf = find_fn(&opt_cfg, "control_threads");
+    let c_pred = cf
+        .blocks
+        .iter()
+        .find(|(_, blk)| blk.name == "pred")
+        .map(|(_, blk)| blk)
+        .expect("control pred exists");
+    let c_st_id = cf
+        .blocks
+        .iter()
+        .find(|(_, blk)| blk.name == "st")
+        .map(|(id, _)| utiny_ir::ssa::BlockId(id))
+        .expect("control st exists");
+    assert_eq!(
+        c_pred.term,
+        Term::Br(c_st_id),
+        "non-self-referential mid Phi control must still thread pred -> st"
+    );
+
+    let (opt_o2, _) = PassManager::for_opt_level(2)
+        .run(verified)
+        .expect("PassManager::for_opt_level(2) must verify cleanly without E-SSA-DOMINANCE");
+    let sf_o2 = find_fn(&opt_o2, "loop_self_phi");
+    assert!(
+        sf_o2
+            .blocks
+            .iter()
+            .any(|(_, blk)| matches!(blk.term, Term::Ret(Some(_)))),
+        "exit return must remain reachable after -O2"
+    );
+}
+
+// TEST-V2-W12-12B-FIX-02
+#[test]
+fn test_v2_w12_12b_fix_02_gdce_scans_asm_tokens_and_att_dollar() {
+    use std::collections::BTreeSet;
+    use utiny_ir::ssa::{GlobalDcePass, ValueKind};
+
+    let void_ty = SsaTypeTable::VOID;
+    let i32_ty = SsaTypeTable::I32;
+
+    let mut b = SsaModuleBuilder::new("w12b-fix-02", X86_64);
+    b.push_module_asm("movq $mod_att_fn, %rax\ncall my_static_fn_suffix");
+
+    let mk_ret = |b: &mut SsaModuleBuilder, name: &str, linkage: Linkage, val: u128| {
+        let mut f = b.begin_function(name, linkage, CallingConv::C, vec![], i32_ty, false);
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        let c = f.emit(
+            e,
+            i32_ty,
+            Inst::ConstInt {
+                ty: i32_ty,
+                value: val,
+            },
+        );
+        f.terminate(e, Term::Ret(Some(c)));
+        b.finish_function(f)
+    };
+    let mk_asm = |template: &str| InlineAsmPayload {
+        template: template.to_owned(),
+        constraints: String::new(),
+        args: Vec::new(),
+        arg_types: Vec::new(),
+        arg_elem_types: Vec::new(),
+        side_effects: true,
+        align_stack: false,
+        dialect: AsmDialect::Att,
+    };
+
+    // Live root references helper_a and AT&T immediate $inline_att_fn via Inst::InlineAsm.
+    {
+        let mut f = b.begin_function(
+            "root_fn",
+            Linkage::External,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        f.emit(
+            e,
+            void_ty,
+            Inst::InlineAsm(mk_asm("call helper_a\nmovq $inline_att_fn, %rbx")),
+        );
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    // helper_a (Internal) transitively references helper_b via Term::CallBr.
+    {
+        let mut f = b.begin_function(
+            "helper_a",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        let n = f.new_block("normal");
+        f.set_entry(e);
+        let res = f.alloc_value(void_ty, ValueKind::CallBrResult { block: e });
+        f.terminate(
+            e,
+            Term::CallBr {
+                asm: mk_asm("jmp helper_b"),
+                ret_ty: void_ty,
+                result: res,
+                normal: n,
+                indirect: Vec::new(),
+            },
+        );
+        f.terminate(n, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    mk_ret(&mut b, "helper_b", Linkage::Internal, 2);
+    mk_ret(&mut b, "inline_att_fn", Linkage::Internal, 3);
+    mk_ret(&mut b, "mod_att_fn", Linkage::Internal, 4);
+    mk_ret(&mut b, "my_static_fn", Linkage::Internal, 5);
+    mk_ret(&mut b, "my_static_fn_suffix", Linkage::Internal, 6);
+    mk_ret(&mut b, "dead_fn", Linkage::Internal, 7);
+    mk_ret(&mut b, "dead_via_dead", Linkage::Internal, 8);
+
+    // Unreachable Internal holder referencing dead_via_dead via InlineAsm must not keep either live.
+    {
+        let mut f = b.begin_function(
+            "dead_holder",
+            Linkage::Internal,
+            CallingConv::C,
+            vec![],
+            void_ty,
+            false,
+        );
+        let e = f.new_block("entry");
+        f.set_entry(e);
+        f.emit(e, void_ty, Inst::InlineAsm(mk_asm("call dead_via_dead")));
+        f.terminate(e, Term::Ret(None));
+        b.finish_function(f);
+    }
+
+    let verified = verify_ssa(b.finish()).expect("w12b-fix-02 fixture must verify");
+    let (opt, _) = run_single_pass(GlobalDcePass, verified);
+    let kept: BTreeSet<&str> = opt
+        .functions()
+        .iter()
+        .map(|(_, f)| f.name.as_str())
+        .collect();
+
+    for expected_live in [
+        "root_fn",
+        "helper_a",
+        "helper_b",
+        "inline_att_fn",
+        "mod_att_fn",
+        "my_static_fn_suffix",
+    ] {
+        assert!(
+            kept.contains(expected_live),
+            "expected `{expected_live}` to survive GlobalDcePass; kept={kept:?}"
+        );
+    }
+    for expected_dead in ["my_static_fn", "dead_fn", "dead_holder", "dead_via_dead"] {
+        assert!(
+            !kept.contains(expected_dead),
+            "expected `{expected_dead}` to be eliminated by GlobalDcePass; kept={kept:?}"
+        );
+    }
+}

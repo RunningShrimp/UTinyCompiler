@@ -539,7 +539,8 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
 
                     match inst {
                         Inst::ConstInt { ty, value } => {
-                            consts.insert(result, ConstInt { ty, value });
+                            let masked = types.int_bits(ty).map_or(value, |b| value & mask_u128(b));
+                            consts.insert(result, ConstInt { ty, value: masked });
                         }
                         Inst::BinOp { op, lhs, rhs } => {
                             if let Some(bits) = types.int_bits(result_ty) {
@@ -629,8 +630,11 @@ fn optimize_function(types: &SsaTypeTable, cfg: &SsaCfg, func: &mut SsaFunction)
                             else_val,
                         } => {
                             if let Some((cc, ce)) = lookup_const(cond, &consts, &edge_consts) {
+                                let cond_val = types
+                                    .int_bits(cc.ty)
+                                    .map_or(cc.value, |b| cc.value & mask_u128(b));
                                 replace_with =
-                                    Some((if cc.value != 0 { then_val } else { else_val }, ce));
+                                    Some((if cond_val != 0 { then_val } else { else_val }, ce));
                             } else if then_val == else_val {
                                 replace_with = Some((then_val, false));
                             }

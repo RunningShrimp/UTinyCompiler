@@ -1,7 +1,9 @@
 //! Dead code elimination preserving all side-effecting SSA instructions.
 
+use std::collections::HashMap;
+
 use crate::ssa::arena::{Arena, BlockId, FuncId, SymbolRef, ValueId};
-use crate::ssa::inst::{BinOp, Inst, Linkage};
+use crate::ssa::inst::{BinOp, Inst, Linkage, Term};
 use crate::ssa::module::{SsaFunction, SsaModuleData};
 use crate::ssa::passes::{SsaPass, ValueMap, compact_function};
 use crate::ssa::verify::SsaCfg;
@@ -99,33 +101,14 @@ impl IrRewriter for FuncIdRemapper<'_> {
     }
 }
 
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$')
-}
-
-fn module_asm_mentions(asms: &[String], name: &str) -> bool {
-    if asms.is_empty() || name.is_empty() {
-        return false;
-    }
-    let needle = name.as_bytes();
-    for asm in asms {
-        let hay = asm.as_bytes();
-        let mut start = 0_usize;
-        while start + needle.len() <= hay.len() {
-            let Some(rel) = hay[start..].windows(needle.len()).position(|w| w == needle) else {
-                break;
-            };
-            let pos = start + rel;
-            let end = pos + needle.len();
-            let left_ok = pos == 0 || !is_ident_byte(hay[pos - 1]);
-            let right_ok = end == hay.len() || !is_ident_byte(hay[end]);
-            if left_ok && right_ok {
-                return true;
-            }
-            start = pos + 1;
+fn for_each_asm_token<'a>(text: &'a str, mut f: impl FnMut(&'a str)) {
+    // Match `utiny-backend-llvm/src/emit/mod.rs` (`collect_asm_tokens`) so AT&T `$sym`
+    // immediate references keep exact symbol boundaries.
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
+        if !tok.is_empty() {
+            f(tok);
         }
     }
-    false
 }
 
 /// Computes module-level reachability over functions and compacts out dead `Linkage::Internal`
@@ -135,6 +118,28 @@ pub fn eliminate_dead_functions(data: &mut SsaModuleData) -> bool {
     if func_count == 0 {
         return false;
     }
+
+    let mut internal_by_name: HashMap<&str, Vec<FuncId>> = HashMap::new();
+    for (raw_fid, func) in data.functions.iter() {
+        if func.linkage == Linkage::Internal && !func.is_declaration && !func.name.is_empty() {
+            internal_by_name
+                .entry(func.name.as_str())
+                .or_default()
+                .push(FuncId(raw_fid));
+        }
+    }
+    let mark_asm = |marker: &mut FuncRefWorklist<'_>, template: &str| {
+        if internal_by_name.is_empty() || template.is_empty() {
+            return;
+        }
+        for_each_asm_token(template, |tok| {
+            if let Some(fids) = internal_by_name.get(tok) {
+                for &fid in fids {
+                    marker.mark(fid);
+                }
+            }
+        });
+    };
 
     let mut live = vec![false; func_count];
     let mut worklist = Vec::new();
@@ -147,10 +152,12 @@ pub fn eliminate_dead_functions(data: &mut SsaModuleData) -> bool {
             if func.linkage != Linkage::Internal
                 || func.is_declaration
                 || data.linker_used_symbols.contains(&func.name)
-                || module_asm_mentions(&data.module_asm, &func.name)
             {
                 marker.mark(FuncId(raw_fid));
             }
+        }
+        for asm in &data.module_asm {
+            mark_asm(&mut marker, asm);
         }
         for &sym in &data.used_symbols {
             if let SymbolRef::Func(fid) = sym {
@@ -176,6 +183,18 @@ pub fn eliminate_dead_functions(data: &mut SsaModuleData) -> bool {
             worklist: &mut worklist,
         };
         walk_function(&mut marker, func);
+        if !internal_by_name.is_empty() {
+            for (_, block) in func.blocks.iter() {
+                for node in &block.insts {
+                    if let Inst::InlineAsm(asm) = &node.inst {
+                        mark_asm(&mut marker, &asm.template);
+                    }
+                }
+                if let Term::CallBr { asm, .. } = &block.term {
+                    mark_asm(&mut marker, &asm.template);
+                }
+            }
+        }
     }
 
     if live.iter().all(|&is_live| is_live) {

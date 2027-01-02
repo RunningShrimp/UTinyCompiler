@@ -223,7 +223,7 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 
 ### 8.1 中端优化升级摘要（`+0` 新文件，`142/150`，`inst.rs = 33/35`）
 
-1. **内部函数级 `GlobalDcePass`（`crates/utiny-ir/src/ssa/passes/dce.rs`、`passes/mod.rs`、`ssa/mod.rs`）**：基于根集合（非 `Linkage::Internal`、`is_declaration`、`used_symbols`、`linker_used_symbols`、`module_asm` 标识符引用、`aliases` 目标、`GlobalInit` 递归 `Aggregate`/`SymbolAddr`/`SymbolOffset`）执行 BFS 可达性分析；清理不可达 `Internal` 函数（含死循环互调链与内联后孤立函数），借助 `Arena::into_vec` 零拷贝压缩并重映射全部 `FuncId`（函数体 `Call`/`ConstAddr`、`globals`、`aliases`、`used_symbols`、`symbol_visibilities`），且 `preserves_cfg() = false` 并在发生删减时清空并裁剪 `cfg_cache`；接入 `PassManager::for_opt_level(opt_level >= 1)` 的 `pre_passes`（首轮前）与 `post_passes`（固定点与 `post_inline_cleanup` 后）。
+1. **内部函数级 `GlobalDcePass`（`crates/utiny-ir/src/ssa/passes/dce.rs`、`passes/mod.rs`、`ssa/mod.rs`）**：基于根集合（非 `Linkage::Internal`、`is_declaration`、`used_symbols`、`linker_used_symbols`、`module_asm` 标识符引用、`aliases` 目标、`GlobalInit` 递归 `Aggregate`/`SymbolAddr`/`SymbolOffset`）执行 DFS (`worklist.pop()`) 可达性分析；清理不可达 `Internal` 函数（含死循环互调链与内联后孤立函数），借助 `Arena::into_vec` 零拷贝压缩并重映射全部 `FuncId`（函数体 `Call`/`ConstAddr`、`globals`、`aliases`、`used_symbols`、`symbol_visibilities`），且 `preserves_cfg() = false` 并在发生删减时清空并裁剪 `cfg_cache`；接入 `PassManager::for_opt_level(opt_level >= 1)` 的 `pre_passes`（首轮前）与 `post_passes`（固定点与 `post_inline_cleanup` 后）。
 2. **Jump Threading（`crates/utiny-ir/src/ssa/passes/simplify_cfg.rs`）**：对仅含 `Phi` 且终结于 `CondBr`/`Switch`（经 `mask_u128` 掩码匹配）的非入口 `mid` 块，沿前驱常量边穿线 `pred -> mid -> succ` 并向 `succ` `Phi` 转发值（兼容 `Switch` 重复边去重与 `mid` 保留其他动态前驱；严守非 `Phi` 指令、`CallBr` 前驱、已有冲突直边与逃逸 `mid` `Phi` 拒绝守卫）；变更后立即失效 `cfg_cache` 并复跑 `prune_unreachable_blocks`。
 3. **边敏感分支值传播（`crates/utiny-ir/src/ssa/passes/const_prop.rs`）**：迭代式支配树 DFS 沿唯一前驱支配边（`preds(child) == [parent]` 且 `then_bb != else_bb`）传播 `cond = 1/0` 与 `ICmp::Eq/Ne(x, C)` 常量事实（`undo_log` 严格作用域隔离，遇多前驱汇合块或循环头立即保存清空），保持 `preserves_cfg() = true`。
 4. **增强型 `InstCombinePass`（`crates/utiny-ir/src/ssa/passes/inst_combine.rs`）**：补齐嵌套 `(x & M1) & M2` 与 `(x | M1) | M2` 折叠（复用外层掩码 `ValueId`，全 0/全 1 直接化简，`mask_u128` 严防 `I128` 溢出）、`and(zext(x), mask) -> zext(x)`（仅当 `(mask & src_mask) == src_mask`）、`Select(cond: I1, 1, 0) -> ZExt(cond)`（目标 `I1` 时化简为 `cond`）、以及整型 `Add`/`Mul`/`And`/`Or`/`Xor` 与 `ICmp::Eq`/`Ne` 交换律良基规范化（助力 `CsePass` 命中，单遍达固定点）。
@@ -261,4 +261,30 @@ Wave 11（`11A → 11B → 11C → 11D → 11E` 及全分支终审文档/卫生 
 | 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12b-selfcheck.log` |
 
 - **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,668` LOC，max `parallel.rs = 2,389 <= 2,400`）、`plugins/*/src = 10`（`9,354` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零探针残留、仓内零 `*.profraw`/`lcov.info`、`rustup default = stable-x86_64-unknown-linux-gnu`、`/tmp/utiny-corpus/` 未修改。
+
+### 8.5 Track 12B-fix 审计 P0/P1/P2 修复记录（2027-01-02，分支 `feat/v2-wave12`）
+
+1. **P0-1（`crates/utiny-ir/src/ssa/passes/simplify_cfg.rs:357-369`）**：`thread_jumps` 此前仅检查 `mid_phis.values()`（来自 `pred` 的入边），若 `mid` 中任意 `Phi` 在其他前驱（如回边 `latch`）引用了 `mid` 定义的 `Phi`（自引用或互引用），穿线 `pred -> succ` 会破坏 `mid` 对 `latch` 的支配关系并触发 `E-SSA-DOMINANCE`。现改为遍历 `mid_blk.insts` 所有 `Inst::Phi` 的全部 `incoming`（`in_val`），一旦 `mid_phis.contains_key(&in_val)` 即拒绝穿线。回归测试 `TEST-V2-W12-12B-FIX-01`（覆盖自引用环携带 `Phi`、双 `Phi` 互引用、`PassManager::for_opt_level(2)` 验证通过及非自引用对照仍可正常穿线 `pred -> st`）。
+2. **P1-1（`crates/utiny-ir/src/ssa/passes/dce.rs:104-197`）**：`GlobalDcePass` 现一次性构建 `HashMap<&str, Vec<FuncId>>`（仅 `Internal` 非声明定义），并在 DFS 工作表循环内扫描可达函数的 `Inst::InlineAsm` 与 `Term::CallBr` `template`（按 `O(asm_bytes)` 分词匹配），确保汇编间接/传递引用（如 `root_fn -> InlineAsm(helper_a) -> CallBr(helper_b)`）存活且不可达宿主不保活。
+3. **P1-2（`crates/utiny-ir/src/ssa/passes/dce.rs:104-112`）**：移除 `is_ident_byte` 中的 `b'$'`，统一复用 `for_each_asm_token`（与 `crates/utiny-backend-llvm/src/emit/mod.rs:43` `collect_asm_tokens` 严格一致：`c.is_ascii_alphanumeric() || c == '_' || c == '.'`）同时服务 `module_asm`、`Inst::InlineAsm` 与 `Term::CallBr`，保活 AT&T `$sym` 立即数符号引用且拒绝前缀误配（`my_static_fn_suffix` 不误保活 `my_static_fn`）。回归测试 `TEST-V2-W12-12B-FIX-02`。
+4. **安全 P2**：
+   - `crates/utiny-ir/src/ssa/passes/const_prop.rs:541-544, 633-637`：在 `Inst::ConstInt` 写入 `consts` 与 `Inst::Select` 条件判非零时补齐 `mask_u128(bits)` 纵深防御（与 `simplify_cfg.rs` 对齐）。
+   - `docs/specs/SPEC-V2-WAVE12.md:226`：修正 `BFS` 表述为 `DFS (worklist.pop())`。
+
+- **R2 TDD 红/绿证据**：
+  - 红态：`/tmp/utiny-w12b-fix-tdd-red.log`（`EXIT=101`，`0 passed; 2 failed`：`FIX-01` 复现 `loop_self_phi` `v3` 与 `loop_mutual_phi` `v5`/`v6` 的 `E-SSA-DOMINANCE`；`FIX-02` 复现 `kept={"my_static_fn_suffix", "root_fn"}`，丢失 `helper_a`/`helper_b`/`inline_att_fn`/`mod_att_fn`）。
+  - 绿态：`/tmp/utiny-w12b-fix-tdd-green.log`（`EXIT=0`，`2 passed; 0 failed`）。
+
+| 门禁 | 结果 | 日志 |
+|---|---|---|
+| 格式（`cargo fmt` + nightly `rustfmt` + `gofmt -l crates plugins scripts` + `bash -n`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12b-fix-fmt.log` |
+| Lint（`CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- -D warnings`） | `PASS`（`EXIT=0`） | `/tmp/utiny-w12b-fix-clippy.log` |
+| Workspace 分片全量测试（5 parts，`119/119` root tests） | `154` suites / **`1,205` passed** / `0` failed / `0` ignored / `0` filtered / `0` skips（`dup=0`, `missed=0`, `extra=0`, `EXIT=0`） | `/tmp/utiny-w12b-fix-tests.log` (`-part1..5.log`) |
+| Nightly 插件测试（2 disjoint parts） | **`30/30` passed** / `0` failed / `0` ignored / `0` skips / `0` warnings（`EXIT=0`） | `/tmp/utiny-w12b-fix-plugin.log` (`-part1..2.log`) |
+| 仓外 C 语料（release `utiny`） | **`13/13` passed** / `0` failed（`EXIT=0`） | `/tmp/utiny-w12b-fix-corpus.log` |
+| `Linux v6.6.70` 24-TU `-O2 --full` | **`24/24` PASS**（`w=1 31.359s`、`w=4 8.321s`、`bytes=182,760`、`w=1==w=4` `24/24` 相同、`combined_sha256=353edadf354bb74809dd022da5803176de001c4c45c17d27d90be4985aa7a27d`、相对 12B `eq=24/24 changed=0/24`、`EXIT=0`） | `/tmp/utiny-w12b-fix-linux.log` |
+| 自检（`bash scripts/self-check.sh`） | **`4/4` PASS**（`EXIT=0`） | `/tmp/utiny-w12b-fix-selfcheck.log` |
+
+- **棘轮与卫生核验**：`crates/*/src = 142/150`（`108,700` LOC，max `parallel.rs = 2,389 <= 2,400`）、`plugins/*/src = 10`（`9,354` LOC，max `intrinsics/mod.rs = 1,672 <= 1,800`）、`inst.rs = 33/35`、相对 `2f3d8ad` 零保护文件 diff、非测试 `use super::*; = 0`、`*_fn.rs = 0`、零新增探针、仓内零 `*.profraw`/`lcov.info`、`rustup default = stable-x86_64-unknown-linux-gnu`、`/tmp/utiny-corpus/` 未修改。
+
 
